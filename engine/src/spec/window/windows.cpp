@@ -457,12 +457,14 @@ spec::win32::Window::Window() :
 	m_resizing			(false),
 	m_mouseInside		(false),
 	m_mouseGrabbed		(false),
+	m_surrogate			(0),
 	m_syncParse			(true),
 	m_asyncParse		(false)
 {
 }
 spec::win32::Window::Window( spec::win32::Window::handle_t handle ) :
 	m_handle 			(handle),
+	m_context			(NULL),
 	m_callback			(0),
 	m_cursor			(NULL),
 	m_icon				(NULL),
@@ -471,6 +473,7 @@ spec::win32::Window::Window( spec::win32::Window::handle_t handle ) :
 	m_resizing			(false),
 	m_mouseInside		(false),
 	m_mouseGrabbed		(false),
+	m_surrogate			(0),
 	m_syncParse			(true),
 	m_asyncParse		(false)
 {
@@ -485,10 +488,12 @@ spec::win32::Window::Window( const spec::win32::Window::vector_t& size, const sp
 	m_callback			(0),
 	m_cursor			(NULL),
 	m_icon				(NULL),
+	m_lastSize			({}),
 	m_keyRepeatEnabled	(true),
 	m_resizing			(false),
 	m_mouseInside		(false),
 	m_mouseGrabbed		(false),
+	m_surrogate			(0),
 	m_syncParse			(true),
 	m_asyncParse		(false)
 {

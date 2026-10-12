@@ -7,7 +7,7 @@ endif
 
 REQ_DEPS 			+= $(RENDERER) json:nlohmann zlib lz4 luajit simd ctti gltf imgui fmt ttf openal ogg wav adp
 FLAGS 				+= -DUF_ENV_WINDOWS -DUF_ENV_WIN64 -DWIN32_LEAN_AND_MEAN
-DEPS 				+= -lgdi32 -ldwmapi
+DEPS 				+= -lgdi32 -ldwmapi -lws2_32 # ws2_32: the io::socket winsock backend
 LINKS 				+= #-Wl,-subsystem,windows
 INCS 				:= -I./dep/master/include $(INCS)
 

@@ -283,8 +283,8 @@ namespace {
 		else uf::io::socket::send( entry.transport - 1, FMT_FORMAT( "#{} {}\n", id, ext::json::encode( reply ) ) );
 	}
 
-	// registered from uf::console::initialize() when uf::headless (names/descriptions/replies are the old client-side ones)
-	void initializeHeadlessCommands() {
+	// registered from uf::console::initialize() when uf::headless || uf::socketRequested (names/descriptions/replies are the old client-side ones)
+	void initializeAgenticCommands() {
 		uf::console::registerCommand( "lua", "Executes a Lua snippet in the engine state; responds with the first returned value", [&]( const uf::stl::string& code ) -> uf::stl::string {
 			return runLua( code );
 		});
@@ -420,7 +420,7 @@ namespace {
 		};
 
 		// input injection
-		uf::console::registerCommand( "key", "Sets a key state directly (key <name> down|up); persists until set again (no window input headless)", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+		uf::console::registerCommand( "key", "Sets a key state directly (key <name> down|up); headless it persists until set again, headful bufferInputs overwrites the states every frame", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
 			uf::stl::string arg = trimmed( arguments );
 			size_t space = arg.find( ' ' );
 			if ( space == uf::stl::string::npos ) return "invalid invocation: key <name> down|up";
@@ -652,8 +652,9 @@ namespace {
 		session = new Session();
 		session->running = true;
 		// this could probably be done better (like tied to uf::threads)
+		// the stdin channel stays headless-only: headful cin belongs to the terminal
 	#if UF_ENV_LINUX
-		std::thread( [](){
+		if ( uf::headless ) std::thread( [](){
 			int fd = STDIN_FILENO;
 			bool connected = true;
 			uf::stl::string partial;
@@ -708,7 +709,7 @@ namespace {
 		};
 		bool socketStarted = false;
 		if ( uf::socketRequested ) socketStarted = uf::io::socket::start( uf::socketPath );
-		if ( socketStarted ) UF_MSG_INFO("Headless: command socket listening on {}", uf::io::socket::getPath() );
+		if ( socketStarted ) UF_MSG_INFO("Console: command socket listening on {}", uf::io::socket::getPath() );
 
 		// hook-call stream observer
 		uf::hooks.callObserver = []( const uf::Hooks::name_t& name, const pod::Hook::userdata_t& payload ) {
@@ -719,10 +720,19 @@ namespace {
 		};
 		for ( const char* known : { "window:Resized", "window:Focus.Changed", "window:Mouse.CursorVisibility", "window:Title.Changed" } ) internHookName( known );
 
-		if ( socketStarted ) {
-			UF_MSG_INFO("Headless: command channels ready (stdin + {}; 'help' for a list)", uf::io::socket::getPath() );
-		} else {
-			UF_MSG_INFO("Headless: command channel ready (send command lines on stdin, 'help' for a list)");
+		// honest channel list: stdin is headless-only (and POSIX; the reader thread is poll()-based), the socket needs --io-socket
+	#if UF_ENV_LINUX
+		bool stdinReady = uf::headless;
+	#else
+		bool stdinReady = false;
+	#endif
+		// braces on purpose: UF_MSG_INFO expands to a statement that ends in ';' (empty statement kills the else)
+		if ( socketStarted && stdinReady ) {
+			UF_MSG_INFO("Console: command channels ready (stdin + {}; 'help' for a list)", uf::io::socket::getPath() );
+		} else if ( socketStarted ) {
+			UF_MSG_INFO("Console: command channel ready ({}; 'help' for a list)", uf::io::socket::getPath() );
+		} else if ( stdinReady ) {
+			UF_MSG_INFO("Console: command channel ready (send command lines on stdin, 'help' for a list)");
 		}
 	}
 }
@@ -900,7 +910,8 @@ void uf::console::initialize() {
 	});
 
 
-	if ( uf::headless ) initializeHeadlessCommands();
+	// agentic I/O is independent of the render mode: --io-socket works on a headful game too
+	if ( uf::headless || uf::socketRequested ) initializeAgenticCommands();
 }
 
 void uf::console::pump() {

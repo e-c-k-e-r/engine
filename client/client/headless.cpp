@@ -10,7 +10,7 @@ void client::headless::configure() {
 }
 
 void client::headless::tick() {
-	if ( !active() ) return;
+	if ( !ioActive() ) return;
 	uf::console::pump();
 }
 

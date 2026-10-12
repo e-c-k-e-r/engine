@@ -10,7 +10,7 @@ namespace uf {
 		namespace socket {
 			// generic non-blocking AF_UNIX line server; one newline-terminated line in per client
 
-			// to-do: winsock port
+			// windows: winsock2 AF_UNIX (needs Windows 10 1803+); same behavior, see socket.cpp
 			inline constexpr size_t maxClients = 8;
 			inline constexpr size_t maxLineBytes = 64 * 1024;
 

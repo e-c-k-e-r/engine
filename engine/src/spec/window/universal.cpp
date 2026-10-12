@@ -187,7 +187,7 @@ spec::uni::Window* spec::uni::Window::create_instance( const vector_t& size, con
 #if UF_ENV_LINUX
 	return new spec::x11::Window( size, title );
 #elif UF_ENV_WINDOWS
-	return new spec::win32::Window( size, title ); // to-do: win32 hasn't been caught up to the uni::Window interface yet
+	return new spec::win32::Window( size, title ); // win32 audited against the current uni::Window interface; first MSYS2 compile is still pending
 #else
 	return new spec::null::Window( size, title ); // no OS backend here; null is all there is
 #endif

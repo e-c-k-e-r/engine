@@ -155,10 +155,9 @@ void client::initialize() {
 }
 
 void client::tick() {
-	if ( client::headless::active() ) {
-		// no window input; drain the stdin command channel on the main thread
-		client::headless::tick();
-	} else {
+	// drain the command channels on the main thread (headless stdin and/or --io-socket; headful keeps window input below)
+	if ( client::headless::ioActive() ) client::headless::tick();
+	if ( !client::headless::active() ) {
 		client::window->bufferInputs();
 		client::window->pollEvents();
 
