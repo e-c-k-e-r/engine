@@ -642,8 +642,16 @@ namespace {
 				std::time_t t = std::time( nullptr );
 				filename = FMT_FORMAT( "{}/screenshots/{:%Y-%m-%d_%H-%M-%S}.png", uf::io::root, ::fmt::localtime( t ) );
 			}
-			auto& renderMode = uf::renderer::getRenderMode( "Swapchain", true );
-			auto image = renderMode.screenshot( 0 );
+			// the scene render mode composites out of `output`; with no scene up, the GUI's `color` is what is on screen
+			auto* renderMode = &uf::renderer::getRenderMode( "Deferred", false ); // by type, not name: the scene mode is unnamed
+			size_t attachment = renderMode->getAttachmentIndex( "output" );
+			if ( attachment == SIZE_MAX ) {
+				auto* gui = &uf::renderer::getRenderMode( "Gui", true );
+				attachment = gui->getAttachmentIndex( "color" );
+				renderMode = gui;
+			}
+			if ( attachment == SIZE_MAX ) return "error: nothing capturable is being rendered";
+			auto image = renderMode->screenshot( attachment );
 			if ( !image.save( filename ) ) return "error: failed to save screenshot: " + filename;
 			return "screenshot saved: " + filename;
 		});

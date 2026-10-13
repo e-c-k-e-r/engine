@@ -5,7 +5,6 @@
 #include <uf/utils/thread/thread.h>
 
 #define UF_GRAPH_PRINT_TRACE 0
-#define UF_BEHAVIORS_REMOVE_STL_FIND 1
 
 uf::Behaviors::container_t& uf::Behaviors::getBehaviors() { return m_behaviors; }
 const uf::Behaviors::container_t& uf::Behaviors::getBehaviors() const { return m_behaviors; }
@@ -21,12 +20,7 @@ void uf::Behaviors::addBehavior( const pod::Behavior& behavior ) {
 }
 void uf::Behaviors::removeBehavior( const pod::Behavior& behavior ) {
 	auto& type = behavior.type;
-#if UF_BEHAVIORS_REMOVE_STL_FIND
-	auto it = std::find_if( m_behaviors.begin(), m_behaviors.end(), [&]( const pod::Behavior& b ) { return type == behavior.type; } );
-#else
-	auto it = m_behaviors.begin();
-	while ( it != m_behaviors.end() ) if ( (it++)->type == behavior.type ) break;
-#endif
+	auto it = std::find_if( m_behaviors.begin(), m_behaviors.end(), [&]( const pod::Behavior& b ) { return b.type == type; } ); // was `type == behavior.type`: always true, so it dropped the first behavior and the requested one stayed bound
 	if ( it == m_behaviors.end() ) return;
 	m_behaviors.erase(it);
 	generateGraph();

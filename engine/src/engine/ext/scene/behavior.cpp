@@ -1120,14 +1120,9 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 
 			struct VXGI {
 				alignas(4)  float granularity;
-				alignas(4)  float voxelizeScale;
 				alignas(4)  float occlusionFalloff;
 				alignas(4)  float traceStartOffsetFactor;
-
 				alignas(4)  uint32_t shadows;
-				alignas(4)  uint32_t padding1;
-				alignas(4)  uint32_t padding2;
-				alignas(4)  uint32_t padding3;
 			} vxgi;
 
 			struct RT {
@@ -1269,7 +1264,6 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		};
 		uniforms.settings.vxgi = UniformDescriptor::Settings::VXGI{
 			.granularity = metadataVxgi.granularity,
-			.voxelizeScale = 1.0f / (metadataVxgi.voxelizeScale * std::max<uint32_t>( metadataVxgi.voxelSize.x, std::max<uint32_t>(metadataVxgi.voxelSize.y, metadataVxgi.voxelSize.z))),
 			.occlusionFalloff = metadataVxgi.occlusionFalloff,
 			.traceStartOffsetFactor = metadataVxgi.traceStartOffsetFactor,
 			.shadows = metadataVxgi.shadows,

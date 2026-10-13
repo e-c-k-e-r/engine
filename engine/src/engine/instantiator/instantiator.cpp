@@ -193,7 +193,7 @@ void uf::instantiator::bind( const uf::stl::string& name, uf::Entity& entity ) {
 void uf::instantiator::unbind( const uf::stl::string& name, uf::Entity& entity ) {
 	// was actually a behavior name, single bind
 	if ( !uf::instantiator::objects->has( name, false ) ) {
-		if ( uf::instantiator::behaviors->count( name ) > 0 ) return;
+		if ( uf::instantiator::behaviors->count( name ) == 0 ) return; // mirrored from bind: bail on unknown, the subscript below inserts a default behavior
 		auto& behavior = (*uf::instantiator::behaviors)[name];
 		entity.removeBehavior(behavior);
 		return;

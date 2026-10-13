@@ -127,7 +127,7 @@ void uf::graph::override( pod::Graph& graph ) {
 			auto& override = graph.settings.animations.override.map[channel.node];
 			auto& sampler = animation.samplers[channel.sampler];
 			if ( sampler.interpolator != "LINEAR" ) continue;
-			for ( size_t i = 0; i < sampler.inputs.size() - 1; ++i ) {
+			for ( size_t i = 0; i + 1 < sampler.inputs.size() && i + 1 < sampler.outputs.size(); ++i ) { // was `size() - 1`: an empty sampler wraps the bound to SIZE_MAX and the walk runs off the buffer
 				if ( !(animation.start >= sampler.inputs[i] && animation.start <= sampler.inputs[i+1]) ) continue;
 				if ( channel.path == "translation" ) {
 					override.second.position = sampler.outputs[i];
@@ -215,7 +215,7 @@ void uf::graph::updateAnimation( pod::Graph& graph, float delta ) {
 		for ( auto& channel : animation->channels ) {
 			auto& sampler = animation->samplers[channel.sampler];
 			if ( sampler.interpolator != "LINEAR" ) continue;
-			for ( size_t i = 0; i < sampler.inputs.size() - 1; ++i ) {
+			for ( size_t i = 0; i + 1 < sampler.inputs.size() && i + 1 < sampler.outputs.size(); ++i ) { // was `size() - 1`: an empty sampler wraps the bound to SIZE_MAX and the walk runs off the buffer
 				if ( !(animation->cur >= sampler.inputs[i] && animation->cur <= sampler.inputs[i+1]) ) continue;
 				float a = (animation->cur - sampler.inputs[i]) / (sampler.inputs[i+1] - sampler.inputs[i]);
 				auto& transform = graph.nodes[channel.node].transform;

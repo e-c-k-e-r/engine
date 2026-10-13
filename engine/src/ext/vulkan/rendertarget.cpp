@@ -72,8 +72,9 @@ size_t ext::vulkan::RenderTarget::attach( const Attachment::Descriptor& descript
 			attachment->descriptor.usage &= ~VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
 		}
 	}
-	if ( attachment->descriptor.screenshottable ) {
+	if ( attachment->descriptor.screenshottable ) { // a copy source has to outlive the renderpass: transient (lazy) memory cannot hold it
 		attachment->descriptor.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+		attachment->descriptor.usage &= ~VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
 	}
 
 	attachment->descriptor.width = width;

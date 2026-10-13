@@ -3,6 +3,7 @@
 #include <uf/ext/vulkan/texture.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/utils/image/image.h>
+#include "./readback.inl" // shared with RenderMode::screenshot: same readback, same traps
 #include <uf/ext/vulkan/vulkan.h>
 
 ext::vulkan::Texture2D ext::vulkan::Texture2D::empty;
@@ -975,110 +976,60 @@ void ext::vulkan::Texture::generateMipmaps( VkCommandBuffer commandBuffer, uint3
 
 uf::Image ext::vulkan::Texture2D::screenshot( uint32_t layerID ) {
 	uf::Image image;
-	if ( !device ) return image;
-	
-	bool blitting = true;
-	VkFormatProperties formatProperties;
-	vkGetPhysicalDeviceFormatProperties(device->physicalDevice, this->format, &formatProperties);
-	if (!(formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) blitting = false;
-	vkGetPhysicalDeviceFormatProperties(device->physicalDevice, VK_FORMAT_R8G8B8A8_UNORM, &formatProperties);
-	if (!(formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) blitting = false;
+	if ( !device ) {
+		UF_MSG_DEBUG("no device attached");
+		return image;
+	}
+	if ( !this->image || !this->width || !this->height ) return image;
+	if ( !readback::usable(device->physicalDevice, this->format) ) {
+		UF_MSG_WARNING("screenshot: texture format {} cannot be staged for readback", (uint32_t)this->format);
+		return image;
+	}
+	if ( !(this->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ) { // the copy reads nothing, and RADV is the generous one here
+		UF_MSG_WARNING("screenshot: a {}x{} texture was not created with TRANSFER_SRC usage", this->width, this->height);
+		return image;
+	}
 
 	VkImage temporary;
-	VkImageCreateInfo imageCreateInfo = {};
-	imageCreateInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-	imageCreateInfo.imageType = VK_IMAGE_TYPE_2D;
-	imageCreateInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
-	imageCreateInfo.extent = { this->width, this->height, 1 };
-	imageCreateInfo.mipLevels = 1;
-	imageCreateInfo.arrayLayers = 1;
-	imageCreateInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-	imageCreateInfo.tiling = VK_IMAGE_TILING_LINEAR;
-	imageCreateInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-	imageCreateInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VkImageCreateInfo imageCreateInfo;
+	readback::linearDst(imageCreateInfo, this->format, this->width, this->height); // in-format copy, linear + GENERAL
 
 	VmaAllocation allocation;
 	VmaAllocationInfo allocationInfo;
 	VmaAllocationCreateInfo allocationCreateInfo = {};
 	allocationCreateInfo.usage = VMA_MEMORY_USAGE_GPU_TO_CPU;
-	VK_CHECK_RESULT(vmaCreateImage(allocator, &imageCreateInfo, &allocationCreateInfo, &temporary, &allocation, &allocationInfo));
+	if ( vmaCreateImage(allocator, &imageCreateInfo, &allocationCreateInfo, &temporary, &allocation, &allocationInfo) != VK_SUCCESS ) { // a screenshot must not kill the session
+		UF_MSG_WARNING("screenshot: readback image failed to create at {}x{} format {}", this->width, this->height, (uint32_t)this->format);
+		return image;
+	}
 	VK_REGISTER_HANDLE( temporary );
-	VkDeviceMemory temporaryMemory = allocationInfo.deviceMemory;
 
 	auto commandBuffer = device->fetchCommandBuffer(QueueEnum::GRAPHICS, true); // waits on flush
-	
-	VkImageMemoryBarrier imageMemoryBarrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
-	imageMemoryBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; // ext::vulkan::device.queueFamilyIndices.graphics; //VK_QUEUE_FAMILY_IGNORED
-	imageMemoryBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; // ext::vulkan::device.queueFamilyIndices.graphics; //VK_QUEUE_FAMILY_IGNORED
-	imageMemoryBarrier.subresourceRange.baseMipLevel = 0;
-	imageMemoryBarrier.subresourceRange.levelCount = 1;
-	imageMemoryBarrier.subresourceRange.baseArrayLayer = 0;
-	imageMemoryBarrier.subresourceRange.layerCount = 1;
-	imageMemoryBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	imageMemoryBarrier.srcAccessMask = 0;
-	imageMemoryBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-	
-	imageMemoryBarrier.image = temporary;
-	imageMemoryBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-	imageMemoryBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0, NULL, 0, NULL, 1, &imageMemoryBarrier );
 
-	imageMemoryBarrier.image = this->image;
-	imageMemoryBarrier.subresourceRange.baseArrayLayer = layerID;
-	imageMemoryBarrier.oldLayout = descriptor.imageLayout;
-	imageMemoryBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0, NULL, 0, NULL, 1, &imageMemoryBarrier );
+	// textures are written by shaders (baking and raytracing write them as storage), not by a renderpass
+	VkImageMemoryBarrier staging, source;
+	readback::subresource(staging, temporary, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+	readback::subresource(source, this->image, descriptor.imageLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, layerID);
+	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &staging );
+	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &source );
 
-	if ( blitting ) {
-		VkOffset3D blitSize;
-		blitSize.x = this->width;
-		blitSize.y = this->height;
-		blitSize.z = 1;
+	VkImageCopy region{};
+	region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, layerID, 1 };
+	region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+	region.extent = { this->width, this->height, 1 };
 
-		VkImageBlit imageBlit{};
-		imageBlit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		imageBlit.srcSubresource.baseArrayLayer = layerID;
-		imageBlit.srcSubresource.layerCount = 1;
-		imageBlit.srcOffsets[1] = blitSize;
-		imageBlit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		imageBlit.dstSubresource.baseArrayLayer = 0;
-		imageBlit.dstSubresource.layerCount = 1;
-		imageBlit.dstOffsets[1] = blitSize;
+	device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "copyImage" );
+	vkCmdCopyImage( commandBuffer, this->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, temporary, VK_IMAGE_LAYOUT_GENERAL, 1, &region );
 
-		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "blitImage" );
-		vkCmdBlitImage( commandBuffer, this->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, temporary, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &imageBlit, VK_FILTER_NEAREST);
-	} else {
-		VkImageCopy imageCopy{};
-		imageCopy.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		imageCopy.srcSubresource.baseArrayLayer = layerID;
-		imageCopy.srcSubresource.layerCount = 1;
-		imageCopy.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		imageCopy.dstSubresource.baseArrayLayer = 0;
-		imageCopy.dstSubresource.layerCount = 1;
-		imageCopy.extent = { this->width, this->height, 1 };
-
-		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "copyImage" );
-		vkCmdCopyImage( commandBuffer, this->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, temporary, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &imageCopy );
-	}
-	imageMemoryBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-	imageMemoryBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
-
-	imageMemoryBarrier.image = temporary;
-	imageMemoryBarrier.subresourceRange.baseArrayLayer = 0;
-	imageMemoryBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	imageMemoryBarrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0, NULL, 0, NULL, 1, &imageMemoryBarrier );
-
-	imageMemoryBarrier.image = this->image;
-	imageMemoryBarrier.subresourceRange.baseArrayLayer = layerID;
-	imageMemoryBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-	imageMemoryBarrier.newLayout = descriptor.imageLayout;
-	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0, NULL, 0, NULL, 1, &imageMemoryBarrier );
+	readback::subresource(staging, temporary, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 0, NULL, 1, &staging );
+	readback::subresource(source, this->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, descriptor.imageLayout, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, layerID);
+	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &source );
 	device->flushCommandBuffer(commandBuffer);
 
 	const uint8_t* data;
 	vmaMapMemory( allocator, allocation, (void**)&data );
-	image.loadFromBuffer( data, {this->width, this->height}, 8, 4, false );
+	image = readback::toImage( device->logicalDevice, temporary, data, this->format, this->width, this->height );
 	vmaUnmapMemory( allocator, allocation );
 	vmaDestroyImage(allocator, temporary, allocation);
 	VK_UNREGISTER_HANDLE( temporary );
@@ -1091,114 +1042,61 @@ uf::Image ext::vulkan::Texture3D::screenshot( uint32_t layerID ) {
 		UF_MSG_DEBUG("no device attached");
 		return image;
 	}
-	
-	bool blitting = true;
-	VkFormatProperties formatProperties;
-	vkGetPhysicalDeviceFormatProperties(device->physicalDevice, this->format, &formatProperties);
-	if (!(formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) blitting = false;
-	vkGetPhysicalDeviceFormatProperties(device->physicalDevice, VK_FORMAT_R8G8B8A8_UNORM, &formatProperties);
-	if (!(formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) blitting = false;
+	if ( !this->image || !this->width || !this->height ) return image;
+	if ( !readback::usable(device->physicalDevice, this->format) ) {
+		UF_MSG_WARNING("screenshot: volume format {} cannot be staged for readback", (uint32_t)this->format);
+		return image;
+	}
+	if ( !(this->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ) {
+		UF_MSG_WARNING("screenshot: a volume texture was not created with TRANSFER_SRC usage");
+		return image;
+	}
+	if ( this->depth && layerID >= this->depth ) {
+		UF_MSG_WARNING("screenshot: volume slice {} is out of range ({})", layerID, this->depth);
+		return image;
+	}
 
+	// a 3D image copies only into a 3D image, so the staging slice is a single-slice 3D linear image
 	VkImage temporary;
-	VkImageCreateInfo imageCreateInfo = {};
-	imageCreateInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-	imageCreateInfo.imageType = VK_IMAGE_TYPE_2D;
-	imageCreateInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
-	imageCreateInfo.extent = { this->width, this->height, 1 };
-	imageCreateInfo.mipLevels = 1;
-	imageCreateInfo.arrayLayers = 1;
-	imageCreateInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-	imageCreateInfo.tiling = VK_IMAGE_TILING_LINEAR;
-	imageCreateInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-	imageCreateInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VkImageCreateInfo imageCreateInfo;
+	readback::linearDst(imageCreateInfo, this->format, this->width, this->height, 1);
 
 	VmaAllocation allocation;
 	VmaAllocationInfo allocationInfo;
 	VmaAllocationCreateInfo allocationCreateInfo = {};
 	allocationCreateInfo.usage = VMA_MEMORY_USAGE_GPU_TO_CPU;
-	VK_CHECK_RESULT(vmaCreateImage(allocator, &imageCreateInfo, &allocationCreateInfo, &temporary, &allocation, &allocationInfo));
-	VK_REGISTER_HANDLE( temporary );
-	VkDeviceMemory temporaryMemory = allocationInfo.deviceMemory;
-
-	auto commandBuffer = device->fetchCommandBuffer(QueueEnum::GRAPHICS, true);
-	
-	VkImageMemoryBarrier imageMemoryBarrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
-	imageMemoryBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; // ext::vulkan::device.queueFamilyIndices.graphics; //VK_QUEUE_FAMILY_IGNORED
-	imageMemoryBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; // ext::vulkan::device.queueFamilyIndices.graphics; //VK_QUEUE_FAMILY_IGNORED
-	imageMemoryBarrier.subresourceRange.baseMipLevel = 0;
-	imageMemoryBarrier.subresourceRange.levelCount = 1;
-	imageMemoryBarrier.subresourceRange.baseArrayLayer = 0;
-	imageMemoryBarrier.subresourceRange.layerCount = 1;
-	imageMemoryBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	imageMemoryBarrier.srcAccessMask = 0;
-	imageMemoryBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-	
-	imageMemoryBarrier.image = temporary;
-	imageMemoryBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-	imageMemoryBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0, NULL, 0, NULL, 1, &imageMemoryBarrier );
-
-	imageMemoryBarrier.image = this->image;
-	imageMemoryBarrier.subresourceRange.baseArrayLayer = 0;
-	imageMemoryBarrier.oldLayout = descriptor.imageLayout;
-	imageMemoryBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0, NULL, 0, NULL, 1, &imageMemoryBarrier );
-
-	if ( blitting ) {
-		VkOffset3D blitSize;
-		blitSize.x = this->width;
-		blitSize.y = this->height;
-		blitSize.z = 1;
-
-		VkImageBlit imageBlit{};
-		imageBlit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		imageBlit.srcSubresource.baseArrayLayer = 0;
-		imageBlit.srcSubresource.layerCount = 1;
-		imageBlit.srcOffsets[0] = { 0, 0, layerID };
-		imageBlit.srcOffsets[1] = { this->width, this->height, layerID + 1 };
-		imageBlit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		imageBlit.dstSubresource.baseArrayLayer = 0;
-		imageBlit.dstSubresource.layerCount = 1;
-		imageBlit.dstOffsets[0] = { 0, 0, 0 };
-		imageBlit.dstOffsets[1] = { this->width, this->height, 1 };
-
-		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "blitImage" );
-		vkCmdBlitImage( commandBuffer, this->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, temporary, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &imageBlit, VK_FILTER_NEAREST);
-	} else {
-		VkImageCopy imageCopy{};
-		imageCopy.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		imageCopy.srcSubresource.baseArrayLayer = 0;
-		imageCopy.srcSubresource.layerCount = 1;
-		imageCopy.srcOffset = { 0, 0, layerID };
-
-		imageCopy.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		imageCopy.dstSubresource.baseArrayLayer = 0;
-		imageCopy.dstSubresource.layerCount = 1;
-		imageCopy.dstOffset = { 0, 0, 0 };
-		imageCopy.extent = { this->width, this->height, 1 };
-
-		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "copyImage" );
-		vkCmdCopyImage( commandBuffer, this->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, temporary, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &imageCopy );
+	if ( vmaCreateImage(allocator, &imageCreateInfo, &allocationCreateInfo, &temporary, &allocation, &allocationInfo) != VK_SUCCESS ) {
+		UF_MSG_WARNING("screenshot: volume readback image failed to create at {}x{}", this->width, this->height);
+		return image;
 	}
-	imageMemoryBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-	imageMemoryBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+	VK_REGISTER_HANDLE( temporary );
 
-	imageMemoryBarrier.image = temporary;
-	imageMemoryBarrier.subresourceRange.baseArrayLayer = 0;
-	imageMemoryBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	imageMemoryBarrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0, NULL, 0, NULL, 1, &imageMemoryBarrier );
+	auto commandBuffer = device->fetchCommandBuffer(QueueEnum::GRAPHICS, true); // waits on flush
 
-	imageMemoryBarrier.image = this->image;
-	imageMemoryBarrier.subresourceRange.baseArrayLayer = 0;
-	imageMemoryBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-	imageMemoryBarrier.newLayout = descriptor.imageLayout;
-	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0, NULL, 0, NULL, 1, &imageMemoryBarrier );
+	VkImageMemoryBarrier staging, source;
+	readback::subresource(staging, temporary, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+	readback::subresource(source, this->image, descriptor.imageLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &staging );
+	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &source );
+
+	VkImageCopy region{};
+	region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+	region.srcOffset = { 0, 0, (int32_t)layerID };
+	region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+	region.extent = { this->width, this->height, 1 };
+
+	device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "copyImage" );
+	vkCmdCopyImage( commandBuffer, this->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, temporary, VK_IMAGE_LAYOUT_GENERAL, 1, &region );
+
+	readback::subresource(staging, temporary, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 0, NULL, 1, &staging );
+	readback::subresource(source, this->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, descriptor.imageLayout, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &source );
 	device->flushCommandBuffer(commandBuffer);
 
 	const uint8_t* data;
 	vmaMapMemory( allocator, allocation, (void**)&data );
-	image.loadFromBuffer( data, {this->width, this->height}, 8, 4, false );
+	image = readback::toImage( device->logicalDevice, temporary, data, this->format, this->width, this->height );
 	vmaUnmapMemory( allocator, allocation );
 	vmaDestroyImage(allocator, temporary, allocation);
 	VK_UNREGISTER_HANDLE( temporary );

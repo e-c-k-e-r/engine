@@ -292,6 +292,7 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 			if ( q.timeout < uf::time::current ) executeQueue.emplace_back(q);
 			else unprocessed.emplace_back(q);
 		}
+		size_t queuedBefore = queue.size(); // callbacks run below and queueHook appends to this same vector
 		for ( auto& q : executeQueue ) {
 			if ( q.hash ) {
 			#if UF_UF_HOOKS_HASH_KEYS
@@ -311,6 +312,7 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 				else this->callHook( q.name );
 			}
 		}
+		for ( size_t i = MIN(queuedBefore, queue.size()); i < queue.size(); ++i ) unprocessed.emplace_back( std::move(queue[i]) ); // the move below would drop them, and a queued output is a lost button press
 		queue = std::move(unprocessed);
 	}
 

@@ -13,7 +13,9 @@ size_t uf::Hooks::addHook( const uf::Hooks::name_t& name, const pod::Hook::funct
 	return hook.uid;
 }
 void uf::Hooks::removeHook( const uf::Hooks::name_t& name, size_t uid ) {
-	auto& container = this->m_container[name];
+	auto entry = this->m_container.find( name );
+	if ( entry == this->m_container.end() ) return; // subscripting here used to create an entry for every name ever removed
+	auto& container = entry->second;
 	for ( auto it = container.begin(); it != container.end(); ++it ) {
 		if ( it->uid == uid ) {
 			it = container.erase(it);
@@ -25,7 +27,9 @@ void uf::Hooks::removeHooks() {
 	this->m_container.clear();
 }
 uf::Hooks::return_t uf::Hooks::call( const uf::Hooks::name_t& name, const pod::Hook::userdata_t& payload ) {
-	auto& container = this->m_container[name];
+	auto entry = this->m_container.find( name );
+	if ( entry == this->m_container.end() ) return {}; // entity hooks are named with a fresh uid, so the subscript leaked a node per entity ever called
+	auto& container = entry->second;
 	uf::stl::vector<pod::Hook::userdata_t> results;
 	results.reserve( container.size() );
 	bool found = false;

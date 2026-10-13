@@ -107,4 +107,5 @@ template<typename T> void uf::Component::deleteComponent() {
 #else
 	uf::userdata::destroy(uf::component::memoryPool, component.userdata);
 #endif
+	this->m_container.erase( id ); // keep the entry and hasComponent stays true: the next getComponent reads a destroyed (void-typed, zero-length) userdata and aborts in the userdata check
 }

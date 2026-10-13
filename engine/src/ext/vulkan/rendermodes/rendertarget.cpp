@@ -86,6 +86,8 @@ void ext::vulkan::RenderTargetRenderMode::initialize( Device& device ) {
 			/*.usage = */VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
 			/*.blend = */true,
 			/*.samples = */msaa,
+			/*.mips = */1, // the descriptor is filled positionally (mips sits before screenshottable)
+			/*.screenshottable = */true, // the screenshot command reads this: TRANSFER_SRC, real (not tile) memory, and a store op, or the copy reads discarded pixels
 		});
 		attachments.depth = renderTarget.attach(RenderTarget::Attachment::Descriptor{
 			/*.format = */ ext::vulkan::settings::formats::depth,

@@ -8,6 +8,7 @@
 
 #include <uf/ext/vulkan/rendertarget.h>
 #include <uf/utils/graphic/graphic.h>
+#include <uf/utils/memory/memcpy.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/camera/camera.h>
 #include <uf/engine/scene/scene.h>
@@ -67,65 +68,85 @@ size_t ext::vulkan::RenderMode::getBufferIndex( const uf::stl::string& name ) co
 	return hasBuffer( name ) ? metadata.buffers.at(name) : SIZE_MAX;
 }
 
+#include "./readback.inl" // shared with ext::vulkan::Texture::screenshot: same readback, same traps
+
 uf::Image ext::vulkan::RenderMode::screenshot( size_t attachmentID, size_t layerID ) {
 	uf::Image image;
-	if ( !device || renderTarget.attachments.size() < attachmentID ) return image;
+	if ( !device || renderTarget.attachments.size() <= attachmentID ) return image;
 	auto& attachment = renderTarget.attachments[attachmentID];
-	
-	bool blitting = true;
-	VkFormatProperties formatProperties;
-	vkGetPhysicalDeviceFormatProperties(device->physicalDevice, attachment.descriptor.format, &formatProperties);
-	if (!(formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) blitting = false;
-	vkGetPhysicalDeviceFormatProperties(device->physicalDevice, VK_FORMAT_R8G8B8A8_UNORM, &formatProperties);
-	if (!(formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) blitting = false;
 
-	uint32_t width = this->width > 0 ? this->width : ext::vulkan::settings::width;
-	uint32_t height = this->height > 0 ? this->height : ext::vulkan::settings::height;
+	// A presentable image may only be used between its acquire and its present, and this runs outside
+	// the frame loop ("performs a layout transition on presentable VkImage ... not acquired"). Touching
+	// it here reads nothing and wedges the GPU, so capture a scene attachment (`output`) instead.
+	if ( attachment.descriptor.aliased || attachment.descriptor.layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR ) {
+		UF_MSG_WARNING("screenshot: attachment {} of `{}` is a swapchain image; capture the scene `output` attachment", attachmentID, getName());
+		return image;
+	}
+
+	if ( !(attachment.descriptor.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ) {
+		// RADV lets this through, the spec does not: the attachment has to be created transfer-source.
+		UF_MSG_WARNING("screenshot: attachment {} of `{}` was not created with TRANSFER_SRC usage; the copy is undefined behaviour", attachmentID, getName());
+	}
+
+	if ( !readback::usable(device->physicalDevice, attachment.descriptor.format) ) return image;
+
+	// the render target's own size is 0 until it is (re)built, the attachment remembers its extent
+	uint32_t width = attachment.descriptor.width ? attachment.descriptor.width : renderTarget.width;
+	uint32_t height = attachment.descriptor.height ? attachment.descriptor.height : renderTarget.height;
+	if ( !width || !height ) {
+		UF_MSG_WARNING("screenshot: attachment {} of `{}` has no extent yet ({}x{})", attachmentID, getName(), width, height);
+		return image;
+	}
 
 	VkImage temporary;
-	VkImageCreateInfo imageCreateInfo = {};
-	imageCreateInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-	imageCreateInfo.imageType = VK_IMAGE_TYPE_2D;
-	imageCreateInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
-	imageCreateInfo.extent = { width, height, 1 };
-	imageCreateInfo.mipLevels = 1;
-	imageCreateInfo.arrayLayers = 1;
-	imageCreateInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-	imageCreateInfo.tiling = VK_IMAGE_TILING_LINEAR;
-	imageCreateInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-	imageCreateInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VkImageCreateInfo imageCreateInfo;
+	readback::linearDst(imageCreateInfo, attachment.descriptor.format, width, height); // in-format copy, linear + GENERAL
 
 	VmaAllocation allocation;
 	VmaAllocationInfo allocationInfo;
 	VmaAllocationCreateInfo allocationCreateInfo = {};
 	allocationCreateInfo.usage = VMA_MEMORY_USAGE_GPU_TO_CPU;
-	VK_CHECK_RESULT(vmaCreateImage(allocator, &imageCreateInfo, &allocationCreateInfo, &temporary, &allocation, &allocationInfo));
+	VkResult created = vmaCreateImage(allocator, &imageCreateInfo, &allocationCreateInfo, &temporary, &allocation, &allocationInfo);
+	if ( created != VK_SUCCESS ) { // a failed screenshot must not take the engine down with it
+		UF_MSG_WARNING("screenshot: readback image failed to create ({}) at {}x{} format {}", (int)created, width, height, (uint32_t)attachment.descriptor.format);
+		return image;
+	}
 	VK_REGISTER_HANDLE( temporary );
 	VkDeviceMemory temporaryMemory = allocationInfo.deviceMemory;
 
 	auto commandBuffer = device->fetchCommandBuffer(QueueEnum::GRAPHICS, true); // waits on flush
 	
-	VkImageMemoryBarrier imageMemoryBarrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
-	imageMemoryBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; // ext::vulkan::device.queueFamilyIndices.graphics; //VK_QUEUE_FAMILY_IGNORED
-	imageMemoryBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; // ext::vulkan::device.queueFamilyIndices.graphics; //VK_QUEUE_FAMILY_IGNORED
-	imageMemoryBarrier.subresourceRange.baseMipLevel = 0;
-	imageMemoryBarrier.subresourceRange.levelCount = 1;
-	imageMemoryBarrier.subresourceRange.baseArrayLayer = 0;
-	imageMemoryBarrier.subresourceRange.layerCount = 1;
-	imageMemoryBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	imageMemoryBarrier.srcAccessMask = 0;
-	imageMemoryBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-	
-	imageMemoryBarrier.image = temporary;
-	imageMemoryBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-	imageMemoryBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0, NULL, 0, NULL, 1, &imageMemoryBarrier );
+	// One barrier struct per image on purpose: the shared one left the attachment's transition
+	// with srcAccessMask 0, so the copy read pixels the render pass had not finished writing.
+	VkImageMemoryBarrier temporaryBarrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+	temporaryBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	temporaryBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	temporaryBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	temporaryBarrier.subresourceRange.baseMipLevel = 0;
+	temporaryBarrier.subresourceRange.levelCount = 1;
+	temporaryBarrier.subresourceRange.baseArrayLayer = 0;
+	temporaryBarrier.subresourceRange.layerCount = 1;
+	temporaryBarrier.image = temporary;
+	temporaryBarrier.srcAccessMask = 0;
+	temporaryBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	temporaryBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	temporaryBarrier.newLayout = VK_IMAGE_LAYOUT_GENERAL; // GENERAL is the only layout a linear image may sit in
+	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &temporaryBarrier );
 
-	imageMemoryBarrier.image = attachment.image;
-	imageMemoryBarrier.subresourceRange.baseArrayLayer = layerID;
-	imageMemoryBarrier.oldLayout = attachment.descriptor.layout;
-	imageMemoryBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0, NULL, 0, NULL, 1, &imageMemoryBarrier );
+	VkImageMemoryBarrier attachmentBarrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+	attachmentBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	attachmentBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	attachmentBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	attachmentBarrier.subresourceRange.baseMipLevel = 0;
+	attachmentBarrier.subresourceRange.levelCount = 1;
+	attachmentBarrier.subresourceRange.baseArrayLayer = layerID;
+	attachmentBarrier.subresourceRange.layerCount = 1;
+	attachmentBarrier.image = attachment.image;
+	attachmentBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	attachmentBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	attachmentBarrier.oldLayout = attachment.descriptor.layout;
+	attachmentBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &attachmentBarrier );
 
 	if ( attachment.descriptor.samples > 1 ) {
 		VkOffset3D blitSize;
@@ -142,27 +163,10 @@ uf::Image ext::vulkan::RenderMode::screenshot( size_t attachmentID, size_t layer
 		imageResolveRegion.dstSubresource.baseArrayLayer = 0;
 		imageResolveRegion.dstSubresource.layerCount = 1;
 	//	imageResolveRegion.dstOffsets[1] = blitSize;
-		imageResolveRegion.extent = { renderTarget.width, renderTarget.height, 1 };
+		imageResolveRegion.extent = { width, height, 1 };
 
-		vkCmdResolveImage(  commandBuffer, attachment.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, temporary, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &imageResolveRegion );
-	} else if ( blitting ) {
-		VkOffset3D blitSize;
-		blitSize.x = renderTarget.width;
-		blitSize.y = renderTarget.height;
-		blitSize.z = 1;
-
-		VkImageBlit imageBlit{};
-		imageBlit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		imageBlit.srcSubresource.baseArrayLayer = layerID;
-		imageBlit.srcSubresource.layerCount = 1;
-		imageBlit.srcOffsets[1] = blitSize;
-		imageBlit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		imageBlit.dstSubresource.baseArrayLayer = 0;
-		imageBlit.dstSubresource.layerCount = 1;
-		imageBlit.dstOffsets[1] = blitSize;
-
-		vkCmdBlitImage( commandBuffer, attachment.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, temporary, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &imageBlit, VK_FILTER_NEAREST);
-	} else {
+		vkCmdResolveImage(  commandBuffer, attachment.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, temporary, VK_IMAGE_LAYOUT_GENERAL, 1, &imageResolveRegion );
+	} else { // same format on both sides, so a copy is legal and a scale is not wanted
 		VkImageCopy imageCopy{};
 		imageCopy.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 		imageCopy.srcSubresource.baseArrayLayer = layerID;
@@ -170,29 +174,52 @@ uf::Image ext::vulkan::RenderMode::screenshot( size_t attachmentID, size_t layer
 		imageCopy.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 		imageCopy.dstSubresource.baseArrayLayer = 0;
 		imageCopy.dstSubresource.layerCount = 1;
-		imageCopy.extent = { renderTarget.width, renderTarget.height, 1 };
+		imageCopy.extent = { width, height, 1 };
 
-		vkCmdCopyImage( commandBuffer, attachment.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, temporary, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &imageCopy );
+		vkCmdCopyImage( commandBuffer, attachment.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, temporary, VK_IMAGE_LAYOUT_GENERAL, 1, &imageCopy );
 	}
-	imageMemoryBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-	imageMemoryBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+	temporaryBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	temporaryBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+	temporaryBarrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+	temporaryBarrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 0, NULL, 1, &temporaryBarrier );
 
-	imageMemoryBarrier.image = temporary;
-	imageMemoryBarrier.subresourceRange.baseArrayLayer = 0;
-	imageMemoryBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	imageMemoryBarrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0, NULL, 0, NULL, 1, &imageMemoryBarrier );
+	attachmentBarrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	attachmentBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	attachmentBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	attachmentBarrier.newLayout = attachment.descriptor.layout;
+	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &attachmentBarrier );
 
-	imageMemoryBarrier.image = attachment.image;
-	imageMemoryBarrier.subresourceRange.baseArrayLayer = layerID;
-	imageMemoryBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-	imageMemoryBarrier.newLayout = attachment.descriptor.layout;
-	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0, NULL, 0, NULL, 1, &imageMemoryBarrier );
-	device->flushCommandBuffer(commandBuffer);
+	// This runs on the io thread, outside the frame loop, and the scene attachment is written by more
+	// than one queue (VXGI binds it as storage), so a plain submit races the work in flight and the
+	// amdgpu scheduler resets the ring. Every submitter here holds exactly one per-queue lock, so
+	// taking them in this fixed order cannot invert; holding them all (families collapse to one mutex
+	// where they share a queue) keeps the compute queue from writing the attachment mid-copy.
+	{
+		VkQueue queue = device->getQueue( QueueEnum::GRAPHICS );
+		uf::stl::vector<VkQueue> locked;
+		uf::stl::vector<std::unique_lock<std::mutex>> guards;
+		for ( auto family : { QueueEnum::GRAPHICS, QueueEnum::PRESENT, QueueEnum::COMPUTE, QueueEnum::TRANSFER, QueueEnum::ACQUIRE } ) {
+			VkQueue other = device->getQueue( family );
+			if ( !other || std::find( locked.begin(), locked.end(), other ) != locked.end() ) continue;
+			locked.emplace_back( other );
+			guards.emplace_back( device->lockQueue( other ) );
+		}
+		vkDeviceWaitIdle( *device );
+		VK_CHECK_RESULT( vkEndCommandBuffer( commandBuffer.handle ) );
+		VkFence fence = device->getFence();
+		VkSubmitInfo submitInfo = ext::vulkan::initializers::submitInfo();
+		submitInfo.commandBufferCount = 1;
+		submitInfo.pCommandBuffers = &commandBuffer.handle;
+		VK_CHECK_RESULT( vkQueueSubmit( queue, 1, &submitInfo, fence ) );
+		VK_CHECK_RESULT( vkWaitForFences( *device, 1, &fence, VK_TRUE, VK_DEFAULT_FENCE_TIMEOUT ) );
+		device->destroyFence( fence );
+		device->reusable.commandBuffers[QueueEnum::GRAPHICS][uf::thread::current_id()].emplace( commandBuffer.handle );
+	}
 
 	const uint8_t* data;
 	vmaMapMemory( allocator, allocation, (void**)&data );
-	image.loadFromBuffer( data, {renderTarget.width, renderTarget.height}, 8, 4, false );
+	image = readback::toImage( device->logicalDevice, temporary, data, attachment.descriptor.format, width, height );
 	vmaUnmapMemory( allocator, allocation );
 	vmaDestroyImage(allocator, temporary, allocation);
 	VK_UNREGISTER_HANDLE( temporary );

@@ -96,8 +96,6 @@ bool uf::Object::reload( bool hard ) {
 	if ( !json.readFromFile( metadata.system.filename ) ) return false;
 	if ( hard ) return this->load(metadata.system.filename);
 
-	ext::json::Value payload;
-	payload["old"] = metadataJson;
 	ext::json::forEach( json["metadata"], [&]( const uf::stl::string& key, const ext::json::Value& value ){
 		metadataJson[key] = value;
 	});
@@ -108,7 +106,6 @@ bool uf::Object::reload( bool hard ) {
 		transform = uf::transform::decode( json["transform"], transform );
 		transform.reference = reference;
 	}
-	payload["new"] = metadataJson;
 	this->queueHook("object:Reload.%UID%", metadataJson);
 	return true;
 }
