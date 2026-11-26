@@ -14,6 +14,10 @@
 #include <filesystem>
 #include <signal.h>
 #include <cstdlib>
+#if UF_ENV_LINUX
+#include <execinfo.h>
+#include <unistd.h>
+#endif
 #if !UF_ENV_DREAMCAST
 #include <thread>
 #include <chrono>
@@ -52,8 +56,18 @@ namespace {
 			client::terminate();
 		}
 
+		// prints the faulting thread's stack to stderr (symbols come from the shared libs' dynamic tables; pipe through c++filt)
+		void backtrace() {
+		#if UF_ENV_LINUX
+			void* frames[64];
+			int count = ::backtrace( frames, 64 );
+			::backtrace_symbols_fd( frames, count, STDERR_FILENO );
+		#endif
+		}
+
 		void abrt( int sig ) {
 			UF_MSG_ERROR("Abort detected");
+			backtrace();
 		#if UF_ENV_DREAMCAST
 			arch_stk_trace(1);
 			exit();
@@ -69,6 +83,7 @@ namespace {
 
 		void segv( int sig ) {
 			UF_MSG_ERROR("Segfault detected");
+			backtrace();
 		#if UF_ENV_DREAMCAST
 			arch_stk_trace(1);
 			exit();

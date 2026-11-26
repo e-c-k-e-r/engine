@@ -77,6 +77,8 @@ void uf::audio::bind( pod::AudioSource& source, pod::AudioClip* clip ) {
 
 	source.clip = clip;
 	if ( !clip ) return;
+	// muted: clips never load (no AL buffers exist), so there is nothing to attach or open
+	if ( uf::audio::muted ) return;
 
 	if ( !clip->streamed ) {
 		source.alSource.set( AL_BUFFER, (ALint)clip->alBuffer.getIndex(0) );
@@ -116,12 +118,13 @@ void uf::audio::pause( pod::AudioSource& source ) {
 }
 
 bool uf::audio::paused( const pod::AudioSource& source ) {
-	int state;
+	int state = 0;
 	source.alSource.get( AL_SOURCE_STATE, state );
 	return state == AL_PAUSED;
 }
 
 void uf::audio::update( pod::AudioSource& source ) {
+	if ( uf::audio::muted ) return;
 	if ( !source.clip || !source.clip->streamed ) return;
 
 	auto update = [&]{
@@ -147,7 +150,7 @@ void uf::audio::destroy( pod::AudioSource& source ) {
 	uf::audio::stop( source );
 	source.alSource.set( AL_BUFFER, 0 );
 
-	if ( source.clip && source.clip->streamed ) {
+	if ( !uf::audio::muted && source.clip && source.clip->streamed ) {
 		UF_AUDIO_DISPATCH( source.clip->extension, ogg, close, source );
 		UF_AUDIO_DISPATCH( source.clip->extension, wav, close, source );
 		UF_AUDIO_DISPATCH( source.clip->extension, adp, close, source );
