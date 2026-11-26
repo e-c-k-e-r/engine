@@ -11,6 +11,102 @@
 #include <uf/utils/thread/perthread.h>
 #include <uf/utils/io/iostream.h>
 
+// ASAN can't see individual blocks inside a pool (it's one big malloc), so under -fsanitize=address the pool poisons freed blocks itself
+// and its own functions (which keep free lists inside the freed blocks) are exempt from instrumentation
+#if defined(__SANITIZE_ADDRESS__)
+	#include <sanitizer/asan_interface.h>
+	#define UF_POOL_POISON( p, n ) ASAN_POISON_MEMORY_REGION( (void*) (p), (n) )
+	#define UF_POOL_UNPOISON( p, n ) ASAN_UNPOISON_MEMORY_REGION( (void*) (p), (n) )
+	#define UF_POOL_NO_ASAN __attribute__((no_sanitize("address")))
+#else
+	#define UF_POOL_POISON( p, n )
+	#define UF_POOL_UNPOISON( p, n )
+	#define UF_POOL_NO_ASAN
+#endif
+
+// bookkeeping validator: remembers every live block (with its allocation stack) and reports a free of a block that isn't live (double free / wild pointer),
+// a free whose size differs from the allocation's (puts the block on the wrong free list), and an allocation overlapping a live block
+#if defined(__SANITIZE_ADDRESS__) && !defined(UF_POOL_TRACK) && UF_ENV_LINUX
+	#define UF_POOL_TRACK 1
+#endif
+#if UF_POOL_TRACK
+#include <map>
+#include <cstdio>
+#include <execinfo.h>
+namespace {
+	struct LiveBlock { size_t requested; size_t block; int frames; void* stack[12]; };
+	std::mutex trackMutex;
+	std::map<std::pair<const void*, uintptr_t>, LiveBlock>& liveBlocks() {
+		static auto* blocks = new std::map<std::pair<const void*, uintptr_t>, LiveBlock>; // leaked on purpose: late frees during teardown still need it
+		return *blocks;
+	}
+	void trackReport( const char* what, const void* pool, uintptr_t pointer, size_t a, size_t b, const LiveBlock* other ) {
+		static int reports = 0;
+		if ( ++reports > 24 ) return;
+		fprintf( stderr, "[POOLCHECK] %s: pool=%p ptr=%p sizes=%zu/%zu\n", what, pool, (void*) pointer, a, b );
+		void* now[16]; int n = backtrace( now, 16 );
+		fprintf( stderr, "[POOLCHECK]  here:\n" ); backtrace_symbols_fd( now, n, 2 );
+		if ( other ) {
+			fprintf( stderr, "[POOLCHECK]  other block ptr size %zu (block %zu), allocated at:\n", other->requested, other->block );
+			backtrace_symbols_fd( other->stack, other->frames, 2 );
+		}
+	}
+	// a free block (and the next-pointer stored in it) must lie inside the pool on a block boundary; report what's in it when it doesn't
+	UF_POOL_NO_ASAN void trackCheckFreeBlock( const pod::MemoryPool& pool, void* block, size_t level ) {
+		auto valid = [&]( void* p ) {
+			uintptr_t base = (uintptr_t) pool.memory, a = (uintptr_t) p;
+			return a >= base && a < base + pool.size && ((a - base) % pool.state.buddy.minBlockSize) == 0;
+		};
+		if ( !valid( block ) ) {
+			fprintf( stderr, "[POOLCHECK] free list head for level %zu is not a valid block: %p (pool=%p base=%p size=%zu min=%zu)\n", level, block, (const void*) &pool, pool.memory, pool.size, pool.state.buddy.minBlockSize );
+			return;
+		}
+		void* next = *reinterpret_cast<void**>( block );
+		if ( next != nullptr && !valid( next ) ) {
+			fprintf( stderr, "[POOLCHECK] free block %p (level %zu, pool=%p base=%p) has a corrupt next pointer %p\n  first 64 bytes:", block, level, (const void*) &pool, pool.memory, next );
+			for ( int i = 0; i < 64; ++i ) fprintf( stderr, "%s%02x", (i % 16) ? " " : "\n   ", ((unsigned char*) block)[i] );
+			fprintf( stderr, "\n  as ascii: '%.16s'\n", (const char*) block );
+			void* now[16]; int n = backtrace( now, 16 ); backtrace_symbols_fd( now, n, 2 );
+			// is anything alive overlapping this block?
+			std::lock_guard<std::mutex> lock( trackMutex );
+			auto& blocks = liveBlocks();
+			auto it = blocks.upper_bound( std::make_pair( (const void*) &pool, (uintptr_t) block ) );
+			if ( it != blocks.begin() ) {
+				--it;
+				if ( it->first.first == (const void*) &pool && it->first.second <= (uintptr_t) block && (uintptr_t) block < it->first.second + it->second.block ) {
+					fprintf( stderr, "[POOLCHECK]  this free block lies inside a LIVE allocation at %p (size %zu), allocated at:\n", (void*) it->first.second, it->second.requested );
+					backtrace_symbols_fd( it->second.stack, it->second.frames, 2 );
+				}
+			}
+		}
+	}
+	void trackAllocate( const pod::MemoryPool& pool, uintptr_t pointer, size_t requested, size_t block ) {
+		std::lock_guard<std::mutex> lock( trackMutex );
+		auto& blocks = liveBlocks();
+		auto key = std::make_pair( (const void*) &pool, pointer );
+		auto next = blocks.lower_bound( key );
+		if ( next != blocks.end() && next->first.first == key.first && next->first.second < pointer + block ) trackReport( "allocation overlaps a live block (above)", &pool, pointer, requested, block, &next->second );
+		if ( next != blocks.begin() ) {
+			auto prev = std::prev( next );
+			if ( prev->first.first == key.first && prev->first.second + prev->second.block > pointer ) trackReport( "allocation overlaps a live block (below)", &pool, pointer, requested, block, &prev->second );
+		}
+		LiveBlock live{ requested, block, 0, {} };
+		live.frames = backtrace( live.stack, 12 );
+		blocks[key] = live;
+	}
+	void trackFree( const pod::MemoryPool& pool, uintptr_t pointer, size_t size ) {
+		std::lock_guard<std::mutex> lock( trackMutex );
+		auto& blocks = liveBlocks();
+		auto it = blocks.find( std::make_pair( (const void*) &pool, pointer ) );
+		if ( it == blocks.end() ) { trackReport( "free of a block that is not live (double free / wild pointer)", &pool, pointer, size, 0, nullptr ); return; }
+		if ( pool.strategy != pod::MemoryPool::Strategy::POOL && it->second.requested != size ) trackReport( "free size differs from allocation size", &pool, pointer, it->second.requested, size, &it->second );
+		blocks.erase( it );
+	}
+}
+#else
+	#define UF_POOL_TRACK 0
+#endif
+
 #define UF_MEMORYPOOL_TEST 0
 
 namespace {
@@ -60,7 +156,7 @@ bool uf::memoryPool::subPool = true;
 uint8_t uf::memoryPool::alignment = 64;
 uf::MemoryPool uf::memoryPool::global;
 
-void uf::memoryPool::initialize( pod::MemoryPool& pool, size_t size, pod::MemoryPool::Strategy strategy, size_t chunkSize ) {
+UF_POOL_NO_ASAN void uf::memoryPool::initialize( pod::MemoryPool& pool, size_t size, pod::MemoryPool::Strategy strategy, size_t chunkSize ) {
 	if ( size <= 0 ) return;
 	if ( uf::memoryPool::size( pool ) > 0 ) uf::memoryPool::destroy( pool );
 
@@ -122,6 +218,7 @@ void uf::memoryPool::initialize( pod::MemoryPool& pool, size_t size, pod::Memory
 			pool.state.buddy.maxLevel = maxLevel;
 
 			pool.state.buddy.freeLists[maxLevel] = pool.memory; // set highest level as one free block 
+			*reinterpret_cast<void**>( pool.memory ) = nullptr; // the root block is the whole list: its next pointer must not be whatever malloc handed back
 
 			// allocate a small bitset to track splits
 			// to-do: make it at the end of the allocation instead
@@ -136,8 +233,9 @@ void uf::memoryPool::initialize( pod::MemoryPool& pool, size_t size, pod::Memory
 			break;
 		}
 	}
+	UF_POOL_POISON( pool.memory, pool.size ); // everything starts out free
 }
-void uf::memoryPool::destroy( pod::MemoryPool& pool ) {
+UF_POOL_NO_ASAN void uf::memoryPool::destroy( pod::MemoryPool& pool ) {
 	if ( uf::memoryPool::size( pool ) <= 0 || !pool.memory ) goto CLEAR;
 	if ( uf::memoryPool::subPool && &pool != &uf::memoryPool::global.data() ) {
 		subpoolSizes -= pool.size;
@@ -160,7 +258,7 @@ CLEAR:
 	pool.memory = NULL;
 }
 
-pod::Allocation uf::memoryPool::allocate( pod::MemoryPool& pool, size_t size, size_t alignment ) {
+UF_POOL_NO_ASAN pod::Allocation uf::memoryPool::allocate( pod::MemoryPool& pool, size_t size, size_t alignment ) {
 	pod::Allocation alloc;
 #if UF_MEMORYPOOL_MUTEX
 	std::lock_guard<std::mutex> lock(pool.mutex);
@@ -255,6 +353,9 @@ pod::Allocation uf::memoryPool::allocate( pod::MemoryPool& pool, size_t size, si
 
 			// pop the block from the higher level
 			void* block = pool.state.buddy.freeLists[allocLevel];
+#if UF_POOL_TRACK
+			trackCheckFreeBlock( pool, block, allocLevel );
+#endif
 			pool.state.buddy.freeLists[allocLevel] = *reinterpret_cast<void**>(block);
 
 			// split downwards to the target level
@@ -299,11 +400,15 @@ MANUAL_MALLOC:
 
 RETURN:
 	pool.used += alloc.size;
+	if ( alloc.size ) UF_POOL_UNPOISON( alloc.pointer, alloc.size ); // orphans (size 0) came from malloc
+#if UF_POOL_TRACK
+	if ( alloc.size ) trackAllocate( pool, alloc.pointer, size, alloc.size );
+#endif
 	UF_ASSERT(alloc.pointer);
 	return alloc;
 }
 
-bool uf::memoryPool::free( pod::MemoryPool& pool, void* pointer, size_t size ) {
+UF_POOL_NO_ASAN bool uf::memoryPool::free( pod::MemoryPool& pool, void* pointer, size_t size ) {
 	if ( !pointer ) return false;
 	if ( pool.memory == nullptr || pool.size == 0 ) return false; // dead pool: dropping the free (leak) beats std::free()-ing a pointer into a freed arena
 #if UF_MEMORYPOOL_MUTEX
@@ -404,6 +509,10 @@ MANUAL_FREE:
 
 RETURN:
 	pool.used -= size;
+#if UF_POOL_TRACK
+	trackFree( pool, (uintptr_t) pointer, size );
+#endif
+	UF_POOL_POISON( pointer, size );
 	return true;
 }
 size_t uf::memoryPool::size( const pod::MemoryPool& pool ) {
@@ -413,7 +522,7 @@ void* uf::memoryPool::alloc( pod::MemoryPool& pool, size_t size, size_t alignmen
 	auto allocation = uf::memoryPool::allocate( pool, size, alignment );
 	return (void*) allocation.pointer;
 }
-bool uf::memoryPool::exists( pod::MemoryPool& pool, void* pointer, size_t size ) {
+UF_POOL_NO_ASAN bool uf::memoryPool::exists( pod::MemoryPool& pool, void* pointer, size_t size ) {
 	// if pointer lies before the start of the pool, or if it lies after the end of the pool
 	return pool.memory <= pointer && pointer < (void*) ((uintptr_t) pool.memory + pool.size);
 }

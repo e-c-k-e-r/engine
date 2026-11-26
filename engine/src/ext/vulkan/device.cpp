@@ -1,5 +1,6 @@
 #if UF_USE_VULKAN
 
+#include <mutex>
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/device.h>
 #include <uf/ext/vulkan/graphic.h>
@@ -1800,13 +1801,22 @@ void ext::vulkan::Device::destroy() {
 	}
 }
 
+// descriptor sets get allocated from worker threads (asset loading builds graphics) as well as the main thread, and a VkDescriptorPool needs external synchronization;
+// unguarded, two threads that both hit an exhausted pool pushed the same pool into `usedPools` twice and it was destroyed twice at teardown (a double free inside the driver)
+namespace {
+	std::mutex descriptorAllocatorMutex;
+}
+
 void ext::vulkan::DescriptorAllocator::initialize(VkDevice inDevice) {
+	std::lock_guard<std::mutex> lock( descriptorAllocatorMutex );
 	device = inDevice;
 	currentPool = createPool();
 }
 
 void ext::vulkan::DescriptorAllocator::destroy() {
+	std::lock_guard<std::mutex> lock( descriptorAllocatorMutex );
 	if ( currentPool ) vkDestroyDescriptorPool(device, currentPool, nullptr);
+	currentPool = VK_NULL_HANDLE;
 	for ( auto p : usedPools ) vkDestroyDescriptorPool(device, p, nullptr);
 	usedPools.clear();
 }
@@ -1825,6 +1835,7 @@ VkDescriptorPool ext::vulkan::DescriptorAllocator::createPool() {
 }
 
 bool ext::vulkan::DescriptorAllocator::allocate( VkDescriptorSet* set, VkDescriptorSetLayout layout ) {
+	std::lock_guard<std::mutex> lock( descriptorAllocatorMutex );
 	if ( currentPool == VK_NULL_HANDLE ) currentPool = createPool();
 
 	VkDescriptorSetAllocateInfo allocInfo = {};
