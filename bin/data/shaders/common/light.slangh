@@ -1,0 +1,11 @@
+#pragma once
+
+#if PBR
+	#include "pbr.slangh"
+#endif
+#if LAMBERT
+	#include "lambert.slangh"
+#endif
+#if PHONG
+	#include "phong.slangh"
+#endif

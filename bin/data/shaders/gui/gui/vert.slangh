@@ -1,0 +1,66 @@
+#pragma once
+
+// the amount of passes the model matrices hold,
+// Slang can't size an array inside of a uniform buffer from a specialization constant (it's kept so it can still be specialized)
+[[vk::constant_id(0)]] const uint PASSES = 6;
+
+#include "./gui.slangh"
+
+struct VertexInput {
+	[[vk::location(0)]] float2 inPos;
+	[[vk::location(1)]] float2 inUv;
+	[[vk::location(3)]] float2 inOffset;
+};
+
+struct VertexOutput {
+	float4 position : SV_Position;
+	[[vk::location(0)]] float2 outUv;
+	[[vk::location(1)]] nointerpolation Gui outGui;
+#if GLYPH
+	[[vk::location(7)]] nointerpolation uint outVertexID;
+	[[vk::location(8)]] nointerpolation Glyph outGlyph;
+#endif
+};
+
+struct PushBlock {
+	uint pass;
+	uint draw;
+	uint aux;
+};
+[[vk::push_constant]] ConstantBuffer<PushBlock> PushConstant;
+
+struct Matrices {
+	column_major float4x4 model[6];
+};
+struct UBO {
+	Matrices matrices;
+	Gui gui;
+};
+[[vk::binding(0, 0)]] ConstantBuffer<UBO> ubo;
+
+#if GLYPH
+struct UBO_Glyph {
+	Glyph glyph;
+};
+[[vk::binding(1, 0)]] ConstantBuffer<UBO_Glyph> uboGlyph;
+#endif
+
+[shader("vertex")]
+VertexOutput main( VertexInput input, uint vertexIndex : SV_VulkanVertexID ) {
+	VertexOutput output;
+	output.outUv = input.inUv;
+	output.outGui = ubo.gui;
+
+#if GLYPH
+	output.outVertexID = vertexIndex;
+	output.outGlyph = uboGlyph.glyph;
+#endif
+	
+	output.position = mul(ubo.matrices.model[PushConstant.pass], float4(input.inPos.xy + input.inOffset.xy, ubo.gui.depth, 1.0));
+/*
+	float4 clipPos = mul(ubo.matrices.model[PushConstant.pass], float4(input.inPos.xy, ubo.gui.depth, 1.0));
+	clipPos.xy += input.inOffset * clipPos.w;
+	output.position = clipPos;
+*/
+	return output;
+}

@@ -12,7 +12,7 @@ INCS 				:= -I./dep/master/include $(INCS)
 
 # Vulkan Paths
 VULKAN_SDK_PATH 	?= /
-GLSLC 				?= glslc
+SLANGC 				?= slangc
 SPV_OPTIMIZER 		?= spirv-opt
 SPV_LINTER 			?= spirv-lint
 

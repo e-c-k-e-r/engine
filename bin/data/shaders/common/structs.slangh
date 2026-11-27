@@ -1,0 +1,337 @@
+#pragma once
+
+// Matrices are declared `column_major` since the host uploads them in GLSL (column-major) order.
+// Do note that Slang indexes matrices as [row][column], opposite of GLSL, and constructs them row by row.
+
+struct EyeMatrices {
+	column_major float4x4 view;
+	column_major float4x4 projection;
+	
+	column_major float4x4 model;
+	column_major float4x4 previous;
+
+	column_major float4x4 iView;
+	column_major float4x4 iProjection;
+	
+	float4 eyePos;
+};
+
+struct Viewport {
+	column_major float4x4 view;
+	column_major float4x4 projection;
+};
+
+struct Cursor {
+	float2 position;
+	float2 radius;
+	float4 color;
+};
+
+struct Ray {
+	float3 origin;
+	float3 direction;
+
+	float3 position;
+	float distance;
+};
+
+struct Space {
+	float3 eye;
+	float3 world;
+};
+
+struct Light {
+	column_major float4x4 view;
+	column_major float4x4 projection;
+	
+	float3 position;
+	float radius;
+	
+	float3 color;
+	float power;
+	
+	int type;
+	int typeMap;
+	int indexMap;
+	float depthBias;
+};
+
+struct Material {
+	float4 colorBase;
+	float4 colorEmissive;
+
+	float factorMetallic;
+	float factorRoughness;
+	float factorOcclusion;
+	float factorAlphaCutoff;
+
+	int indexAlbedo;
+	int indexNormal;
+	int indexEmissive;
+	int indexOcclusion;
+	
+	int indexMetallicRoughness;
+	int indexCubemap;
+	int modeCull;
+	int modeAlpha;
+};
+
+struct Texture {
+	int index;
+	int samp;
+	int remap;
+	float blend;
+
+	float4 lerp;
+};
+
+struct DrawCommand {
+	uint indices; // triangle count
+	uint instances; // instance count
+	uint indexID; // starting triangle position
+	uint vertexID; // starting vertex position
+
+	uint instanceID; // starting instance position
+	float padding1; //
+	float padding2; // material to use for this draw call
+	uint vertices; // number of vertices used
+};
+
+struct Bounds {
+	float3 min;
+	float padding1;
+	float3 max;
+	float padding2;
+	float3 center;
+	float padding3;
+	float3 extent;
+	float padding4;
+};
+
+struct LOD {
+	uint indices;
+	uint indexID;
+	uint vertexID;
+	uint vertices;
+};
+
+struct LODMetadata {
+	LOD levels[4];
+};
+
+struct Instance {
+	uint materialID;
+	uint primitiveID;
+	uint meshID;
+	uint objectID;
+
+	 int jointID;
+	 int lightmapID;
+	 int cubemapID;
+	uint auxID;
+
+	Bounds bounds;
+//	InstanceAddresses addresses;
+};
+
+struct InstanceAddresses {
+	uint64_t vertex;
+	uint64_t index;
+	
+	uint64_t indirect;
+	uint drawID;
+	uint padding0;
+
+	uint64_t position;
+	uint64_t uv;
+
+	uint64_t color;
+	uint64_t st;
+
+	uint64_t normal;
+	uint64_t tangent;
+
+	uint64_t joints;
+	uint64_t weights;
+};
+
+struct Object {
+	column_major float4x4 model;
+	column_major float4x4 previous;
+
+	float4 color;
+};
+
+struct SurfaceMaterial {
+	float4 albedo;
+	float4 indirect;
+
+	float metallic;
+	float roughness;
+	float occlusion;
+	bool lightmapped;
+};
+
+struct Surface {
+	uint pass;
+	uint subID;
+
+	float3 uv;
+	float3 st;
+	Space position;
+	Space normal;
+	Space tangent;
+	float3x3 tbn;
+	float3 barycentric;
+	float2 motion;
+	float2 dUvDx;
+	float2 dUvDy;
+	float2 dStDx;
+	float2 dStDy;
+	
+	Ray ray;
+	
+	SurfaceMaterial material;
+	Instance instance;
+	Object object;
+
+	float4 light;
+	float4 fragment;
+	float2 fragCoord;
+};
+static Surface surface;
+
+// MSAA info
+#if MULTISAMPLING
+struct MSAA {
+	int currentID;
+	float depth;
+	uint2 IDs[MAX_MSAA_SAMPLES];
+	float4 fragment;
+	float4 fragments[MAX_MSAA_SAMPLES];
+};
+static MSAA msaa;
+#endif
+// UBO settings
+struct SettingsLengths {
+	uint lights;
+	uint materials;
+	uint textures;
+	uint drawCommands;
+};
+struct SettingsMode {
+	float4 parameters;
+	uint type;
+	uint scalar;
+	uint msaa;
+	uint frameNumber;	
+};
+struct SettingsLighting {
+	float3 ambient;
+	uint indexSkybox;
+
+	uint maxShadows;
+	uint shadowSamples;
+	uint useLightmaps;
+};
+struct SettingsFog {
+	float3 color;
+	float stepScale;
+
+	float3 offset;
+	float densityScale;
+
+	float2 range;
+	float densityThreshold;
+	float densityMultiplier;
+	
+	float absorbtion;
+	float padding1;
+	float padding2;
+	float padding3;
+};
+struct SettingsBloom {
+	float exposure;
+	float gamma;
+	float threshold;
+	uint padding;
+};
+struct SettingsVxgi {
+	float granularity;
+	float occlusionFalloff;
+	float traceStartOffsetFactor;
+	uint shadows;
+};
+struct SettingsRayTrace {
+	float2 defaultRayBounds;
+	float alphaTestOffset;
+	float padding1;
+
+	uint samples;
+	uint paths;
+	uint frameAccumulationMinimum;
+	uint padding2;
+};
+
+struct Settings {
+	SettingsLengths lengths;
+	SettingsMode mode;
+	SettingsLighting lighting;
+	SettingsFog fog;
+	SettingsBloom bloom;
+	SettingsVxgi vxgi;
+	SettingsRayTrace rt;
+};
+struct Voxel {
+	uint2 id;
+	float3 position;
+	float3 normal;
+	float2 uv;
+	float4 color;
+};
+struct VoxelInfo {
+	float3 min;
+	float3 max;
+
+	float mipmapLevels;
+	float radianceSize;
+	float radianceSizeRecip;
+	uint state; // yuck
+};
+static VoxelInfo voxelInfo;
+
+// Raytrace stuff
+
+struct Vertex {
+	float3 position;
+	float2 uv;
+	uint color;
+	float2 st;
+	float3 normal;
+	float4 tangent;
+	uint2 joints;
+	float4 weights;
+};
+
+struct Triangle {
+	Vertex vertex;
+	
+	float3 geomNormal;
+	
+	uint instanceID;
+};
+
+struct RayTracePayload {
+	bool hit;
+	uint instanceID;
+	uint primitiveID;
+	float2 attributes;
+//	Triangle triangle;
+};
+
+struct Region {
+	float3 minBounds;
+	uint index;
+	float3 maxBounds;
+	uint resolution;
+};

@@ -1,0 +1,61 @@
+#define FRAGMENT 1
+#define MAX_TEXTURES textures.getCount()
+
+[[vk::constant_id(0)]] const uint TEXTURES = 1;
+
+#include "../../common/macros.slangh"
+#include "../../common/structs.slangh"
+
+[[vk::binding(6, 0)]] Sampler2D samplerTextures[TEXTURES];
+[[vk::binding(7, 0)]] StructuredBuffer<DrawCommand, Std140DataLayout> drawCommands;
+[[vk::binding(8, 0)]] StructuredBuffer<Instance, Std140DataLayout> instances;
+[[vk::binding(9, 0)]] StructuredBuffer<InstanceAddresses, Std140DataLayout> addresses;
+[[vk::binding(10, 0)]] StructuredBuffer<Material, Std140DataLayout> materials;
+[[vk::binding(11, 0)]] StructuredBuffer<Texture, Std140DataLayout> textures;
+[[vk::binding(12, 0)]] StructuredBuffer<Light, Std140DataLayout> lights;
+
+#include "../../common/functions.slangh"
+
+struct FragmentInput {
+	[[vk::location(0)]] nointerpolation uint4 inId;
+	[[vk::location(1)]] nointerpolation float4 inPOS0;
+	[[vk::location(2)]] float4 inPOS1;
+	[[vk::location(3)]] float3 inPosition;
+	[[vk::location(4)]] float2 inUv;
+	[[vk::location(5)]] float4 inColor;
+	[[vk::location(6)]] float2 inSt;
+	[[vk::location(7)]] float3 inNormal;
+	[[vk::location(8)]] float3 inTangent;
+};
+
+[shader("fragment")]
+void main( FragmentInput input ) {
+	const uint triangleID = uint(input.inId.x); // gl_PrimitiveID
+	const uint drawID = uint(input.inId.y);
+	const uint instanceID = uint(input.inId.z);
+	
+	const DrawCommand drawCommand = drawCommands[drawID];
+	const Instance instance = instances[instanceID];
+	const Material material = materials[instance.materialID];
+
+	surface.uv.xy = wrap(input.inUv.xy);
+	surface.uv.z = mipLevel(ddx(input.inUv), ddy(input.inUv));
+
+	float4 A = input.inColor * material.colorBase;	
+	// sample albedo
+	if ( validTextureIndex( material.indexAlbedo ) ) {
+		A = sampleTexture( material.indexAlbedo );
+	}
+	// alpha mode OPAQUE
+	if ( material.modeAlpha == 0 ) {
+		A.a = 1;
+	// alpha mode BLEND
+	} else if ( material.modeAlpha == 1 ) {
+
+	// alpha mode MASK
+	} else if ( material.modeAlpha == 2 ) {
+		if ( A.a < abs(material.factorAlphaCutoff) ) discard;
+		A.a = 1;
+	}
+	if ( A.a < 1 ) discard;
+}

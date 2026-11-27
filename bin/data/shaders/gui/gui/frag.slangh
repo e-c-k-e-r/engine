@@ -1,0 +1,63 @@
+#pragma once
+
+#define TEXTURES 1
+#define CUBEMAPS 1
+
+#include "../../common/macros.slangh"
+#include "../../common/structs.slangh"
+#include "../../common/functions.slangh"
+#include "./gui.slangh"
+
+[[vk::binding(2, 0)]] Sampler2D samplerTexture;
+
+struct FragmentInput {
+	[[vk::location(0)]] float2 inUv;
+	[[vk::location(1)]] nointerpolation Gui inGui;
+#if GLYPH
+	[[vk::location(7)]] nointerpolation uint inVertexID;
+	[[vk::location(8)]] nointerpolation Glyph inGlyph;
+#endif
+};
+
+[shader("fragment")]
+float4 main( FragmentInput input ) : SV_Target0 {
+	if ( input.inUv.x < input.inGui.offset.x || input.inUv.y < input.inGui.offset.y || input.inUv.x > input.inGui.offset.z || input.inUv.y > input.inGui.offset.w ) discard;
+
+	const float2 uv = input.inUv.xy;
+	const float mip = mipLevel(ddx(input.inUv), ddy(input.inUv));
+	float4 C = input.inGui.color;
+#if GLYPH
+	if ( !(input.inGlyph.range.x < 0 || input.inGlyph.range.y < 0) ) {
+		if ( !(input.inGlyph.range.x <= (input.inVertexID / 6) && (input.inVertexID / 6) < input.inGlyph.range.y ) ) discard;
+	}
+
+	const float sampled = samplerTexture.Sample(input.inUv).r;
+	const float smoothing = ( input.inGlyph.spread > 0 && input.inGlyph.scale > 0 ) ? 0.25 / (input.inGlyph.spread * input.inGlyph.scale) : 0.25 / (4 * 1.5);
+	const float outlining = smoothstep(input.inGlyph.fillWeight - smoothing, input.inGlyph.fillWeight + smoothing, sampled);
+	const float alpha = smoothstep(input.inGlyph.weight - smoothing, input.inGlyph.weight + smoothing, sampled);
+	if ( alpha < 0.001 || alpha > 1 ) discard;
+	C = lerp(input.inGlyph.stroke, input.inGui.color, outlining);
+	C.a = input.inGui.color.a * alpha;
+/*
+	if ( enabled(input.inGui.mode, 1) ) {
+		return input.inGui.color;
+	}
+	const float sampled = samplerTexture.Sample(input.inUv).r;
+	if ( enabled(input.inGui.mode, 2) ) {
+		const float smoothing = ( input.inGlyph.spread > 0 && input.inGlyph.scale > 0 ) ? 0.25 / (input.inGlyph.spread * input.inGlyph.scale) : 0.25 / (4 * 1.5);
+		const float outlining = smoothstep(0.5 - smoothing, 0.5 + smoothing, sampled);
+		const float alpha = smoothstep(input.inGlyph.weight - smoothing, input.inGlyph.weight + smoothing, sampled);
+		if ( alpha < 0.001 || alpha > 1 ) discard;
+		C = lerp(input.inGlyph.stroke, input.inGui.color, outlining);
+		C.a = input.inGui.color.a * alpha;
+	} else {
+		if ( sampled < 0.001 || sampled > 1 ) discard;
+		C *= sampled;
+	}
+*/
+#else
+	if ( enabled(input.inGui.mode, 0) ) C = input.inGui.color;
+	else C *= samplerTexture.SampleLevel( uv, mip );
+#endif
+	return C;
+}

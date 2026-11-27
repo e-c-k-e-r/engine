@@ -1,0 +1,188 @@
+#pragma once
+
+bool inRegion( float3 p, float3 minBounds, float3 maxBounds ) {
+	return all(p >= minBounds) && all(p <= maxBounds);
+}
+
+uint findRegion(float3 pos) {
+	for ( uint i = 0; i < regions.getCount(); ++i ) {
+		Region r = regions[i];
+		if ( inRegion( pos, r.minBounds, r.maxBounds ) ) return i;
+	}
+	return regions.getCount();
+}
+
+float4 voxelTrace( inout Ray ray, float aperture, float maxDistance ) {
+	uint regionIdx = findRegion(ray.origin);
+	if ( regionIdx == regions.getCount() ) return float4(0);
+	Region region = regions[regionIdx];
+
+	const float granularity = ubo.settings.vxgi.granularity;
+	const float occlusionFalloff = ubo.settings.vxgi.occlusionFalloff;
+	const float coneCoefficient = 2.0 * tan(aperture * 0.5);
+
+	const uint maxSteps = uint(region.resolution * granularity);
+	const float maxRadiance = 0.90;
+
+	const float2 rayBoxInfo = rayBoxDst( region.minBounds, region.maxBounds, ray );
+	const float tStart = max(0.0, rayBoxInfo.x);
+	const float tEnd = maxDistance > 0 ? min(maxDistance, rayBoxInfo.y) : rayBoxInfo.y;
+
+	float3 regionExtent = max(region.maxBounds - region.minBounds, float3(0.0001));
+	float3 invRegionExtent = float3(1.0) / regionExtent;
+
+	float voxelWorldSize = regionExtent.x / float(region.resolution);
+	float tDelta = max(voxelWorldSize * granularity, 0.0001);
+
+	float startBias = (aperture == 0.0) ? -tDelta : 0.0;
+	ray.distance = tStart + startBias;
+	ray.distance += tDelta * rand2(float2(globalInvocationID.xy)) * 0.5;
+
+	float4 color = float4(0);
+	float occlusion = 0;
+	uint stepCounter = 0;
+
+	while ( color.a < maxRadiance && occlusion < 0.99 && ray.distance < tEnd && stepCounter++ < maxSteps ) {
+		float coneDiameter = coneCoefficient * ray.distance;
+
+		float diameterInVoxels = coneDiameter / voxelWorldSize;
+		float stepScale = max(1.0, diameterInVoxels * 1.5);
+
+		ray.distance += tDelta * stepScale;
+		ray.position = ray.origin + ray.direction * ray.distance;
+
+		if ( !inRegion( ray.position, region.minBounds, region.maxBounds ) ) {
+			regionIdx = findRegion(ray.position);
+			if (regionIdx == regions.getCount()) break;
+
+			region = regions[regionIdx];
+			regionExtent = max(region.maxBounds - region.minBounds, float3(0.0001));
+			invRegionExtent = float3(1.0) / regionExtent;
+			voxelWorldSize = regionExtent.x / float(region.resolution);
+			tDelta = max(voxelWorldSize * granularity, 0.0001);
+		}
+
+		float3 uvw = (ray.position - region.minBounds) * invRegionExtent;
+
+		float level = aperture > 0.0 ? log2(max(1.0, diameterInVoxels)) : 0.0;
+		float4 radiance = voxelOutput[NONUNIFORM(regionIdx)].SampleLevel(uvw, level);
+
+		radiance.a = 1.0 - pow(1.0 - radiance.a, stepScale);
+		color.rgb += (1.0 - color.a) * radiance.rgb * radiance.a;
+		color.a   += (1.0 - color.a) * radiance.a;
+
+		occlusion += ((1.0 - occlusion) * radiance.a) / (1.0 + occlusionFalloff * coneDiameter);
+	}
+
+	return maxDistance > 0 ? color : float4(color.rgb, occlusion);
+}
+
+float4 voxelConeTrace( inout Ray ray, float aperture ) {
+	return voxelTrace( ray, aperture, 4096.0 );
+}
+
+float4 voxelTrace( inout Ray ray, float maxDistance ) {
+	return voxelTrace( ray, 0.0, maxDistance );
+}
+
+static uint voxelShadowsCount = 0;
+float shadowFactorVXGI( Light light, float def ) {
+	if ( ubo.settings.vxgi.shadows < ++voxelShadowsCount ) return 1.0;
+
+	float3 toLight = light.position - surface.position.world;
+	float dist = length(toLight);
+	if ( dist < 0.001 ) return 1.0;
+	float3 L = toLight / dist;
+
+	// Light is behind the surface — fully shadowed, skip the trace entirely
+	if ( dot(surface.normal.world, L) <= 0.0 ) return 0.0;
+
+	const float SHADOW_APERTURE = 0.2;
+	const float DEPTH_BIAS = 0.0;
+
+	Ray ray;
+	ray.direction = L;
+	// Normal-based bias scaled with distance to avoid self-intersection
+	// without being scene-scale dependent
+	float bias = max(0.01, dist * 0.001);
+	ray.origin = surface.position.world + surface.normal.world * bias;
+
+	float z = dist - DEPTH_BIAS;
+	return 1.0 - voxelTrace( ray, SHADOW_APERTURE, z ).a;
+}
+
+void indirectLightingVXGI() {
+	const float3 P = surface.position.world;
+	const float3 N = surface.normal.world;
+	const float3 V = normalize(surface.ray.origin - surface.position.world);
+
+	uint regionIdx = findRegion(P);
+	float bias = 0.1;
+	if (regionIdx < regions.getCount()) {
+		Region r = regions[regionIdx];
+		bias = ((r.maxBounds.x - r.minBounds.x) / float(r.resolution)) * 1.5;
+	}
+	float3 biasedP = P + N * bias;
+
+	float4 indirectDiffuse = float4(0.0);
+	float4 indirectSpecular = float4(0.0);
+
+	const float3 right = normalize(orthogonal(N));
+	const float3 up = normalize(cross(right, N));
+
+	const uint CONES_COUNT = 4;
+	const float3 CONES[4] = {
+		normalize(N + right + up),
+		normalize(N - right + up),
+		normalize(N + right - up),
+		normalize(N - right - up)
+	};
+
+	const float DIFFUSE_CONE_APERTURE = 1.1547;
+
+	for ( uint i = 0; i < CONES_COUNT; ++i ) {
+		Ray ray;
+		ray.direction = CONES[i];
+		ray.origin = biasedP;
+
+		indirectDiffuse += voxelConeTrace( ray, DIFFUSE_CONE_APERTURE ) * 0.25;
+	}
+	surface.material.occlusion *= (1.0 - clamp(indirectDiffuse.a, 0.0, 1.0));
+
+	float specFactor = (1.0 - surface.material.roughness);
+
+	if ( specFactor > 0.0 ) {
+		float3 R = reflect(-V, N);
+		if ( dot( R, N ) < 0.0 ) {
+			R = normalize( R - 2.0 * dot( R, N ) * N );
+		}
+
+		Ray ray;
+		ray.direction = R;
+		ray.origin = biasedP;
+
+		float specAperture = clamp(tan(PI * 0.5 * surface.material.roughness), 0.0174533, PI);
+		indirectSpecular = voxelConeTrace( ray, specAperture );
+	}
+
+	float NdotV = max(dot(N, V), 0.0);
+	float3 F0 = lerp(float3(0.04), surface.material.albedo.rgb, surface.material.metallic);
+	float3 F = fresnelSchlick(F0, NdotV);
+	float3 kD = (float3(1.0) - F) * (1.0 - surface.material.metallic);
+
+	indirectDiffuse.rgb *= kD * surface.material.albedo.rgb;
+	indirectSpecular.rgb *= F * specFactor;
+
+	const float GI_INTENSITY_BOOST = 1.0;
+	surface.material.indirect += (indirectDiffuse + indirectSpecular) * GI_INTENSITY_BOOST;
+
+#if !RT
+	if ( 0.1 < surface.material.albedo.a && surface.material.albedo.a < 1.0 ) {
+		Ray ray;
+		ray.direction = surface.ray.direction;
+		ray.origin = P + ray.direction * bias;
+		float4 radiance = voxelConeTrace( ray, surface.material.albedo.a * 0.5 );
+		surface.fragment.rgb += (1.0 - surface.material.albedo.a) * radiance.rgb;
+	}
+#endif
+}
