@@ -434,29 +434,6 @@ void ext::VoxelizerSceneBehavior::tick( uf::Object& self ) {
 					storage.stale = true;
 				}
 			}
-
-			auto/*&*/ graph = scene.getGraph();
-			for ( auto entity : graph ) {
-				if ( !entity->hasComponent<uf::Graphic>() ) continue;
-				auto& blitter = entity->getComponent<uf::Graphic>();
-				if ( blitter.material.hasShader("geometry", uf::renderer::settings::pipelines::names::vxgi) ) {
-					auto& shader = blitter.material.getShader("geometry", uf::renderer::settings::pipelines::names::vxgi);
-					struct UniformDescriptor {
-						/*alignas(4)*/ float granularity;
-						/*alignas(4)*/ float occlusionFalloff;						
-						/*alignas(4)*/ uint32_t shadows;
-						/*alignas(4)*/ uint32_t regions;
-					};
-
-					UniformDescriptor uniforms = {
-						.granularity = metadata.granularity,
-						.occlusionFalloff = metadata.occlusionFalloff,						
-						.shadows = metadata.shadows,
-						.regions = storage.regions.size(),
-					};
-					shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
-				}
-			}
 		}
 	#endif
 	}

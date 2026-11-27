@@ -156,8 +156,10 @@ namespace {
 		size_t texture3Ds = 0;
 		size_t textureCubes = 0;
 		for ( auto& texture : graphic.material.textures ) {
-			if ( texture.width > 1 && texture.height > 1 && texture.depth == 1 && texture.layers == 1 ) ++texture2Ds;
-			else if ( texture.width > 1 && texture.height > 1 && texture.depth == 1 && texture.layers == 6 ) ++textureCubes;
+			// same rule as the implicit view type in Texture::initialize: depth 1 and not a single row is 2D (or cube), 1x1 included
+			const bool flat = texture.depth == 1 && !( texture.width > 1 && texture.height == 1 ) && texture.width >= 1 && texture.height >= 1;
+			if ( flat && texture.layers == 1 ) ++texture2Ds;
+			else if ( flat && texture.layers == 6 ) ++textureCubes;
 			else if ( texture.width > 1 && texture.height > 1 && texture.depth > 1 && texture.layers == 1 ) ++texture3Ds;
 		}
 
@@ -586,7 +588,7 @@ namespace {
 		for ( size_t drawID = 0; drawID < mesh.indirect.count; ++drawID ) {
 			// copy address
 			primitives[drawID].addresses = addresses;
-			// bind draw ID (necessary for deferred pass where we store <instanceID + primitiveID>, to fetch the drawID, to fetch the triangleID) (or something)
+			// bind draw ID, deferred stores <instanceID + primitiveID> to fetch the drawID, then the triangleID
 			primitives[drawID].addresses.drawID = drawID;
 		}
 	#endif
@@ -1254,6 +1256,13 @@ void uf::graph::process( pod::Graph& graph ) {
 		}
 	}
 
+	// a texture that was neither 2D nor cube has index -1, anything pointing at it must read as no texture
+	// shaders guard on id >= 0, else the bindless sampler array is indexed with -1 and the GPU faults
+	auto remapTextureID = [&]( int32_t& ID ) {
+		auto& needle = graph.textures[ID];
+		ID = storage.textures[needle].index < 0 ? -1 : storage.textures.indices[needle];
+	};
+
 	// remap materials->texture IDs
 	UF_DEBUG_TIMER_MULTITRACE("Remapping material -> texture IDs");
 	for ( auto& name : graph.materials ) {
@@ -1264,8 +1273,7 @@ void uf::graph::process( pod::Graph& graph ) {
 		for ( auto* pointer : IDs ) {
 			auto& ID = *pointer;
 			if ( !(0 <= ID && ID < graph.textures.size()) ) continue;
-			auto& needle = graph.textures[ID];
-			ID = indices[needle];
+			remapTextureID( ID );
 		}
 	}
 
@@ -1290,8 +1298,7 @@ void uf::graph::process( pod::Graph& graph ) {
 
 				if ( !(0 <= instance.lightmapID && instance.lightmapID < graph.textures.size()) ) continue;
 
-				auto& needle = graph.textures[instance.lightmapID];
-				instance.lightmapID = indices[needle];
+				remapTextureID( instance.lightmapID );
 			}
 			if ( 0 <= instance.cubemapID && instance.cubemapID < graph.textures.size() ) {
 				auto& keys = storage.textures.keys;
@@ -1299,8 +1306,7 @@ void uf::graph::process( pod::Graph& graph ) {
 
 				if ( !(0 <= instance.cubemapID && instance.cubemapID < graph.textures.size()) ) continue;
 
-				auto& needle = graph.textures[instance.cubemapID];
-				instance.cubemapID = indices[needle];
+				remapTextureID( instance.cubemapID );
 			}
 		}
 
@@ -1314,14 +1320,12 @@ void uf::graph::process( pod::Graph& graph ) {
 			if ( 0 <= instance.lightmapID && instance.lightmapID < graph.textures.size() ) {
 				auto& keys = storage.textures.keys;
 				auto& indices = storage.textures.indices;
-				auto& needle = graph.textures[instance.lightmapID];
-				instance.lightmapID = indices[needle];
+				remapTextureID( instance.lightmapID );
 			}
 			if ( 0 <= instance.cubemapID && instance.cubemapID < graph.textures.size() ) {
 				auto& keys = storage.textures.keys;
 				auto& indices = storage.textures.indices;
-				auto& needle = graph.textures[instance.cubemapID];
-				instance.cubemapID = indices[needle];
+				remapTextureID( instance.cubemapID );
 			}
 		}
 	}

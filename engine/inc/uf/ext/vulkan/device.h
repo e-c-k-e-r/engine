@@ -125,6 +125,8 @@ namespace ext {
 			} reusable;
 
 			uf::stl::unordered_map<VkCommandBuffer, pod::Checkpoint*> checkpoints;
+			// checkpoints are locked, render modes clean up from worker tasks (TSAN found a crash in find)
+			void releaseCheckpoint( VkCommandBuffer commandBuffer );
 
 			// queue API calls (submit/waitIdle/present/checkpoint reads) must not overlap on the same VkQueue, even from different threads
 			struct QueueLocks {

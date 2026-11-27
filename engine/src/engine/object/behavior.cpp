@@ -240,17 +240,20 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 	this->unsetUid();
 }
 void uf::ObjectBehavior::tick( uf::Object& self ) {
-	auto& transform = this->getComponent<pod::Transform<>>();
-	auto flattened = uf::transform::flatten( transform );
-	// update audios
-	if ( this->hasComponent<pod::AudioSource>() ) {
-		auto& source = this->getComponent<pod::AudioSource>();
-		uf::audio::update( source, flattened.position, flattened.orientation );
-	}
-	if ( this->hasComponent<uf::AudioEmitter>() ) {
-		auto& audio = this->getComponent<uf::AudioEmitter>();
-		audio.update( flattened.position, flattened.orientation );
-		audio.cleanup();
+	// flattened transform walks the parents, so only compute it for the few entities that make sound
+	const bool hasSource = this->hasComponent<pod::AudioSource>();
+	const bool hasEmitter = this->hasComponent<uf::AudioEmitter>();
+	if ( hasSource || hasEmitter ) {
+		auto flattened = uf::transform::flatten( this->getComponent<pod::Transform<>>() );
+		if ( hasSource ) {
+			auto& source = this->getComponent<pod::AudioSource>();
+			uf::audio::update( source, flattened.position, flattened.orientation );
+		}
+		if ( hasEmitter ) {
+			auto& audio = this->getComponent<uf::AudioEmitter>();
+			audio.update( flattened.position, flattened.orientation );
+			audio.cleanup();
+		}
 	}
 	if ( this->hasComponent<pod::Graph>() ) {
 		auto& graph = this->getComponent<pod::Graph>();
@@ -280,8 +283,7 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 	}
 
 	auto& queue = metadata.hooks.queue;
-//	if ( !queue.empty() )
-	{
+	if ( !queue.empty() ) {
 		decltype(metadata.hooks.queue) unprocessed;
 		unprocessed.reserve( metadata.hooks.queue.size() );
 

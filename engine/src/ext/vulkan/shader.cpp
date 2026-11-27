@@ -12,9 +12,22 @@
 #include <spirv_cross/spirv_glsl.hpp>
 #include <fstream>
 #include <regex>
+#include <cstring>
 
 #define VK_DEBUG_VALIDATION_MESSAGE(...)\
 	//VK_VALIDATION_MESSAGE(__VA_ARGS__);
+
+namespace {
+	// slang appends the layout to block names (UBO -> UBO_std140), strip it
+	uf::stl::string normalizeResourceName( const uf::stl::string& name ) {
+		static const char* suffixes[] = { "_std140", "_std430", "_scalar" };
+		for ( auto* suffix : suffixes ) {
+			size_t length = strlen(suffix);
+			if ( name.size() > length && name.compare( name.size() - length, length, suffix ) == 0 ) return name.substr( 0, name.size() - length );
+		}
+		return name;
+	}
+}
 
 #define UF_SHADER_PARSE_AS_JSON 0
 #if UF_SHADER_PARSE_AS_JSON
@@ -442,7 +455,7 @@ void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl
 			const auto set = comp.get_decoration(resource.id, spv::DecorationDescriptorSet);
 			const auto binding = comp.get_decoration(resource.id, spv::DecorationBinding);
 
-			const uf::stl::string name = resource.name;
+			const uf::stl::string name = normalizeResourceName( resource.name );
 			size_t arraySize = 1;
 			if ( !type.array.empty() ) {
 				arraySize = type.array[0];

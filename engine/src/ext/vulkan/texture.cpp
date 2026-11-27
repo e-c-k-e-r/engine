@@ -150,7 +150,7 @@ void ext::vulkan::Texture::initialize( Device& device, size_t width, size_t heig
 	if ( width > 1 && height == 1 && depth == 1 ) {
 		this->type = ext::vulkan::enums::Image::TYPE_1D;
 		this->viewType = layers == 1 ? ext::vulkan::enums::Image::VIEW_TYPE_1D : ext::vulkan::enums::Image::VIEW_TYPE_1D_ARRAY;
-	} else if ( height > 1 && depth == 1 ) {
+	} else if ( depth == 1 ) {
 		this->type = ext::vulkan::enums::Image::TYPE_2D;
 		this->viewType = layers == 1 ? ext::vulkan::enums::Image::VIEW_TYPE_2D : ext::vulkan::enums::Image::VIEW_TYPE_2D_ARRAY;
 		if ( layers == 6 ) this->viewType = ext::vulkan::enums::Image::VIEW_TYPE_CUBE;

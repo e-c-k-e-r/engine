@@ -1,5 +1,6 @@
 #include <uf/utils/thread/thread.h>
 #include <uf/utils/io/iostream.h>
+#include <uf/utils/debug/profile.h>
 #include <future>
 
 #if !UF_USE_KOS_THREAD
@@ -16,8 +17,10 @@ namespace {
 #define UF_THREAD_ANNOUNCE(...) UF_MSG_DEBUG(__VA_ARGS__)
 
 void uf::thread::start( pod::Thread& thread ) { if ( thread.running ) return;
-	thread.thread = std::thread( uf::thread::tick, std::ref(thread) );
+	// running must be set before the OS thread exists: tick() is `while ( thread.running )`, a thread that ran first read false and exited
+	// its pod stayed in the thread map swallowing every queued task, an unrecoverable hang
 	thread.running = true;
+	thread.thread = std::thread( uf::thread::tick, std::ref(thread) );
 }
 void uf::thread::quit( pod::Thread& thread ) { if ( !thread.running ) return;
 	{
@@ -38,8 +41,26 @@ void uf::thread::tick( pod::Thread& thread ) {
 	}
 }
 
+namespace {
+	// the round-robin cursor is shared by fetchWorker() and execute()
+	uf::stl::atomic<int> workerCursor = 0;
+
+	// one lock and one wake-up for a whole batch instead of one of each per task
+	void queueBatch( pod::Thread& thread, uf::stl::vector<pod::Thread::function_t>& batch ) {
+		if ( batch.empty() ) return;
+		{
+			std::lock_guard<std::mutex> lock(thread.mutex);
+			thread.queue.reserve( thread.queue.size() + batch.size() );
+			for ( auto& function : batch ) thread.queue.emplace_back( std::move(function) );
+			thread.pending.fetch_add( batch.size() );
+		}
+		thread.conditions.queued.notify_one();
+		batch.clear();
+	}
+}
+
 pod::Thread& uf::thread::fetchWorker( const uf::stl::string& name ) {
-	static uf::stl::atomic<int> current = 0;
+	auto& current = ::workerCursor;
 	int limit = uf::thread::workers;
 	int tries = 0;
 
@@ -69,6 +90,7 @@ std::shared_ptr<pod::Thread::Tasks::Tracker> uf::thread::execute( pod::Thread::T
 	if ( tasks.container.empty() ) return tracker;
 
 	tracker->pending.store( tasks.container.size(), std::memory_order_relaxed );
+	uf::profile::count( tasks.name == uf::thread::mainThreadName ? "tasks: main thread" : "tasks: workers", tasks.container.size() );
 
 	if ( tasks.name == uf::thread::mainThreadName ) {
 	#if UF_THREAD_METRICS
@@ -85,10 +107,23 @@ std::shared_ptr<pod::Thread::Tasks::Tracker> uf::thread::execute( pod::Thread::T
 		tasks.container.clear();
 		tracker->pending.store(0, std::memory_order_release);
 	} else {
-		for ( auto& task : tasks.container ) {
-			auto& worker = uf::thread::fetchWorker( tasks.name );
+		// resolve the pool once per call, fetchWorker() took the thread-map lock per task (~800 a frame)
+		const int limit = uf::thread::workers;
+		uf::stl::vector<pod::Thread*> pool;
+		pool.reserve( limit );
+		for ( int i = 0; i < limit; ++i ) pool.emplace_back( &uf::thread::get( FMT_FORMAT("{} {}", tasks.name, i) ) );
 
-			uf::thread::queue( worker, [task, tracker]() {
+		uf::stl::vector<uf::stl::vector<pod::Thread::function_t>> batches( limit );
+		for ( auto& task : tasks.container ) {
+			int picked = -1;
+			for ( int tries = 0; tries < limit && picked < 0; ++tries ) {
+				int candidate = ::workerCursor.fetch_add( 1, std::memory_order_relaxed ) % limit;
+				if ( std::this_thread::get_id() == pool[candidate]->thread.get_id() ) continue; // do not queue to current thread
+				picked = candidate;
+			}
+			if ( picked < 0 ) UF_EXCEPTION("cannot find free worker");
+
+			batches[picked].emplace_back( [task, tracker]() {
 				struct Decrementer {
 					std::shared_ptr<pod::Thread::Tasks::Tracker> t;
 					~Decrementer() {
@@ -102,6 +137,7 @@ std::shared_ptr<pod::Thread::Tasks::Tracker> uf::thread::execute( pod::Thread::T
 				task();
 			});
 		}
+		for ( int i = 0; i < limit; ++i ) ::queueBatch( *pool[i], batches[i] );
 		tasks.container.clear();
 		if ( tasks.waits ) uf::thread::wait( tracker );
 	}
@@ -322,8 +358,11 @@ bool uf::thread::has( const uf::stl::string& name ) {
 }
 
 pod::Thread& uf::thread::get( const uf::stl::string& name ) {
-	if ( !uf::thread::has(name) ) return uf::thread::create(name);
-	return *uf::thread::threads[name];
+	{
+		std::unique_lock<std::mutex> lock(::mutex);
+		if ( auto it = uf::thread::threads.find( name ); it != uf::thread::threads.end() ) return *it->second;
+	}
+	return uf::thread::create(name);
 }
 
 #if UF_THREAD_METRICS

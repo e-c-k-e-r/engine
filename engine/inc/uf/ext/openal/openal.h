@@ -10,13 +10,15 @@
 #include <uf/utils/memory/string.h>
 #include <uf/utils/memory/vector.h>
 
-#define AL_CHECK_RESULT(f) {\
+#define AL_ACTIVE() ( alcGetCurrentContext() != NULL )
+
+#define AL_CHECK_RESULT(f) if ( AL_ACTIVE() ) {\
 	(f);\
 	ALCenum error = alGetError();\
 	if ( error != AL_NO_ERROR ) UF_MSG_ERROR("AL error: {}: {}", ext::al::getError(error), #f);\
 }
 
-#define AL_CHECK_RESULT_ENUM( fun, id, e, ... ) {\
+#define AL_CHECK_RESULT_ENUM( fun, id, e, ... ) if ( AL_ACTIVE() ) {\
 	(fun(id, e, __VA_ARGS__));\
 	ALCenum error = alGetError();\
 	if ( error != AL_NO_ERROR ) UF_MSG_ERROR("AL error: {}: {} ({}, {})", ext::al::getError(error), #fun, id, e);\

@@ -1,5 +1,13 @@
 #if UF_USE_VULKAN
 
+#include <shared_mutex>
+
+namespace {
+	std::shared_mutex pipelineMapMutex;
+	// same for Graphic::descriptorSets (TSAN: initializeDescriptorSet inserting while another thread looked up)
+	std::shared_mutex descriptorSetMapMutex;
+}
+
 #include <uf/ext/vulkan/graphic.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/ext/vulkan/vulkan.h>
@@ -12,7 +20,7 @@
 #include <spirv_cross/spirv_glsl.hpp>
 #include <fstream>
 
-#define USE_SHARED_PIPELINES 0
+#define USE_SHARED_PIPELINES 1
 
 #define VK_DEBUG_VALIDATION_MESSAGE(...)\
 	VK_VALIDATION_MESSAGE(__VA_ARGS__);
@@ -21,7 +29,32 @@ namespace {
 	uint32_t VERTEX_BUFFER_BIND_ID = 0;
 }
 
-uf::stl::unordered_map<ext::vulkan::GraphicDescriptor, ext::vulkan::Pipeline> ext::vulkan::Pipeline::pipelines;
+uf::stl::unordered_map<size_t, ext::vulkan::Pipeline> ext::vulkan::Pipeline::pipelines;
+
+namespace {
+	// guards Pipeline::pipelines, held across vkCreate*Pipelines, rare
+	std::mutex sharedPipelineMutex;
+
+	size_t sharedPipelineKey( const ext::vulkan::Graphic& graphic, const ext::vulkan::GraphicDescriptor& d ) {
+		auto mix = []( size_t& seed, const void* data, size_t size ) {
+			for ( size_t i = 0; i < size; ++i ) seed = ( seed ^ ((const uint8_t*) data)[i] ) * 1099511628211ull;
+		};
+		size_t seed = d.hash();
+		uf::hash( seed, d.depth.min, d.depth.max, d.bind.point, d.blend.enabled, (int) d.blend.srcColorBlendFactor, (int) d.blend.dstColorBlendFactor, (int) d.blend.colorBlendOp,
+			(int) d.blend.srcAlphaBlendFactor, (int) d.blend.dstAlphaBlendFactor, (int) d.blend.alphaBlendOp, (uint32_t) d.blend.colorWriteMask );
+		for ( auto& attribute : d.inputs.vertex.attributes ) uf::hash( seed, (size_t) attribute.descriptor.size, (int) attribute.descriptor.format );
+		for ( auto* shader : graphic.material.getShaders( d.pipeline ) ) {
+			uf::hash( seed, shader->filename, (uint32_t) shader->descriptor.stage );
+			if ( size_t size = shader->specializationConstants.size() ) mix( seed, (const void*) shader->specializationConstants, size );
+		}
+		return seed;
+	}
+}
+void ext::vulkan::Pipeline::destroyShared() {
+	std::lock_guard<std::mutex> lock( ::sharedPipelineMutex );
+	for ( auto& pair : pipelines ) pair.second.destroy();
+	pipelines.clear();
+}
 
 PFN_vkGetBufferDeviceAddressKHR ext::vulkan::vkGetBufferDeviceAddressKHR = NULL; // = reinterpret_cast<PFN_vkGetBufferDeviceAddressKHR>(vkGetDeviceProcAddr(device, "vkGetBufferDeviceAddressKHR"));
 PFN_vkCmdBuildAccelerationStructuresKHR ext::vulkan::vkCmdBuildAccelerationStructuresKHR = NULL; // = reinterpret_cast<PFN_vkCmdBuildAccelerationStructuresKHR>(vkGetDeviceProcAddr(device, "vkCmdBuildAccelerationStructuresKHR"));
@@ -1006,7 +1039,6 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 	} else */ {
 		vkUpdateDescriptorSets( *device, writeDescriptorSets.size(), writeDescriptorSets.data(), 0, NULL );
 	}
-	// the updated sets may be bound into standing command buffers; re-record them so they pick up the new contents
 	renderMode.rerecord = true;
 	this->metadata.built = true;
 	return;
@@ -1199,12 +1231,26 @@ void ext::vulkan::Graphic::initializePipeline() {
 	initializePipeline( this->descriptor );
 }
 ext::vulkan::Pipeline& ext::vulkan::Graphic::initializePipeline( const GraphicDescriptor& descriptor ) {
+	Pipeline* pointer = nullptr;
+	{
+		std::unique_lock<std::shared_mutex> lock( ::pipelineMapMutex );
+		pointer = &pipelines[descriptor];
+	}
+	auto& pipeline = *pointer;
 #if USE_SHARED_PIPELINES
-	auto& pipeline = Pipeline::pipelines[descriptor];
+	if ( pipeline.pipeline == VK_NULL_HANDLE ) {
+		// build the real pipeline once, then keep an aliased copy, same handles, never destroyed here
+		size_t key = sharedPipelineKey( *this, descriptor );
+		std::lock_guard<std::mutex> lock( ::sharedPipelineMutex );
+		auto& shared = Pipeline::pipelines[key];
+		shared.initialize( *this, descriptor );
+		pipeline = shared;
+		pipeline.aliased = true;
+		pipeline.descriptor = descriptor;
+	}
 #else
-	auto& pipeline = pipelines[descriptor];
-#endif
 	pipeline.initialize(*this, descriptor);
+#endif
 	return pipeline;
 }
 void ext::vulkan::Graphic::initializeMesh( uf::Mesh& mesh, bool buffer ) {
@@ -1914,11 +1960,8 @@ void ext::vulkan::Graphic::generateTopAccelerationStructure( const uf::stl::vect
 	}
 }
 bool ext::vulkan::Graphic::hasPipeline( const GraphicDescriptor& descriptor ) const {
-#if USE_SHARED_PIPELINES
-	return Pipeline::pipelines.count( descriptor ) > 0;
-#else
+	std::shared_lock<std::shared_mutex> lock( ::pipelineMapMutex );
 	return pipelines.count( descriptor ) > 0;
-#endif
 }
 ext::vulkan::Pipeline& ext::vulkan::Graphic::getPipeline() {
 	return getPipeline( descriptor );
@@ -1927,22 +1970,20 @@ const ext::vulkan::Pipeline& ext::vulkan::Graphic::getPipeline() const {
 	return getPipeline( descriptor );
 }
 ext::vulkan::Pipeline& ext::vulkan::Graphic::getPipeline( const GraphicDescriptor& descriptor ) {
-	if ( !hasPipeline(descriptor) ) return initializePipeline( descriptor );
-#if USE_SHARED_PIPELINES
-	return Pipeline::pipelines[descriptor];
-#else
-	return pipelines[descriptor];
-#endif
+	{
+		std::shared_lock<std::shared_mutex> lock( ::pipelineMapMutex );
+		auto& map = pipelines;
+		if ( auto it = map.find( descriptor ); it != map.end() ) return it->second;
+	}
+	return initializePipeline( descriptor );
 }
 const ext::vulkan::Pipeline& ext::vulkan::Graphic::getPipeline( const GraphicDescriptor& descriptor ) const {
 	if ( !hasPipeline(descriptor) ) UF_EXCEPTION("does not have pipeline");
-#if USE_SHARED_PIPELINES
-	return Pipeline::pipelines.at(descriptor);
-#else
+	std::shared_lock<std::shared_mutex> lock( ::pipelineMapMutex );
 	return pipelines.at(descriptor);
-#endif
 }
 bool ext::vulkan::Graphic::hasDescriptorSet( const GraphicDescriptor& descriptor ) const {
+	std::shared_lock<std::shared_mutex> lock( ::descriptorSetMapMutex );
 	return descriptorSets.count( descriptor ) > 0;
 }
 
@@ -1951,7 +1992,8 @@ void ext::vulkan::Graphic::initializeDescriptorSet() {
 }
 ext::vulkan::DescriptorSets& ext::vulkan::Graphic::initializeDescriptorSet( const GraphicDescriptor& descriptor ) {
 	auto& pipeline = getPipeline( descriptor );
-	auto& descriptorSet = descriptorSets[descriptor];
+	DescriptorSets* found; { std::unique_lock<std::shared_mutex> lock( ::descriptorSetMapMutex ); found = &descriptorSets[descriptor]; }
+	auto& descriptorSet = *found;
 
 	// ensure pipeline exists (because we're passing this as const)
 	pipeline.initialize(*this, descriptor);
@@ -1970,10 +2012,12 @@ const ext::vulkan::DescriptorSets& ext::vulkan::Graphic::getDescriptorSet() cons
 }
 ext::vulkan::DescriptorSets& ext::vulkan::Graphic::getDescriptorSet( const GraphicDescriptor& descriptor ) {
 	if ( !hasDescriptorSet(descriptor) ) return initializeDescriptorSet( descriptor );
-	return descriptorSets[descriptor];
+	std::shared_lock<std::shared_mutex> lock( ::descriptorSetMapMutex );
+	return descriptorSets.at(descriptor);
 }
 const ext::vulkan::DescriptorSets& ext::vulkan::Graphic::getDescriptorSet( const GraphicDescriptor& descriptor ) const {
 	if ( !hasDescriptorSet(descriptor) ) UF_EXCEPTION("does not have descriptor set");
+	std::shared_lock<std::shared_mutex> lock( ::descriptorSetMapMutex );
 	return descriptorSets.at(descriptor);
 }
 void ext::vulkan::Graphic::record( VkCommandBuffer commandBuffer, size_t pass, size_t draw, size_t offset ) const {
@@ -1981,11 +2025,6 @@ void ext::vulkan::Graphic::record( VkCommandBuffer commandBuffer, size_t pass, s
 }
 void ext::vulkan::Graphic::record( VkCommandBuffer commandBuffer, const GraphicDescriptor& descriptor, size_t pass, size_t draw, size_t offset ) const {
 	if ( !process ) return;
-#if USE_SHARED_PIPELINES
-	if ( Pipeline::pipelines.count( descriptor ) == 0 ) {
-		Pipeline::pipelines[descriptor].initialize(*this, descriptor);
-	}
-#endif
 	if ( !hasPipeline( descriptor ) ) {
 	//	UF_MSG_DEBUG("{} has no valid pipeline: renderMode={}, pipeline={}", (void*) this, descriptor.renderMode, descriptor.pipeline);
 		return;
@@ -2163,8 +2202,11 @@ void ext::vulkan::Graphic::destroy() {
 		}
 		accelerationStructures.tops.clear();
 	}
-	for ( auto& pair : pipelines ) pair.second.destroy();
-	pipelines.clear();
+	{
+		std::unique_lock<std::shared_mutex> lock( ::pipelineMapMutex );
+		for ( auto& pair : pipelines ) pair.second.destroy();
+		pipelines.clear();
+	}
 	
 	for ( auto& pair : descriptorSets ) pair.second.destroy();
 	descriptorSets.clear();

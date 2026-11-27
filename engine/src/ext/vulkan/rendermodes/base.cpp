@@ -104,6 +104,7 @@ void ext::vulkan::BaseRenderMode::tick() {
 	}
 }
 VkSubmitInfo ext::vulkan::BaseRenderMode::queue() {
+	this->gpuCollect( states::currentBuffer );
 	auto& commands = getCommands( this->mostRecentCommandPoolId );
 
 	static VkPipelineStageFlags waitStageMask[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
@@ -280,6 +281,7 @@ void ext::vulkan::BaseRenderMode::_record() {
 		renderPassBeginInfo.framebuffer = renderTarget.framebuffers[states::imageIndex];
 
 		VK_CHECK_RESULT(vkBeginCommandBuffer(commandBuffer, &cmdBufInfo));
+		this->gpuTimestamp( commandBuffer, frame, true );
 		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::BEGIN, "begin" );
 		{
 			size_t currentSubpass = 0;
@@ -318,6 +320,7 @@ void ext::vulkan::BaseRenderMode::_record() {
 		}
 
 		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::END, "end" );
+		this->gpuTimestamp( commandBuffer, frame, false );
 		VK_CHECK_RESULT(vkEndCommandBuffer(commandBuffer));
 	}
 }

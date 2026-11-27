@@ -105,8 +105,8 @@ OBJS 				+= $(patsubst %.cpp,%.$(PREFIX).o,$(SRCS))
 TARGET 				+= $(BIN_DIR)/exe/$(TARGET_NAME).$(PREFIX)$(TARGET_EXTENSION)
 
 # Shaders
-SRCS_SHADERS 		:= $(shell find bin/data/shaders/ -name "*.glsl")
-TARGET_SHADERS 		+= $(patsubst %.glsl,%.spv,$(SRCS_SHADERS))
+SRCS_SHADERS 		:= $(shell find bin/data/shaders/ -name "*.slang")
+TARGET_SHADERS 		+= $(patsubst %.slang,%.spv,$(SRCS_SHADERS))
 
 .DEFAULT_GOAL := $(PREFIX)
 
@@ -128,11 +128,14 @@ include makefiles/dependencies.mk
 # Build Rules
 $(PREFIX): $(EX_DLL) $(EXT_EX_DLL) $(TARGET) $(TARGET_SHADERS)
 
+# -MMD -MP: each object also writes a %.d next to it listing the headers it included, so a header edit rebuilds exactly the objects that use it
 %.$(PREFIX).o: %.cpp
-	$(CXX) $(FLAGS) $(INCS) -c $< -o $@
+	$(CXX) $(FLAGS) -MMD -MP $(INCS) -c $< -o $@
 
 %.$(PREFIX).o: %.c
-	$(CC) $(FLAGS) $(INCS) -c $< -o $@
+	$(CC) $(FLAGS) -MMD -MP $(INCS) -c $< -o $@
+
+-include $(OBJS_DLL:.o=.d) $(OBJS_EXT_DLL:.o=.d) $(OBJS:.o=.d)
 
 ifneq ($(ARCH),dreamcast)
 
@@ -140,8 +143,12 @@ $(TARGET): $(OBJS) $(EX_DLL) $(EXT_EX_DLL)
 	$(CXX) $(FLAGS) $(OBJS) $(LIBS) $(INCS) $(LINKS) -l$(LIB_NAME) -l$(EXT_LIB_NAME) -o $(TARGET)
 endif
 
-%.spv: %.glsl
-	$(GLSLC) --target-env=vulkan1.2 -o $@ $<
+# SPIR-V 1.3 on purpose: SPIRV-Cross hides any global not listed in the entry point interface from 1.4 on, and Slang only lists the ones the code touches,
+# so unused-but-declared resources would vanish from the engine's reflection and shift every descriptor after them
+# Slang is compiled like glslc was: unoptimized (spirv-opt does the rest), and with every declared resource kept so the descriptor layout matches what the engine binds
+# matrices are column major so they line up with what the engine uploads (note that Slang indexes them as [row][column])
+%.spv: %.slang
+	$(SLANGC) -target spirv -profile spirv_1_3 -O0 -preserve-params -matrix-layout-column-major -warnings-disable 41012 -o $@ $<
 	@-$(SPV_LINTER) $@
 	@-$(SPV_OPTIMIZER) --preserve-bindings --preserve-spec-constants -O $@ -o $@
 

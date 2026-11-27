@@ -65,6 +65,8 @@ namespace ext {
 
 			uf::stl::vector<VkSemaphore> renderCompleteSemaphores;
 			uf::stl::vector<VkFence> fences;
+			VkQueryPool gpuQueryPool = VK_NULL_HANDLE;
+			uint32_t gpuQueryPending = 0;
 			uf::renderer::QueueEnum queueEnum = {};
 			
 			typedef uf::stl::vector<VkCommandBuffer> commands_container_t;
@@ -106,9 +108,15 @@ namespace ext {
 			const uf::stl::string getTarget() const;
 			void setTarget( const uf::stl::string& );
 
+			// begin/end timestamps per frame, read back as gpu: <name> while profiling
+			void gpuTimestamp( VkCommandBuffer, size_t frame, bool begin );
+			void gpuCollect( size_t frame );
+
 			virtual ~RenderMode();
 			// RAII
 			virtual const uf::stl::string getName() const;
+			// name for logs and profiling, or the type when empty (the default is named "" on purpose)
+			const uf::stl::string getDisplayName() const;
 			virtual const uf::stl::string getType() const;
 			virtual GraphicDescriptor bindGraphicDescriptor( const GraphicDescriptor&, size_t = 0 );
 			

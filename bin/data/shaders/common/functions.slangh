@@ -1,0 +1,741 @@
+#pragma once
+
+// Helper Functions
+float random(float3 seed, int i){ return frac(sin(dot(float4(seed, float(i)), float4(12.9898,78.233,45.164,94.673))) * 43758.5453); }
+float rand2(float2 co){ return frac(sin(dot(co.xy ,float2(12.9898,78.233))) * 143758.5453); }
+float rand3(float3 co){ return frac(sin(dot(co.xyz ,float3(12.9898,78.233, 37.719))) * 143758.5453); }
+float interleavedGradientNoise(float2 co) {
+	float3 seed = float3(0.06711056, 0.00583715, 52.9829189);
+	return frac(seed.z * frac(dot(co, seed.xy)));
+}
+// GLSL's mod(), which differs from HLSL's fmod() for negative values
+float mod( float x, float y ) { return x - y * floor(x / y); }
+//
+// general 4x4 inverse via cofactors (Slang has no `inverse`, unlike GLSL)
+float4x4 inverse( float4x4 m ) {
+	const float m00 = m[0][0], m01 = m[0][1], m02 = m[0][2], m03 = m[0][3];
+	const float m10 = m[1][0], m11 = m[1][1], m12 = m[1][2], m13 = m[1][3];
+	const float m20 = m[2][0], m21 = m[2][1], m22 = m[2][2], m23 = m[2][3];
+	const float m30 = m[3][0], m31 = m[3][1], m32 = m[3][2], m33 = m[3][3];
+
+	const float c00 = (m11*(m22*m33-m23*m32) - m12*(m21*m33-m23*m31) + m13*(m21*m32-m22*m31));
+	const float c01 = -(m10*(m22*m33-m23*m32) - m12*(m20*m33-m23*m30) + m13*(m20*m32-m22*m30));
+	const float c02 = (m10*(m21*m33-m23*m31) - m11*(m20*m33-m23*m30) + m13*(m20*m31-m21*m30));
+	const float c03 = -(m10*(m21*m32-m22*m31) - m11*(m20*m32-m22*m30) + m12*(m20*m31-m21*m30));
+	const float c10 = -(m01*(m22*m33-m23*m32) - m02*(m21*m33-m23*m31) + m03*(m21*m32-m22*m31));
+	const float c11 = (m00*(m22*m33-m23*m32) - m02*(m20*m33-m23*m30) + m03*(m20*m32-m22*m30));
+	const float c12 = -(m00*(m21*m33-m23*m31) - m01*(m20*m33-m23*m30) + m03*(m20*m31-m21*m30));
+	const float c13 = (m00*(m21*m32-m22*m31) - m01*(m20*m32-m22*m30) + m02*(m20*m31-m21*m30));
+	const float c20 = (m01*(m12*m33-m13*m32) - m02*(m11*m33-m13*m31) + m03*(m11*m32-m12*m31));
+	const float c21 = -(m00*(m12*m33-m13*m32) - m02*(m10*m33-m13*m30) + m03*(m10*m32-m12*m30));
+	const float c22 = (m00*(m11*m33-m13*m31) - m01*(m10*m33-m13*m30) + m03*(m10*m31-m11*m30));
+	const float c23 = -(m00*(m11*m32-m12*m31) - m01*(m10*m32-m12*m30) + m02*(m10*m31-m11*m30));
+	const float c30 = -(m01*(m12*m23-m13*m22) - m02*(m11*m23-m13*m21) + m03*(m11*m22-m12*m21));
+	const float c31 = (m00*(m12*m23-m13*m22) - m02*(m10*m23-m13*m20) + m03*(m10*m22-m12*m20));
+	const float c32 = -(m00*(m11*m23-m13*m21) - m01*(m10*m23-m13*m20) + m03*(m10*m21-m11*m20));
+	const float c33 = (m00*(m11*m22-m12*m21) - m01*(m10*m22-m12*m20) + m02*(m10*m21-m11*m20));
+	const float invDet = 1.0 / (m00 * c00 + m01 * c01 + m02 * c02 + m03 * c03);
+	return float4x4(
+		c00 * invDet, c10 * invDet, c20 * invDet, c30 * invDet,
+		c01 * invDet, c11 * invDet, c21 * invDet, c31 * invDet,
+		c02 * invDet, c12 * invDet, c22 * invDet, c32 * invDet,
+		c03 * invDet, c13 * invDet, c23 * invDet, c33 * invDet
+	);
+}
+
+// GLSL's mat4(mat3) equivalent: embeds a 3x3 matrix in the upper left of an identity 4x4
+float4x4 toMat4( float3x3 m ) {
+	return float4x4(
+		float4(m[0], 0.0),
+		float4(m[1], 0.0),
+		float4(m[2], 0.0),
+		float4(0.0, 0.0, 0.0, 1.0)
+	);
+}
+//
+float mipLevel( float2 dx_vtc, float2 dy_vtc ) {
+	const float delta_max_sqr = max(dot(dx_vtc, dx_vtc), dot(dy_vtc, dy_vtc));
+	return 0.5 * log2(delta_max_sqr);
+//	return max(0.0, 0.5 * log2(delta_max_sqr) - 1.0);
+
+//	return 0.5 * log2(max(dot(dx_vtc, dx_vtc), dot(dy_vtc, dy_vtc)));
+}
+float mipLevels( float2 size ) {
+	return floor(log2(max(size.x, size.y)));
+}
+float mipLevels( int2 size ) {
+	return floor(log2(max(size.x, size.y)));
+}
+// size helpers, since Slang textures report their dimensions through out parameters
+int2 textureSizeXY<T : ITexelElement>( Texture2DArray<T> t, int mip = 0 ) {
+	uint w, h, elements, levels;
+	t.GetDimensions(mip, w, h, elements, levels);
+	return int2(w, h);
+}
+int2 textureSizeXY<T : ITexelElement>( Texture2DMSArray<T> t ) {
+	uint w, h, elements, samples;
+	t.GetDimensions(w, h, elements, samples);
+	return int2(w, h);
+}
+int2 textureSizeXY<T : ITexelElement>( Texture2D<T> t, int mip = 0 ) {
+	uint w, h, levels;
+	t.GetDimensions(mip, w, h, levels);
+	return int2(w, h);
+}
+int2 imageSizeXY<T : ITexelElement>( RWTexture2D<T> t ) {
+	uint w, h;
+	t.GetDimensions(w, h);
+	return int2(w, h);
+}
+int2 imageSizeXY<T : ITexelElement>( RWTexture2DArray<T> t ) {
+	uint w, h, elements;
+	t.GetDimensions(w, h, elements);
+	return int2(w, h);
+}
+int3 imageSizeXYZ<T : ITexelElement>( RWTexture3D<T> t ) {
+	uint w, h, d;
+	t.GetDimensions(w, h, d);
+	return int3(w, h, d);
+}
+// GLSL's packing helpers (the first component is stored in the lowest bits)
+uint packHalf2x16( float2 v ) {
+	return f32tof16(v.x) | (f32tof16(v.y) << 16);
+}
+uint packUnorm4x8( float4 v ) {
+	const uint4 b = uint4(round(clamp(v, 0.0, 1.0) * 255.0));
+	return b.x | (b.y << 8) | (b.z << 16) | (b.w << 24);
+}
+float4 unpackUnorm4x8( uint v ) {
+	return float4(v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF) / 255.0;
+}
+//
+float4 rgbaUVec4toVec4( uint4 rgba ) {
+/*
+	return vec4(float((val & 0x000000FF)), 
+	float((val & 0x0000FF00) >> 8U), 
+	float((val & 0x00FF0000) >> 16U), 
+	float((val & 0xFF000000) >> 24U));
+*/
+	return float4(rgba) / 256.0;
+}
+uint4 rgbaVec4toUvec4( float4 rgba ) {
+/*
+	 return (uint(val.w) & 0x000000FF) << 24U | 
+	(uint(val.z) & 0x000000FF) << 16U | 
+	(uint(val.y) & 0x000000FF) << 8U | 
+	(uint(val.x) & 0x000000FF);
+*/
+	return uint4(rgba * 256.0);
+}
+//
+void toneMap( inout float3 color, float exposure ) {
+	color.rgb = float3(1.0) - exp(-color.rgb * exposure);
+}
+void gammaCorrect( inout float3 color, float gamma ) {
+	color.rgb = pow(color.rgb, float3(1.0 / gamma));
+}
+void toneMap( inout float4 color, float exposure ) { toneMap(color.rgb, exposure); }
+void gammaCorrect( inout float4 color, float gamma ) { gammaCorrect(color.rgb, gamma); }
+float luma( float3 color ) { return dot(color, float3(0.2126, 0.7152, 0.0722)); } // REF 709
+float luminance( float3 color ) { return dot(color, float3(0.299, 0.587, 0.114)); } // REF 601
+
+float4 encodeRGBE( float3 color ) {
+	float maxColor = max(color.r, max(color.g, color.b));
+	if ( maxColor < 1e-6 ) return float4(0.0); // bail early
+
+	int exponent;
+	float mantissa = frexp( maxColor, exponent );
+	float3 rgb = color * exp2(-float(exponent));
+	float alpha = (float(exponent) + 128.0) / 255.0;
+	return float4(rgb, alpha);
+}
+float4 decodeRGBE(float4 rgbe) {
+	if ( rgbe.a == 0.0 ) return float4(0);
+	float exponent = rgbe.a * 255.0 - 128.0;
+	return float4(rgbe.rgb * exp2(exponent), 1.0);
+}
+//
+uint tea(uint val0, uint val1) {
+	uint v0 = val0;
+	uint v1 = val1;
+	uint s0 = 0;
+
+	[unroll]
+	for(uint n = 0; n < 16; n++) {
+		s0 += 0x9e3779b9u;
+		v0 += ((v1 << 4) + 0xa341316cu) ^ (v1 + s0) ^ ((v1 >> 5) + 0xc8013ea4u);
+		v1 += ((v0 << 4) + 0xad90777du) ^ (v0 + s0) ^ ((v0 >> 5) + 0x7e95761eu);
+	}
+	return v0;
+}
+uint lcg(inout uint prev) {
+	uint LCG_A = 1664525u;
+	uint LCG_C = 1013904223u;
+	prev	   = (LCG_A * prev + LCG_C);
+	return prev & 0x00FFFFFF;
+}
+float rnd(inout uint prev) { return (float(lcg(prev)) / float(0x01000000)); }
+
+static uint prngSeed;
+float rnd() { return rnd(prngSeed); }
+//
+float ndfGGX(float cosLh, float roughness) {
+	const float alpha   = roughness * roughness;
+	const float alphaSq = alpha * alpha;
+	const float denom = (cosLh * cosLh) * (alphaSq - 1.0) + 1.0;
+	return alphaSq / (PI * denom * denom);
+}
+float gaSchlickG1(float cosTheta, float k) { return cosTheta / (cosTheta * (1.0 - k) + k); }
+float gaSchlickGGX(float cosLi, float cosLo, float roughness) {
+	const float r = roughness + 1.0;
+	const float k = (r * r) / 8.0;
+	return gaSchlickG1(cosLi, k) * gaSchlickG1(cosLo, k);
+}
+float3 fresnelSchlick(float3 F0, float cosTheta) { return F0 + (1.0 - F0) * pow(1.0 - cosTheta, 5.0); }
+//
+void tangentBitangent(in float3 N, out float3 Nt, out float3 Nb) {
+	if(abs(N.x) > abs(N.y)) Nt = float3(N.z, 0, -N.x) / sqrt(N.x * N.x + N.z * N.z);
+	else Nt = float3(0, -N.z, N.y) / sqrt(N.y * N.y + N.z * N.z);
+	Nb = cross(N, Nt);
+}
+float3 samplingHemisphere(inout uint seed, in float3 x, in float3 y, in float3 z) {
+	float r1 = rnd(seed);
+	float r2 = rnd(seed);
+	float sq = sqrt(1.0 - r2);
+	float3 direction = float3(cos(2 * PI * r1) * sq, sin(2 * PI * r1) * sq, sqrt(r2));
+	direction	  = direction.x * x + direction.y * y + direction.z * z;
+	return direction;
+}
+float3 samplingHemisphere(inout uint seed, in float3 z) {
+	float3 x;
+	float3 y;
+	tangentBitangent( z, x, y );
+
+	float r1 = rnd(seed);
+	float r2 = rnd(seed);
+	float sq = sqrt(1.0 - r2);
+	float3 direction = float3(cos(2 * PI * r1) * sq, sin(2 * PI * r1) * sq, sqrt(r2));
+	direction	  = direction.x * x + direction.y * y + direction.z * z;
+	return direction;
+}
+//
+float max3( float3 v ) { return max(max(v.x, v.y), v.z); }
+float min3( float3 v ) { return min(min(v.x, v.y), v.z); }
+uint biasedRound( float x, float bias ) { return uint( ( x < bias ) ? floor(x) : ceil(x)); }
+float wrap( float i ) { return frac(i); }
+float2 wrap( float2 uv ) { return float2( wrap( uv.x ), wrap( uv.y ) ); }
+float3 orthogonal(float3 u){
+	u = normalize(u);
+	const float3 v = float3(0.99146, 0.11664, 0.05832); // Pick any normalized vector.
+	return abs(dot(u, v)) > 0.99999f ? cross(u, float3(0, 1, 0)) : cross(u, v);
+}
+float4 blend( float4 source, float4 dest, float a ) {
+	return source * a + dest * (1.0 - a);
+}
+float gauss( float x, float sigma )  {
+	return (1.0 / (2.0 * 3.14157 * sigma) * exp(-(x*x) / (2.0 * sigma)));
+}
+bool enabled( uint flag, uint bit ) {
+	return (flag & (1u << bit)) != 0;
+}
+float3 decodeNormals( float2 enc ) {
+	const float2 ang = enc*2-1;
+	const float2 scth = float2( sin(ang.x * PI), cos(ang.x * PI) );
+	const float2 scphi = float2(sqrt(1.0 - ang.y*ang.y), ang.y);
+	return normalize( float3(scth.y*scphi.x, scth.x*scphi.x, scphi.y) );
+}
+float2 encodeNormals( float3 n ) {
+//	float p = sqrt(n.z*8+8);
+//	return n.xy/p + 0.5;
+	return (float2(atan2(n.y,n.x)/PI, n.z)+1.0)*0.5;
+}
+float3 encodeSrgb(float3 rgb) {
+	const float3 a = 12.92 * rgb;
+	const float3 b = 1.055 * pow(rgb, float3(1.0 / 2.4)) - 0.055;
+	const float3 c = step(float3(0.0031308), rgb);
+	return lerp(a, b, c);
+}
+
+float3 decodeSrgb(float3 rgb) {
+	const float3 a = rgb / 12.92;
+	const float3 b = pow((rgb + 0.055) / 1.055, float3(2.4));
+	const float3 c = step(float3(0.04045), rgb);
+	return lerp(a, b, c);
+}
+#if !SPD && (DEFERRED || FRAGMENT || COMPUTE || RT || FORWARD)
+bool validTextureIndex( int textureIndex ) {
+	return 0 <= textureIndex && textureIndex < MAX_TEXTURES;
+}
+#if MAX_CUBEMAPS
+bool validCubemapIndex( int textureIndex ) {
+	return 0 <= textureIndex && textureIndex < MAX_CUBEMAPS;
+}
+#endif
+bool validTextureIndex( uint id ) {
+	return id < MAX_TEXTURES;
+}
+bool validTextureIndex( uint start, int offset ) {
+	return 0 <= offset && start + offset < MAX_TEXTURES;
+}
+uint textureIndex( uint start, int offset ) {
+	return start + offset;
+}
+float4 sampleTexture( uint id, float2 uv, float2 ddx, float2 ddy ) {
+	const Texture t = textures[id];
+	float2 scale = t.lerp.zw - t.lerp.xy;
+	float2 final_uv = lerp( t.lerp.xy, t.lerp.zw, uv );
+
+	return samplerTextures[NONUNIFORM(t.index)].SampleGrad( final_uv, ddx * scale, ddy * scale );
+}
+float4 sampleTexture( uint id, float2 uv ) {
+	const Texture t = textures[id];
+	return samplerTextures[NONUNIFORM(t.index)].Sample( lerp( t.lerp.xy, t.lerp.zw, uv ) );
+}
+float4 sampleTexture( uint id, float2 uv, float mip ) {
+#if QUERY_MIPMAP
+	return sampleTexture( id, uv );
+#else
+	const Texture t = textures[id];
+	return samplerTextures[NONUNIFORM(t.index)].SampleLevel( lerp( t.lerp.xy, t.lerp.zw, uv ), mip );
+#endif
+}
+float4 sampleTexture( uint id, float3 uvm ) { return sampleTexture( id, uvm.xy, uvm.z ); }
+float4 sampleTexture( uint id ) {
+#if QUERY_MIPMAP
+	return sampleTexture( id, surface.uv.xy );
+#else
+	return sampleTexture( id, surface.uv.xy, surface.dUvDx, surface.dUvDy );
+#endif
+}
+// float4 sampleTexture( uint id ) { return sampleTexture( id, surface.uv.xy, surface.uv.z ); }
+float4 sampleTexture( uint id, float mip ) { return sampleTexture( id, surface.uv.xy, mip ); }
+#endif
+float2 rayBoxDst( float3 boundsMin, float3 boundsMax, in Ray ray ) {
+	const float3 t0 = (boundsMin - ray.origin) / ray.direction;
+	const float3 t1 = (boundsMax - ray.origin) / ray.direction;
+	const float3 tmin = min(t0, t1);
+	const float3 tmax = max(t0, t1);
+	const float tStart = max(0, max( max(tmin.x, tmin.y), tmin.z ));
+	const float tEnd = max(0, min( tmax.x, min(tmax.y, tmax.z) ) - tStart);
+	return float2(tStart, tEnd);
+}
+#if FRAGMENT
+void whitenoise(inout float3 color, const float4 parameters, const float2 fragCoord) {
+	const float flicker = parameters.x;
+	const float pieces = parameters.y;
+	const float blend = parameters.z;
+	const float time = parameters.w;
+	if ( blend < 0.0001 ) return;
+	const float freq = sin(pow(mod(time, flicker) + flicker, 1.9));
+	const float whiteNoise = rand2( floor(fragCoord / pieces) + mod(time, freq) );
+	color = lerp( color, float3(whiteNoise), blend );
+}
+float4 resolve( SubpassInputMS<float4> t, const uint samples ) {
+	float4 resolved = float4(0);
+	for ( uint i = 0; i < samples; ++i ) resolved += t.SubpassLoad(i);
+	resolved /= float4(samples);
+	return resolved;
+}
+uint4 resolve( SubpassInputMS<uint4> t, const uint samples ) {
+	uint4 resolved = uint4(0);
+	for ( uint i = 0; i < samples; ++i ) resolved += t.SubpassLoad(i);
+	resolved /= uint4(samples);
+	return resolved;
+}
+#endif
+float4 resolve( Texture2DMS<float4> t, int2 uv ) {
+	float4 resolved = float4(0);
+	uint width, height, samples;
+	t.GetDimensions(width, height, samples);
+	for ( uint i = 0; i < samples; ++i ) {
+		resolved += t.Load(uv, i);
+	}
+	resolved /= float(samples);
+	return resolved;
+}
+//
+
+float2 encodeBarycentrics( float3 barycentric ) {
+	return barycentric.yz;
+}
+float3 decodeBarycentrics( float2 attributes ) {
+	return float3(
+		1.0 - attributes.x - attributes.y,
+		attributes.x,
+		attributes.y
+	);
+}
+#if DEFERRED_SAMPLING
+void populateSurfaceMaterial() {
+	const Material material = materials[surface.instance.materialID >= materials.getCount() ? 0 : surface.instance.materialID];
+	surface.material.albedo = material.colorBase;
+	surface.material.metallic = material.factorMetallic;
+	surface.material.roughness = material.factorRoughness;
+	surface.material.occlusion = material.factorOcclusion;
+	surface.material.lightmapped = false;
+	surface.light = material.colorEmissive;
+
+	if ( validTextureIndex( material.indexAlbedo ) ) {
+		surface.material.albedo *= sampleTexture( material.indexAlbedo );
+	}
+	// OPAQUE
+	if ( material.modeAlpha == 0 ) {
+		surface.material.albedo.a = 1;
+	// BLEND
+	} else if ( material.modeAlpha == 1 ) {
+
+	// MASK
+	} else if ( material.modeAlpha == 2 ) {
+
+	// EMISSIVE
+	} else if ( material.modeAlpha == 3 ) {
+		surface.light.rgb *= surface.material.albedo.rgb * surface.material.albedo.a;
+		surface.material.albedo.a = 1.0;
+	}
+
+	// Emissive mapping
+	if ( validTextureIndex( material.indexEmissive ) ) {
+		surface.light *= sampleTexture( material.indexEmissive );
+	}
+	// Cubemap
+	int cubemapIndex = -1;
+	if ( 0 <= surface.instance.cubemapID ) cubemapIndex = surface.instance.cubemapID; // instance takes priority over material
+	else if ( 0 <= material.indexCubemap ) cubemapIndex = material.indexCubemap;
+
+	if ( 0 <= cubemapIndex && surface.material.roughness < 1.0 ) {
+		const Texture cubemap = textures[cubemapIndex];
+
+		float3 V = normalize(surface.position.eye);
+		float3 N = surface.normal.eye;
+		float3 R = reflect(V, N);
+
+		float3x3 invView = (float3x3) ubo.eyes[surface.pass].iView;
+		float3 worldR = mul(invView, R);
+
+		uint cubemapWidth, cubemapHeight, cubemapLevels;
+		samplerCubemaps[NONUNIFORM(cubemap.index)].GetDimensions(0, cubemapWidth, cubemapHeight, cubemapLevels);
+
+		float mipLevel = surface.material.roughness * mipLevels(int2(cubemapWidth, cubemapHeight));
+		float3 reflection = samplerCubemaps[NONUNIFORM(cubemap.index)].SampleLevel(worldR, mipLevel).rgb;
+
+		float3 F0 = lerp(float3(0.04), surface.material.albedo.rgb, surface.material.metallic);
+		float cosTheta = max(dot(N, -V), 0.0);
+		float3 F = F0 + (max(float3(1.0 - surface.material.roughness), F0) - F0) * pow(1.0 - cosTheta, 5.0);
+
+		surface.light.rgb += reflection * F * surface.material.occlusion;
+	}
+	if ( validTextureIndex( material.indexMetallicRoughness ) ) {
+		float4 samp = sampleTexture( material.indexMetallicRoughness );
+
+		surface.material.metallic *= samp.b;
+		surface.material.roughness *= samp.g;
+
+		if ( material.indexOcclusion == material.indexMetallicRoughness ) {
+			surface.material.occlusion = lerp(1.0, samp.r, material.factorOcclusion);
+		}
+	}
+	// Occlusion mapping
+	if ( validTextureIndex( material.indexOcclusion ) && material.indexOcclusion != material.indexMetallicRoughness ) {
+		float occ = sampleTexture( material.indexOcclusion ).r;
+		surface.material.occlusion = lerp(1.0, occ, material.factorOcclusion);
+	}
+	// Normal mapping
+	if ( validTextureIndex( material.indexNormal ) && any(surface.tangent.world != float3(0)) ) {
+		surface.normal.world = mul(surface.tbn, normalize( sampleTexture( material.indexNormal ).xyz * 2.0 - float3(1.0)));
+	}
+	{
+		surface.normal.eye = normalize(mul(VIEW_MATRIX, float4(surface.normal.world, 0.0)).xyz);
+	}
+
+	// Light mapping
+	if ( ( bool(ubo.settings.lighting.useLightmaps)) && validTextureIndex( surface.instance.lightmapID ) ) {
+		surface.material.lightmapped = true; // light.a > 0.001;
+		float4 light = decodeRGBE( sampleTexture( surface.instance.lightmapID, surface.st.xy, 0.0 ) );
+
+		const float3 F0 = lerp(float3(0.04), surface.material.albedo.rgb, surface.material.metallic);
+		const float3 Lo = normalize(-surface.position.eye);
+		const float cosLo = max(0.0, dot(surface.normal.eye, Lo));
+		const float3 F = F0 + (max(float3(1.0 - surface.material.roughness), F0) - F0) * pow(clamp(1.0 - cosLo, 0.0, 1.0), 5.0);
+		const float3 kD = (float3(1.0) - F) * (1.0 - surface.material.metallic);
+
+		surface.light.rgb += (kD * surface.material.albedo.rgb * light.rgb) * surface.material.occlusion;
+	}
+}
+#endif
+#if DEFERRED_SAMPLING
+bool isValidAddress( uint64_t address ) {
+	return address != 0;
+}
+
+uint4 uvec2_16x4( uint2 i ) {
+	uint4 converted;
+
+	converted.x = (i.x >> 16) & 0xFFFF;
+	converted.y = (i.x >>  0) & 0xFFFF;
+	converted.z = (i.y >> 16) & 0xFFFF;
+	converted.w = (i.y >>  0) & 0xFFFF;
+
+	return converted;
+}
+
+#if BUFFER_REFERENCE
+
+// vertex buffers are read through physical addresses as tightly packed floats (scalar layout)
+void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
+	Triangle tri;
+	Vertex points[3] = {};
+	if ( isValidAddress(instanceAddresses.position) ) {
+		float* buf = (float*) instanceAddresses.position;
+		[unroll]
+		for ( uint k = 0; k < 3; ++k ) points[k].position = float3( buf[indices[k]*3+0], buf[indices[k]*3+1], buf[indices[k]*3+2] );
+	}
+	if ( isValidAddress(instanceAddresses.uv) ) {
+		float* buf = (float*) instanceAddresses.uv;
+		[unroll]
+		for ( uint k = 0; k < 3; ++k ) points[k].uv = float2( buf[indices[k]*2+0], buf[indices[k]*2+1] );
+	}
+	if ( isValidAddress(instanceAddresses.st) ) {
+		float* buf = (float*) instanceAddresses.st;
+		[unroll]
+		for ( uint k = 0; k < 3; ++k ) points[k].st = float2( buf[indices[k]*2+0], buf[indices[k]*2+1] );
+	}
+	
+	float3 e0 = points[1].position - points[0].position;
+	float3 e1 = points[2].position - points[0].position;
+	float2 dUv1 = points[1].uv - points[0].uv;
+	float2 dUv2 = points[2].uv - points[0].uv;
+	float det = (dUv1.x * dUv2.y - dUv1.y * dUv2.x);
+	float handedness = (det < 0.0) ? -1.0 : 1.0;
+
+	if ( isValidAddress(instanceAddresses.normal) ) {
+		float* buf = (float*) instanceAddresses.normal;
+		[unroll]
+		for ( uint k = 0; k < 3; ++k ) points[k].normal = float3( buf[indices[k]*3+0], buf[indices[k]*3+1], buf[indices[k]*3+2] );
+	} else {
+		float3 normal = normalize(cross(e0, e1));
+		[unroll]
+		for ( uint k = 0; k < 3; ++k ) points[k].normal = normal;
+	}
+	if ( isValidAddress(instanceAddresses.tangent) ) {
+		float* buf = (float*) instanceAddresses.tangent;
+		[unroll]
+		for ( uint k = 0; k < 3; ++k ) points[k].tangent = float4( buf[indices[k]*4+0], buf[indices[k]*4+1], buf[indices[k]*4+2], buf[indices[k]*4+3] );
+	} else {
+		float3 tangent = (e0 * dUv2.y - e1 * dUv1.y);
+		if ( abs(det) < 0.000001 ) {
+			tangent = abs(points[0].normal.y) < 0.999 ? float3(0, 1, 0) : float3(1, 0, 0);
+		} else {
+			tangent /= det;
+		}
+
+		[unroll]
+		for ( uint k = 0; k < 3; ++k ) points[k].tangent = float4(tangent, handedness);
+	}
+#if BARYCENTRIC_CALCULATE
+	{
+		const float3 p = mul(inverse( surface.object.model ), float4(surface.position.world, 1)).xyz;
+	
+		const float3 a = points[0].position;
+		const float3 b = points[1].position;
+		const float3 c = points[2].position;
+
+		const float3 v0 = b - a;
+		const float3 v1 = c - a;
+		const float3 v2 = p - a;
+		const float d00 = dot(v0, v0);
+		const float d01 = dot(v0, v1);
+		const float d11 = dot(v1, v1);
+		const float d20 = dot(v2, v0);
+		const float d21 = dot(v2, v1);
+		const float denom = d00 * d11 - d01 * d01;
+		
+		const float v = (d11 * d20 - d01 * d21) / denom;
+		const float w = (d00 * d21 - d01 * d20) / denom;
+		const float u = 1.0f - v - w;
+
+		surface.barycentric = float3( u, v, w );
+	}
+#endif
+	
+	tri.vertex.position = points[0].position * surface.barycentric[0] + points[1].position * surface.barycentric[1] + points[2].position * surface.barycentric[2];
+	tri.vertex.normal = points[0].normal * surface.barycentric[0] + points[1].normal * surface.barycentric[1] + points[2].normal * surface.barycentric[2];
+	tri.vertex.uv = points[0].uv * surface.barycentric[0] + points[1].uv * surface.barycentric[1] + points[2].uv * surface.barycentric[2];
+	tri.vertex.st = points[0].st * surface.barycentric[0] + points[1].st * surface.barycentric[1] + points[2].st * surface.barycentric[2];
+	tri.vertex.tangent = points[0].tangent * surface.barycentric[0] + points[1].tangent * surface.barycentric[1] + points[2].tangent * surface.barycentric[2];
+
+
+	// bind position (seems to muck with the skybox + fog)
+#if 0 && BARYCENTRIC_CALCULATE
+	{
+		surface.position.world = mul(surface.object.model, float4(tri.vertex.position, 1.0 )).xyz;
+		surface.position.eye = mul(VIEW_MATRIX, float4(surface.position.world, 1.0)).xyz;
+	}
+#endif
+	// bind normals
+	{
+		surface.normal.world = normalize(mul(surface.object.model, float4(tri.vertex.normal, 0.0 )).xyz);
+	//	surface.normal.eye = mul(VIEW_MATRIX, float4(surface.normal.world, 0.0)).xyz;
+	}
+	// bind tangent
+	{
+		surface.tangent.world = mul(surface.object.model, float4(tri.vertex.tangent.xyz, 0.0)).xyz;
+		surface.tangent.world = normalize(surface.tangent.world - dot(surface.tangent.world, surface.normal.world) * surface.normal.world);
+		float3 bitangent = normalize(cross(surface.normal.world, surface.tangent.world)) * sign(tri.vertex.tangent.w);
+
+		// columns are (tangent, bitangent, normal)
+		surface.tbn = transpose(float3x3(surface.tangent.world, bitangent, surface.normal.world));
+	}
+	// bind UVs
+	{
+		surface.uv.xy = tri.vertex.uv;
+		surface.uv.z = 0;
+		surface.st.xy = tri.vertex.st;
+		surface.st.z = 0;
+	}
+
+	// bind UV derivatives
+	{
+		surface.dUvDx = float2(0.0);
+		surface.dUvDy = float2(0.0);
+
+	#if BARYCENTRIC && MULTISAMPLING
+		int2 size = textureSizeXY(samplerId);
+		int sampleIdx = msaa.currentID;
+	#elif BARYCENTRIC
+		int2 size = textureSizeXY(samplerId, 0);
+		int sampleIdx = 0;
+	#elif DEFERRED && MULTISAMPLING
+		int2 size = textureSizeXY(samplerUv);
+		int sampleIdx = msaa.currentID;
+	#elif DEFERRED
+		int2 size = textureSizeXY(samplerUv, 0);
+		int sampleIdx = 0;
+	#else
+		int2 size = imageSizeXY(outImage);
+		int sampleIdx = 0;
+	#endif
+
+#if BARYCENTRIC
+		int2 coord = int2(globalInvocationID.xy);
+		int layer = int(globalInvocationID.z);
+
+		uint2 centerID = TEXEL_FETCH_ARRAY(samplerId, int3(coord, layer), sampleIdx).xy;
+
+	#if BARYCENTRIC_CALCULATE
+		#if USE_CAMERA_VIEWPORT
+			float4x4 iProj = inverse( camera.viewport[surface.pass].projection );
+			float4x4 iView = inverse( camera.viewport[surface.pass].view );
+		#else
+			float4x4 iProj = ubo.eyes[surface.pass].iProjection;
+			float4x4 iView = ubo.eyes[surface.pass].iView;
+		#endif
+		float4x4 invModel = inverse(surface.object.model);
+
+		float3 pA = points[0].position;
+		float3 v0 = points[1].position - pA;
+		float3 v1 = points[2].position - pA;
+		float d00 = dot(v0, v0);
+		float d01 = dot(v0, v1);
+		float d11 = dot(v1, v1);
+		float denom = d00 * d11 - d01 * d01;
+	#endif
+
+		int2 offsetX[2] = { int2(1, 0), int2(-1, 0) };
+		int2 offsetY[2] = { int2(0, 1), int2(0, -1) };
+
+	#if !BARYCENTRIC_CALCULATE
+	#define FETCH_NEIGHBOR_UV(OFFSETS, OUT_GRAD) \
+		for (int i = 0; i < 2; ++i) { \
+			int2 off = OFFSETS[i]; \
+			int2 nCoord = coord + off; \
+			if ( nCoord.x >= 0 && nCoord.y >= 0 && nCoord.x < size.x && nCoord.y < size.y ) { \
+				if ( all(TEXEL_FETCH_ARRAY(samplerId, int3(nCoord, layer), sampleIdx).xy == centerID) ) { \
+					float3 bN = decodeBarycentrics(TEXEL_FETCH_ARRAY(samplerBary, int3(nCoord, layer), sampleIdx).xy); \
+					float2 uvN = points[0].uv * bN.x + points[1].uv * bN.y + points[2].uv * bN.z; \
+					OUT_GRAD = (uvN - surface.uv.xy) * float(off.x + off.y); \
+					break; \
+				} \
+			} \
+		}
+	#else
+	#define FETCH_NEIGHBOR_UV( OFFSETS, OUT_GRAD ) \
+		for (int i = 0; i < 2; ++i) { \
+			int2 off = OFFSETS[i]; \
+			int2 nCoord = coord + off; \
+			if ( nCoord.x >= 0 && nCoord.y >= 0 && nCoord.x < size.x && nCoord.y < size.y ) { \
+				if ( all(TEXEL_FETCH_ARRAY(samplerId, int3(nCoord, layer), sampleIdx).xy == centerID) ) { \
+					float dN = TEXEL_FETCH_ARRAY(samplerDepth, int3(nCoord, layer), sampleIdx).r; \
+					float2 inUvN = (float2(nCoord) / float2(size)) * 2.0f - 1.0f; \
+					float4 eyeN = mul(iProj, float4(inUvN, dN, 1.0)); \
+					float3 pN = mul(invModel, float4(mul(iView, (eyeN / eyeN.w)).xyz, 1.0)).xyz; \
+					float3 v2N = pN - pA; \
+					float vN = (d11 * dot(v2N, v0) - d01 * dot(v2N, v1)) / denom; \
+					float wN = (d00 * dot(v2N, v1) - d01 * dot(v2N, v0)) / denom; \
+					float2 uvN = points[0].uv * (1.0f - vN - wN) + points[1].uv * vN + points[2].uv * wN; \
+					OUT_GRAD = (uvN - surface.uv.xy) * float(off.x + off.y); \
+					break; \
+				} \
+			} \
+		}
+	#endif
+
+		FETCH_NEIGHBOR_UV( offsetX, surface.dUvDx );
+		FETCH_NEIGHBOR_UV( offsetY, surface.dUvDy );
+
+		#undef FETCH_NEIGHBOR_UV
+#endif
+		if ( all(surface.dUvDx == float2(0.0)) && all(surface.dUvDy == float2(0.0)) ) {
+		#if USE_CAMERA_VIEWPORT
+			float4x4 proj = camera.viewport[surface.pass].projection;
+		#else
+			float4x4 proj = ubo.eyes[surface.pass].projection;
+		#endif
+
+			float pixelSize = abs(surface.position.eye.z) * 2.0 / (proj[1][1] * float(size.y));
+			float geomArea = length(cross(e0, e1));
+			float uvArea = abs(dUv1.x * dUv2.y - dUv2.x * dUv1.y);
+			float uvPerMeter = sqrt(uvArea / max(geomArea, 0.00001));
+			float fallback = pixelSize * uvPerMeter;
+
+			surface.dUvDx = float2(fallback, 0.0);
+			surface.dUvDy = float2(0.0, fallback);
+		}
+	}
+	
+	populateSurfaceMaterial();
+}
+void populateSurface( uint instanceID, uint primitiveID ) {
+	surface.fragment = float4(0);
+	surface.light = float4(0);
+	surface.instance = instances[instanceID];
+	surface.object = objects[surface.instance.objectID];
+
+	const InstanceAddresses instanceAddresses = addresses[instanceID];
+	if ( !isValidAddress(instanceAddresses.index) ) return;
+	const DrawCommand drawCommand = ((DrawCommand*) instanceAddresses.indirect)[instanceAddresses.drawID];
+	const uint triangleID = primitiveID + (drawCommand.indexID / 3);
+	
+	uint* indexBuffer = (uint*) instanceAddresses.index;
+	uint3 indices = uint3(
+		indexBuffer[triangleID*3+0],
+		indexBuffer[triangleID*3+1],
+		indexBuffer[triangleID*3+2]
+	);
+
+	[unroll]
+	for ( uint k = 0; k < 3; ++k ) indices[k] += drawCommand.vertexID;
+
+	populateSurface( instanceAddresses, indices );
+}
+void populateSurface( RayTracePayload payload ) {
+	surface.fragment = float4(0);
+	surface.light = float4(0);
+	surface.instance = instances[payload.instanceID];
+	surface.object = objects[surface.instance.objectID];
+
+	if ( !payload.hit ) return;
+	surface.barycentric = decodeBarycentrics(payload.attributes);
+	populateSurface( payload.instanceID, payload.primitiveID );
+}
+#endif
+#endif

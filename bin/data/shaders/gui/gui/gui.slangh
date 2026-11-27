@@ -1,0 +1,24 @@
+#pragma once
+
+struct Gui {
+	float4 offset;
+	float4 color;
+	
+	int mode;
+	float depth;
+	float padding1;
+	float padding2;
+};
+
+struct Glyph {
+	float4 stroke;
+	
+	int2 range;
+	int spread;
+	float weight;
+
+	float fillWeight;
+	float scale;
+	uint padding2;
+	uint padding3;
+};

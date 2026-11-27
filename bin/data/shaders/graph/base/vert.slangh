@@ -1,0 +1,125 @@
+#pragma once
+
+[[vk::constant_id(0)]] const uint PASSES = 6;
+
+#include "../../common/macros.slangh"
+#include "../../common/structs.slangh"
+
+struct VertexInput {
+	[[vk::location(0)]] float3 inPos;
+	[[vk::location(1)]] float2 inUv;
+	[[vk::location(2)]] float4 inColor;
+	[[vk::location(3)]] float2 inSt;
+	[[vk::location(4)]] float3 inNormal;
+	[[vk::location(5)]] float4 inTangent;
+#if SKINNED
+	[[vk::location(6)]] uint4 inJoints;
+	[[vk::location(7)]] float4 inWeights;
+#endif
+};
+
+struct VertexOutput {
+	float4 position : SV_Position;
+	[[vk::location(0)]] nointerpolation uint4 outId;
+	[[vk::location(1)]] nointerpolation float4 outPOS0;
+	[[vk::location(2)]] float4 outPOS1;
+	[[vk::location(3)]] float3 outPosition;
+	[[vk::location(4)]] float2 outUv;
+	[[vk::location(5)]] float4 outColor;
+	[[vk::location(6)]] float2 outSt;
+	[[vk::location(7)]] float3 outNormal;
+	[[vk::location(8)]] float3 outTangent;
+	[[vk::location(9)]] float3 outBitangent;
+};
+
+struct PushBlock {
+	uint pass;
+	uint draw;
+	uint aux;
+};
+[[vk::push_constant]] ConstantBuffer<PushBlock> PushConstant;
+
+// GLSL's mat4(1.0) is the identity, but Slang's float4x4(1.0) fills every element with 1.0
+static const float4x4 IDENTITY = float4x4( 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 );
+
+struct Camera {
+	Viewport viewport[6];
+};
+[[vk::binding(0, 0)]] ConstantBuffer<Camera> camera;
+
+[[vk::binding(1, 0)]] StructuredBuffer<DrawCommand, Std430DataLayout> drawCommands;
+[[vk::binding(2, 0)]] StructuredBuffer<Instance, Std140DataLayout> instances;
+[[vk::binding(3, 0)]] StructuredBuffer<Object, Std140DataLayout> objects;
+
+#if SKINNED
+	typealias Joint = column_major float4x4;
+	[[vk::binding(4, 0)]] StructuredBuffer<Joint, Std140DataLayout> joints;
+#endif
+
+float4 snap(float4 vertex, float2 resolution) {
+    float4 snappedPos = vertex;
+    snappedPos.xyz = vertex.xyz / vertex.w;
+    snappedPos.xy = floor(resolution * snappedPos.xy) / resolution;
+    snappedPos.xyz *= vertex.w;
+    return snappedPos;
+}
+
+[shader("vertex")]
+VertexOutput main(
+	VertexInput input,
+	uint vertexIndex : SV_VulkanVertexID,
+	uint instanceIndex : SV_VulkanInstanceID,
+	uint drawIndex : SV_DrawIndex,
+	uint viewIndex : SV_ViewID
+) {
+	VertexOutput output;
+
+	const uint drawID = drawIndex;
+	const uint triangleID = vertexIndex / 3;
+	const DrawCommand drawCommand = drawCommands[drawID];
+	const uint instanceID = instanceIndex;
+	const Instance instance = instances[instanceID];
+	const Object object = objects[instance.objectID];
+	const uint jointID = instance.jointID;
+
+	uint viewportIndex = viewIndex;
+	if ( PushConstant.aux == 1 ) viewportIndex += 2;
+
+#if BAKING
+	const float4x4 view = IDENTITY;
+	const float4x4 projection = IDENTITY;
+#else
+	const float4x4 view = camera.viewport[viewportIndex].view;
+	const float4x4 projection = camera.viewport[viewportIndex].projection;
+#endif
+#if SKINNED 
+	float4x4 skinned = IDENTITY;
+	if ( !(joints.getCount() <= 0 || jointID < 0) ) {
+		skinned = input.inWeights.x * joints[jointID + int(input.inJoints.x)] + input.inWeights.y * joints[jointID + int(input.inJoints.y)] + input.inWeights.z * joints[jointID + int(input.inJoints.z)] + input.inWeights.w * joints[jointID + int(input.inJoints.w)];
+	}
+#else
+	const float4x4 skinned = IDENTITY;
+#endif
+	const float4x4 model = instances.getCount() <= 0 ? skinned : mul(object.model, skinned);
+//	const float4x4 model = mul(object.model, skinned);
+
+
+#if BAKING
+	output.position = float4(input.inSt * 2.0 - 1.0, 0.0, 1.0);
+#else
+	output.position = mul(projection, mul(view, mul(model, float4(input.inPos.xyz, 1.0))));
+#endif
+	output.outPOS0 = output.position;
+	output.outPOS1 = output.position;
+
+	output.outId = uint4(triangleID, drawID, instanceID, /*PushConstant.pass*/viewIndex);
+	
+	output.outPosition = mul(model, float4(input.inPos.xyz, 1.0)).xyz;
+	output.outUv = input.inUv;
+	output.outSt = input.inSt;
+	output.outColor = input.inColor * object.color;
+	output.outNormal = normalize(mul(model, float4(input.inNormal.xyz, 0.0)).xyz);
+	output.outTangent = normalize(mul(model, input.inTangent).xyz);
+	output.outBitangent = normalize(mul(model, float4(cross( input.inNormal.xyz, input.inTangent.xyz ), 0.0)).xyz);
+	return output;
+}

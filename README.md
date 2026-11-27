@@ -10,6 +10,7 @@ An unnamed, almost-entirely from-scratch, engine written in C++.
 
 While the build system is fairly barebones and robust under `make`, dependency tracking is not.
 * Ensure all requested dependencies under `REQ_DEPS` are available in your build system, as well as a valid compiler under `CC`/`CXX`.
+* Shaders under `./bin/data/shaders/` are written in [Slang](https://github.com/shader-slang/slang) and compiled to SPIR-V with `slangc` (Slang 2026.5 or newer; override `SLANGC` if it isn't the one bundled with the Vulkan SDK), alongside `spirv-opt`/`spirv-lint`. Run `make shaders` to only build those.
 
 Configuration for build targets are available under `./makefiles/` are available with the naming convention `${system}.${compiler}.make`.
 * Additional compiler flags and `make` variables can be specified here.

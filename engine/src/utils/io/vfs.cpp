@@ -727,7 +727,12 @@ bool uf::vfs::isPhysical( const uf::stl::string& path ) {
 	#define VFS_BASE "./data/"
 #endif
 
+// sys:// is the filesystem itself, on unix the mount's base has to be `/` or lookups go relative to the cwd
+#if UF_ENV_WINDOWS
 UF_VFS_MOUNT_CPP( uf::vfs::createDiskMount, "sys://", 999 );
+#else
+UF_VFS_MOUNT_CPP( uf::vfs::createDiskMount, "sys:///", 999 );
+#endif
 UF_VFS_MOUNT_CPP( uf::vfs::createDiskMount, "mdl://" VFS_BASE "models", 100 );
 UF_VFS_MOUNT_CPP( uf::vfs::createDiskMount, "scene://" VFS_BASE "scenes", 100 );
 UF_VFS_MOUNT_CPP( uf::vfs::createDiskMount, "ent://" VFS_BASE "entities", 100 );

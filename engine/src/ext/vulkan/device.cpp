@@ -1,5 +1,10 @@
 #if UF_USE_VULKAN
 
+#include <mutex>
+
+namespace {
+	std::mutex checkpointMutex;
+}
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/device.h>
 #include <uf/ext/vulkan/graphic.h>
@@ -662,9 +667,7 @@ void ext::vulkan::Device::flushCommandBuffer( VkCommandBuffer commandBuffer, Que
 			VkResult res = vkWaitForFences( this->logicalDevice, 1, &fence, VK_TRUE, VK_DEFAULT_FENCE_TIMEOUT );
 			VK_CHECK_QUEUE_CHECKPOINT( queue, res );
 
-			uf::checkpoint::deallocate(checkpoints[commandBuffer]);
-			checkpoints[commandBuffer] = NULL;
-			checkpoints.erase(commandBuffer);
+			this->releaseCheckpoint( commandBuffer );
 
 			this->destroyFence( fence );
 
@@ -681,6 +684,7 @@ void ext::vulkan::Device::flushCommandBuffer( VkCommandBuffer commandBuffer, Que
 pod::Checkpoint* ext::vulkan::Device::markCommandBuffer( VkCommandBuffer commandBuffer, pod::Checkpoint::Type type, const uf::stl::string& name, const uf::stl::string& info ) {
 	if ( !ext::vulkan::settings::validation::checkpoints ) return NULL;
 
+	std::lock_guard<std::mutex> lock( ::checkpointMutex );
 	pod::Checkpoint* previous = checkpoints[commandBuffer];
 	pod::Checkpoint* pointer = uf::checkpoint::allocate( type, name, info, previous );
 	if ( ext::vulkan::vkCmdSetCheckpointNV ) ext::vulkan::vkCmdSetCheckpointNV(commandBuffer, pointer);
@@ -721,9 +725,7 @@ void ext::vulkan::Device::flushCommandBuffer( ext::vulkan::CommandBuffer& comman
 			VkResult res = vkWaitForFences( this->logicalDevice, 1, &fence, VK_TRUE, VK_DEFAULT_FENCE_TIMEOUT );
 			VK_CHECK_QUEUE_CHECKPOINT( queue, res );
 
-			uf::checkpoint::deallocate(checkpoints[commandBuffer.handle]);
-			checkpoints[commandBuffer.handle] = NULL;
-			checkpoints.erase(commandBuffer.handle);
+			this->releaseCheckpoint( commandBuffer.handle );
 
 			this->destroyFence( fence );
 
@@ -741,6 +743,7 @@ void ext::vulkan::Device::flushCommandBuffer( ext::vulkan::CommandBuffer& comman
 pod::Checkpoint* ext::vulkan::Device::markCommandBuffer( CommandBuffer& commandBuffer, pod::Checkpoint::Type type, const uf::stl::string& name, const uf::stl::string& info ) {
 	if ( !ext::vulkan::settings::validation::checkpoints ) return NULL;
 
+	std::lock_guard<std::mutex> lock( ::checkpointMutex );
 	pod::Checkpoint* previous = checkpoints[commandBuffer];
 	pod::Checkpoint* pointer = uf::checkpoint::allocate( type, name, info, previous );
 	if ( ext::vulkan::vkCmdSetCheckpointNV ) ext::vulkan::vkCmdSetCheckpointNV(commandBuffer, pointer);
@@ -1800,13 +1803,29 @@ void ext::vulkan::Device::destroy() {
 	}
 }
 
+// descriptor pools need external sync, a double push to usedPools freed one twice at teardown
+namespace {
+	std::mutex descriptorAllocatorMutex;
+}
+
+void ext::vulkan::Device::releaseCheckpoint( VkCommandBuffer commandBuffer ) {
+	std::lock_guard<std::mutex> lock( ::checkpointMutex );
+	auto it = this->checkpoints.find( commandBuffer );
+	if ( it == this->checkpoints.end() ) return;
+	uf::checkpoint::deallocate( it->second );
+	this->checkpoints.erase( it );
+}
+
 void ext::vulkan::DescriptorAllocator::initialize(VkDevice inDevice) {
+	std::lock_guard<std::mutex> lock( descriptorAllocatorMutex );
 	device = inDevice;
 	currentPool = createPool();
 }
 
 void ext::vulkan::DescriptorAllocator::destroy() {
+	std::lock_guard<std::mutex> lock( descriptorAllocatorMutex );
 	if ( currentPool ) vkDestroyDescriptorPool(device, currentPool, nullptr);
+	currentPool = VK_NULL_HANDLE;
 	for ( auto p : usedPools ) vkDestroyDescriptorPool(device, p, nullptr);
 	usedPools.clear();
 }
@@ -1825,6 +1844,7 @@ VkDescriptorPool ext::vulkan::DescriptorAllocator::createPool() {
 }
 
 bool ext::vulkan::DescriptorAllocator::allocate( VkDescriptorSet* set, VkDescriptorSetLayout layout ) {
+	std::lock_guard<std::mutex> lock( descriptorAllocatorMutex );
 	if ( currentPool == VK_NULL_HANDLE ) currentPool = createPool();
 
 	VkDescriptorSetAllocateInfo allocInfo = {};

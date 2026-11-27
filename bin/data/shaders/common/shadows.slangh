@@ -1,0 +1,156 @@
+#pragma once
+
+static const float2 poissonDisk[16] = {
+   float2( -0.94201624, -0.39906216 ), 
+   float2( 0.94558609, -0.76890725 ), 
+   float2( -0.094184101, -0.92938870 ), 
+   float2( 0.34495938, 0.29387760 ), 
+   float2( -0.91588581, 0.45771432 ), 
+   float2( -0.81544232, -0.87912464 ), 
+   float2( -0.38277543, 0.27676845 ), 
+   float2( 0.97484398, 0.75648379 ), 
+   float2( 0.44323325, -0.97511554 ), 
+   float2( 0.53742981, -0.47373420 ), 
+   float2( -0.26496911, -0.41893023 ), 
+   float2( 0.79197514, 0.19090188 ), 
+   float2( -0.24188840, 0.99706507 ), 
+   float2( -0.81409955, 0.91437590 ), 
+   float2( 0.19984126, 0.78641367 ), 
+   float2( 0.14383161, -0.14100790 ) 
+};
+
+#ifndef SHADOW_SAMPLES
+	#define SHADOW_SAMPLES ubo.settings.lighting.shadowSamples
+#endif
+
+// the voxelizer and gui define CUBEMAPS as a macro to disable omni-directional shadows; elsewhere it is a specialization constant
+#if defined(CUBEMAPS)
+	#define OMNI_SHADOWS_DISABLED CUBEMAPS
+#else
+	#define OMNI_SHADOWS_DISABLED 0
+#endif
+#if OMNI_SHADOWS_DISABLED
+float omniShadowMap( Light light, float def ) {
+	return 1.0;
+}
+#else
+float omniShadowMap( Light light, float def ) {
+	float factor = 1.0;
+
+	// GLSL's column-major matrix constructors, written out row by row
+	static const float4x4 views[6] = {
+		float4x4( 0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1 ),
+		float4x4( 0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 1 ),
+		float4x4( 1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1 ),
+		float4x4( 1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1 ),
+		float4x4( 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ),
+		float4x4( -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1 )
+	};
+	
+	const float3 D = normalize(surface.position.world - light.position);
+	const float3 N = abs(D);
+	uint A = N.y > N.x ? 1 : 0;
+	A = N.z > N[A] ? 2 : A;
+	uint index = A * 2;
+	if ( D[A] < 0.0 ) ++index;
+	
+	float4 positionClip = mul(light.projection, mul(views[index], float4(surface.position.world - light.position, 1.0)));
+	positionClip.xy /= positionClip.w;
+
+	if ( positionClip.x < -1 || positionClip.x >= 1 ) return 1.0f;
+	if ( positionClip.y < -1 || positionClip.y >= 1 ) return 1.0f;
+	if ( positionClip.z <= 0 || positionClip.z >= 1 ) return 1.0f;
+
+	const float bias = light.depthBias;
+	const float eyeDepth = abs(positionClip.z / positionClip.w);
+
+	static const float3 sampleOffsetDirections[20] = {
+		float3( 1,  1,  1), float3( 1, -1,  1), float3(-1, -1,  1), float3(-1,  1,  1), 
+		float3( 1,  1, -1), float3( 1, -1, -1), float3(-1, -1, -1), float3(-1,  1, -1),
+		float3( 1,  1,  0), float3( 1, -1,  0), float3(-1, -1,  0), float3(-1,  1,  0),
+		float3( 1,  0,  1), float3(-1,  0,  1), float3( 1,  0, -1), float3(-1,  0, -1),
+		float3( 0,  1,  1), float3( 0, -1,  1), float3( 0, -1, -1), float3( 0,  1, -1)
+	};
+	
+	float sampled = 0;
+	const int samples = int(SHADOW_SAMPLES);
+	// cubemap point light
+	if ( light.typeMap == 1 ) {
+		if ( samples < 1 ) {
+			sampled = SAMPLE_IMPLICIT_LOD(samplerCubemaps[NONUNIFORM(light.indexMap)], D).r ;
+		} else {
+			for ( int i = 0; i < samples; ++i ) {
+				const int idx = int( float(samples) * interleavedGradientNoise(surface.fragCoord.xy + float(i))) % samples;
+				float2 poisson = poissonDisk[idx] / 700.0;
+				float3 P = float3( poisson.xy, (poisson.x + poisson.y) * 0.5 );
+				sampled = SAMPLE_IMPLICIT_LOD(samplerCubemaps[NONUNIFORM(light.indexMap)], D + P).r ;
+				if ( eyeDepth < sampled - bias ) factor -= 1.0 / samples;
+			}
+			return factor;
+		}
+	// separated point lights
+	} else if ( light.typeMap == 2 ) {
+		const float2 uv = positionClip.xy * 0.5 + 0.5;
+		if ( samples < 1 ) {
+			sampled = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap + index)], uv).r ;
+		} else {
+			for ( int i = 0; i < samples; ++i ) {
+				const int idx = int( float(samples) * interleavedGradientNoise(surface.fragCoord.xy + float(i))) % samples;
+				sampled = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap + index)], uv + poissonDisk[idx] / 700.0).r ;
+				if ( eyeDepth < sampled - bias ) factor -= 1.0 / samples;
+			}
+			return factor;
+		}
+	}
+	return eyeDepth < sampled - bias ? 0.0 : factor;
+}
+#endif
+float shadowFactor( Light light, float def ) {
+#if RT
+	return shadowFactorRT( light, def );
+#else
+	if ( light.typeMap != 0 ) return omniShadowMap( light, def );
+	
+	if ( !validTextureIndex(light.indexMap) )
+	#if VXGI
+		return shadowFactorVXGI( light, def );
+	#else
+		return 1.0;
+	#endif
+
+	float4 positionClip = mul(light.projection, mul(light.view, float4(surface.position.world, 1.0)));
+	positionClip.xyz /= positionClip.w;
+
+	if ( positionClip.x < -1 || positionClip.x >= 1 ) return def;
+	if ( positionClip.y < -1 || positionClip.y >= 1 ) return def;
+	if ( positionClip.z <= 0 || positionClip.z >= 1 ) return def;
+
+	float factor = 1.0;
+
+	// spot light
+	if ( abs(light.type) == 2 || abs(light.type) == 3 ) {
+		const float dist = length( positionClip.xy );
+		if ( dist > 0.5 ) return def;
+		
+		// spot light with attenuation
+		if ( abs(light.type) == 3 ) {
+			factor = 1.0 - (pow(dist * 2,2.0));
+		}
+	}
+	
+	const float2 uv = positionClip.xy * 0.5 + 0.5;
+	const float bias = light.depthBias;
+	const float eyeDepth = positionClip.z;
+	const int samples = int(SHADOW_SAMPLES);
+	uint shadowWidth, shadowHeight, shadowLevels;
+	samplerTextures[NONUNIFORM(light.indexMap)].GetDimensions(0, shadowWidth, shadowHeight, shadowLevels);
+	const float invResolution = 1.0 / shadowWidth;
+	if ( samples < 1 ) return eyeDepth < SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap)], uv).r - bias ? 0.0 : factor;
+	for ( int i = 0; i < samples; ++i ) {
+		const int index = int( float(samples) * interleavedGradientNoise(surface.fragCoord.xy + float(i))) % samples;
+		const float lightDepth = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap)], uv + poissonDisk[index] * invResolution).r;
+		if ( eyeDepth < lightDepth - bias ) factor -= 1.0 / samples;
+	}
+	return factor;
+#endif
+}

@@ -83,6 +83,7 @@ void ext::al::Listener::set( ALenum name, ALfloat x, ALfloat y, ALfloat z ) {
 	AL_CHECK_RESULT_ENUM(alListener3f, name, x, y, z);
 }
 void ext::al::Listener::set( ALenum name, const ALfloat* values ) {
+	if ( !AL_ACTIVE() ) return;
 	alListenerfv(name, values);
 }
 //
@@ -91,7 +92,7 @@ void ext::al::Source::initialize() {
 	AL_CHECK_RESULT(alGenSources(1, &this->m_index));
 }
 void ext::al::Source::destroy() {
-	if ( this->m_index && alIsSource(this->m_index) ) {
+	if ( this->m_index && AL_ACTIVE() && alIsSource(this->m_index) ) {
 		AL_CHECK_RESULT(alDeleteSources(1, &this->m_index));
 	}
 	this->m_index = 0;
@@ -240,7 +241,7 @@ void ext::al::Source::stop() {
 	AL_CHECK_RESULT(alSourceStop(this->m_index));
 }
 bool ext::al::Source::playing() const {
-	ALCenum state;
+	ALCenum state = AL_STOPPED;
 	AL_CHECK_RESULT(alGetSourcei(this->m_index, AL_SOURCE_STATE, &state));
 	return state == AL_PLAYING;
 }
@@ -314,7 +315,7 @@ void ext::al::Filter::initialize() {
 	AL_CHECK_RESULT(alFilteri(this->m_index, AL_FILTER_TYPE, AL_FILTER_LOWPASS));
 }
 void ext::al::Filter::destroy() {
-	if ( this->m_index && alIsFilter(this->m_index) ) {
+	if ( this->m_index && AL_ACTIVE() && alIsFilter(this->m_index) ) {
 		AL_CHECK_RESULT(alDeleteFilters(1, &this->m_index));
 	}
 	this->m_index = 0;
@@ -337,7 +338,7 @@ void ext::al::Effect::initialize() {
 }
 
 void ext::al::Effect::destroy() {
-	if ( this->m_index && alIsEffect(this->m_index) ) {
+	if ( this->m_index && AL_ACTIVE() && alIsEffect(this->m_index) ) {
 		AL_CHECK_RESULT(alDeleteEffects(1, &this->m_index));
 	}
 	this->m_index = 0;
@@ -356,7 +357,7 @@ void ext::al::EffectSlot::initialize() {
 	AL_CHECK_RESULT(alGenAuxiliaryEffectSlots(1, &this->m_index));
 }
 void ext::al::EffectSlot::destroy() {
-	if ( this->m_index && alIsAuxiliaryEffectSlot(this->m_index) ) {
+	if ( this->m_index && AL_ACTIVE() && alIsAuxiliaryEffectSlot(this->m_index) ) {
 		AL_CHECK_RESULT(alDeleteAuxiliaryEffectSlots(1, &this->m_index));
 	}
 	this->m_index = 0;
