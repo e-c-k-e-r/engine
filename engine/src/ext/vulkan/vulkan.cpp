@@ -720,10 +720,7 @@ void ext::vulkan::render() {
 			tuple.fences.clear();
 			auto& pool = device.reusable.commandBuffers[queueType][threadId];
 			for ( auto commandBuffer : tuple.commandBuffers ) {
-				if ( auto it = device.checkpoints.find(commandBuffer); it != device.checkpoints.end() ) {
-					uf::checkpoint::deallocate( it->second );
-					device.checkpoints.erase( it );
-				}
+				device.releaseCheckpoint( commandBuffer );
 				pool.emplace( commandBuffer );
 			}
 			tuple.commandBuffers.clear();
@@ -924,10 +921,7 @@ void ext::vulkan::flushCommandBuffers() {
 		for ( auto fence : tuple.fences ) device.destroyFence(fence);
 		auto& pool = device.reusable.commandBuffers[queueType][threadId];
 		for ( auto commandBuffer : tuple.commandBuffers ) {
-			if ( auto it = device.checkpoints.find(commandBuffer); it != device.checkpoints.end() ) {
-				uf::checkpoint::deallocate(it->second);
-				device.checkpoints.erase(it);
-			}
+			device.releaseCheckpoint( commandBuffer );
 			pool.emplace(commandBuffer);
 		}
 		return true;

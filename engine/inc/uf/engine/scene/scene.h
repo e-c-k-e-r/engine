@@ -3,6 +3,8 @@
 #include <uf/engine/object/object.h>
 #include <uf/utils/camera/camera.h>
 
+#include <memory>
+
 #define UF_SCENE_USE_GRAPH 1
 
 namespace uf {
@@ -13,8 +15,25 @@ namespace uf {
 		uf::Entity& getController();
 		const uf::Entity& getController() const;
 
-		const uf::stl::vector<uf::Entity*>& getGraph();
-		uf::stl::vector<uf::Entity*> getGraph( bool );
+		// A stable, immutable view of the scene's entities (copy-on-write): invalidateGraph() makes the next getGraph() rebuild and publish a new one, and a Graph
+		// that was already handed out never changes, so it is safe to iterate while entities are added or removed. Copying one is a refcount.
+		// Reverse order: `for ( auto entity : std::views::reverse( graph ) )`.
+		class Graph {
+		public:
+			typedef uf::stl::vector<uf::Entity*> container_t;
+
+			explicit Graph( std::shared_ptr<const container_t> pointer ) : m_pointer( std::move( pointer ) ) {}
+
+			container_t::const_iterator begin() const { return m_pointer->begin(); }
+			container_t::const_iterator end() const { return m_pointer->end(); }
+			size_t size() const { return m_pointer->size(); }
+			bool empty() const { return m_pointer->empty(); }
+			uf::Entity* operator[]( size_t i ) const { return (*m_pointer)[i]; }
+			const container_t& get() const { return *m_pointer; }
+		private:
+			std::shared_ptr<const container_t> m_pointer;
+		};
+		Graph getGraph();
 		void invalidateGraph();
 
 		template<typename T> T& getController() {

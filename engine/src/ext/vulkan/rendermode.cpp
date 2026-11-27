@@ -336,9 +336,7 @@ void ext::vulkan::RenderMode::cleanupAllCommands() {
 	*/
 		
 		for ( auto& commandBuffer : commandBuffers ) {
-			uf::checkpoint::deallocate(device->checkpoints[commandBuffer]);
-			device->checkpoints[commandBuffer] = NULL;
-			device->checkpoints.erase(commandBuffer);
+			device->releaseCheckpoint( commandBuffer );
 		}
 
 		{
@@ -368,9 +366,7 @@ void ext::vulkan::RenderMode::cleanupCommands( uf::thread::id_t id ) {
 	*/
 
 		for ( auto& commandBuffer : commandBuffers ) {
-			uf::checkpoint::deallocate(device->checkpoints[commandBuffer]);
-			device->checkpoints[commandBuffer] = NULL;
-			device->checkpoints.erase(commandBuffer);
+			device->releaseCheckpoint( commandBuffer );
 		}
 
 		{

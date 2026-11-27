@@ -237,7 +237,7 @@ namespace binds {
 		//	delete &object;
 		};
 		uf::stl::vector<uf::Entity*> all() {
-			return uf::scene::getCurrentScene().getGraph();
+			return uf::scene::getCurrentScene().getGraph().get();
 		}
 	}
 	namespace string {

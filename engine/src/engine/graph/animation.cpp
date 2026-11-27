@@ -68,8 +68,13 @@ namespace {
 		}
 	}
 
+	// graph.nodes is indexed by the glTF node index (gltf.cpp: nodes.resize(model.nodes.size()), animation channels target the same indices),
+	// so node 0 is an ordinary node and the scene root is the separate graph.root (index -1); anything out of range reads as the root
+	inline bool validNode( const pod::Graph& graph, int32_t index ) {
+		return 0 <= index && (size_t) index < graph.nodes.size();
+	}
 	pod::Matrix4f localMatrix( const pod::Graph& graph, int32_t index ) {
-		auto& node = 0 < index && index <= graph.nodes.size() ? graph.nodes[index] : graph.root;
+		auto& node = ::validNode( graph, index ) ? graph.nodes[index] : graph.root;
 		auto& transform = node.transform;
 		return
 			uf::matrix::translate( uf::matrix::identity(), transform.position ) *
@@ -78,9 +83,10 @@ namespace {
 	}
 	pod::Matrix4f worldMatrix( const pod::Graph& graph, int32_t index ) {
 		pod::Matrix4f matrix = ::localMatrix( graph, index );
-		auto& node = 0 < index && index <= graph.nodes.size() ? graph.nodes[index] : graph.root;
+		auto& node = ::validNode( graph, index ) ? graph.nodes[index] : graph.root;
 		int32_t parent = node.parent;
-		while ( 0 < parent && parent <= graph.nodes.size() ) {
+		// the step limit only guards against a parent cycle in malformed data
+		for ( size_t steps = 0; ::validNode( graph, parent ) && steps < graph.nodes.size(); ++steps ) {
 			matrix = ::localMatrix( graph, parent ) * matrix;
 			parent = graph.nodes[parent].parent;
 		}
