@@ -346,6 +346,12 @@ uf::stl::string uf::asset::load( uf::asset::Payload& payload ) {
 //	DC_STATS();
 #endif
 
+	// an asset loaded into an entity's component whose entity has been destroyed in the meantime (the load is asynchronous) has nowhere to go
+	if ( payload.asComponent && payload.object.uid && !uf::Entity::find( payload.object.uid ) ) {
+		UF_MSG_DEBUG("Dropping {}: its entity ({}) is gone", filename, payload.object.uid);
+		return "";
+	}
+
 	#define UF_ASSET_REGISTER(type)\
 		type& asset = payload.asComponent && payload.object.pointer ? payload.object.pointer->getComponent<type>() : uf::asset::get<type>( payload );
 

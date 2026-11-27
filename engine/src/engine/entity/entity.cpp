@@ -6,6 +6,21 @@
 #include <uf/utils/io/iostream.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/string/ext.h>
+#include <uf/utils/memory/unordered_map.h>
+
+#include <shared_mutex>
+
+namespace {
+	// uid -> entity for every entity that has one (setUid / unsetUid keep it). Never destroyed: entities are freed during static destruction too
+	struct UidIndex {
+		std::shared_mutex mutex;
+		uf::stl::unordered_map<size_t, uf::Entity*> map;
+	};
+	UidIndex& uidIndex() {
+		static UidIndex* index = new UidIndex;
+		return *index;
+	}
+}
 
 uf::Entity uf::Entity::null;
 std::size_t uf::Entity::uids = 0;
@@ -31,11 +46,29 @@ bool uf::Entity::operator==( const uf::Entity& e ) const {
 }
 void uf::Entity::setUid() {
 	uf::scene::invalidateGraphs();
+	auto& index = uidIndex();
+	std::unique_lock lock( index.mutex );
+	if ( this->m_uid ) index.map.erase( this->m_uid );
 	this->m_uid = ++uf::Entity::uids;
+	index.map[this->m_uid] = this;
 }
 void uf::Entity::unsetUid() {
 	uf::scene::invalidateGraphs();
+	if ( !this->m_uid ) return;
+	auto& index = uidIndex();
+	std::unique_lock lock( index.mutex );
+	index.map.erase( this->m_uid );
 	this->m_uid = 0;
+}
+uf::Entity* uf::Entity::find( size_t uid ) {
+	if ( !uid ) return NULL;
+	auto& index = uidIndex();
+	std::shared_lock lock( index.mutex );
+	auto it = index.map.find( uid );
+	return it != index.map.end() ? it->second : NULL;
+}
+bool uf::Entity::alive( const uf::Entity* pointer, size_t uid ) {
+	return pointer && uid && uf::Entity::find( uid ) == pointer;
 }
 bool uf::Entity::hasParent() const {
 	return this->m_parent;
@@ -140,20 +173,7 @@ void uf::Entity::process( std::function<void(uf::Entity*, int)> fn, int depth ) 
 	}
 }
 uf::Entity* uf::Entity::globalFindByUid( size_t uid ) {
-/*
-	for ( auto& allocation : uf::Entity::memoryPool.allocations() ) {
-		uf::Entity* entity = (uf::Entity*) (allocation.pointer);
-		if ( entity->getUid() == uid ) return entity;
-	}
-*/
-	{
-		auto& scene = uf::scene::getCurrentScene();
-		auto/*&*/ graph = scene.getGraph();
-		for ( uf::Entity* entity : graph ) {
-			if ( entity->getUid() == uid ) return entity;
-		}
-	}
-	return NULL;
+	return uf::Entity::find( uid );
 }
 uf::Entity* uf::Entity::globalFindByName( const uf::stl::string& name ) {
 /*

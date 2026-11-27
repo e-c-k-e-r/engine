@@ -13,6 +13,9 @@
 
 #include <functional>
 #include <type_traits>
+#include <atomic>
+#include <memory>
+#include <shared_mutex>
 
 #include "payloads.h"
 
@@ -46,8 +49,13 @@ namespace uf {
 	#else
 		typedef uf::stl::string name_t;
 	#endif
-		typedef uf::stl::vector<pod::Hook> hooks_t;
-		typedef uf::stl::unordered_map<name_t, hooks_t> container_t;
+		// a hook can be removed while a dispatch that already holds it is running: `removed` makes that dispatch skip it (see hook.cpp)
+		struct Entry {
+			pod::Hook hook;
+			std::atomic<bool> removed{ false };
+		};
+		typedef uf::stl::vector<std::shared_ptr<Entry>> entries_t;
+		typedef uf::stl::unordered_map<name_t, std::shared_ptr<entries_t>> container_t;
 
 		typedef pod::Hook::userdata_t argument_t;
 		typedef uf::stl::vector<pod::Hook::userdata_t> return_t;
@@ -56,8 +64,9 @@ namespace uf {
 		// names are hashed at the call site, so whoever wants human-readable event names has to intern the text itself (console's headless watch/event does)
 		std::function<void(const name_t&, const pod::Hook::userdata_t&)> callObserver;
 	protected:
-		static size_t uids;
+		static std::atomic<size_t> uids;
 		uf::Hooks::container_t m_container;
+		mutable std::shared_mutex m_mutex; // guards m_container; callbacks never run under it
 	public:
 		bool exists( const name_t& name );
 		void removeHook( const name_t& name, size_t uid );

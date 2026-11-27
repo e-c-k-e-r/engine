@@ -1,5 +1,6 @@
 #if UF_USE_VULKAN
 
+#include <uf/utils/debug/profile.h>
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/ext/vulkan/graphic.h>
@@ -539,6 +540,12 @@ void ext::vulkan::tick() {
 
 	auto tasks = uf::thread::schedule( settings::invariant::multithreadedRecording );
 	for ( auto& renderMode : renderModes ) { if ( !renderMode || (renderMode->executed && !renderMode->execute) ) continue;
+		// (`profile counters`: which render modes are rebuilt or re-recorded, and why: the global flag, their own, or a re-record)
+		if ( uf::profile::enabled ) {
+			if ( ext::vulkan::states::rebuild ) uf::profile::count( FMT_FORMAT( "renderer rebuild (global flag): {}", renderMode->getDisplayName() ).c_str() );
+			else if ( renderMode->rebuild ) uf::profile::count( FMT_FORMAT( "renderer rebuild (its own flag): {}", renderMode->getDisplayName() ).c_str() );
+			else if ( renderMode->rerecord ) uf::profile::count( FMT_FORMAT( "renderer re-record: {}", renderMode->getDisplayName() ).c_str() );
+		}
 		if ( ext::vulkan::states::rebuild || renderMode->rebuild ) tasks.queue([renderMode]{
 			renderMode->synchronize();
 			renderMode->cleanupAllCommands();

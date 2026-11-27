@@ -45,8 +45,9 @@ template<typename T> pod::Resolvable<T> uf::Entity::resolvable() {
 }
 template<typename T> T& uf::Entity::resolve( const pod::Resolvable<T>& resolvable ) {
 	if ( resolvable.uid ) {
-		uf::Entity* entity = uf::Entity::globalFindByUid( resolvable.uid );
-		if ( entity ) return entity->as<T>();
+		// the uid is the authority: when nothing has it any more the entity is gone, and the pointer is a dangling one
+		uf::Entity* entity = uf::Entity::find( resolvable.uid );
+		return entity ? entity->as<T>() : uf::Entity::null.as<T>();
 	}
 	if ( resolvable.pointer ) return ((uf::Entity*) resolvable.pointer)->as<T>();
 	return uf::Entity::null.as<T>();

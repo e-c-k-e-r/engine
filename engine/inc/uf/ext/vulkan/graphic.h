@@ -1,5 +1,6 @@
 #pragma once 	
 
+#include <atomic>
 #include <uf/ext/vulkan/device.h>
 #include <uf/ext/vulkan/swapchain.h>
 #include <uf/ext/vulkan/initializers.h>
@@ -92,7 +93,17 @@ namespace ext {
 		struct UF_API Graphic : public Buffers {
 			GraphicDescriptor descriptor = {};
 
-			bool initialized = false;
+			// set by one render mode's task while another's is reading it (TSAN: bindPipelines() -> update() against createCommandBuffers()): a plain bool was a data race. It is
+			// copyable and reads and writes like the bool it was.
+			struct AtomicFlag {
+				std::atomic<bool> value{ false };
+				AtomicFlag() = default;
+				AtomicFlag( bool v ) : value( v ) {}
+				AtomicFlag( const AtomicFlag& other ) : value( other.value.load() ) {}
+				AtomicFlag& operator=( const AtomicFlag& other ) { value.store( other.value.load() ); return *this; }
+				AtomicFlag& operator=( bool v ) { value.store( v ); return *this; }
+				operator bool() const { return value.load(); }
+			} initialized;
 			bool process = true;
 			Material material = {};
 			

@@ -1,6 +1,7 @@
 #include "behavior.h"
 
 #include <uf/utils/time/time.h>
+#include <uf/utils/debug/profile.h>
 #include <uf/utils/io/iostream.h>
 #include <uf/utils/math/vector.h>
 #include <uf/utils/math/transform.h>
@@ -970,6 +971,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	bindBuffers( self, graphic, renderMode, shaderType, shaderPipeline );
 }
 void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic& graphic, uf::renderer::RenderMode& renderMode, const uf::stl::string& shaderType, const uf::stl::string& shaderPipeline ) {
+	UF_PROFILE_ZONE("scene: bind buffers"); // (a descriptor rewrite in here is what makes the render mode re-record, see `profile counters`)
 	auto/*&*/ graph = this->getGraph();
 	auto& controller = this->getController();
 //	auto& camera = controller.getComponent<uf::Camera>();
@@ -1278,8 +1280,10 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		};
 	}
 
-	uf::stl::vector<VkImage> previousTextures;
-	for ( auto& texture : graphic.material.textures ) previousTextures.emplace_back(texture.image);
+	// what the graphic's descriptor sets were last written with, to be compared with what is bound now
+	uf::stl::vector<VkDescriptorImageInfo> previousTextures;
+	previousTextures.reserve( graphic.material.textures.size() );
+	for ( auto& texture : graphic.material.textures ) previousTextures.emplace_back( texture.descriptor );
 	graphic.material.textures.clear();
 
 	// attach our textures to the graphic
@@ -1287,13 +1291,15 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	for ( auto& t : texturesCube ) graphic.material.textures.emplace_back().aliasTexture(t);
 	for ( auto& t : textures3D ) graphic.material.textures.emplace_back().aliasTexture(t);
 
-	// trigger an update when we have differing bound texture sizes
-	bool shouldUpdate = metadata.shader.invalidated || graphic.material.textures.size() != previousTextures.size();
-/*
-	for ( uint32_t i = 0; !shouldUpdate && i < previousTextures.size() && i < graphic.material.textures.size(); ++i ) {
-		if ( previousTextures[i] != graphic.material.textures[i].image ) shouldUpdate = true;
+	// rewrite the descriptor sets only when what they point at changed (a different count, view, sampler or layout in any slot).
+	// It used to be `metadata.shader.invalidated`, which starts true and is never cleared, so every graphic that comes through here had its sets rewritten every frame
+	// and, because writing a set re-records the render mode (DescriptorSets::update), the swapchain and VXGI render modes re-recorded their whole command buffers every frame
+	bool shouldUpdate = graphic.material.textures.size() != previousTextures.size();
+	for ( size_t i = 0; !shouldUpdate && i < previousTextures.size(); ++i ) {
+		auto& before = previousTextures[i];
+		auto& after = graphic.material.textures[i].descriptor;
+		if ( before.imageView != after.imageView || before.sampler != after.sampler || before.imageLayout != after.imageLayout ) shouldUpdate = true;
 	}
-*/
 /*
 	if ( shouldUpdate ) {
 	//	graphic.updatePipelines();

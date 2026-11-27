@@ -86,6 +86,10 @@ namespace uf {
 		void process( std::function<void(uf::Entity*, int)>, int depth = 0 );
 		// globals
 		static uf::Entity* globalFindByUid( size_t id );
+		// uid -> live entity, nullptr when none has it (uids are never reused, so a stale uid cannot find another entity: this is how to check a raw pointer that
+		// outlived its entity, isValid() reads the entity's own memory, which may be gone). alive() is `find( uid ) == pointer`
+		static uf::Entity* find( size_t uid );
+		static bool alive( const uf::Entity* pointer, size_t uid );
 		static uf::Entity* globalFindByName( const uf::stl::string& name );
 
 		template<typename T=uf::Entity> static T& resolve( const pod::Resolvable<T>& );
