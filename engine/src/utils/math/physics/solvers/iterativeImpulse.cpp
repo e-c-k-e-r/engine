@@ -68,6 +68,7 @@ void impl::prepareFriction( const pod::PhysicsBody& a, const pod::PhysicsBody& b
 		contact.accumulatedTangentImpulse2 = 0.0f;
 		contact.accumulatedRollingImpulse = 0.0f;
 		contact.accumulatedRollingImpulse2 = 0.0f;
+		contact.accumulatedSpinImpulse = 0.0f;
 	} else {
 		t1 = t1 / std::sqrt( t1Length2 );
 	}
@@ -135,6 +136,25 @@ void impl::solveFriction( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::V
 			float delta = next - *accumulated[i];
 			*accumulated[i] = next;
 			impl::applyAngularImpulseTo( a, b, axis * delta );
+		}
+	}
+
+	// Spinning friction (Bullet's; PhysX's torsional friction): the same for the relative angular velocity about the normal, which neither of the above touches (a ball spinning
+	// on the spot has no slip at its contact point). Limited to mu_spin times the normal impulse; zero by default, which is how a body keeps turning on a smooth floor.
+	float mu_spin = std::max( a.material.spinningFriction, b.material.spinningFriction );
+	if ( mu_spin > 0.0f || contact.accumulatedSpinImpulse != 0.0f ) {
+		auto ctxA = impl::solverBodyContext( a );
+		auto ctxB = impl::solverBodyContext( b );
+		float invMass = impl::computeAngularMassMatrixLine( ctxA, ctxB, contact.normal, contact.normal );
+		if ( invMass <= EPS ) {
+			contact.accumulatedSpinImpulse = 0.0f; // nothing here can spin
+		} else {
+			float limit = mu_spin * normalImpulse;
+			float relative = uf::vector::dot( b.angularVelocity - a.angularVelocity, contact.normal );
+			float next = std::clamp( contact.accumulatedSpinImpulse - relative / invMass, -limit, limit );
+			float delta = next - contact.accumulatedSpinImpulse;
+			contact.accumulatedSpinImpulse = next;
+			impl::applyAngularImpulseTo( a, b, contact.normal * delta );
 		}
 	}
 }

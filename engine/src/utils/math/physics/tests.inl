@@ -2064,17 +2064,35 @@ TEST(PhysicsActivity_MovingKinematicBodyStillPushesThings, {
 // For convex shapes the penetration depth of A and B is the smallest value of h(n) = (support_A(n) - support_B(-n)) . n over all unit n (the distance from the origin to the boundary of A - B),
 // and they are apart when that is negative. Sampling n gives a ground truth that does not depend on either the specialised tests or on GJK / EPA themselves.
 namespace {
-	struct GjkCase { const char* name; int a, b; }; // 0 sphere, 1 aabb, 2 obb, 3 capsule
+	struct GjkCase { const char* name; int a, b; }; // 0 sphere, 1 aabb, 2 obb, 3 capsule, 4 convex hull (the box of the obb, as a mesh)
 	const GjkCase gjkCases[] = {
 		{ "sphere-sphere", 0, 0 }, { "aabb-aabb", 1, 1 }, { "obb-obb", 2, 2 }, { "sphere-aabb", 0, 1 }, { "sphere-obb", 0, 2 },
 		{ "capsule-sphere", 3, 0 }, { "capsule-capsule", 3, 3 }, { "aabb-obb", 1, 2 }, { "aabb-capsule", 1, 3 }, { "obb-capsule", 2, 3 },
+		{ "hull-hull", 4, 4 }, { "hull-sphere", 4, 0 }, { "sphere-hull", 0, 4 }, { "hull-obb", 4, 2 }, { "aabb-hull", 1, 4 }, { "hull-capsule", 4, 3 }, { "capsule-hull", 3, 4 },
 	};
+	// one convex hull for all of them: the box 0.6 x 0.5 x 0.7 as a mesh of one buffer view, with the hull BVH the engine builds for those (the collider keeps pointers to both)
+	struct HullAsset {
+		uf::Mesh mesh;
+		pod::BVH bvh;
+		HullAsset() {
+			mesh.bind<pod::Vertex_3F2F, uint16_t>();
+			pod::Vector3f e = { 0.6f, 0.5f, 0.7f };
+			uf::stl::vector<pod::Vertex_3F2F> vertices;
+			for ( int i = 0; i < 8; ++i ) vertices.emplace_back( pod::Vertex_3F2F{ pod::Vector3f{ ( i & 1 ) ? e.x : -e.x, ( i & 2 ) ? e.y : -e.y, ( i & 4 ) ? e.z : -e.z }, pod::Vector2f{} } );
+			mesh.insertVertices<pod::Vertex_3F2F>( vertices );
+			mesh.insertIndices<uint16_t>({ 0,2,1, 1,2,3,  4,5,6, 5,7,6,  0,1,4, 1,5,4,  2,6,3, 3,6,7,  0,4,2, 2,4,6,  1,3,5, 3,7,5 });
+			mesh.updateDescriptor();
+			impl::buildConvexHullBVH( bvh, mesh );
+		}
+	};
+	HullAsset& hullAsset() { static HullAsset asset; return asset; }
 	pod::PhysicsBody& makeGjkBody( pod::World& world, uf::Object& object, int type, const pod::Vector3f& position, float turn ) {
 		pod::PhysicsBody* body = NULL;
 		switch ( type ) {
 			case 0: body = &uf::physics::create( world, object, pod::Sphere{ 0.8f }, 1.0f ); break;
 			case 1: body = &uf::physics::create( world, object, pod::AABB{ {-0.6f,-0.5f,-0.7f}, {0.6f,0.5f,0.7f} }, 1.0f ); break;
 			case 2: body = &uf::physics::create( world, object, pod::OBB{ .center = {}, .extent = { 0.6f, 0.5f, 0.7f } }, 1.0f ); break;
+			case 4: body = &uf::physics::create( world, object, 1.0f ); uf::physics::initialize( *body, hullAsset().mesh, hullAsset().bvh, true ); break;
 			default: body = &uf::physics::create( world, object, pod::Capsule{ 0.4f, { 0, 0.6f, 0 } }, 1.0f ); break;
 		}
 		body->transform->position = position;
@@ -2157,6 +2175,20 @@ TEST(Narrowphase_VerdictsMatchBruteForce, {
 		EXPECT_EQ( failures, (size_t) 0 );
 	}
 	uf::physics::settings.useGjk = useGjk;
+})
+
+// relative(a, b) takes a point in b's space to a's: a(rel(p)) is b(p). Its rotation was a component-wise product of the two orientations (so it kept only w), which made the
+// bounds of a rotated hull / mesh in the other's space those of an unrotated one: two overlapping hulls turned a little were never tested against each other
+TEST(Transform_RelativeIsBInA, {
+	pod::Transform<> a, b;
+	a.position = { 1, -2, 0.5f }; a.orientation = uf::quaternion::axisAngle( uf::vector::normalize( pod::Vector3f{ 0.2f, 1.0f, 0.3f } ), 0.9f );
+	b.position = { 2.5f, 0.3f, -1 }; b.orientation = uf::quaternion::axisAngle( uf::vector::normalize( pod::Vector3f{ -0.4f, 0.5f, 1.0f } ), 0.7f );
+	auto rel = uf::transform::relative( a, b );
+	for ( auto p : { pod::Vector3f{ 0, 0, 0 }, pod::Vector3f{ 1, 0, 0 }, pod::Vector3f{ 0.3f, -0.8f, 0.6f } } ) {
+		auto viaRelative = impl::apply( a, impl::apply( rel, p ) );
+		auto direct = impl::apply( b, p );
+		EXPECT_NEAR( viaRelative.x, direct.x, 1e-4f ); EXPECT_NEAR( viaRelative.y, direct.y, 1e-4f ); EXPECT_NEAR( viaRelative.z, direct.z, 1e-4f );
+	}
 })
 
 TEST(Ray_OriginInside_HitsAtTheOriginForEveryShape, {
@@ -2385,6 +2417,37 @@ TEST(Narrowphase_NormalsPointFromAToB, {
 	UF_MSG_DEBUG("normal directions: {} checked, {} wrong", checked, wrong);
 	EXPECT_TRUE( checked > 150 );
 	EXPECT_EQ( wrong, (size_t) 0 );
+})
+
+// a capsule whose axis crosses a mesh triangle: both sides are ways out, the nearer one is the way (the normal used to be the triangle's whichever side the capsule was on)
+TEST(Narrowphase_CapsuleCrossingATriangleLeavesByTheNearerSide, {
+	const float useGjk = uf::physics::settings.useGjk;
+	uf::physics::settings.useGjk = false;
+	// the capsule is 0.4 round with its axis from y - 0.6 to y + 0.6; the quad is at y = 0 facing up
+	for ( bool surfaceFirst : { true, false } ) for ( float y : { 0.1f, -0.1f, 0.3f, -0.3f } ) {
+		pod::World world;
+		uf::Object surfaceObj, bodyObj;
+		uf::Mesh floorMesh = impl::generateMesh( 4.0f );
+		auto& surface = uf::physics::create( world, surfaceObj, floorMesh, 0.0f );
+		auto& capsule = uf::physics::create( world, bodyObj, pod::Capsule{ 0.4f, { 0, 0.6f, 0 } }, 1.0f );
+		capsule.transform->position = { 0, y, 0 };
+		surface.bounds = impl::computeAABB( surface );
+		capsule.bounds = impl::computeAABB( capsule );
+		pod::PhysicsBody& a = surfaceFirst ? surface : capsule;
+		pod::PhysicsBody& b = surfaceFirst ? capsule : surface;
+		pod::Manifold manifold;
+		bool hit = impl::generateManifold( a, b, manifold, 0.016f ) && !manifold.points.empty();
+		EXPECT_TRUE( hit );
+		if ( !hit ) continue;
+		size_t best = 0; for ( size_t i = 1; i < manifold.points.size(); ++i ) if ( manifold.points[i].penetration > manifold.points[best].penetration ) best = i;
+		// the lowest point of the capsule is y - 1.0, the highest y + 1.0: it is out the top when the middle is above the surface, out the bottom when below
+		float depth = 1.0f - std::abs( y );
+		pod::Vector3f way = { 0, y >= 0.0f ? 1.0f : -1.0f, 0 }; // from the surface out to the capsule
+		pod::Vector3f expected = surfaceFirst ? way : -way;
+		EXPECT_GT( uf::vector::dot( manifold.points[best].normal, expected ), 0.9f );
+		EXPECT_NEAR( manifold.points[best].penetration, depth, 0.02f );
+	}
+	uf::physics::settings.useGjk = useGjk;
 })
 
 // ---- sleeping and stacking ----
@@ -2660,6 +2723,28 @@ TEST(Material_RollingResistanceStopsABall, {
 	}
 })
 
+// spinning friction: a ball spinning on the spot on the floor (nothing slips at its contact point, so neither friction nor rolling resistance act) slows at mu_spin g m / I
+TEST(Material_SpinningFrictionStopsASpinningBall, {
+	const float w0 = 4.0f;
+	for ( float spinning : { 0.0f, 0.02f } ) {
+		FrictionRig rig( false, { 0, 1, 0 }, 0.5f, 0.5f, false ); // free to rotate
+		rig.body->angularDamping = 0.0f;
+		rig.body->material.spinningFriction = spinning;
+		rig.body->angularVelocity = { 0, w0, 0 };
+		if ( spinning == 0.0f ) {
+			rig.run( 2.0f );
+			EXPECT_NEAR( rig.body->angularVelocity.y, w0, 0.1f ); // keeps turning
+		} else {
+			float inertia = 1.0f / rig.body->inverseInertiaTensor.y; // (m = 1)
+			float deceleration = spinning * 9.81f / inertia;
+			rig.run( 1.0f );
+			EXPECT_NEAR( rig.body->angularVelocity.y, w0 - deceleration, 0.15f );
+			rig.run( w0 / deceleration );
+			EXPECT_NEAR( rig.body->angularVelocity.y, 0.0f, 0.1f ); // stopped, and not spun the other way
+		}
+	}
+})
+
 // damping is per body, in the air as on the ground: v *= 1 - d dt each step
 TEST(Material_DampingIsPerBody, {
 	pod::World world;
@@ -2681,13 +2766,14 @@ TEST(Material_ConfiguredFromMetadata, {
 	uf::Object obj;
 	auto& body = uf::physics::create( world, obj, pod::Sphere{ 0.5f }, 1.0f );
 	ext::json::Value json;
-	json["friction"] = 1.5f; json["dynamicFriction"] = 1.1f; json["rollingFriction"] = 0.02f; json["restitution"] = 0.6f;
+	json["friction"] = 1.5f; json["dynamicFriction"] = 1.1f; json["rollingFriction"] = 0.02f; json["spinningFriction"] = 0.03f; json["restitution"] = 0.6f;
 	json["frictionCombine"] = "multiply"; json["restitutionCombine"] = "max";
 	json["linearDamping"] = 0.1f; json["angularDamping"] = 0.3f;
 	uf::physics::configureMaterial( body, json );
 	EXPECT_NEAR( body.material.staticFriction, 1.5f, 1e-6f );
 	EXPECT_NEAR( body.material.dynamicFriction, 1.1f, 1e-6f );
 	EXPECT_NEAR( body.material.rollingFriction, 0.02f, 1e-6f );
+	EXPECT_NEAR( body.material.spinningFriction, 0.03f, 1e-6f );
 	EXPECT_NEAR( body.material.restitution, 0.6f, 1e-6f );
 	EXPECT_TRUE( body.material.frictionCombine == pod::CombineMode::MULTIPLY );
 	EXPECT_TRUE( body.material.restitutionCombine == pod::CombineMode::MAX );

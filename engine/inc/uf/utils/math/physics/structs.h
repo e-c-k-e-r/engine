@@ -182,6 +182,7 @@ namespace pod {
 		float accumulatedTangentImpulse2 = 0.0f; // along tangent2
 		float accumulatedRollingImpulse = 0.0f; // angular impulse about tangent (rolling resistance)
 		float accumulatedRollingImpulse2 = 0.0f; // ...and about tangent2
+		float accumulatedSpinImpulse = 0.0f; // angular impulse about the normal (spinning friction)
 		float accumulatedPseudoImpulse = 0.0f;
 	
 		uint32_t featureA = (uint32_t)(-1);
@@ -328,6 +329,7 @@ namespace pod {
 		float restitution = 0.2f;
 		float staticFriction = 0.5f;
 		float dynamicFriction = 0.3f;
+		float spinningFriction = 0.0f; // in meters, like rollingFriction: what resists spinning about the contact normal (a top, a puck) is a torque of at most this times the normal force (Bullet's spinning friction, PhysX's torsional patch radius times mu)
 		float rollingFriction = 0.0f; // in meters: what resists rolling is a torque of at most this times the normal force (a ball's rolling resistance coefficient times its radius). The contact takes the larger of the two.
 		pod::CombineMode frictionCombine = pod::CombineMode::AVERAGE; // PhysX and Unity's default (Box2D takes the geometric mean, Bullet the product: say MULTIPLY for that)
 		pod::CombineMode restitutionCombine = pod::CombineMode::MIN; // what it always was here

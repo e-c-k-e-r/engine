@@ -246,6 +246,7 @@ void impl::retrieveManifold( pod::Manifold& current, const pod::Manifold& previo
 		validContact.accumulatedTangentImpulse2 *= decay;
 		validContact.accumulatedRollingImpulse *= decay;
 		validContact.accumulatedRollingImpulse2 *= decay;
+		validContact.accumulatedSpinImpulse *= decay;
 
 		bool isDuplicate = false;
 		for ( auto& c : merged ) {
@@ -258,6 +259,7 @@ void impl::retrieveManifold( pod::Manifold& current, const pod::Manifold& previo
 				c.accumulatedTangentImpulse2 = validContact.accumulatedTangentImpulse2;
 				c.accumulatedRollingImpulse = validContact.accumulatedRollingImpulse;
 				c.accumulatedRollingImpulse2 = validContact.accumulatedRollingImpulse2;
+				c.accumulatedSpinImpulse = validContact.accumulatedSpinImpulse;
 				c.lifetime = validContact.lifetime;
 				isDuplicate = true;
 				break;
@@ -373,6 +375,9 @@ void impl::warmupContact( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::C
 
 	// rolling resistance
 	if ( c.accumulatedRollingImpulse != 0.0f || c.accumulatedRollingImpulse2 != 0.0f ) impl::applyAngularImpulseTo( a, b, c.tangent * c.accumulatedRollingImpulse + c.tangent2 * c.accumulatedRollingImpulse2 );
+
+	// spinning friction
+	if ( c.accumulatedSpinImpulse != 0.0f ) impl::applyAngularImpulseTo( a, b, c.normal * c.accumulatedSpinImpulse );
 }
 void impl::warmupManifold( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::Manifold& manifold, float dt ) {
 	for ( auto& contact : manifold.points ) {

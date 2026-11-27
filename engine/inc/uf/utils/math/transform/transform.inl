@@ -183,7 +183,7 @@ pod::Transform<T> uf::transform::relative( const pod::Transform<T>& a, const pod
 	pod::Transform<T> rel;
 	auto invOriA = uf::quaternion::inverse(a.orientation);
 	rel.position = uf::quaternion::rotate(invOriA, b.position - a.position);
-	rel.orientation = invOriA * b.orientation;
+	rel.orientation = uf::quaternion::multiply( invOriA, b.orientation ); // (`*` on these is a component-wise product, which dropped the rotation)
 	return rel;
 }
 

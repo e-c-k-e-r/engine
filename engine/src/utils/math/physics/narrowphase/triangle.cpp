@@ -293,11 +293,23 @@ bool impl::triangleCapsule( const pod::TriangleWithNormal& tri, const pod::Physi
 	float dist = std::sqrt( dist2 );
 	auto delta = ( closestSeg - closest );
 
-	// to-do: properly derive the contact information
 	auto triNormal = impl::triangleNormal( tri );
-	auto normal = ( dist > EPS ) ? ( delta / dist ) : triNormal;
-	float penetration = r - dist;
-	if ( uf::vector::dot( normal, triNormal ) > 0.98f ) normal = triNormal;
+	pod::Vector3f normal;
+	float penetration;
+	if ( dist > EPS ) {
+		normal = delta / dist;
+		penetration = r - dist;
+		if ( uf::vector::dot( normal, triNormal ) > 0.98f ) normal = triNormal;
+	} else {
+		// the axis goes through the triangle, so the closest points are one point and say nothing about a direction (it used to be the triangle's normal whichever side the
+		// capsule was on, pushing a capsule that is mostly below the surface the long way up through it). Either side is a way out: the nearer one is the way
+		float d1 = uf::vector::dot( p1 - tri.points[0], triNormal );
+		float d2 = uf::vector::dot( p2 - tri.points[0], triNormal );
+		float out = r - std::min( d1, d2 ); // to leave on the normal's side the lowest point of the capsule has to get to the plane
+		float through = r + std::max( d1, d2 ); // and to leave on the other side, the highest
+		if ( out <= through ) { normal = triNormal; penetration = out; }
+		else { normal = -triNormal; penetration = through; }
+	}
 
 #if REORIENT_NORMALS_ON_CONTACT
 	if ( uf::vector::dot( normal, delta ) < 0.0f ) normal = -normal;
