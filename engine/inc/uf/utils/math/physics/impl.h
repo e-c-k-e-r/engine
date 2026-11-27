@@ -14,8 +14,11 @@ namespace uf {
 		void UF_API initialize( uf::Object& );
 		void UF_API initialize( pod::World& );
 		
+		// the engine's frame loop calls tick() at the start of the frame; with settings.async the steps run between dispatch() (after the scene tick) and join() (after the renderer tick) instead
 		void UF_API tick();
 		void UF_API tick( uf::Object& );
+		void UF_API dispatch();
+		void UF_API join();
 
 		void UF_API tick( float );
 		void UF_API tick( uf::Object&, float );
@@ -25,6 +28,8 @@ namespace uf {
 		void UF_API terminate( uf::Object& );
 		void UF_API terminate( pod::World& );
 
+		void UF_API sync( pod::World& ); // adopts what the engine did to the bodies' transforms since the last present() (main thread, no step running)
+		void UF_API present( pod::World& ); // writes the interpolated poses into the bodies' transforms and draws debug (main thread, no step running)
 		void UF_API step( pod::World&, float dt );
 		void UF_API substep( pod::World&, float dt, int substeps );
 
@@ -64,5 +69,6 @@ namespace uf {
 		pod::PhysicsBody& UF_API create( pod::World&, uf::Object&, float mass = 0.0f, const pod::Vector3f& = {}, const pod::Quaternion<>& = {0,0,0,1} );
 		void UF_API destroy( uf::Object& );
 		void UF_API destroy( pod::PhysicsBody& );
+		void UF_API queueDestroy( uf::Object& ); // for an entity that is queued for deletion: its bodies leave the world at the next sync() (callable from any thread, never waits for a step)
 	}
 }

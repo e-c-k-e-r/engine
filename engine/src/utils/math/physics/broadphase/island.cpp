@@ -6,10 +6,12 @@ namespace impl {
 		uf::stl::vector<pod::BVH::index_t> parent;
 		uf::stl::vector<pod::BVH::index_t> rank;
 
-		UnionFind( pod::BVH::index_t n ) {
+		UnionFind() = default;
+		// (kept from step to step: it was two vectors of one entry per body, allocated again every step)
+		void reset( pod::BVH::index_t n ) {
 			parent.resize(n);
-			rank.resize(n, 0);
-			
+			rank.assign(n, 0);
+
 			for ( auto i = 0; i < n; i++ )
 				parent[i] = i;
 		}
@@ -38,12 +40,30 @@ namespace impl {
 
 // to-do: rewrite this, I'm pretty sure it's faulty
 void impl::buildIslands( const pod::BVH::pairs_t& pairs, const uf::stl::vector<pod::PhysicsBody*>& bodies, const uf::stl::vector<pod::Constraint*>& constraints, uf::stl::vector<pod::Island>& islands ) {
-	UnionFind unionizer(bodies.size());
+	static thread_local UnionFind unionizer;
+	unionizer.reset( bodies.size() );
 
-	// map bodies to indices
-	uf::stl::unordered_map<pod::PhysicsBody*, pod::BVH::index_t> bodyToIndex;
-	for ( pod::BVH::index_t i = 0; i < bodies.size(); i++ ) {
-		bodyToIndex[bodies[i]] = i;
+	// Islands are reused from step to step: a body is (nearly) an island of its own and each has six vectors, so making them fresh every step was most of what the step allocated.
+	// Last step's islands, buffers and all, go to a pool, and an island that is needed comes out of it emptied (its contact buffers kept for the manifolds of the next step).
+	static thread_local uf::stl::vector<pod::Island> spare;
+	for ( auto& island : islands ) spare.emplace_back( std::move( island ) );
+	islands.clear();
+	auto makeIsland = [&]() -> pod::Island& {
+		if ( spare.empty() ) return islands.emplace_back();
+		auto& island = islands.emplace_back( std::move( spare.back() ) );
+		spare.pop_back();
+		for ( auto& manifold : island.manifolds ) { manifold.points.clear(); island.spareContacts.emplace_back( std::move( manifold.points ) ); }
+		island.manifolds.clear(); island.indices.clear(); island.pairs.clear(); island.constraints.clear(); island.active.clear(); island.events.clear();
+		island.awake = true;
+		return island;
+	};
+
+	// map bodies to indices; only constraints look bodies up, and most scenes have none, so this is not built (a node allocation per body) every step unless needed
+	typedef uf::stl::unordered_map<pod::PhysicsBody*, pod::BVH::index_t> bodyMap_t;
+	STATIC_THREAD_LOCAL(bodyMap_t, bodyToIndex);
+	if ( !constraints.empty() ) {
+		bodyToIndex.reserve( bodies.size() );
+		for ( pod::BVH::index_t i = 0; i < bodies.size(); i++ ) bodyToIndex[bodies[i]] = i;
 	}
 
 	// union all pairs
@@ -64,11 +84,11 @@ void impl::buildIslands( const pod::BVH::pairs_t& pairs, const uf::stl::vector<p
 		}
 	}
 
-	// map root to island index
-	typedef uf::stl::unordered_map<pod::BVH::index_t, pod::BVH::index_t> map_t;
-	STATIC_THREAD_LOCAL(map_t, rootToIsland);
+	// map root to island index (a root is a body index, so a flat table; NONE = no island for that root)
+	constexpr pod::BVH::index_t NONE = (pod::BVH::index_t) -1;
+	STATIC_THREAD_LOCAL(uf::stl::vector<pod::BVH::index_t>, rootToIsland);
+	rootToIsland.assign( bodies.size(), NONE );
 
-	islands.clear();
 	islands.reserve(bodies.size());
 
 	for ( auto i = 0; i < bodies.size(); i++ ) {
@@ -76,12 +96,17 @@ void impl::buildIslands( const pod::BVH::pairs_t& pairs, const uf::stl::vector<p
 
 		pod::BVH::index_t root = unionizer.find(i);
 
-		auto [ it, inserted ] = rootToIsland.try_emplace( root, (pod::BVH::index_t) islands.size());
-		if ( inserted ) islands.emplace_back();
+		if ( rootToIsland[root] == NONE ) {
+			rootToIsland[root] = (pod::BVH::index_t) islands.size();
+			makeIsland();
+		}
 
-		pod::BVH::index_t islandID = rootToIsland[root];
-		islands[islandID].indices.emplace_back( i );
+		islands[rootToIsland[root]].indices.emplace_back( i );
 	}
+
+	// islands that a moving kinematic body (a door, a lift) touches cannot go to sleep: it would have to wake what it carries or pushes again on the very next step
+	STATIC_THREAD_LOCAL(uf::stl::vector<uint8_t>, pinned);
+	pinned.assign( islands.size(), 0 );
 
 	// collect pairs per island
 	for ( auto& [a, b] : pairs ) {
@@ -93,15 +118,16 @@ void impl::buildIslands( const pod::BVH::pairs_t& pairs, const uf::stl::vector<p
 		if ( bodies[a]->inverseMass == 0.0f && bodies[b]->inverseMass == 0.0f ) continue;
 
 		pod::BVH::index_t root = unionizer.find(dynamicIndex);
-		if ( rootToIsland.find(root) != rootToIsland.end() ) {
+		if ( rootToIsland[root] != NONE ) {
 			pod::BVH::index_t islandID = rootToIsland[root];
 
 			islands[islandID].pairs.emplace_back(a, b);
+			if ( bodies[a]->activity.kinematic || bodies[b]->activity.kinematic ) pinned[islandID] = 1;
 
 			// wake the dynamic body if the other body is dynamic and awake
-			// (static bodies are always awake and must not keep waking sleeping dynamics)
-			bool aDynamic = bodies[a]->inverseMass != 0.0f;
-			bool bDynamic = bodies[b]->inverseMass != 0.0f;
+			// (static bodies are always awake and must not keep waking sleeping dynamics, but one that is moving - a door, a lift - does have to wake what it runs into)
+			bool aDynamic = bodies[a]->inverseMass != 0.0f || bodies[a]->activity.kinematic;
+			bool bDynamic = bodies[b]->inverseMass != 0.0f || bodies[b]->activity.kinematic;
 			if ( (aDynamic && bodies[a]->activity.awake) || (bDynamic && bodies[b]->activity.awake) ) {
 				impl::wakeBody( *bodies[dynamicIndex] );
 			}
@@ -118,7 +144,7 @@ void impl::buildIslands( const pod::BVH::pairs_t& pairs, const uf::stl::vector<p
 		pod::BVH::index_t dynamicIndex = (constraint->a->inverseMass != 0.0f) ? itA->second : itB->second;
 
 		pod::BVH::index_t root = unionizer.find(dynamicIndex);
-		if ( rootToIsland.find(root) != rootToIsland.end() ) {
+		if ( rootToIsland[root] != NONE ) {
 			pod::BVH::index_t islandID = rootToIsland[root];
 			islands[islandID].constraints.emplace_back(constraint);
 
@@ -132,27 +158,35 @@ void impl::buildIslands( const pod::BVH::pairs_t& pairs, const uf::stl::vector<p
 		}
 	}
 
-	// update islands
-	for ( auto it = islands.begin(); it != islands.end(); ) {
-		auto& island = *it;
-		island.awake = false;
-
-		// wake island if something is awake in it
+	// update islands: an island is asleep or awake as a whole
+	//  - something awake touches something asleep: all of it is awake (and the sleepers start their timers again)
+	//  - everything is awake and has been still for the sleep time (and nothing in it may not sleep, nothing kinematic is moving it): all of it goes to sleep together
+	size_t kept = 0;
+	for ( size_t islandID = 0; islandID < islands.size(); ++islandID ) {
+		auto& island = islands[islandID];
+		bool anyAwake = false, anyAsleep = false, canSleep = !pinned[islandID];
 		for ( auto idx : island.indices ) {
-			auto& body = *bodies[idx];			
-			if ( !body.activity.awake ) continue;
-			island.awake = true;
+			auto& body = *bodies[idx];
+			if ( !body.activity.awake ) { anyAsleep = true; continue; }
+			anyAwake = true;
+			if ( !body.activity.allowSleep || body.activity.sleepTimer < pod::Activity::sleepThreshold ) canSleep = false;
 		}
-		
-		// update bodies within island
-		for ( auto idx : island.indices )
-			(island.awake ? impl::wakeBody : impl::sleepBody)( *bodies[idx] );
 
-		// erase sleeping island
-		if ( !island.awake ) {
-			it = islands.erase(it);
+		if ( anyAwake && anyAsleep ) {
+			for ( auto idx : island.indices ) impl::wakeBody( *bodies[idx] );
+			island.awake = true;
+		} else if ( anyAwake && canSleep ) {
+			for ( auto idx : island.indices ) impl::sleepBody( *bodies[idx] );
+			island.awake = false;
 		} else {
-			++it;
+			island.awake = anyAwake;
 		}
+
+		// a sleeping island is dropped (compacted in place: erasing from the middle of the vector one at a time is quadratic when many sleep)
+		if ( !island.awake ) continue;
+		if ( kept != islandID ) std::swap( islands[kept], island ); // (swapped, so the buffers of the dropped ones are not freed: they go to the pool)
+		++kept;
 	}
+	for ( size_t i = kept; i < islands.size(); ++i ) spare.emplace_back( std::move( islands[i] ) );
+	islands.resize( kept );
 }

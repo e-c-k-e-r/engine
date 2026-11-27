@@ -109,11 +109,14 @@ std::shared_ptr<pod::Thread::Tasks::Tracker> uf::thread::execute( pod::Thread::T
 	} else {
 		// resolve the pool once per call: fetchWorker() formatted a name and took the thread-map lock for every single task (~800 a frame in dark)
 		const int limit = uf::thread::workers;
-		uf::stl::vector<pod::Thread*> pool;
-		pool.reserve( limit );
+		// (kept per calling thread: execute() is called every step and every frame, and these were allocated again each time. queueBatch() empties the batches it takes)
+		static thread_local uf::stl::vector<pod::Thread*> pool;
+		pool.clear();
 		for ( int i = 0; i < limit; ++i ) pool.emplace_back( &uf::thread::get( FMT_FORMAT("{} {}", tasks.name, i) ) );
 
-		uf::stl::vector<uf::stl::vector<pod::Thread::function_t>> batches( limit );
+		static thread_local uf::stl::vector<uf::stl::vector<pod::Thread::function_t>> batches;
+		batches.resize( limit );
+		for ( auto& batch : batches ) batch.clear();
 		for ( auto& task : tasks.container ) {
 			int picked = -1;
 			for ( int tries = 0; tries < limit && picked < 0; ++tries ) {

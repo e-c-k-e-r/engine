@@ -5,6 +5,7 @@
 #include <uf/utils/audio/audio.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/physics.h>
+#include <uf/utils/math/physics/material.h>
 #include <uf/utils/graphic/graphic.h>
 #include <uf/utils/camera/camera.h>
 #include <uf/utils/mesh/mesh.h>
@@ -171,14 +172,14 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 
 		body.velocity = uf::vector::decode( metadataJsonPhysics["velocity"], body.velocity );
 		body.angularVelocity = uf::vector::decode( metadataJsonPhysics["angularVelocity"], body.angularVelocity );
-		body.material.staticFriction = metadataJsonPhysics["friction"].as(body.material.staticFriction);
-		body.material.restitution = metadataJsonPhysics["restitution"].as(body.material.restitution);
+		uf::physics::configureMaterial( body, metadataJsonPhysics ); // friction, restitution, rolling friction, how they combine, damping
 		if ( metadataJsonPhysics["inertia"].is<bool>() && !metadataJsonPhysics["inertia"].as<bool>() ) {
 			body.inverseInertiaTensor = { 0.0f, 0.0f, 0.0f };
 		}
 
 		body.linearFactor = uf::vector::decode( metadataJsonPhysics["linearFactor"], body.linearFactor );
 		body.angularFactor = uf::vector::decode( metadataJsonPhysics["angularFactor"], body.angularFactor );
+		if ( metadataJsonPhysics["allowSleep"].is<bool>() ) body.activity.allowSleep = metadataJsonPhysics["allowSleep"].as<bool>();
 	}
 
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
@@ -196,6 +197,8 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 		uf::audio::destroy( audio );
 	//	this->deleteComponent<pod::AudioSource>();
 	}
+	// the world must not keep pointing at a body that is about to be freed with its object (this is a no-op if queueDeletion() already took it out)
+	uf::physics::destroy( self );
 	if ( this->hasComponent<uf::AudioEmitter>() ) {
 		auto& audio = this->getComponent<uf::AudioEmitter>();
 		audio.cleanup(true);

@@ -284,6 +284,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 	// Physics settings
 	{
 		uf::physics::settings.async = configEnginePhysicsJson["async"].as(uf::physics::settings.async);
+		uf::physics::settings.interpolate = configEnginePhysicsJson["interpolate"].as(uf::physics::settings.interpolate);
 		uf::physics::settings.timestep = configEnginePhysicsJson["timestep"].as(uf::physics::settings.timestep);
 		uf::physics::settings.fixedStep = configEnginePhysicsJson["fixed step"].as(uf::physics::settings.fixedStep);
 		uf::physics::settings.substeps = configEnginePhysicsJson["substeps"].as(uf::physics::settings.substeps);
@@ -909,6 +910,10 @@ void UF_API uf::tick() {
 		UF_PROFILE_ZONE("scene tick");
 		uf::scene::tick();
 	}
+	/* Start the async physics steps (they run while the renderer ticks) */ {
+		UF_PROFILE_ZONE("physics dispatch");
+		uf::physics::dispatch();
+	}
 	/* Update graph */ {
 	//	uf::graph::tick();
 	}
@@ -925,6 +930,10 @@ void UF_API uf::tick() {
 	/* Update vulkan */ {
 		UF_PROFILE_ZONE("renderer tick");
 		uf::renderer::tick();
+	}
+	/* Wait for the async physics steps and present their result */ {
+		UF_PROFILE_ZONE("physics join");
+		uf::physics::join();
 	}
 
 #if UF_USE_DISCORD

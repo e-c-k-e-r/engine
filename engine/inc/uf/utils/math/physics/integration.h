@@ -51,7 +51,7 @@ namespace impl {
 		float minLimit = -std::numeric_limits<float>::max(), float maxLimit = std::numeric_limits<float>::max()
 	);
 
-	void applyRollingResistance( pod::PhysicsBody& body, float dt );
+	void applyDamping( pod::PhysicsBody& body, float dt );
 	void snapVelocity( pod::PhysicsBody& body, float dt, float threshold = 0.01f );
 	void integrateKinematic( pod::PhysicsBody& body, float dt );
 	void integrate( pod::PhysicsBody& body, float dt );

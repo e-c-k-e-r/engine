@@ -2,6 +2,7 @@
 #include <uf/utils/math/physics/common.h>
 #include <uf/utils/math/physics/integration.h>
 #include <uf/utils/math/physics/solvers/block.h>
+#include <uf/utils/math/physics/solvers/iterativeImpulse.h>
 
 namespace impl {
 	template<size_t N, typename T = float>
@@ -40,7 +41,7 @@ namespace impl {
 			pod::Vector3f vB = b.velocity + uf::vector::cross( b.angularVelocity, contact.point - pB );
 			float vRel = uf::vector::dot((vB - vA), contact.normal);
 
-			float e = std::min(a.material.restitution, b.material.restitution);
+			float e = impl::combineMaterial( a.material.restitutionCombine, b.material.restitutionCombine, a.material.restitution, b.material.restitution );
 			if ( a.inverseMass == 0.0f || b.inverseMass == 0.0f) e = 0.0f;
 			float restitutionBias = (vRel < -vSlop) ? -e * vRel : 0.0f;
 
@@ -50,8 +51,10 @@ namespace impl {
 
 		pod::Matrix<T,N> Kinv = uf::matrix::inverse( K );
 
-		pod::Vector<T,N> residual = rhs - uf::matrix::multiply( K, K_lambda );
-		pod::Vector<T,N> dLambda = uf::matrix::multiply( Kinv, residual );
+		// the change in impulse that takes the relative normal velocities (which already have what has been accumulated so far applied) to their targets. It used to solve for
+		// K^-1 (rhs - K lambda), i.e. the new total minus the old one a second time: every pass took the support impulse a resting body had been given back out of it, so a
+		// body on four contacts was dropped and caught again every step (a stack of boxes flew apart; with one contact per pair the block solver almost never ran)
+		pod::Vector<T,N> dLambda = uf::matrix::multiply( Kinv, rhs );
 
 		// check if contacts are all valid
 		int invalidContactIndex = -1;
@@ -116,37 +119,7 @@ namespace impl {
 				impl::applyPseudoImpulseTo(a, b, rA, rB, contact.normal, jP, contact.accumulatedPseudoImpulse, 0 );
 			}
 			// tangent friction
-			{
-				pod::Vector3f vA = a.velocity + uf::vector::cross( a.angularVelocity, rA );
-				pod::Vector3f vB = b.velocity + uf::vector::cross( b.angularVelocity, rB );
-				pod::Vector3f rv = vB - vA;
-
-				pod::Vector3f tangent = rv - contact.normal * uf::vector::dot(rv, contact.normal);
-				float tMag2 = uf::vector::magnitude(tangent);
-				if ( tMag2 > EPS2 ) {
-					contact.tangent = tangent / std::sqrt( tMag2 );
-				} else if ( uf::vector::magnitude(contact.tangent) < EPS2 ) {
-					contact.tangent = impl::computeTangent( contact.normal );
-				}
-
-				float invMassT = impl::computeEffectiveMass(a, b, rA, rB, contact.tangent);
-				float vt = uf::vector::dot(rv, contact.tangent);
-				float jt = -vt / invMassT;
-
-				float mu_s = std::sqrt(a.material.staticFriction * b.material.staticFriction);
-				float mu_d = std::sqrt(a.material.dynamicFriction * b.material.dynamicFriction);
-
-				float normalForce = contact.accumulatedNormalImpulse;
-				if ( std::fabs(jt) > normalForce * mu_s ) {
-					jt = -normalForce * mu_d;
-				}
-				float maxFriction = mu_s * normalForce;
-			/*
-				float mu = std::sqrt(a.material.dynamicFriction * b.material.dynamicFriction);
-				float maxFriction = mu * contact.accumulatedNormalImpulse;
-			*/
-				impl::applyImpulseTo( a, b, rA, rB, contact.tangent, jt, contact.accumulatedTangentImpulse, -maxFriction, maxFriction );
-			}
+			impl::solveFriction( a, b, rA, rB, contact );
 		}
 
 		return true;

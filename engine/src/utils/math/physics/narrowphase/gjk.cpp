@@ -1,6 +1,18 @@
 #include <uf/utils/math/physics/common.h>
 #include <uf/utils/math/physics/narrowphase/gjk.h>
 
+namespace {
+	// a direction GJK/EPA can ask for may be zero (the origin lies on the simplex: spheres or boxes lined up on an axis do that), and normalizing that is NaN
+	pod::Vector3f direction( const pod::Vector3f& dir ) {
+		return uf::vector::magnitude( dir ) < EPS2 ? pod::Vector3f{ 1, 0, 0 } : uf::vector::normalize( dir );
+	}
+	// any vector perpendicular to v
+	pod::Vector3f perpendicular( const pod::Vector3f& v ) {
+		auto axis = std::fabs( v.x ) < std::fabs( v.y ) && std::fabs( v.x ) < std::fabs( v.z ) ? pod::Vector3f{ 1, 0, 0 } : ( std::fabs( v.y ) < std::fabs( v.z ) ? pod::Vector3f{ 0, 1, 0 } : pod::Vector3f{ 0, 0, 1 } );
+		return uf::vector::cross( v, axis );
+	}
+}
+
 pod::Vector3f impl::support( const pod::PhysicsBody& body, const pod::Vector3f& dir ) {
 	const auto transform = impl::getTransform( body );
 	switch ( body.collider.type ) {
@@ -22,7 +34,7 @@ pod::Vector3f impl::support( const pod::PhysicsBody& body, const pod::Vector3f& 
 			return impl::apply( transform, localPt );
 		} break;
 		case pod::ShapeType::SPHERE: {
-			return transform.position + uf::vector::normalize( dir ) * body.collider.sphere.radius;
+			return transform.position + direction( dir ) * body.collider.sphere.radius;
 		} break;
 		case pod::ShapeType::PLANE: {
 			const auto& plane = body.collider.plane;
@@ -41,7 +53,7 @@ pod::Vector3f impl::support( const pod::PhysicsBody& body, const pod::Vector3f& 
 			auto p1 = transform.position + up;
 			auto p2 = transform.position - up;
 			auto end = ( uf::vector::dot( dir, p1 ) > uf::vector::dot( dir, p2 ) ) ? p1 : p2; // get closest end
-			return end + uf::vector::normalize( dir ) * body.collider.capsule.radius;
+			return end + direction( dir ) * body.collider.capsule.radius;
 		}
 		case pod::ShapeType::TRIANGLE: {
 			const auto& tri = body.collider.triangle;
@@ -109,9 +121,10 @@ bool impl::updateSimplex( pod::Simplex& s, pod::Vector3f& dir ) {
 
 			if (uf::vector::dot(AB, AO) > 0) {
 				dir = uf::vector::cross( uf::vector::cross( AB, AO ), AB );
+				if ( uf::vector::magnitude( dir ) <= EPS2 * uf::vector::magnitude( AB ) * uf::vector::magnitude( AB ) * uf::vector::magnitude( AO ) ) dir = perpendicular( AB ); // the origin is on the line through the segment: that is zero, and any way off the line will do
 			} else {
 				s.pts = {A};
-				dir = AO;
+				dir = uf::vector::magnitude( AO ) < EPS2 ? pod::Vector3f{ 1, 0, 0 } : AO;
 			}
 			return false;
 		}
@@ -127,17 +140,19 @@ bool impl::updateSimplex( pod::Simplex& s, pod::Vector3f& dir ) {
 			auto AO = -A.p;
 
 			auto ABC = uf::vector::cross( AB, AC );
+			// the newest point is always the last one (that is where gjk() appends it and what the cases above and below read as A), so every reduced
+			// simplex is written out with A last: written A first, the recursive call took another point for the newest and tested the wrong region, and GJK went in circles
 			if ( uf::vector::dot( uf::vector::cross( AB, ABC ), AO ) > 0 ) {
-				s.pts = { A, B };
+				s.pts = { B, A };
 				return impl::updateSimplex( s, dir );
 			}
 			if ( uf::vector::dot( uf::vector::cross( ABC, AC ), AO ) > 0 ) {
-				s.pts = { A, C };
+				s.pts = { C, A };
 				return impl::updateSimplex( s, dir );
 			}
 
 			if ( uf::vector::dot( ABC, AO ) > 0 ) dir = ABC;
-			else { s.pts = { A, C, B }; dir = -ABC; }
+			else { s.pts = { B, C, A }; dir = -ABC; }
 			return false;
 		}
 		case 4: {
@@ -151,19 +166,19 @@ bool impl::updateSimplex( pod::Simplex& s, pod::Vector3f& dir ) {
 			// faces
 			auto ABC = uf::vector::cross( B.p - A.p, C.p - A.p );
 			if ( uf::vector::dot( ABC, AO ) > 0 ) {
-				s.pts = { A, B, C };
+				s.pts = { C, B, A };
 				return impl::updateSimplex( s, dir );
 			}
 
 			auto ACD = uf::vector::cross( C.p - A.p, D.p - A.p );
 			if ( uf::vector::dot( ACD, AO ) > 0 ) {
-				s.pts = { A, C, D };
+				s.pts = { D, C, A };
 				return impl::updateSimplex( s, dir );
 			}
 
 			auto ADB = uf::vector::cross( D.p - A.p, B.p - A.p );
 			if ( uf::vector::dot( ADB, AO ) > 0 ) {
-				s.pts = { A, D, B };
+				s.pts = { B, D, A };
 				return impl::updateSimplex( s, dir );
 			}
 
@@ -207,7 +222,7 @@ bool impl::gjk( const pod::PhysicsBody& a, const pod::PhysicsBody& b, pod::Simpl
 	// initial condition
 	simplex.pts.clear();
 	simplex.pts.emplace_back(impl::supportMinkowskiDetailed( a, b, dir ));
-	dir = -simplex.pts[0].p;
+	dir = direction( -simplex.pts[0].p );
 
 	for ( auto it = 0; it < maxIterations; ++it ) {
 		auto newPt = impl::supportMinkowskiDetailed( a, b, dir );

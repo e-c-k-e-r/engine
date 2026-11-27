@@ -71,6 +71,13 @@ size_t uf::instantiator::collect( uint8_t level ) {
 	::queueMutex.lock();
 	uf::stl::vector<uf::Entity*> queued = std::move( uf::instantiator::queue );
 	::queueMutex.unlock();
+	// an entity must not be freed twice, however it ended up in the queue twice
+	{
+		uf::stl::vector<uf::Entity*> seen;
+		seen.reserve( queued.size() );
+		for ( auto* p : queued ) if ( std::find( seen.begin(), seen.end(), p ) == seen.end() ) seen.emplace_back( p );
+		queued = std::move( seen );
+	}
 
 	for ( auto& p : queued ) {
 		if ( p->hasComponent<uf::SceneBehavior::Metadata>() ) continue;

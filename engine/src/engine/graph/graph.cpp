@@ -1,6 +1,7 @@
 #include <uf/engine/graph/graph.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
+#include <uf/utils/math/physics/material.h>
 #include <uf/utils/math/hash.h>
 #include <uf/utils/mesh/grid.h>
 #include <uf/utils/thread/thread.h>
@@ -1795,8 +1796,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 					auto& body = uf::physics::create( entity, mass, center );
 					uf::physics::initialize( body, mesh, type != "mesh" );
 
-					body.material.staticFriction = phyziks["friction"].as(body.material.staticFriction);
-					body.material.restitution = phyziks["restitution"].as(body.material.restitution);
+					uf::physics::configureMaterial( body, phyziks );
 					body.inverseInertiaTensor = uf::vector::decode( phyziks["inertia"], body.inverseInertiaTensor );
 					body.gravity = uf::vector::decode( phyziks["gravity"], body.gravity );
 				}
@@ -2311,8 +2311,7 @@ void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
 				if ( !initialized ) {
 					uf::physics::initialize( body, mesh, bvh, type != "mesh" );
 
-					body.material.staticFriction = phyziks["friction"].as(body.material.staticFriction);
-					body.material.restitution = phyziks["restitution"].as(body.material.restitution);
+					uf::physics::configureMaterial( body, phyziks );
 					body.inverseInertiaTensor = uf::vector::decode( phyziks["inertia"], body.inverseInertiaTensor );
 					body.gravity = uf::vector::decode( phyziks["gravity"], body.gravity );
 				} else {

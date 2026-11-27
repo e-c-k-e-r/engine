@@ -19,9 +19,13 @@ void impl::wakeBody( pod::PhysicsBody& body ) {
 
 	body.activity.awake = true;
 
-	if ( body.inverseMass == 0.0f ) {
-		body.bounds = impl::computeAABB( body );
-		if ( body.world ) body.world->staticBvh.dirty = true;
+	if ( body.inverseMass == 0.0f && !body.activity.kinematic ) {
+		// static bodies live in the static BVH, which is rebuilt whenever it is dirty: only dirty it for a body that actually moved or was asleep (a moving one is not in it, see step())
+		// (scripts call setVelocity on doors every frame: that woke an awake, still door and rebuilt the whole static BVH on every step, ~60% of the physics time in dark)
+		auto bounds = impl::computeAABB( body );
+		bool moved = !wasAwake || bounds.min != body.bounds.min || bounds.max != body.bounds.max;
+		body.bounds = bounds;
+		if ( moved && body.world ) body.world->staticBvh.dirty = true;
 	}
 }
 // marks body as awake
@@ -53,18 +57,16 @@ void impl::updateActivity( pod::PhysicsBody& body, float dt ) {
 	float linSpeed2 = uf::vector::magnitude( velocity );
 	float angSpeed2 = uf::vector::magnitude( body.angularVelocity );
 
-	// body is nearly still
-	if ( linSpeed2 < pod::Activity::linearSleepEpsilon * pod::Activity::linearSleepEpsilon &&
+	// how long it has been still, consecutively: this only keeps the time, the island decides (see buildIslands: an island sleeps as a whole, when every body in it has been
+	// still for pod::Activity::sleepThreshold, and never because one body of it was). It used to put the body to sleep here, by itself, after a quarter of the time if it was
+	// grounded, and to keep the timer across movement (0.3 s still, a bump, 0.3 s still = asleep), so two touching bodies woke each other forever out of step and a stack
+	// that was perfectly at rest never went to sleep
+	if ( body.activity.allowSleep &&
+		linSpeed2 < pod::Activity::linearSleepEpsilon * pod::Activity::linearSleepEpsilon &&
 		angSpeed2 < pod::Activity::angularSleepEpsilon * pod::Activity::angularSleepEpsilon ) {
 		body.activity.sleepTimer += dt;
-		float threshold = pod::Activity::sleepThreshold;
-
-		if ( wasGrounded ) threshold *= 0.25f;
-		if ( body.activity.sleepTimer > threshold ) impl::sleepBody( body );
-	}
-	// body is moving, reset timer
-	else {
-		impl::wakeBody( body );
+	} else {
+		body.activity.sleepTimer = 0.0f;
 	}
 }
 
@@ -178,7 +180,10 @@ pod::Matrix3f impl::computeWorldInverseInertia( const pod::PhysicsBody& b ) {
 	if ( b.inverseMass == 0.0f ) return pod::Matrix3f{};
 
 	auto t = impl::getTransform( b );
-	pod::Matrix3f invI_local = uf::matrix::diagonal( b.inverseInertiaTensor );
+	// a locked axis (angularFactor 0, how a player stays upright) has no angular response at all: the integrator used to throw the rotation away after the fact, so the solver
+	// believed an impulse at an offset from the center would spin the body and took that share off its linear effect, and a locked body got a fraction of the friction (and of any
+	// off-center push) it was owed: a sphere with its rotation locked slid down a 45 degree slope with a friction coefficient of 2
+	pod::Matrix3f invI_local = uf::matrix::diagonal( b.inverseInertiaTensor * b.angularFactor );
 	pod::Matrix3f R = uf::quaternion::matrix3( t.orientation );
 
 #if 1
@@ -192,6 +197,16 @@ pod::Matrix3f impl::computeWorldInverseInertia( const pod::PhysicsBody& b ) {
 // a lot of collider v colliders use this semantic
 pod::Vector3f impl::normalizeDelta( const pod::Vector3f& delta, float dist, const pod::Vector3f& fallback ) {
 	return ( dist > EPS ) ? delta / dist : fallback;
+}
+
+// the coefficient of a contact from its two bodies' (PhysX's rule: the mode of the higher priority of the two bodies' modes: AVERAGE < MIN < MULTIPLY < MAX)
+float impl::combineMaterial( pod::CombineMode a, pod::CombineMode b, float valueA, float valueB ) {
+	switch ( std::max( a, b ) ) {
+		case pod::CombineMode::MIN: return std::min( valueA, valueB );
+		case pod::CombineMode::MULTIPLY: return valueA * valueB;
+		case pod::CombineMode::MAX: return std::max( valueA, valueB );
+		default: return ( valueA + valueB ) * 0.5f;
+	}
 }
 
 // computes the tangent of a normal
@@ -763,14 +778,12 @@ pod::AABB impl::computeAABB( const pod::PhysicsBody& body ) {
 		case pod::ShapeType::PLANE: {
 			// planes are infinite; use a large finite proxy box for broadphase
 			// to-do: replace with a proper infinite-plane broadphase test
-			const auto& plane = body.collider.plane;
-			pod::Vector3f n = uf::vector::normalize( plane.normal );
-			pod::Vector3f t = impl::computeTangent( n );
-			pod::Vector3f b = uf::vector::normalize( uf::vector::cross( n, t ) );
-			pod::Vector3f center = n * plane.offset;
+			// What a plane collides with is the half-space behind it, which is as big as the proxy cube whatever way it faces (a tilted plane reaches the cube's faces on every
+			// axis, a level one only needs the one it is level to, and covers a body that has sunk a long way in too). This used to sum the signed tangent vectors and the
+			// normal: that is zero thick on an axis for a normal like (0,1,1) and has min > max for (1,0,0), (0,-1,0), (1,2,3): sloped planes and walls only collided while
+			// a body happened to straddle one slice of the world, or never.
 			const float extent = 1.0e4f;
-			pod::Vector3f e = ( t + b + n ) * extent;
-			return { center - e, center + e };
+			return { { -extent, -extent, -extent }, { extent, extent, extent } };
 		} break;
 		case pod::ShapeType::TRIANGLE: {
 			// triangles are stored in world-space (transform is ignored in narrowphase)

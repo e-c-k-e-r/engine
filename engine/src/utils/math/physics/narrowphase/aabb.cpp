@@ -23,7 +23,7 @@ bool impl::aabbAabb( const pod::PhysicsBody& a, const pod::PhysicsBody& b, pod::
 		}
 	});
 
-	pod::Vector3f delta = impl::getPosition( b ) - impl::getPosition( a );
+	pod::Vector3f delta = impl::aabbCenter( B ) - impl::aabbCenter( A ); // (their centers: the transform origin of a body is not where it is)
 	pod::Vector3f normal{0,0,0};
 	normal[axis] = (delta[axis] < 0 ? -1.0f : 1.0f);
 
@@ -101,6 +101,9 @@ void impl::drawAabb( const pod::PhysicsBody& body ) {
 pod::PhysicsBody& uf::physics::initialize( pod::PhysicsBody& body, const pod::AABB& aabb ) {
 	body.collider.type = pod::ShapeType::AABB;
 	body.collider.aabb = aabb;
+	// an axis-aligned box does not turn: its bounds are the shape, so a body that rotated would have bounds (and contacts taken from them) bigger than itself. (A box that is
+	// meant to tumble is an OBB.) A contact that has more than one point can give it a torque, which the one point in the middle of its face never did.
+	body.angularFactor = {};
 	uf::physics::update( body );
 	return body;
 }

@@ -89,6 +89,7 @@ pod::Constraint& uf::physics::constrain( pod::PhysicsBody& a, pod::PhysicsBody& 
 }
 
 void uf::physics::unconstrain( pod::PhysicsBody& body ) {
+	if ( !body.world ) return;
 	auto& world = *body.world;
 	auto& constraints = world.constraints;
 	// remove all constraints that reference this body

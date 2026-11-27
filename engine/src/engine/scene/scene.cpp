@@ -247,7 +247,7 @@ void uf::scene::unloadScene() {
 	}
 	// destroy physics state
 	if ( current->hasComponent<pod::World>() ) {
-		uf::physics::destroy( *current );
+		uf::physics::terminate( *current );
 	}
 
 	// mark rendermodes as disabled immediately
@@ -309,6 +309,7 @@ void uf::scene::tick() {
 		auto tasks = uf::thread::schedule( true, false );
 		size_t count = std::min<size_t>( uf::thread::workers, cache->parallel.size() );
 		for ( size_t i = 0; i < count; ++i ) tasks.queue([&next, &cache]{
+			UF_PROFILE_ZONE("scene async behavior task"); // (one per worker per frame: it is what the allocations of the behaviours run there are counted against)
 			const auto& parallel = cache->parallel;
 			for ( size_t i = next.fetch_add( 1 ); i < parallel.size(); i = next.fetch_add( 1 ) ) {
 				auto& ticker = parallel[i];

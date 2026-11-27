@@ -14,7 +14,7 @@ void impl::solve1DLinearMotor(
 	float currentSpeed = uf::vector::dot(relVel, axis);
 	float invMassN = impl::computeEffectiveMass( a, b, rA, rB, axis );
 
-	UF_ASSERT( invMassN > EPS );
+	if ( invMassN <= EPS ) return; // nothing here can respond about that axis (a body whose rotation is locked has no angular mass)
 
 	float j = (targetVelocity - currentSpeed) / invMassN;
 	float maxImpulse = maxForce * dt;
@@ -33,7 +33,7 @@ void impl::solve1DAngularMotor(
 	auto ctxA = impl::solverBodyContext( a );
 	auto ctxB = impl::solverBodyContext( b );
 	float invMassN = impl::computeAngularMassMatrixLine( ctxA, ctxB, axis ,axis );
-	UF_ASSERT( invMassN > EPS );
+	if ( invMassN <= EPS ) return; // nothing here can respond about that axis (a body whose rotation is locked has no angular mass)
 
 	float j = (targetVelocity - currentSpeed) / invMassN;
 	float maxImpulse = maxTorque * dt;

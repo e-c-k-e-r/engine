@@ -175,9 +175,13 @@ namespace pod {
 
 		// warm-start cached values
 		int lifetime = 0;
-		pod::Vector3f tangent;
+		pod::Vector3f tangent; // friction acts in the plane of (tangent, tangent2), two directions that stay put for as long as the contact does (see prepareFriction)
+		pod::Vector3f tangent2;
 		float accumulatedNormalImpulse = 0.0f;
-		float accumulatedTangentImpulse = 0.0f;
+		float accumulatedTangentImpulse = 0.0f; // along tangent
+		float accumulatedTangentImpulse2 = 0.0f; // along tangent2
+		float accumulatedRollingImpulse = 0.0f; // angular impulse about tangent (rolling resistance)
+		float accumulatedRollingImpulse2 = 0.0f; // ...and about tangent2
 		float accumulatedPseudoImpulse = 0.0f;
 	
 		uint32_t featureA = (uint32_t)(-1);
@@ -239,6 +243,11 @@ namespace pod {
 		size_t pairKey;
 		pod::PhysicsBody* a;
 		pod::PhysicsBody* b;
+		// the last contact the pair had, so that a pair whose bodies are both asleep can keep reporting as touching without being re-simulated
+		pod::Vector3f point = {};
+		pod::Vector3f normal = {};
+		uint32_t featureA = (uint32_t)(-1);
+		uint32_t featureB = (uint32_t)(-1);
 
 		bool operator<(const PairState& other) const {
 			return pairKey < other.pairKey;
@@ -312,15 +321,23 @@ namespace pod {
 		};
 	};
 
+	// How the two bodies of a contact turn their coefficients into the contact's (PhysX's rule): each material says how, and when the two disagree the one further down this list wins
+	enum class CombineMode : uint8_t { AVERAGE, MIN, MULTIPLY, MAX };
+
 	struct PhysicsMaterial {
 		float restitution = 0.2f;
 		float staticFriction = 0.5f;
 		float dynamicFriction = 0.3f;
+		float rollingFriction = 0.0f; // in meters: what resists rolling is a torque of at most this times the normal force (a ball's rolling resistance coefficient times its radius). The contact takes the larger of the two.
+		pod::CombineMode frictionCombine = pod::CombineMode::AVERAGE; // PhysX and Unity's default (Box2D takes the geometric mean, Bullet the product: say MULTIPLY for that)
+		pod::CombineMode restitutionCombine = pod::CombineMode::MIN; // what it always was here
 	};
 	
 	struct Activity {
 		bool awake = true;
 		bool grounded = false;
+		bool allowSleep = true; // false: never put to sleep (what a body that is driven from outside every frame may want)
+		bool kinematic = false; // a body without mass that is moving (a door, a lift): the broadphase keeps it with the dynamic bodies for as long as it moves, so it does not rebuild the static BVH every step
 		pod::PhysicsBody* referenceFrame = NULL;
 		float sleepTimer = 0.0f;
 		int32_t islandID = -1;
@@ -362,6 +379,7 @@ namespace pod {
 		uf::stl::vector<pod::Constraint*> constraints;
 		uf::stl::vector<pod::PairState> active;
 		uf::stl::vector<pod::CollisionEvent> events;
+		uf::stl::vector<uf::stl::vector<pod::Contact>> spareContacts; // the contact buffers of last step's manifolds, handed to this step's (an island is reused from step to step: nothing in it is allocated again)
 	};
 }
 	
@@ -390,6 +408,8 @@ namespace pod {
 		pod::Vector3f linearFactor = { 1.0f, 1.0f, 1.0f }; // probably better to just have a bitmask for these.......
 		pod::Vector3f angularFactor = { 1.0f, 1.0f, 1.0f };
 		pod::Vector3f inverseInertiaTensor = { 1, 1, 1 };
+		float linearDamping = 0.0f; // per second: velocity *= 1 - damping * dt each step (PhysX, Unity: drag)
+		float angularDamping = 0.02f; // (what was a hard-coded 0.02 under the name rolling resistance; PhysX and Unity default to 0.05)
 
 		pod::Vector3f gravity = { NAN, NAN, NAN }; // an invalid gravity will fallback to world gravity
 
@@ -397,6 +417,16 @@ namespace pod {
 		pod::Collider collider;
 		pod::PhysicsMaterial material;
 		pod::Activity activity;
+
+		// The simulation's own copy of the body's pose, in the entity transform's local space, so a step never has to read or write the entity's transform
+		// while the rest of the engine may be using it (settings.interpolate): sync() adopts the entity's transform, step() advances `curr`,
+		// present() writes lerp(prev, curr, alpha) back into the entity transform on the main thread and remembers it as `presented`.
+		// A transform component that no longer matches `presented` was written by somebody else (teleport, look rotation, animation): sync() adopts that component.
+		struct Pose {
+			bool valid = false;
+			pod::Vector3f prevPosition = {}, currPosition = {}, presentedPosition = {};
+			pod::Quaternion<> prevOrientation = { 0, 0, 0, 1 }, currOrientation = { 0, 0, 0, 1 }, presentedOrientation = { 0, 0, 0, 1 };
+		} pose;
 	};
 }
 
@@ -408,7 +438,8 @@ namespace pod {
 		bool resolveBlockContact = true; // attempts to resolve an invalid BlockNxN solve with an BlockN-1xN-1 solve
 		bool useGjk = false; // currently don't have a way to broadphase mesh => narrowphase tri via GJK
 		
-		bool async = false; // dedicated thread for physics sim
+		bool async = false; // dedicated thread for physics sim: runs the steps (uf::physics::dispatch()) while the renderer ticks, and presents the result in join(), so nothing reads or writes the world while it steps
+		bool interpolate = true; // render the fixed-step sim interpolated between its last two steps (needs fixedStep and flattenTransforms; false writes each step's result straight into the transform)
 		float timestep = 1.0f / 60.0f; // timestep for fixed step ticks
 		bool fixedStep = true; // run physics simulation with a fixed delta time (with accumulation), rather than rely on actual engine deltatime
 		uint32_t substeps = 4; // number of substeps per frame tick
@@ -474,8 +505,9 @@ namespace pod {
 		pod::BVH dynamicBvh;
 		pod::BVH staticBvh;
 
-		pod::CollisionEvent::events_t collisionEvents;
+		pod::CollisionEvent::events_t collisionEvents; // what happened in the most recent step (cleared at the start of each step, so a tick without a step keeps the last one's): ENTER the step a pair starts touching, SUSTAIN while it does, EXIT the step it stops
 		pod::CollisionEvent::array_t activeCollisions;
+		pod::CollisionEvent::array_t previousCollisions; // the last step's activeCollisions (these used to be thread_local statics: they outlived the world and dangled across scene loads)
 	};
 }
 

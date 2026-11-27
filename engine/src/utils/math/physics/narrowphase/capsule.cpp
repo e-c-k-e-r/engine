@@ -17,7 +17,9 @@ bool impl::capsuleCapsule( const pod::PhysicsBody& a, const pod::PhysicsBody& b,
 	float dist = std::sqrt( dist2 );
 	
 	auto contact = ( pA + pB ) * 0.5f;
-	auto normal = impl::normalizeDelta( delta, dist );
+	// the axes cross: there is no direction between the closest points, so it is from the middle of one to the middle of the other (and sideways if they are even there)
+	auto between = ( B1 + B2 ) * 0.5f - ( A1 + A2 ) * 0.5f;
+	auto normal = impl::normalizeDelta( delta, dist, uf::vector::magnitude( between ) > EPS2 ? uf::vector::normalize( between ) : pod::Vector3f{ 1, 0, 0 } );
 	float penetration = r - dist;
 
 	manifold.points.emplace_back(pod::Contact{ contact, normal, penetration });
@@ -38,6 +40,16 @@ bool impl::capsuleAabb( const pod::PhysicsBody& a, const pod::PhysicsBody& b, po
 	float dist2 = uf::vector::magnitude( delta );
 	if ( dist2 > r * r ) return false;
 	float dist = std::sqrt( dist2 );
+
+	// the axis of the capsule goes through the box: there is no closest-point direction to take the normal from (it used to be a fixed (0,1,0), whichever way out was nearest),
+	// EPA finds the real one
+	if ( dist <= EPS ) {
+		pod::Simplex simplex;
+		if ( impl::gjk( a, b, simplex ) ) {
+			auto result = impl::epa( a, b, simplex );
+			if ( uf::vector::isValid( result.point ) && impl::generateClippingManifold( a, b, result, manifold ) ) return true;
+		}
+	}
 
 	float penetration = r - dist;
 	auto normal = ( dist > EPS ) ? ( delta / dist ) : pod::Vector3f{0,1,0};
@@ -70,7 +82,7 @@ bool impl::capsulePlane( const pod::PhysicsBody& a, const pod::PhysicsBody& b, p
 			auto contact = p - normal * ((dist + r) * 0.5f);
 
 			float penetration = r - dist;
-			manifold.points.emplace_back(pod::Contact{ contact, normal, penetration });
+			manifold.points.emplace_back(pod::Contact{ contact, -normal, penetration }); // from the capsule (A) into the plane (B): the plane's normal points the other way
 			collided = true;
 		}
 	}
@@ -96,7 +108,10 @@ bool impl::capsuleSphere( const pod::PhysicsBody& a, const pod::PhysicsBody& b, 
 	float dist = std::sqrt( dist2 );
 
 	float penetration = r - dist;
-	auto normal = impl::normalizeDelta( delta, dist );
+	// the sphere's center is on the capsule's axis: there is no direction from the closest point, so from the middle of the capsule to the sphere. It used to be a fixed up, which is
+	// the wrong way for a capsule standing over a sphere (the player on a static sphere in dark), and step() flipped it back by guessing from the contact point
+	auto between = sphereCenter - ( p1 + p2 ) * 0.5f;
+	auto normal = impl::normalizeDelta( delta, dist, uf::vector::magnitude( between ) > EPS2 ? uf::vector::normalize( between ) : pod::Vector3f{ 1, 0, 0 } );
 	auto contact = closest + normal * (capsule.collider.capsule.radius - penetration * 0.5f );
 
 	manifold.points.emplace_back(pod::Contact{ contact, normal, penetration });

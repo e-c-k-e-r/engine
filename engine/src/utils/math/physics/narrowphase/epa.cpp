@@ -23,17 +23,32 @@ bool impl::isValidSimplex( const pod::Simplex& s ) {
 	return fabs( uf::vector::dot( (B - A), uf::vector::cross(C - A, D - A) ) ) > EPS;
 }
 
-pod::Face impl::makeFace( const pod::SupportPoint& a, const pod::SupportPoint& b, const pod::SupportPoint& c ) {
+pod::Face impl::makeFace( const pod::SupportPoint& a, const pod::SupportPoint& b, const pod::SupportPoint& c, const pod::Vector3f& interior ) {
 	pod::Face face{ a, b, c };
 
-	face.normal = uf::vector::normalize( uf::vector::cross( b.p - a.p, c.p - a.p ) );
-	face.distance = uf::vector::dot( face.normal, a.p );
-
-	if ( face.distance < 0 ) {
+	auto cross = uf::vector::cross( b.p - a.p, c.p - a.p );
+	// a sliver (the new support point is collinear with a border edge, which happens all the time when the origin sits on the simplex): it has no usable normal, and normalize()
+	// leaves a near-zero vector as it is, so its "distance" would be ~0 and it would win the closest-face search, ending EPA with no depth and no direction. It is never closest.
+	if ( uf::vector::magnitude( cross ) <= EPS2 * uf::vector::magnitude( b.p - a.p ) * uf::vector::magnitude( c.p - a.p ) ) {
+		face.normal = {};
+		face.distance = FLT_MAX;
+		return face;
+	}
+	// (by hand: normalize() leaves a vector shorter than its epsilon as it is, and a thin face with short edges has a cross product that short, so it came out with a "normal"
+	// of 3e-7, a distance of 2e-7, and ended an EPA that had converged on 0.66 with a depth of nothing)
+	float crossLength2 = uf::vector::magnitude( cross );
+	if ( !( crossLength2 > 1.0e-30f ) ) {
+		face.normal = {};
+		face.distance = FLT_MAX;
+		return face;
+	}
+	face.normal = cross / std::sqrt( crossLength2 );
+	// outward is away from a point inside the polytope, not away from the origin: when the origin lies on the face's plane its distance is 0 and the sign says nothing
+	if ( uf::vector::dot( face.normal, a.p - interior ) < 0 ) {
 		std::swap( face.b, face.c );
 		face.normal = -face.normal;
-		face.distance = -face.distance;
 	}
+	face.distance = std::max( 0.0f, uf::vector::dot( face.normal, a.p ) );
 	return face;
 };
 
@@ -209,8 +224,8 @@ bool impl::generateClippingManifold( const pod::PhysicsBody& a, const pod::Physi
 	} else {
 		refPoly = polyB; refCount = countB; refNormal = normalB;
 		incPoly = polyA; incCount = countA;
-
-		normal = -normal;
+		// (the contact normal stays A -> B whichever face is the reference one, like every other pair's: refNormal is only used to measure depth, and negating `normal` here
+		// made a box-on-box contact push the other way whenever B's face was the reference, which is every tie)
 	}
 
 	pod::Vector3f clipBuffer[12]; // incCount (<=4) grows by at most 1 per reference edge (<=4)
@@ -248,8 +263,8 @@ bool impl::generateClippingManifold( const pod::PhysicsBody& a, const pod::Physi
 	return true;
 }
 
-uf::stl::vector<pod::Face> impl::initialPolytope( const pod::Simplex& s ) {
-	UF_ASSERT( s.pts.size() == 4 );
+uf::stl::vector<pod::Face> impl::initialPolytope( const pod::Simplex& s, const pod::Vector3f& interior ) {
+	if ( s.pts.size() != 4 ) return {};
 
 	const auto& A = s.pts[0];
 	const auto& B = s.pts[1];
@@ -257,14 +272,14 @@ uf::stl::vector<pod::Face> impl::initialPolytope( const pod::Simplex& s ) {
 	const auto& D = s.pts[3];
 
 	return {
-		impl::makeFace( A, B, C ),
-		impl::makeFace( A, C, D ),
-		impl::makeFace( A, D, B ),
-		impl::makeFace( B, D, C )
+		impl::makeFace( A, B, C, interior ),
+		impl::makeFace( A, C, D, interior ),
+		impl::makeFace( A, D, B, interior ),
+		impl::makeFace( B, D, C, interior )
 	};
 }
 
-void impl::expandPolytope( uf::stl::vector<pod::Face>& faces, const pod::SupportPoint& p ) {
+void impl::expandPolytope( uf::stl::vector<pod::Face>& faces, const pod::SupportPoint& p, const pod::Vector3f& interior ) {
 	uf::stl::vector<uint32_t> remove;
 	uf::stl::vector<std::pair<pod::SupportPoint, pod::SupportPoint>> borders;
 	
@@ -290,15 +305,21 @@ void impl::expandPolytope( uf::stl::vector<pod::Face>& faces, const pod::Support
 
 	// stitch new faces from border edges to new point
 	for ( auto& e : borders ) {
-		faces.emplace_back(impl::makeFace( e.first, e.second, p ));
+		faces.emplace_back(impl::makeFace( e.first, e.second, p, interior ));
 	}
 }
 
 pod::Contact impl::epa( const pod::PhysicsBody& a, const pod::PhysicsBody& b, const pod::Simplex& simplex, uint32_t maxIterations ) {
-	UF_ASSERT( impl::isValidSimplex(simplex) );
+	// EPA cannot start from a flat or collinear simplex (shapes that only touch end up there), and it must not take the engine down over it:
+	// a contact with an invalid point is how this reports it, which is what generateClippingManifold() already treats as no contact
+	pod::Contact failed{};
+	failed.point = { NAN, NAN, NAN };
+	if ( !impl::isValidSimplex(simplex) ) return failed;
 
-	auto faces = impl::initialPolytope(simplex);
-	if ( faces.empty() ) return {};
+	// the centroid of the simplex stays inside the polytope as it grows: faces are oriented away from it
+	auto interior = ( simplex.pts[0].p + simplex.pts[1].p + simplex.pts[2].p + simplex.pts[3].p ) * 0.25f;
+	auto faces = impl::initialPolytope(simplex, interior);
+	if ( faces.empty() ) return failed;
 
 	for ( auto it = 0; it < maxIterations; ++it ) {
 		// find closest face
@@ -311,7 +332,7 @@ pod::Contact impl::epa( const pod::PhysicsBody& a, const pod::PhysicsBody& b, co
 			}
 		}
 		
-		UF_ASSERT( idx != -1 );
+		if ( idx == -1 ) return failed; // no usable face (NaN distances)
 		auto& f = faces[idx];
 
 		// new support
@@ -340,7 +361,7 @@ pod::Contact impl::epa( const pod::PhysicsBody& a, const pod::PhysicsBody& b, co
 			return { contact, normal, penetration };
 		}
 
-		impl::expandPolytope(faces, sp);
+		impl::expandPolytope(faces, sp, interior);
 	}
-	return {};
+	return failed;
 }

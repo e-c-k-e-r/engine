@@ -49,6 +49,13 @@ namespace impl {
 
 void uf::Object::queueDeletion() {
 	//UF_MSG_DEBUG("Marked for deletion: {}", uf::string::toString(*this));
+	// once is enough: destroying a parent queues its children, and a script that then destroys one of them (or anything else that calls this twice) used to queue it a second
+	// time, so the GC freed the same entity twice, which corrupted the memory pool's free list and spun the main thread inside memoryPool::free
+	{
+		auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
+		if ( metadata.system.markedForDeletion ) return;
+		metadata.system.markedForDeletion = true;
+	}
 	uf::scene::invalidateGraphs();
 	uf::renderer::states::rebuild = true;
 
@@ -56,11 +63,11 @@ void uf::Object::queueDeletion() {
 	for ( uf::Entity* kv : children ) ((uf::Object*) kv)->queueDeletion();
 
 	if ( this->hasParent() ) this->getParent().removeChild(*this);
-	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
 
-	// mark for destruction
-	metadata.system.markedForDeletion = true;
+	// (marked for destruction above)
 	uf::instantiator::queueDeletion( *this );
+	// it stops colliding now, not whenever the GC frees it (the world would also keep a pointer to a freed body)
+	uf::physics::queueDestroy( *this );
 	// dispatch deletion hooks
 	this->callHook("entity:Destroy.%UID%");
 }

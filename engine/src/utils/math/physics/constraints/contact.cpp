@@ -11,13 +11,17 @@ void impl::bindManifold( pod::PhysicsBody& a, pod::PhysicsBody& b, pod::Manifold
 	manifold.points.reserve(4);
 }
 
-bool impl::generateManifoldGjk( pod::PhysicsBody& a, pod::PhysicsBody& b, pod::Manifold& manifold, float dt ) {
+bool impl::generateManifoldGjk( pod::PhysicsBody& a, pod::PhysicsBody& b, pod::Manifold& manifold, float dt, bool* inconclusive ) {
 	impl::bindManifold( a, b, manifold, dt );
 
 	pod::Simplex simplex;
 
 	if ( !impl::gjk(a,b,simplex) ) return false;
 	auto result = impl::epa( a, b, simplex );
+	if ( !uf::vector::isValid( result.point ) ) { // they overlap, but EPA had no polytope to grow
+		if ( inconclusive ) *inconclusive = true;
+		return false;
+	}
 	if ( !impl::generateClippingManifold( a, b, result, manifold ) ) return false;
 
 	return true;
@@ -27,7 +31,12 @@ bool impl::generateManifold( pod::PhysicsBody& a, pod::PhysicsBody& b, pod::Mani
 	bool useGjk = uf::physics::settings.useGjk;
 	if ( a.collider.type == pod::ShapeType::MESH || b.collider.type == pod::ShapeType::MESH ) useGjk = false;
 	//if ( a.collider.type == pod::ShapeType::PLANE || b.collider.type == pod::ShapeType::PLANE ) useGjk = false;
-	if ( useGjk ) return generateManifoldGjk( a, b, manifold, dt );
+	if ( useGjk ) {
+		bool inconclusive = false;
+		bool hit = generateManifoldGjk( a, b, manifold, dt, &inconclusive );
+		if ( !inconclusive ) return hit;
+		// GJK says they overlap but could not give a contact (degenerate simplex): the test written for this pair of shapes can
+	}
 	impl::bindManifold( a, b, manifold, dt );
 
 #define CHECK_CONTACT( A, B, fun )\
@@ -208,7 +217,8 @@ void impl::retrieveManifold( pod::Manifold& current, const pod::Manifold& previo
 	auto tA = impl::getTransform( a );
 	auto tB = impl::getTransform( b );
 
-	uf::stl::vector<pod::Contact> merged = current.points;
+	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Contact>, merged); // (a scratch that keeps its buffer: it was a copy of the points, allocated for every cached pair every step)
+	merged.assign( current.points.begin(), current.points.end() );
 
 	float distSqThresh = distanceThreshold * distanceThreshold;
 	for ( const auto& oldContact : previous.points ) {
@@ -233,12 +243,21 @@ void impl::retrieveManifold( pod::Manifold& current, const pod::Manifold& previo
 
 		validContact.accumulatedNormalImpulse *= decay;
 		validContact.accumulatedTangentImpulse *= decay;
+		validContact.accumulatedTangentImpulse2 *= decay;
+		validContact.accumulatedRollingImpulse *= decay;
+		validContact.accumulatedRollingImpulse2 *= decay;
 
 		bool isDuplicate = false;
 		for ( auto& c : merged ) {
 			if ( impl::similarContact( validContact, c ) ) {
 				c.accumulatedNormalImpulse = validContact.accumulatedNormalImpulse;
+				// (the accumulated friction is only meaningful along the directions it was accumulated in)
+				c.tangent = validContact.tangent;
+				c.tangent2 = validContact.tangent2;
 				c.accumulatedTangentImpulse = validContact.accumulatedTangentImpulse;
+				c.accumulatedTangentImpulse2 = validContact.accumulatedTangentImpulse2;
+				c.accumulatedRollingImpulse = validContact.accumulatedRollingImpulse;
+				c.accumulatedRollingImpulse2 = validContact.accumulatedRollingImpulse2;
 				c.lifetime = validContact.lifetime;
 				isDuplicate = true;
 				break;
@@ -316,7 +335,9 @@ void impl::pruneManifoldCache( uf::stl::unordered_map<size_t, pod::Manifold>& ca
 	for ( auto itCache = cache.begin(); itCache != cache.end(); ) {
 		auto& manifold = itCache->second;
 
-		if ( manifold.a && manifold.b && !manifold.a->activity.awake && !manifold.b->activity.awake ) {
+		// (a pair that is not being simulated keeps its cached contacts: both asleep, or one asleep and the other static)
+		auto resting = []( const pod::PhysicsBody& body ) { return body.inverseMass == 0.0f ? !body.activity.kinematic : !body.activity.awake; };
+		if ( manifold.a && manifold.b && resting( *manifold.a ) && resting( *manifold.b ) ) {
 			++itCache;
 			continue;
 		}
@@ -346,9 +367,12 @@ void impl::warmupContact( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::C
 	pod::Vector3f Pn = c.normal * c.accumulatedNormalImpulse;
 	impl::applyImpulseTo( a, b, rA, rB, Pn );
 
-	// tangent basis
-	pod::Vector3f Pt = c.tangent * c.accumulatedTangentImpulse;
+	// friction
+	pod::Vector3f Pt = c.tangent * c.accumulatedTangentImpulse + c.tangent2 * c.accumulatedTangentImpulse2;
 	impl::applyImpulseTo( a, b, rA, rB, Pt );
+
+	// rolling resistance
+	if ( c.accumulatedRollingImpulse != 0.0f || c.accumulatedRollingImpulse2 != 0.0f ) impl::applyAngularImpulseTo( a, b, c.tangent * c.accumulatedRollingImpulse + c.tangent2 * c.accumulatedRollingImpulse2 );
 }
 void impl::warmupManifold( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::Manifold& manifold, float dt ) {
 	for ( auto& contact : manifold.points ) {
@@ -367,6 +391,7 @@ void impl::resolveManifold( pod::PhysicsBody& a, pod::PhysicsBody& b, pod::Manif
 }
 
 void impl::solveManifold( uf::stl::vector<pod::Manifold>& manifolds, float dt ) {
+	for ( auto& manifold : manifolds ) for ( auto& contact : manifold.points ) impl::prepareFriction( *manifold.a, *manifold.b, contact );
 	if ( uf::physics::settings.warmupSolver ) for ( auto& manifold : manifolds ) impl::warmupManifold( *manifold.a, *manifold.b, manifold, dt );
 	for ( auto i = 0; i < uf::physics::settings.solverIterations; ++i ) for ( auto& manifold : manifolds ) impl::resolveManifold( *manifold.a, *manifold.b, manifold, dt );
 }
@@ -374,12 +399,11 @@ void impl::solveManifold( uf::stl::vector<pod::Manifold>& manifolds, float dt ) 
 void impl::dispatchManifold( pod::Manifold& manifold, pod::CollisionEvent::events_t& events, pod::CollisionEvent::array_t& active, const pod::CollisionEvent::array_t& previous ) {
 	auto pairKey = impl::makePairKey( *manifold.a, *manifold.b );
 
-	active.emplace_back(pod::PairState{ pairKey, manifold.a, manifold.b });
+	auto& contact = manifold.points[manifold.primaryContactID];
+	active.emplace_back(pod::PairState{ pairKey, manifold.a, manifold.b, contact.point, contact.normal, contact.featureA, contact.featureB });
 
 	auto it = std::lower_bound(previous.begin(), previous.end(), pod::PairState{pairKey, nullptr, nullptr});
 	bool isNew = (it == previous.end() || it->pairKey != pairKey);
-
-	auto& contact = manifold.points[manifold.primaryContactID];
 
 	events.emplace_back(pod::CollisionEvent{
 		.state = isNew ? pod::CollisionState::ENTER : pod::CollisionState::SUSTAIN,
