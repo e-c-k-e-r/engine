@@ -108,6 +108,7 @@ void ext::vulkan::VrRenderMode::createCommandBuffers(const uf::stl::vector<ext::
 	for (size_t frame = 0; frame < commands.size(); ++frame) {
 		auto& commandBuffer = commands[frame];
 		VK_CHECK_RESULT(vkBeginCommandBuffer(commandBuffer, &cmdBufInfo));
+		this->gpuTimestamp( commandBuffer, frame, true );
 		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::BEGIN, "begin" );
 		{
 
@@ -201,6 +202,7 @@ void ext::vulkan::VrRenderMode::createCommandBuffers(const uf::stl::vector<ext::
 			}
 		}
 		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::END, "end" );
+		this->gpuTimestamp( commandBuffer, frame, false );
 		VK_CHECK_RESULT(vkEndCommandBuffer(commandBuffer));
 	}
 }

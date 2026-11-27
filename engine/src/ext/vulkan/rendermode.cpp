@@ -2,6 +2,8 @@
 
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/rendermode.h>
+#include <uf/utils/debug/profile.h>
+#include <mutex>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/ext/vulkan/graphic.h>
 #include <uf/utils/window/window.h>
@@ -20,6 +22,10 @@ ext::vulkan::RenderMode::~RenderMode() {
 }
 const uf::stl::string ext::vulkan::RenderMode::getType() const {
 	return "";
+}
+const uf::stl::string ext::vulkan::RenderMode::getDisplayName() const {
+	auto name = this->getName();
+	return name.empty() ? this->getType() : name;
 }
 const uf::stl::string ext::vulkan::RenderMode::getName() const {
 //	auto& metadata = *const_cast<uf::Serializer*>(&this->metadata);
@@ -422,8 +428,46 @@ void ext::vulkan::RenderMode::bindPipelines( const uf::stl::vector<ext::vulkan::
 	}
 	//unlockMutex();
 }
+namespace {
+	constexpr size_t gpuQueryFrames = 16;
+	std::mutex gpuQueryMutex;
+}
+void ext::vulkan::RenderMode::gpuTimestamp( VkCommandBuffer commandBuffer, size_t frame, bool begin ) {
+	if ( frame >= gpuQueryFrames || !device || device->properties.limits.timestampPeriod <= 0 ) return;
+	if ( !gpuQueryPool ) {
+		std::lock_guard<std::mutex> lock( gpuQueryMutex );
+		if ( !gpuQueryPool ) {
+			VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+			info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+			info.queryCount = gpuQueryFrames * 2;
+			VkQueryPool pool = VK_NULL_HANDLE;
+			if ( vkCreateQueryPool( *device, &info, nullptr, &pool ) != VK_SUCCESS ) return;
+			gpuQueryPool = pool;
+		}
+	}
+	if ( begin ) {
+		vkCmdResetQueryPool( commandBuffer, gpuQueryPool, frame * 2, 2 );
+		vkCmdWriteTimestamp( commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, gpuQueryPool, frame * 2 );
+	} else {
+		vkCmdWriteTimestamp( commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuQueryPool, frame * 2 + 1 );
+	}
+}
+void ext::vulkan::RenderMode::gpuCollect( size_t frame ) {
+	if ( frame >= gpuQueryFrames || !gpuQueryPool ) return;
+	uint32_t bit = 1u << frame;
+	bool pending = gpuQueryPending & bit;
+	gpuQueryPending |= bit;
+	if ( pending && uf::profile::enabled ) {
+		uint64_t ticks[2] = {};
+		// no WAIT flag: a pair that hasn't landed (or was never written, e.g. the buffer wasn't recorded) is simply skipped
+		if ( vkGetQueryPoolResults( *device, gpuQueryPool, frame * 2, 2, sizeof(ticks), ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT ) == VK_SUCCESS && ticks[1] >= ticks[0] ) {
+			uf::profile::gpu( uf::profile::intern( "gpu: " + this->getDisplayName() ), ( ticks[1] - ticks[0] ) * (double) device->properties.limits.timestampPeriod / 1e6 );
+		}
+	}
+}
 VkSubmitInfo ext::vulkan::RenderMode::queue() {
 	if ( !metadata.limiter.execute ) return {};
+	this->gpuCollect( states::currentBuffer );
 
 	auto& commands = getCommands( this->mostRecentCommandPoolId );
 
@@ -538,6 +582,7 @@ void ext::vulkan::RenderMode::destroy() {
 		VK_UNREGISTER_HANDLE( fence );
 	}
 
+	if ( gpuQueryPool ) { vkDestroyQueryPool( *device, gpuQueryPool, nullptr ); gpuQueryPool = VK_NULL_HANDLE; gpuQueryPending = 0; }
 	renderCompleteSemaphores.clear();
 	fences.clear();
 	blitter.destroy();

@@ -1,4 +1,5 @@
 #include <uf/engine/ext.h>
+#include <uf/utils/debug/profile.h>
 
 #include <fstream>
 #include <regex>
@@ -898,11 +899,14 @@ void UF_API uf::tick() {
 		}
 	}
 #endif
+	uf::profile::frame();
 	/* Update physics timer */ {
 		// to-do: add setting to either run in main thread or defer to a background thread
+		UF_PROFILE_ZONE("physics tick");
 		uf::physics::tick();
 	}
 	/* Update entities */ {
+		UF_PROFILE_ZONE("scene tick");
 		uf::scene::tick();
 	}
 	/* Update graph */ {
@@ -910,6 +914,7 @@ void UF_API uf::tick() {
 	}
 
 	/* Tick Main Thread Queue */ {
+		UF_PROFILE_ZONE("main thread queue");
 		uf::thread::process( threadMain );
 	}
 #if UF_USE_ULTRALIGHT
@@ -918,6 +923,7 @@ void UF_API uf::tick() {
 	}
 #endif
 	/* Update vulkan */ {
+		UF_PROFILE_ZONE("renderer tick");
 		uf::renderer::tick();
 	}
 

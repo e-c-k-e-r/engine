@@ -782,6 +782,7 @@ void ext::vulkan::destroy( bool soft ) {
 	// uf::graph::destroy();
 
 	ext::vulkan::scratchBuffer.destroy();
+	ext::vulkan::Pipeline::destroyShared(); // the graphics' aliased copies never destroy them (USE_SHARED_PIPELINES)
 
 	if ( soft ) return;
 

@@ -7,6 +7,7 @@
 
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
+#include <uf/utils/debug/profile.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/io/iostream.h>
@@ -303,6 +304,10 @@ namespace {
 			file.read( code.data(), size );
 			if ( code.empty() ) return "error: file is empty: " + path;
 			return runLua( code );
+		});
+
+		uf::console::registerCommand( "profile", "In-engine profiler: profile start|stop|reset|summary|counters|frames|dump [path]", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+			return uf::profile::command( arguments );
 		});
 
 		uf::console::registerCommand( "status", "Engine status readout (key=value)", [&]()->uf::stl::string{

@@ -10,6 +10,7 @@
 #include <uf/utils/io/vfs.h>
 #include <uf/engine/ext.h>
 #include <uf/utils/memory/cow.h>
+#include <uf/utils/debug/profile.h>
 
 #include <mutex>
 #include <ranges>
@@ -36,15 +37,24 @@ uf::Scene::Scene() UF_BEHAVIOR_ENTITY_CPP_ATTACH(uf::Scene)
 namespace {
 	uf::SceneBehavior::Metadata metadata;
 
-	// the entity list and the tick task lists built from it, published together as one immutable snapshot
+	// the entity list and the behaviours to tick on them, published together as one immutable snapshot
 	struct GraphCache {
+		// one entity's tick functions, taken from its behaviour graph; run in order
+		struct Ticker {
+			uf::Object* self;
+			uf::stl::vector<pod::Behavior::function_t> functions;
+		};
 		uf::stl::vector<uf::Entity*> entities;
-		pod::Thread::Tasks serial;
-		pod::Thread::Tasks parallel;
+		uf::stl::vector<Ticker> serial;   // run on the calling thread, entity by entity
+		uf::stl::vector<Ticker> parallel; // handed out to the worker threads one entity at a time; an entity's behaviours never overlap each other
 	};
 	uf::stl::cow<GraphCache> graphCache;
 	std::atomic<bool> graphInvalidated{false};
 	std::mutex graphRebuildMutex;
+
+	// getController()/getCamera() are called from the main thread, render threads and async behaviours at once; these guard the two caches in metadata.cache
+	std::mutex controllerCacheMutex;
+	std::mutex cameraCacheMutex;
 }
 #endif
 
@@ -52,6 +62,7 @@ uf::Entity& uf::Scene::getController() {
 #if !UF_SCENE_GLOBAL_GRAPH
 	auto& metadata = this->getComponent<uf::SceneBehavior::Metadata>();
 #endif
+	std::lock_guard<std::mutex> lock( controllerCacheMutex );
 	auto& cache = metadata.cache.controllers;
 
 	auto currentRenderMode = uf::renderer::getCurrentRenderMode();
@@ -83,6 +94,8 @@ uf::Camera& uf::Scene::getCamera( uf::Entity& controller ) {
 #if !UF_SCENE_GLOBAL_GRAPH
 	auto& metadata = this->getComponent<uf::SceneBehavior::Metadata>();
 #endif
+	// the returned camera lives in the map (nodes are never erased, see invalidateGraph) but is rewritten once per frame under this lock
+	std::lock_guard<std::mutex> lock( cameraCacheMutex );
 	auto uid = controller.getUid();
 	auto& cache = metadata.cache.cameras[uid];
 	auto& cachedCamera = cache.camera;
@@ -136,8 +149,9 @@ const uf::Camera& uf::Scene::getCamera( const uf::Entity& controller ) const {
 
 void uf::Scene::invalidateGraph() {
 	graphInvalidated.store( true );
-	metadata.cache.controllers.clear();
-	metadata.cache.cameras.clear();
+	{ std::lock_guard<std::mutex> lock( controllerCacheMutex ); metadata.cache.controllers.clear(); }
+	// not clear(): another thread may be holding a reference to a cached camera; make every entry refresh on its next use instead
+	{ std::lock_guard<std::mutex> lock( cameraCacheMutex ); for ( auto& pair : metadata.cache.cameras ) pair.second.lastFrame = ~(decltype(pair.second.lastFrame)) 0; }
 }
 uf::Scene::Graph uf::Scene::getGraph() {
 	auto snapshot = graphCache.snapshot();
@@ -146,11 +160,9 @@ uf::Scene::Graph uf::Scene::getGraph() {
 		std::lock_guard<std::mutex> lock( graphRebuildMutex );
 		snapshot = graphCache.snapshot();
 		if ( graphInvalidated.exchange( false ) || snapshot->entities.empty() ) {
-			metadata.cache.controllers.clear();
+			{ std::lock_guard<std::mutex> lock( controllerCacheMutex ); metadata.cache.controllers.clear(); }
 
 			GraphCache next;
-			next.serial = uf::thread::schedule(false);
-			next.parallel = uf::thread::schedule(true, false);
 
 			this->process([&]( uf::Entity* entity ) {
 				if ( !entity->hasComponent<uf::ObjectBehavior::Metadata>() ) return;
@@ -161,20 +173,10 @@ uf::Scene::Graph uf::Scene::getGraph() {
 
 			#if UF_TICK_FROM_TASKS
 				auto* self = (uf::Object*) entity;
-				auto/*&*/ behaviorGraph = entity->getGraph();
-
-				#if UF_TICK_MULTITHREAD_OVERRIDE
-					for ( auto fun : behaviorGraph.tick.serial ) next.parallel.queue([=]{ fun(*self); });
-					for ( auto fun : behaviorGraph.tick.parallel ) next.parallel.queue([=]{ fun(*self); });
-				#elif UF_TICK_SINGLETHREAD_OVERRIDE
-					for ( auto fun : behaviorGraph.tick.serial ) next.serial.queue([=]{ fun(*self); });
-					for ( auto fun : behaviorGraph.tick.parallel ) next.serial.queue([=]{ fun(*self); });
-				#else
-					for ( auto fun : behaviorGraph.tick.serial ) next.serial.queue([=]{ fun(*self); });
-					// one task per entity for its async behaviours, run in order: queued one by one they ran concurrently with each other on the same
-					// entity (TSAN: PlayerInput writing while Movement/Camera/Interaction read it); different entities still run in parallel
-					if ( !behaviorGraph.tick.parallel.empty() ) next.parallel.queue([=, funs = behaviorGraph.tick.parallel]{ for ( auto& fun : funs ) fun(*self); });
-				#endif
+				auto& behaviorGraph = entity->getGraph();
+				// not queued behaviour by behaviour: the ones that ran concurrently on the same entity raced (TSAN: PlayerInput writing while Movement/Camera/Interaction read it)
+				if ( !behaviorGraph.tick.serial.empty() ) next.serial.push_back({ self, behaviorGraph.tick.serial });
+				if ( !behaviorGraph.tick.parallel.empty() ) next.parallel.push_back({ self, behaviorGraph.tick.parallel });
 			#endif
 			});
 
@@ -289,6 +291,7 @@ void uf::scene::tick() {
 
 	auto& scene = uf::scene::getCurrentScene();
 	auto graph = scene.getGraph();
+	uf::profile::count( "entities in graph", graph.size() );
 	
 //	uf::physics::tick( scene );
 
@@ -300,16 +303,35 @@ void uf::scene::tick() {
 	// only dispatch if we have tasks that requested parallelization
 	// (the cache is the one the graph above came from unless something invalidated it in between, which only changes next frame's lists)
 	auto cache = graphCache.snapshot();
-	// copy because executing from the tasks erases them all
-	auto tasks = *cache;
-	if ( !tasks.parallel.empty() ) {
-		auto workers = uf::thread::execute( tasks.parallel );
-		uf::thread::execute( tasks.serial );
-		uf::thread::wait( workers );
+	if ( !cache->parallel.empty() ) {
+		// the async behaviours: one task per worker, each pulling the next entity off a shared counter (no per-entity task object, and the load balances itself)
+		std::atomic<size_t> next{0};
+		auto tasks = uf::thread::schedule( true, false );
+		size_t count = std::min<size_t>( uf::thread::workers, cache->parallel.size() );
+		for ( size_t i = 0; i < count; ++i ) tasks.queue([&next, &cache]{
+			const auto& parallel = cache->parallel;
+			for ( size_t i = next.fetch_add( 1 ); i < parallel.size(); i = next.fetch_add( 1 ) ) {
+				auto& ticker = parallel[i];
+				for ( auto fun : ticker.functions ) fun( *ticker.self );
+			}
+		});
+		// two rings, in order: the async behaviours (all workers), then the serial ones on this thread. They used to overlap, which let a serial behaviour read an entity's state
+		// (player camera and input, audio emitters) while its async behaviours wrote it: TSAN found them. The overlap bought ~0.05 ms in dark, so it is not worth the races.
+		{
+			UF_PROFILE_ZONE("scene async behaviors");
+			auto workers = uf::thread::execute( tasks );
+			uf::thread::wait( workers );
+		}
+		{
+			UF_PROFILE_ZONE("scene serial behaviors");
+			uf::profile::count( "entities ticked: serial", cache->serial.size() );
+			for ( auto& ticker : cache->serial ) for ( auto fun : ticker.functions ) fun( *ticker.self );
+		}
+		uf::profile::count( "entities ticked: parallel", cache->parallel.size() );
 	} else
 #endif
 	for ( auto entity : std::views::reverse( graph ) ) entity->tick();
-	uf::graph::tick();
+	{ UF_PROFILE_ZONE("graph tick"); uf::graph::tick(); }
 
 	uf::debug::draw( uf::time::delta );
 }
@@ -317,8 +339,8 @@ void uf::scene::render() {
 	if ( scenes.empty() ) return;
 	auto& scene = uf::scene::getCurrentScene();
 	auto graph = scene.getGraph();
-	for ( auto entity : std::views::reverse( graph ) ) entity->render();
-	uf::graph::render();
+	{ UF_PROFILE_ZONE("scene render"); for ( auto entity : std::views::reverse( graph ) ) entity->render(); }
+	{ UF_PROFILE_ZONE("graph render"); uf::graph::render(); }
 }
 void uf::scene::destroy() {
 	while ( !scenes.empty() ) unloadScene();

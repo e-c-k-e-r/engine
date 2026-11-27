@@ -1,5 +1,6 @@
 #include <uf/utils/thread/thread.h>
 #include <uf/utils/io/iostream.h>
+#include <uf/utils/debug/profile.h>
 #include <future>
 
 #if !UF_USE_KOS_THREAD
@@ -89,6 +90,7 @@ std::shared_ptr<pod::Thread::Tasks::Tracker> uf::thread::execute( pod::Thread::T
 	if ( tasks.container.empty() ) return tracker;
 
 	tracker->pending.store( tasks.container.size(), std::memory_order_relaxed );
+	uf::profile::count( tasks.name == uf::thread::mainThreadName ? "tasks: main thread" : "tasks: workers", tasks.container.size() );
 
 	if ( tasks.name == uf::thread::mainThreadName ) {
 	#if UF_THREAD_METRICS

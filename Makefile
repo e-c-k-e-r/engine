@@ -128,11 +128,14 @@ include makefiles/dependencies.mk
 # Build Rules
 $(PREFIX): $(EX_DLL) $(EXT_EX_DLL) $(TARGET) $(TARGET_SHADERS)
 
+# -MMD -MP: each object also writes a %.d next to it listing the headers it included, so a header edit rebuilds exactly the objects that use it
 %.$(PREFIX).o: %.cpp
-	$(CXX) $(FLAGS) $(INCS) -c $< -o $@
+	$(CXX) $(FLAGS) -MMD -MP $(INCS) -c $< -o $@
 
 %.$(PREFIX).o: %.c
-	$(CC) $(FLAGS) $(INCS) -c $< -o $@
+	$(CC) $(FLAGS) -MMD -MP $(INCS) -c $< -o $@
+
+-include $(OBJS_DLL:.o=.d) $(OBJS_EXT_DLL:.o=.d) $(OBJS:.o=.d)
 
 ifneq ($(ARCH),dreamcast)
 

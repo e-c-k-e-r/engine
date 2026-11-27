@@ -65,6 +65,8 @@ namespace ext {
 
 			uf::stl::vector<VkSemaphore> renderCompleteSemaphores;
 			uf::stl::vector<VkFence> fences;
+			VkQueryPool gpuQueryPool = VK_NULL_HANDLE;
+			uint32_t gpuQueryPending = 0; // bit per frame index with a submitted pair not yet read (only touched from the submitting thread; copyable on purpose, RenderModes are stored by value)
 			uf::renderer::QueueEnum queueEnum = {};
 			
 			typedef uf::stl::vector<VkCommandBuffer> commands_container_t;
@@ -106,9 +108,16 @@ namespace ext {
 			const uf::stl::string getTarget() const;
 			void setTarget( const uf::stl::string& );
 
+			// GPU timing: the command buffers write a begin/end timestamp pair per frame index, and queue() reads the pair from the previous use of that frame
+			// into the profiler as "gpu: <name>" (only while `profile start` is on)
+			void gpuTimestamp( VkCommandBuffer, size_t frame, bool begin );
+			void gpuCollect( size_t frame );
+
 			virtual ~RenderMode();
 			// RAII
 			virtual const uf::stl::string getName() const;
+			// for logs and profiling: the name, or the type when the name is empty (the default rendermode is named "" on purpose, bindings resolve against that)
+			const uf::stl::string getDisplayName() const;
 			virtual const uf::stl::string getType() const;
 			virtual GraphicDescriptor bindGraphicDescriptor( const GraphicDescriptor&, size_t = 0 );
 			

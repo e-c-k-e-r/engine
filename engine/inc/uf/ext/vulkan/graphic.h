@@ -13,7 +13,9 @@ namespace ext {
 		struct Graphic;
 
 		struct UF_API Pipeline : public Buffers {
-			static uf::stl::unordered_map<GraphicDescriptor, Pipeline> pipelines;
+			// USE_SHARED_PIPELINES (graphic.cpp): the real pipelines, one per distinct state (see sharedPipelineKey); a Graphic's own `pipelines` entry is an aliased copy of one
+			static uf::stl::unordered_map<size_t, Pipeline> pipelines;
+			static void destroyShared();
 
 			bool aliased = false;
 
