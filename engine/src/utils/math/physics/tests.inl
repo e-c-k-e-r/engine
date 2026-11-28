@@ -1875,6 +1875,43 @@ TEST(PhysicsPlane_IsNormalizedWhenCreated, {
 	if ( !m.points.empty() ) EXPECT_NEAR( m.points[0].penetration, 2.0f, 1.0e-5f );
 })
 
+// getCollisionEvents( body ) is a lookup in an index of the world's events by body (scripts ask for hundreds of bodies a frame): the same events, in the same order, as scanning them
+TEST(PhysicsEvents_PerBodyLookupMatchesAScan, {
+	pod::World world;
+	uf::Object objA, objB, objC, objD;
+	auto& a = uf::physics::create( world, objA, pod::Sphere{1.0f}, 1.0f );
+	auto& b = uf::physics::create( world, objB, pod::Sphere{1.0f}, 1.0f );
+	auto& c = uf::physics::create( world, objC, pod::Sphere{1.0f}, 1.0f );
+	auto& d = uf::physics::create( world, objD, pod::Sphere{1.0f}, 1.0f );
+	world.collisionEvents.push_back({ pod::CollisionState::ENTER, &a, &b });
+	world.collisionEvents.push_back({ pod::CollisionState::SUSTAIN, &c, &a });
+	world.collisionEvents.push_back({ pod::CollisionState::EXIT, &b, &c });
+	auto scan = [&]( const pod::PhysicsBody& body ) { pod::CollisionEvent::events_t res; for ( auto& e : world.collisionEvents ) if ( e.a == &body || e.b == &body ) res.emplace_back( e ); return res; };
+	for ( auto* body : { &a, &b, &c, &d } ) {
+		auto got = uf::physics::getCollisionEvents( *body ), expected = scan( *body );
+		EXPECT_EQ( got.size(), expected.size() );
+		for ( size_t i = 0; i < got.size() && i < expected.size(); ++i ) EXPECT_TRUE( got[i].a == expected[i].a && got[i].b == expected[i].b && got[i].state == expected[i].state );
+	}
+	EXPECT_EQ( uf::physics::getCollisionEvents( a ).size(), (size_t) 2 );
+	EXPECT_EQ( uf::physics::getCollisionEvents( d ).size(), (size_t) 0 );
+	EXPECT_TRUE( uf::physics::hasCollisionEvents( a ) ); EXPECT_TRUE( uf::physics::hasCollisionEvents( c ) );
+	EXPECT_FALSE( uf::physics::hasCollisionEvents( d ) );
+	// the events change (a step does this): the index follows
+	world.collisionEvents.push_back({ pod::CollisionState::ENTER, &d, &a });
+	EXPECT_EQ( uf::physics::getCollisionEvents( d ).size(), (size_t) 1 );
+	EXPECT_EQ( uf::physics::getCollisionEvents( a ).size(), (size_t) 3 );
+	world.collisionEvents.clear();
+	world.eventIndex.valid = false;
+	EXPECT_EQ( uf::physics::getCollisionEvents( a ).size(), (size_t) 0 );
+	// and a step's own events come through it
+	world.gravity = {};
+	a.transform->position = { 0, 0, 0 }; b.transform->position = { 0.5f, 0, 0 };
+	uf::physics::update( a ); uf::physics::update( b );
+	uf::physics::step( world, uf::physics::settings.timestep );
+	EXPECT_EQ( uf::physics::getCollisionEvents( a ).size(), scan( a ).size() );
+	EXPECT_EQ( uf::physics::getCollisionEvents( b ).size(), scan( b ).size() );
+})
+
 // destroying a body takes exactly that body out and leaves nothing pointing at it
 TEST(PhysicsDestroy_LeavesNothingPointingAtTheBody, {
 	pod::World world;
@@ -1984,6 +2021,32 @@ TEST(PhysicsLifecycle_DestroyedBodyIsInert, {
 	// and the object can get a new one
 	uf::physics::create( world, a, pod::Sphere{1.0f}, 1.0f );
 	EXPECT_EQ( world.bodies.size(), (size_t) 1 );
+})
+
+// the bodies of a compound (two colliders on one entity) share the entity's transform, which the solver writes: they have to be solved together, not by two island tasks at once
+TEST(PhysicsStep_CompoundBodiesAreOneIsland, {
+	pod::World world;
+	world.gravity = {};
+	uf::Object a, b;
+	uf::physics::create( world, a, pod::Sphere{0.5f}, 1.0f );
+	auto& first = uf::physics::create( world, b, pod::Sphere{0.5f}, 1.0f );
+	auto& second = uf::physics::create( world, b, pod::Sphere{0.25f}, 1.0f ); // a compound with b's first
+	second.transform->position = first.transform->position = { 10, 0, 0 }; // far from `a`: nothing touches anything
+	EXPECT_TRUE( first.next == &second || second.next == &first || first.next != NULL || second.next != NULL );
+	uf::stl::vector<pod::PhysicsBody*> bodies( world.bodies.begin(), world.bodies.end() );
+	uf::stl::vector<pod::Constraint*> constraints;
+	pod::BVH::pairs_t pairs;
+	uf::stl::vector<pod::Island> islands;
+	impl::buildIslands( pairs, bodies, constraints, islands );
+	size_t withFirst = 0, withSecond = 0; bool together = false;
+	for ( auto& island : islands ) {
+		bool hasFirst = false, hasSecond = false;
+		for ( auto index : island.indices ) { hasFirst |= bodies[index] == &first; hasSecond |= bodies[index] == &second; }
+		withFirst += hasFirst; withSecond += hasSecond; together |= hasFirst && hasSecond;
+	}
+	EXPECT_EQ( islands.size(), (size_t) 2 ); // `a` alone, and b's two together
+	EXPECT_TRUE( together );
+	EXPECT_EQ( withFirst, (size_t) 1 ); EXPECT_EQ( withSecond, (size_t) 1 );
 })
 
 // terminate() destroys every body, compound chains included

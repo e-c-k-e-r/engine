@@ -19,6 +19,8 @@ namespace uf {
 		uint64_t UF_API now(); // ns, steady clock
 		void UF_API record( const char* name, uint64_t start, uint64_t end );
 		const char* UF_API intern( const uf::stl::string& ); // a stable pointer for a runtime-built zone name
+		void UF_API behavior( const void* function, uint64_t ns ); // one call of a behavior's tick took `ns`: accumulated per function (not a zone, there are thousands a tick), `profile behaviors`
+		void UF_API behaviorName( const void* function, const char* name ); // what `profile behaviors` calls a key that is not a code address (a Lua closure); `name` is copied
 		const char* UF_API enter( const char* name ); // makes `name` the innermost zone of this thread (returns the one it replaces; Zone does this)
 		void UF_API leave( const char* previous );
 		uint64_t UF_API allocations(); // how many allocations have been counted since `start` / `reset`, all threads (what a test measures a path with)

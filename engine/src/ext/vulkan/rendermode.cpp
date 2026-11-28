@@ -18,6 +18,7 @@
 #include <uf/ext/openvr/openvr.h>
 
 ext::vulkan::RenderMode::~RenderMode() {
+	++ext::vulkan::renderModeRevision; // (the member that does it too is the last thing destroyed: whoever caches the list must not see a half destroyed mode as valid)
 	this->destroy();
 }
 const uf::stl::string ext::vulkan::RenderMode::getType() const {

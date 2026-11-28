@@ -25,7 +25,7 @@ namespace ext {
 			} last;
 
 			bool ready = false;
-			uf::stl::unordered_map<pod::Vector3i, uf::Object*> chunks;
+			uf::stl::unordered_map<pod::Vector3i, size_t> chunks; // chunk index -> the chunk entity's uid (not a pointer: a chunk can be gone before the region is: uf::Entity::find)
 		);
 	}
 }

@@ -35,6 +35,7 @@ namespace uf {
 	protected:
 		static const bool m_addOn404 = true;
 		pod::Component::container_t m_container;
+		uint32_t m_revision = 0; // bumped whenever a component is added, removed or moved in or out: what has been looked up about the set of components is good until it changes
 	//	pod::Component::alias_t m_aliases;
 	public:
 		~Component();
@@ -44,6 +45,7 @@ namespace uf {
 	*/
 		template<typename T> pod::Component::id_t getType() const;
 		template<typename T> bool hasComponent() const;
+		uint32_t componentRevision() const { return m_revision; }
 
 		template<typename T> pod::Component* getRawComponentPointer();
 		template<typename T> const pod::Component* getRawComponentPointer() const;
@@ -66,6 +68,7 @@ namespace uf {
 			pod::Component::id_t id = uf::component::type<T>();
 			auto userdata = this->m_container[id].userdata;
 			this->m_container.erase( id );
+			++m_revision;
 			return userdata;
 		}
 
@@ -81,6 +84,7 @@ namespace uf {
 			pod::Component::id_t id = uf::component::type<T>();
 			auto userdata = this->m_container[id].userdata;
 			this->m_container.erase( id );
+			++m_revision;
 			return userdata;
 		}
 

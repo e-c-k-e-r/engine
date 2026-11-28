@@ -136,6 +136,28 @@ namespace pod {
 				uf::renderer::Texture2D depthPyramid;
 			} buffers;
 
+			// what graph::tick walks every frame: the slots of the entity and the object of every key, with the entity's transform found once (see uf::graph::tick( Storage& ))
+			struct TickCache {
+				struct Item {
+					uf::Entity** entity = NULL; // (the slots in the maps, not the entities: a key that is given another entity is seen)
+					pod::Instance::Object* object = NULL;
+					uint32_t revision = (uint32_t) -1; // of the entity's set of components, when `transform` was looked up
+					pod::Transform<>* transform = NULL;
+					pod::Transform<> flat; // the flattened transform `object->model` was made from
+					bool flatValid = false;
+				};
+				uf::stl::vector<Item> items;
+				uint32_t entitiesRevision = (uint32_t) -1, objectsRevision = (uint32_t) -1;
+				size_t keys = 0;
+				// what the object buffer was last given by the tick: a frame in which no object moved does not upload it again (a staged upload is a transfer submit that is waited for).
+				// Whoever else writes that buffer (aggregate) says so with `uploadedValid = false`
+				uf::stl::vector<pod::Instance::Object> uploaded;
+				bool uploadedValid = false;
+				TickCache() = default;
+				TickCache( const TickCache& ) {} // (it points into the storage it was made for: a copy starts without)
+				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; uploaded.clear(); uploadedValid = false; return *this; }
+			} tickCache;
+
 			bool stale = false;
 			bool shouldRebind = false; 
 

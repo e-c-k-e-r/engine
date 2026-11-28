@@ -3,6 +3,7 @@
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/material.h>
 #include <uf/utils/math/hash.h>
+#include <uf/utils/debug/profile.h>
 #include <uf/utils/mesh/grid.h>
 #include <uf/utils/thread/thread.h>
 #include <uf/utils/string/base64.h>
@@ -1906,27 +1907,72 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Texture>, textures);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::DrawCommand>, drawCommands);
 
+	{ UF_PROFILE_ZONE("graph tick: joints");
 	for ( auto& key : storage.joints.keys ) {
 		joints.insert( joints.end(), storage.joints.map[key].begin(), storage.joints.map[key].end() );
 	}
-
-	for ( auto& key : storage.objects.keys ) {
-		auto& entity = *storage.entities.map[key];
-		auto& object = storage.objects.map[key];
-
-		if ( entity.hasComponent<pod::Transform<>>() ) {
-			auto& metadata = entity.getComponent<uf::ObjectBehavior::Metadata>();
-			auto& transform = entity.getComponent<pod::Transform<>>();
-			
-			object.previous = object.model;
-			object.model = uf::transform::model( transform );
-		}
-
-		objects.emplace_back( object );
 	}
 
+	{ UF_PROFILE_ZONE("graph tick: objects");
+		// The model of every object, from its entity's transform. It walked the keys, looked each up in two string-keyed maps and in the entity's components (three times, one of them
+		// unused), and built a matrix from the flattened transform, every frame, for objects that almost never move: the slots are found when the maps change, the transform when the
+		// entity's components do, and the matrix is only built when the flattened transform is not the one the last was made from. Big graphs go to the workers.
+		auto& cache = storage.tickCache;
+		if ( cache.entitiesRevision != storage.entities.revision || cache.objectsRevision != storage.objects.revision || cache.keys != storage.objects.keys.size() ) {
+			cache.items.clear();
+			cache.items.reserve( storage.objects.keys.size() );
+			for ( auto& key : storage.objects.keys ) {
+				auto& item = cache.items.emplace_back();
+				item.entity = &storage.entities.map[key];
+				item.object = &storage.objects.map[key];
+			}
+			cache.entitiesRevision = storage.entities.revision; cache.objectsRevision = storage.objects.revision; cache.keys = storage.objects.keys.size();
+		}
+		const size_t count = cache.items.size();
+		objects.resize( count );
+		auto& out = objects; // (`objects` is a thread_local: inside a task it would be the worker's own, not this thread's)
+		auto tick = [&]( size_t i ) {
+			auto& item = cache.items[i];
+			uf::Entity* entity = *item.entity;
+			if ( entity ) {
+				if ( item.revision != entity->componentRevision() ) {
+					item.transform = const_cast<pod::Transform<>*>( static_cast<const uf::Component*>( entity )->getComponentPointer<pod::Transform<>>() ); // (the const one: it does not add what is not there)
+					item.revision = entity->componentRevision();
+				}
+				if ( item.transform ) {
+					item.object->previous = item.object->model;
+					auto flat = uf::transform::flatten( *item.transform );
+					// (field by field: they are aligned to 16, there is padding between them)
+					if ( !item.flatValid || std::memcmp( &flat.position, &item.flat.position, sizeof(flat.position) ) != 0 || std::memcmp( &flat.orientation, &item.flat.orientation, sizeof(flat.orientation) ) != 0 || std::memcmp( &flat.scale, &item.flat.scale, sizeof(flat.scale) ) != 0 ) {
+						item.object->model = uf::transform::model( *item.transform );
+						item.flat = flat; item.flatValid = true;
+					}
+				}
+			}
+			out[i] = *item.object;
+		};
+		constexpr size_t chunk = 128;
+		if ( count >= chunk * 4 && uf::thread::workers > 0 ) {
+			std::atomic<size_t> next{ 0 };
+			auto work = [&]{ for ( size_t begin = next.fetch_add( chunk ); begin < count; begin = next.fetch_add( chunk ) ) for ( size_t i = begin; i < std::min( begin + chunk, count ); ++i ) tick( i ); };
+			auto tasks = uf::thread::schedule( true, false );
+			for ( size_t i = 0, workers = std::min<size_t>( uf::thread::workers, count / chunk ); i < workers; ++i ) tasks.queue( work );
+			auto tracker = uf::thread::execute( tasks );
+			work(); // (this thread takes its share)
+			uf::thread::wait( tracker );
+		} else for ( size_t i = 0; i < count; ++i ) tick( i );
+	}
+
+	{ UF_PROFILE_ZONE("graph tick: upload");
 	if ( !joints.empty() ) rebuild = storage.buffers.joint.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
-	rebuild = storage.buffers.object.update( (const void*) objects.data(), objects.size() * sizeof(pod::Instance::Object) ) || rebuild;
+	auto& tickCache = storage.tickCache;
+	const size_t objectBytes = objects.size() * sizeof(pod::Instance::Object);
+	if ( !tickCache.uploadedValid || tickCache.uploaded.size() != objects.size() || ( objectBytes && std::memcmp( tickCache.uploaded.data(), objects.data(), objectBytes ) != 0 ) ) {
+		rebuild = storage.buffers.object.update( (const void*) objects.data(), objectBytes ) || rebuild;
+		tickCache.uploaded.assign( objects.begin(), objects.end() );
+		tickCache.uploadedValid = true;
+	}
+	}
 
 	if ( storage.stale ) {
 		storage.flattenedPrimitives.clear();
@@ -2108,6 +2154,7 @@ void uf::graph::aggregate( uf::Object& object, pod::Graph::Storage& storage ) {
 	rebuild = storage.buffers.material.update( (const void*) materials.data(), materials.size() * sizeof(pod::Material) ) || rebuild;
 	rebuild = storage.buffers.texture.update( (const void*) textures.data(), textures.size() * sizeof(pod::Texture) ) || rebuild;
 	rebuild = storage.buffers.object.update( (const void*) objects.data(), objects.size() * sizeof(pod::Instance::Object) ) || rebuild;
+	storage.tickCache.uploadedValid = false; // (the tick compares with what it uploaded: this wrote the buffer behind its back)
 
 	if ( !joints.empty() ) {
 		rebuild = storage.buffers.joint.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
@@ -2226,6 +2273,7 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 		storage.buffers.addresses.destroy(true);
 		storage.buffers.joint.destroy(true);
 		storage.buffers.object.destroy(true);
+		storage.tickCache.uploadedValid = false;
 		storage.buffers.material.destroy(true);
 		storage.buffers.texture.destroy(true);
 		storage.buffers.light.destroy(true);

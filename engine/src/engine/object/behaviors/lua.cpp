@@ -11,11 +11,33 @@
 #include <uf/utils/mesh/mesh.h>
 #include <uf/engine/asset/asset.h>
 #include <uf/ext/lua/lua.h>
+#include <uf/utils/debug/profile.h>
 
 namespace {
+	// The key of a Lua closure for `profile behaviors`: the interned name of where it is defined (file:line), the same for every entity that runs that script (the report's table is a
+	// few dozen slots: a key per closure, one per entity, dropped everything after the first sixty)
+	const void* profileKey( const LUA_FUN& script ) {
+		static thread_local std::unordered_map<const void*, const void*> keys; // closure -> key
+		lua_State* L = script.lua_state();
+		script.push( L );
+		const void* closure = lua_topointer( L, -1 );
+		auto found = keys.find( closure );
+		if ( found != keys.end() ) { lua_pop( L, 1 ); return found->second; }
+		lua_Debug info;
+		const void* key = closure;
+		if ( lua_getinfo( L, ">S", &info ) ) { // (pops the function)
+			key = uf::profile::intern( uf::stl::string( ( std::string( "lua: " ) + info.short_src + ":" + std::to_string( info.linedefined ) ).c_str() ) );
+			uf::profile::behaviorName( key, (const char*) key );
+		} else lua_pop( L, 1 );
+		keys[closure] = key;
+		return key;
+	}
 	void invoke( uf::Object& self, const uf::stl::vector<LUA_FUN>& functions ) {
 		for ( auto& script : functions ) {
+			uint64_t start = 0; const void* key = NULL;
+			if ( uf::profile::enabled ) { key = profileKey( script ); start = uf::profile::now(); }
 			auto result = script(self);
+			if ( start ) uf::profile::behavior( key, uf::profile::now() - start );
 			if ( !result.valid() ) {
 				sol::error err = result;
 				UF_MSG_ERROR("{}", err.what());

@@ -40,6 +40,10 @@ namespace {
 		static constexpr uint32_t sampleEvery = 64;
 		SiteRow sites[siteSlots];
 		uint32_t sampleCounter = 0;
+		// time in each behavior's tick by function (what runs ~10k times a frame cannot be a zone each), same scheme as the allocations
+		struct BehaviorRow { std::atomic<const void*> function{ nullptr }; std::atomic<uint64_t> calls{ 0 }, ns{ 0 }; };
+		static constexpr size_t behaviorSlots = 64;
+		BehaviorRow behaviors[behaviorSlots];
 		size_t head = 0; // total events ever written
 		int id = 0;
 		std::string name;
@@ -160,6 +164,29 @@ const char* uf::profile::intern( const uf::stl::string& name ) {
 	return slot->c_str();
 }
 
+namespace {
+	std::mutex behaviorNamesMutex;
+	std::unordered_map<const void*, std::string> behaviorNames; // keys that are not code addresses (Lua closures)
+}
+void uf::profile::behaviorName( const void* function, const char* name ) {
+	std::lock_guard<std::mutex> lock( behaviorNamesMutex );
+	behaviorNames[function] = name;
+}
+void uf::profile::behavior( const void* function, uint64_t ns ) {
+	if ( !enabled ) return;
+	auto& b = local();
+	size_t slot = ( (uintptr_t) function >> 4 ) % Buffer::behaviorSlots;
+	for ( size_t probe = 0; probe < Buffer::behaviorSlots; ++probe, slot = ( slot + 1 ) % Buffer::behaviorSlots ) {
+		auto& row = b.behaviors[slot];
+		const void* current = row.function.load( std::memory_order_relaxed );
+		if ( current && current != function ) continue;
+		if ( !current ) row.function.store( function, std::memory_order_relaxed );
+		row.calls.fetch_add( 1, std::memory_order_relaxed );
+		row.ns.fetch_add( ns, std::memory_order_relaxed );
+		break;
+	}
+}
+
 void uf::profile::gpu( const char* name, double ms ) {
 	if ( !enabled ) return;
 	// results arrive a frame or two late, so the placement on the track is approximate; the durations are exact
@@ -260,6 +287,47 @@ namespace {
 	#endif
 	}
 
+	std::string behaviorReport() {
+		size_t frames; { std::lock_guard<std::mutex> lock( frameMutex ); frames = framesWhileEnabled; }
+		struct Row { uint64_t calls = 0, ns = 0; };
+		std::map<const void*, Row> rows;
+		{
+			std::lock_guard<std::mutex> lock( buffersMutex );
+			for ( auto* b : buffers ) for ( auto& row : b->behaviors ) {
+				const void* function = row.function.load( std::memory_order_relaxed );
+				if ( !function || !row.calls.load( std::memory_order_relaxed ) ) continue;
+				auto& r = rows[function]; r.calls += row.calls.load( std::memory_order_relaxed ); r.ns += row.ns.load( std::memory_order_relaxed );
+			}
+		}
+		// the name of each key (a code address: its symbol; a Lua closure: where it is defined), and the rows of the same name added up (every entity has a closure of its own)
+		struct Named { Row row; size_t instances = 0; };
+		std::map<std::string, Named> byName;
+		for ( auto& [function, r] : rows ) {
+			std::string name = fmt::format( "{}", function );
+			bool named = false; { std::lock_guard<std::mutex> lock( behaviorNamesMutex ); auto it = behaviorNames.find( function ); if ( it != behaviorNames.end() ) { name = it->second; named = true; } }
+		#if defined(__linux__)
+			Dl_info info;
+			if ( !named && dladdr( function, &info ) ) {
+				int status = 0; char* demangled = info.dli_sname ? abi::__cxa_demangle( info.dli_sname, nullptr, nullptr, &status ) : nullptr;
+				if ( demangled || info.dli_sname ) name = demangled ? demangled : info.dli_sname;
+				else { const char* module = info.dli_fname ? strrchr( info.dli_fname, '/' ) : nullptr; name = fmt::format( "(local) {}+0x{:x}", module ? module + 1 : "?", (uintptr_t) function - (uintptr_t) info.dli_fbase ); }
+				free( demangled );
+			}
+		#endif
+			if ( name.size() > 64 ) name = name.substr( 0, 61 ) + "...";
+			auto& n = byName[name]; n.row.calls += r.calls; n.row.ns += r.ns; ++n.instances;
+		}
+		std::vector<std::pair<std::string, Named>> sorted( byName.begin(), byName.end() );
+		std::sort( sorted.begin(), sorted.end(), []( auto& a, auto& b ) { return a.second.row.ns > b.second.row.ns; } );
+		std::string out = fmt::format( "{} behaviors over {} frames (time inside each tick function, summed over the threads that ran it; a behavior that ticks on workers adds up past the wall time)\n", sorted.size(), frames );
+		out += fmt::format( "{:<64} {:>5} {:>9} {:>10} {:>10} {:>10}\n", "behavior", "n", "calls", "total ms", "us/call", "ms/frame" );
+		for ( auto& [name, n] : sorted ) {
+			double ms = n.row.ns / 1e6;
+			out += fmt::format( "{:<64} {:>5} {:>9} {:>10.2f} {:>10.3f} {:>10.4f}\n", name, n.instances, n.row.calls, ms, n.row.calls ? n.row.ns / 1e3 / n.row.calls : 0.0, frames ? ms / frames : 0.0 );
+		}
+		return out;
+	}
+
 	std::string allocationReport( const std::string& filter ) {
 		size_t frames; { std::lock_guard<std::mutex> lock( frameMutex ); frames = framesWhileEnabled; }
 		struct Row { uint64_t count = 0, bytes = 0; };
@@ -328,6 +396,7 @@ namespace {
 			for ( auto* b : buffers ) {
 				std::lock_guard<std::mutex> inner( b->mutex ); b->head = 0;
 				for ( auto& row : b->allocations ) { row.count.store( 0, std::memory_order_relaxed ); row.bytes.store( 0, std::memory_order_relaxed ); }
+				for ( auto& row : b->behaviors ) { row.calls.store( 0, std::memory_order_relaxed ); row.ns.store( 0, std::memory_order_relaxed ); }
 				for ( auto& site : b->sites ) { site.hash.store( 0, std::memory_order_relaxed ); site.samples.store( 0, std::memory_order_relaxed ); site.bytes.store( 0, std::memory_order_relaxed ); }
 			}
 		}
@@ -345,7 +414,8 @@ uf::stl::string uf::profile::command( const uf::stl::string& arguments ) {
 	if ( verb == "summary" ) return summary().c_str();
 	if ( verb == "counters" ) return counterReport().c_str();
 	if ( verb == "allocations" ) return allocationReport( rest ).c_str();
+	if ( verb == "behaviors" ) return behaviorReport().c_str();
 	if ( verb == "frames" ) return frames().c_str();
 	if ( verb == "dump" ) return dump( rest ).c_str();
-	return "usage: profile start | stop | reset | summary | counters | allocations | frames | dump [path]";
+	return "usage: profile start | stop | reset | summary | counters | allocations | behaviors | frames | dump [path]";
 }

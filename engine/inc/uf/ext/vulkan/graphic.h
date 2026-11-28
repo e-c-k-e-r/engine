@@ -86,6 +86,7 @@ namespace ext {
 			const Shader& getShader( const uf::stl::string& type, const uf::stl::string& pipeline = "" ) const;
 
 			uf::stl::vector<const Shader*> getShaders( const uf::stl::string& = "" ) const;
+			void getShaders( const uf::stl::string&, uf::stl::vector<const Shader*>& out ) const; // the same into a vector the caller keeps (the per-frame paths do: no allocation once it has grown)
 
 			bool validate();
 		};

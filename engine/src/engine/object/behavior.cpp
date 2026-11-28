@@ -243,9 +243,17 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 	this->unsetUid();
 }
 void uf::ObjectBehavior::tick( uf::Object& self ) {
+	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
+	// which components there are to look after: asked of the entity when its set of components changes, not every frame (a hash lookup each, for every entity)
+	if ( metadata.components.revision != this->componentRevision() ) {
+		metadata.components.audioSource = this->hasComponent<pod::AudioSource>();
+		metadata.components.audioEmitter = this->hasComponent<uf::AudioEmitter>();
+		metadata.components.graph = this->hasComponent<pod::Graph>();
+		metadata.components.revision = this->componentRevision();
+	}
 	// update audios (the flattened transform walks the parent chain, so only compute it for the few entities that make sound)
-	const bool hasSource = this->hasComponent<pod::AudioSource>();
-	const bool hasEmitter = this->hasComponent<uf::AudioEmitter>();
+	const bool hasSource = metadata.components.audioSource;
+	const bool hasEmitter = metadata.components.audioEmitter;
 	if ( hasSource || hasEmitter ) {
 		auto flattened = uf::transform::flatten( this->getComponent<pod::Transform<>>() );
 		if ( hasSource ) {
@@ -258,12 +266,11 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 			audio.cleanup();
 		}
 	}
-	if ( this->hasComponent<pod::Graph>() ) {
+	if ( metadata.components.graph ) {
 		auto& graph = this->getComponent<pod::Graph>();
 		uf::graph::update( graph );
 	}
 
-	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
 #if UF_ENTITY_METADATA_USE_JSON
 	metadata.deserialize(self, metadataJson);
 #endif

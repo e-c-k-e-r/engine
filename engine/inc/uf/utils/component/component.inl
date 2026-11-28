@@ -28,47 +28,43 @@ template<typename T>
 bool uf::Component::hasComponent() const {
 	return !this->m_container.empty() && this->m_container.count(this->getType<T>()) != 0;
 }
+// (every accessor below is one hash lookup: they were a count() and then an operator[] / at(), the second one a repeat of the first, and every getComponent<>() in the engine goes through them)
 template<typename T>
 pod::Component* uf::Component::getRawComponentPointer() {
-	if ( !this->hasComponent<T>() ) { if ( this->m_addOn404 ) this->addComponent<T>(); else return NULL; }
-	pod::Component::id_t id = this->getType<T>();
-	pod::Component& component = this->m_container[id];
-	return &component;
+	auto found = this->m_container.find( this->getType<T>() );
+	if ( found == this->m_container.end() ) {
+		if ( !this->m_addOn404 ) return NULL;
+		this->addComponent<T>();
+		found = this->m_container.find( this->getType<T>() );
+	}
+	return &found->second;
 }
 template<typename T>
 const pod::Component* uf::Component::getRawComponentPointer() const {
-	if ( !this->hasComponent<T>() ) return NULL;
-	pod::Component::id_t id = this->getType<T>();
-	const pod::Component& component = this->m_container.at(id);
-	return &component;
+	auto found = this->m_container.find( this->getType<T>() );
+	return found != this->m_container.end() ? &found->second : NULL;
 }
 template<typename T>
 T* uf::Component::getComponentPointer() {
-	T* pointer = NULL;
-	if ( !this->hasComponent<T>() ) return ( this->m_addOn404 ) ? &this->addComponent<T>() : pointer;
-	pod::Component::id_t id = this->getType<T>();
-	pod::Component& component = this->m_container[id];
+	auto found = this->m_container.find( this->getType<T>() );
+	if ( found == this->m_container.end() ) return ( this->m_addOn404 ) ? &this->addComponent<T>() : (T*) NULL;
 
 #if UF_COMPONENT_POINTERED_USERDATA
-	pointer = &uf::pointeredUserdata::get<T>(component.userdata);
+	return &uf::pointeredUserdata::get<T>(found->second.userdata);
 #else
-	pointer = &uf::userdata::get<T>(component.userdata);
+	return &uf::userdata::get<T>(found->second.userdata);
 #endif
-	return pointer;
 }
 template<typename T>
 const T* uf::Component::getComponentPointer() const {
-	const T* pointer = NULL;
-	if ( !this->hasComponent<T>() ) return pointer;
-	pod::Component::id_t id = this->getType<T>();
-	const pod::Component& component = this->m_container.at(id);
+	auto found = this->m_container.find( this->getType<T>() );
+	if ( found == this->m_container.end() ) return (const T*) NULL;
 
 #if UF_COMPONENT_POINTERED_USERDATA
-	pointer = &uf::pointeredUserdata::get<T>(component.userdata);
+	return &uf::pointeredUserdata::get<T>(found->second.userdata);
 #else
-	pointer = &uf::userdata::get<T>(component.userdata);
+	return &uf::userdata::get<T>(found->second.userdata);
 #endif
-	return pointer;
 }
 template<typename T>
 T& uf::Component::getComponent() {
@@ -83,10 +79,11 @@ const T& uf::Component::getComponent() const {
 	return (pointer) ? *pointer : null;
 }
 template<typename T> T& uf::Component::addComponent( const T& data ) {
-	if ( this->hasComponent<T>() ) return this->getComponent<T>();
-	
 	pod::Component::id_t id = this->getType<T>();
-	pod::Component& component = this->m_container[id];
+	auto emplaced = this->m_container.try_emplace( id ); // one lookup for "is it there" and for making it
+	pod::Component& component = emplaced.first->second;
+	if ( !emplaced.second ) return *this->getComponentPointer<T>(); // already there
+	++m_revision;
 	component.id = id;
 #if UF_COMPONENT_POINTERED_USERDATA
 	component.userdata = uf::pointeredUserdata::create(uf::component::memoryPool, data);
@@ -98,14 +95,15 @@ template<typename T> T& uf::Component::addComponent( const T& data ) {
 	return *pointer;
 }
 template<typename T> void uf::Component::deleteComponent() {
-	if ( !this->hasComponent<T>() ) return;
-	pod::Component::id_t id = this->getType<T>();
-	pod::Component& component = this->m_container[id];
+	auto found = this->m_container.find( this->getType<T>() );
+	if ( found == this->m_container.end() ) return;
+	pod::Component& component = found->second;
 
 #if UF_COMPONENT_POINTERED_USERDATA
 	uf::pointeredUserdata::destroy(uf::component::memoryPool, component.userdata);
 #else
 	uf::userdata::destroy(uf::component::memoryPool, component.userdata);
 #endif
-	this->m_container.erase( id ); // keep the entry and hasComponent stays true: the next getComponent reads a destroyed (void-typed, zero-length) userdata and aborts in the userdata check
+	this->m_container.erase( found );
+	++m_revision; // keep the entry and hasComponent stays true: the next getComponent reads a destroyed (void-typed, zero-length) userdata and aborts in the userdata check
 }

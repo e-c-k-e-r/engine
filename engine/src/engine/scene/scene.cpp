@@ -68,22 +68,25 @@ uf::Entity& uf::Scene::getController() {
 	auto currentRenderMode = uf::renderer::getCurrentRenderMode();
 	if ( currentRenderMode ) {
 		auto& name = currentRenderMode->getName();
-		if ( auto it = cache.find(name); it != cache.end() && it->second->isValid() ) {
-			return *(it->second);
+		if ( auto it = cache.find(name); it != cache.end() && uf::Entity::alive( it->second.first, it->second.second ) ) {
+			return *(it->second.first);
 		}
 		if ( name.rfind("RT:", 0) == 0 ) {
 			auto uid = std::stoi(name.substr(3));
 			if ( auto controller = this->findByUid(uid); controller && controller->isValid() ) {
-				return *(cache[name] = controller);
+				cache[name] = { controller, controller->getUid() };
+				return *controller;
 			}
 		}
 	}
-	if (auto it = cache.find(""); it != cache.end() && it->second->isValid()) {
-		return *(it->second);
+	if ( auto it = cache.find(""); it != cache.end() && uf::Entity::alive( it->second.first, it->second.second ) ) {
+		return *(it->second.first);
 	}
 
 	auto controller = this->findByName("Player");
-	return *(cache[""] = (controller ? controller : this));
+	uf::Entity* chosen = controller ? controller : this;
+	cache[""] = { chosen, chosen->getUid() };
+	return *chosen;
 }
 const uf::Entity& uf::Scene::getController() const {
 	uf::Scene& scene = *const_cast<uf::Scene*>(this);
@@ -313,7 +316,10 @@ void uf::scene::tick() {
 			const auto& parallel = cache->parallel;
 			for ( size_t i = next.fetch_add( 1 ); i < parallel.size(); i = next.fetch_add( 1 ) ) {
 				auto& ticker = parallel[i];
-				for ( auto fun : ticker.functions ) fun( *ticker.self );
+				for ( auto fun : ticker.functions ) {
+					if ( uf::profile::enabled ) { auto start = uf::profile::now(); fun( *ticker.self ); uf::profile::behavior( (const void*) fun, uf::profile::now() - start ); } // (`profile behaviors`)
+					else fun( *ticker.self );
+				}
 			}
 		});
 		// two rings, in order: the async behaviours (all workers), then the serial ones on this thread. They used to overlap, which let a serial behaviour read an entity's state
@@ -326,7 +332,10 @@ void uf::scene::tick() {
 		{
 			UF_PROFILE_ZONE("scene serial behaviors");
 			uf::profile::count( "entities ticked: serial", cache->serial.size() );
-			for ( auto& ticker : cache->serial ) for ( auto fun : ticker.functions ) fun( *ticker.self );
+			for ( auto& ticker : cache->serial ) for ( auto fun : ticker.functions ) {
+				if ( uf::profile::enabled ) { auto start = uf::profile::now(); fun( *ticker.self ); uf::profile::behavior( (const void*) fun, uf::profile::now() - start ); }
+				else fun( *ticker.self );
+			}
 		}
 		uf::profile::count( "entities ticked: parallel", cache->parallel.size() );
 	} else

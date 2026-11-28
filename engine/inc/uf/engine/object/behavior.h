@@ -52,6 +52,13 @@ namespace uf {
 				pod::Transform<> initial;
 				bool trackParent = false;
 			} transform;
+			// which of the components the tick cares about the entity has, as of `revision` of its set of components (looked up once, not four times every frame)
+			struct {
+				uint32_t revision = (uint32_t) -1;
+				bool audioSource = false;
+				bool audioEmitter = false;
+				bool graph = false;
+			} components;
 		);
 	}
 }

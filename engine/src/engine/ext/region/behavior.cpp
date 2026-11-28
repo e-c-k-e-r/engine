@@ -63,7 +63,7 @@ namespace {
 		auto& chunkMetadata = child.getComponent<ext::RegionChunkBehavior::Metadata>();
 		auto& chunkTransform = child.getComponent<pod::Transform<>>();
 
-		metadata.chunks[index] = &child;
+		metadata.chunks[index] = child.getUid();
 		serializer["region"]["index"] = uf::vector::encode( index );
 		chunkTransform.position = index * metadata.settings.chunkSize;
 		child.initialize();
@@ -108,11 +108,12 @@ namespace {
 		UF_MSG_DEBUG("Degenerating: {}", uf::vector::toString( index ));
 		if ( metadata.chunks.count( index ) <= 0 ) return;
 
-		auto& child = *metadata.chunks[index];
-		child.queueDeletion();
+		auto uid = metadata.chunks[index];
 		metadata.chunks.erase( index );
+		auto* child = uf::Entity::find( uid ); // (already gone: only the entry was left)
+		if ( child ) child->queueDeletion();
 		
-		UF_MSG_DEBUG("Degenerated chunk: {} ({})", uf::vector::toString( index ), child.getUid());
+		UF_MSG_DEBUG("Degenerated chunk: {} ({})", uf::vector::toString( index ), uid);
 	}
 	void degenerateChunks( uf::Object& self ) {
 		auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
@@ -185,9 +186,9 @@ void ext::RegionBehavior::tick( uf::Object& self ) {
 void ext::RegionBehavior::render( uf::Object& self ){}
 void ext::RegionBehavior::destroy( uf::Object& self ){
 	auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
-	for ( auto& pair : metadata.chunks ) {
-		degenerateChunk( self, pair.first );
-	}
+	uf::stl::vector<pod::Vector3i> indices; // (degenerateChunk erases from the map)
+	for ( auto& pair : metadata.chunks ) indices.emplace_back( pair.first );
+	for ( auto& index : indices ) degenerateChunk( self, index );
 	metadata.chunks.clear();
 }
 void ext::RegionBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){

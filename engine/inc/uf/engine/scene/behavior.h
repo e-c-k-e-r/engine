@@ -18,7 +18,7 @@ namespace uf {
 
 		// 	we could keep a cache of controllers for each rendermode, but we have to invalidate the cache every time the graph regenerates
 			struct {
-				uf::stl::unordered_map<uf::stl::string, uf::Entity*> controllers;
+				uf::stl::unordered_map<uf::stl::string, std::pair<uf::Entity*, size_t>> controllers; // (the entity and its uid: the pointer is only used while uf::Entity::alive() says it is that entity)
 				uf::stl::unordered_map<size_t, pod::CachedCamera> cameras;
 			} cache;
 

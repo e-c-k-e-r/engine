@@ -94,6 +94,7 @@ namespace {
 		world.activeCollisions.erase( std::remove_if( world.activeCollisions.begin(), world.activeCollisions.end(), references ), world.activeCollisions.end() );
 		world.previousCollisions.erase( std::remove_if( world.previousCollisions.begin(), world.previousCollisions.end(), references ), world.previousCollisions.end() );
 		world.collisionEvents.erase( std::remove_if( world.collisionEvents.begin(), world.collisionEvents.end(), references ), world.collisionEvents.end() );
+		world.eventIndex.valid = false;
 	}
 	// remove any pointered collider data
 	void freeCollider( pod::PhysicsBody& body ) {
@@ -337,6 +338,7 @@ void uf::physics::terminate( pod::World& world ) {
 	world.activeCollisions.clear();
 	world.previousCollisions.clear();
 	world.collisionEvents.clear();
+	world.eventIndex.valid = false;
 	world.staticBvh.dirty = world.dynamicBvh.dirty = true;
 }
 
@@ -361,6 +363,7 @@ void uf::physics::step( pod::World& world, float dt ) {
 	std::swap( previousCollisions, activeCollisions );
 	// events describe the most recent step: scripts read them as "what is touching me right now", so a tick without a step keeps the last step's
 	collisionEvents.clear();
+	world.eventIndex.valid = false;
 
 	if ( bodies.empty() ) {
 		// nothing can be colliding; do not keep pointers to bodies that are gone
@@ -641,6 +644,7 @@ void uf::physics::step( pod::World& world, float dt ) {
 			activeCollisions.insert( activeCollisions.end(), carried.begin(), carried.end() );
 			std::sort( activeCollisions.begin(), activeCollisions.end() );
 		}
+		world.eventIndex.valid = false;
 		//for ( auto& event : collisionEvents ) {
 		//	UF_MSG_DEBUG("event: state={}, a={}, b={}, point={}, normal={}, impulse={}", (int) event.state, uf::string::toString( *event.a->object ), uf::string::toString( *event.b->object ), uf::string::toString( event.point ), uf::string::toString( event.normal ), event.impulse );
 		//}
@@ -954,17 +958,43 @@ pod::World& uf::physics::getWorld() {
 const pod::CollisionEvent::events_t& uf::physics::getCollisionEvents( const pod::World& world ) {
 	return world.collisionEvents;
 }
+namespace {
+	// the entries of `body` in the world's event index (built first if the events changed since): [first, last), valid while `index.mutex` is held
+	template<typename F> void withEventsOf( const pod::PhysicsBody& body, F&& fun ) {
+		const auto& world = *body.world;
+		const auto& events = uf::physics::getCollisionEvents( world );
+		auto& index = world.eventIndex;
+		std::lock_guard<std::mutex> lock( index.mutex );
+		if ( !index.valid || index.data != events.data() || index.size != events.size() ) {
+			index.entries.clear();
+			index.entries.reserve( events.size() * 2 );
+			for ( uint32_t i = 0; i < events.size(); ++i ) {
+				index.entries.emplace_back( events[i].a, i );
+				if ( events[i].b != events[i].a ) index.entries.emplace_back( events[i].b, i );
+			}
+			std::sort( index.entries.begin(), index.entries.end() );
+			index.data = events.data(); index.size = events.size(); index.valid = true;
+		}
+		const pod::PhysicsBody* key = &body;
+		auto first = std::lower_bound( index.entries.begin(), index.entries.end(), key, []( const auto& entry, const pod::PhysicsBody* body ) { return entry.first < body; } );
+		auto last = first;
+		while ( last != index.entries.end() && last->first == key ) ++last;
+		fun( events, first, last );
+	}
+}
+bool uf::physics::hasCollisionEvents( const pod::PhysicsBody& body ) {
+	if ( !body.world ) return false; // destroyed
+	bool any = false;
+	withEventsOf( body, [&]( const auto& events, auto first, auto last ) { any = first != last; } );
+	return any;
+}
 pod::CollisionEvent::events_t uf::physics::getCollisionEvents( const pod::PhysicsBody& body ) {
 	pod::CollisionEvent::events_t res;
 	if ( !body.world ) return res; // destroyed
-	const auto& events = uf::physics::getCollisionEvents( *body.world );
-	size_t matching = 0;
-	for ( auto& event : events ) if ( event.a == &body || event.b == &body ) ++matching;
-	res.reserve( matching ); // (one allocation, not the 1, 2, 4... of growing it)
-	for ( auto& event : events ) {
-		if ( event.a != &body && event.b != &body ) continue;
-		res.emplace_back( event );
-	}
+	withEventsOf( body, [&]( const auto& events, auto first, auto last ) {
+		res.reserve( last - first ); // (one allocation, not the 1, 2, 4... of growing it)
+		for ( ; first != last; ++first ) res.emplace_back( events[first->second] );
+	});
 	return res;
 }
 uf::stl::string uf::physics::getCollisionMaterialName( const pod::CollisionEvent& event ) {

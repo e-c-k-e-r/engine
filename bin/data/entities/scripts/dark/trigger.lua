@@ -14,6 +14,8 @@ local triggerPlayer  = bit.band(tripFlags, 32) ~= 0
 local hasFired = false
 
 ent:bind( "tick", function(self)
+	-- idle (nothing touches it and nothing did): there is nothing to enter or exit, and this is what almost every trigger does almost every frame
+	if next(touching) == nil and not physicsBody:hasCollisionEvents() then return end
 	if not physicsBody:initialized() then return end
 	if triggerOnce and hasFired then return end
 

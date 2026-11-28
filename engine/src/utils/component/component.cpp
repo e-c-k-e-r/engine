@@ -8,6 +8,7 @@ uf::Component::~Component() {
 #if UF_COMPONENT_POINTERED_USERDATA
 pod::PointeredUserdata uf::Component::addComponent( pod::PointeredUserdata& userdata ) {
 	pod::Component::id_t id = userdata.type;
+	++m_revision;
 	pod::Component& component = this->m_container[id];
 	component.id = id;
 	component.userdata = uf::pointeredUserdata::copy( userdata );
@@ -15,6 +16,7 @@ pod::PointeredUserdata uf::Component::addComponent( pod::PointeredUserdata& user
 }
 pod::PointeredUserdata uf::Component::moveComponent( pod::PointeredUserdata& userdata ) {
 	pod::Component::id_t id = userdata.type;
+	++m_revision;
 	std::swap( this->m_container[id].userdata, userdata );
 	return this->m_container[id].userdata;
 /*
@@ -29,6 +31,7 @@ pod::PointeredUserdata uf::Component::moveComponent( pod::PointeredUserdata& use
 #else
 pod::Userdata* uf::Component::addComponent( pod::Userdata* userdata ) {
 	pod::Component::id_t id = userdata->type;
+	++m_revision;
 	pod::Component& component = this->m_container[id];
 	component.id = id;
 	component.userdata = uf::userdata::copy( userdata );
@@ -36,6 +39,7 @@ pod::Userdata* uf::Component::addComponent( pod::Userdata* userdata ) {
 }
 pod::Userdata* uf::Component::moveComponent( pod::Userdata*& userdata ) {
 	pod::Component::id_t id = userdata->type;
+	++m_revision;
 	std::swap( this->m_container[id].userdata, userdata.userdata );
 	return this->m_container[id].userdata;
 /*
@@ -50,6 +54,7 @@ pod::Userdata* uf::Component::moveComponent( pod::Userdata*& userdata ) {
 #endif
 
 void uf::Component::destroyComponents() {
+	++m_revision;
 	for ( auto& kv : this->m_container ) {
 		pod::Component& component = kv.second;
 	#if UF_COMPONENT_POINTERED_USERDATA

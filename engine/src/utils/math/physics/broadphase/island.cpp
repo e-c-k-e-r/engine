@@ -84,6 +84,22 @@ void impl::buildIslands( const pod::BVH::pairs_t& pairs, const uf::stl::vector<p
 		}
 	}
 
+	// the bodies of a compound (several colliders on one entity) share the entity's transform, which the solver writes: whatever touches them they have to be one island, or
+	// two island tasks run in parallel on the same transform (TSAN found it: a write in the position solver against a read in the friction setup)
+	bool compound = false;
+	for ( auto* body : bodies ) if ( body->next && body->inverseMass != 0.0f ) { compound = true; break; }
+	if ( compound ) {
+		if ( constraints.empty() ) {
+			bodyToIndex.reserve( bodies.size() );
+			for ( pod::BVH::index_t i = 0; i < bodies.size(); i++ ) bodyToIndex[bodies[i]] = i;
+		}
+		for ( pod::BVH::index_t i = 0; i < bodies.size(); i++ ) {
+			if ( !bodies[i]->next || bodies[i]->inverseMass == 0.0f ) continue;
+			auto next = bodyToIndex.find( bodies[i]->next );
+			if ( next != bodyToIndex.end() && bodies[next->second]->inverseMass != 0.0f ) unionizer.unite( i, next->second );
+		}
+	}
+
 	// map root to island index (a root is a body index, so a flat table; NONE = no island for that root)
 	constexpr pod::BVH::index_t NONE = (pod::BVH::index_t) -1;
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::BVH::index_t>, rootToIsland);

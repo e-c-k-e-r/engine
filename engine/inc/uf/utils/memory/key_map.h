@@ -13,6 +13,7 @@ namespace uf {
 			uf::stl::vector<Key> keys;
 			uf::stl::unordered_map<Key, T> map;
 			uf::stl::unordered_map<Key, size_t> indices;
+			uint32_t revision = 0; // bumped whenever a key is added or the map is cleared / merged into: what has pointed into `map` is good until it changes (the nodes of a std::unordered_map stay where they are otherwise)
 
 			T& operator[]( const Key& key );
 			const T& operator[]( const Key& key ) const;
@@ -32,6 +33,7 @@ namespace uf {
 template<typename T, typename Key>
 T& uf::stl::KeyMap<T,Key>::operator[]( const Key& key ) {
 	if ( map.count( key ) == 0 ) {
+		++revision;
 		indices[key] = keys.size();
 		keys.emplace_back( key );
 	}
@@ -55,6 +57,7 @@ template<typename T, typename Key>
 size_t uf::stl::KeyMap<T,Key>::id( const Key& key ) {
 	if ( indices.count( key ) > 0 ) return indices[key];
 	
+	++revision;
 	size_t newIndex = keys.size();
 	
 	indices[key] = newIndex;
@@ -66,6 +69,7 @@ size_t uf::stl::KeyMap<T,Key>::id( const Key& key ) {
 
 template<typename T, typename Key>
 void uf::stl::KeyMap<T,Key>::clear() {
+	++revision;
 	keys.clear();
 	indices.clear();
 	map.clear();
@@ -98,6 +102,7 @@ uf::stl::vector<T> uf::stl::KeyMap<T,Key>::flattenByIndex() const {
 
 template<typename T, typename Key>
 void uf::stl::KeyMap<T,Key>::merge( KeyMap<T, Key>&& other ) {
+	++revision;
 	this->reserve( this->keys.size() + other.keys.size() );
 
 	for ( auto& key : other.keys ) {

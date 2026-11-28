@@ -95,7 +95,9 @@ local function setDoorState(newState)
 	end
 end
 -- tick
+local atRest = false -- stopped (closed or open) with its velocity already zero: there is nothing to do until a message changes its state
 ent:bind("tick", function(self)
+	if atRest and (state == 0 or state == 2) then return end
 	local deltaMove = 0
 	local step = time.delta() * speed
 
@@ -129,6 +131,7 @@ ent:bind("tick", function(self)
 	end
 
 	if deltaMove ~= 0 then
+		atRest = false
 		local finalMove = deltaMove * polarity
 
 		if isRotating then
@@ -150,6 +153,7 @@ ent:bind("tick", function(self)
 		if not isRotating and physicsBody:initialized() then
 			physicsBody:setVelocity(Vector3f(0, 0, 0))
 		end
+		atRest = state == 0 or state == 2
 	end
 end)
 

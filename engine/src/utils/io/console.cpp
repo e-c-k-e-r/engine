@@ -312,7 +312,7 @@ namespace {
 			return uf::unitTests::execute( trimmed( arguments ) );
 		});
 
-		uf::console::registerCommand( "profile", "In-engine profiler: profile start|stop|reset|summary|counters|allocations|frames|dump [path]", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+		uf::console::registerCommand( "profile", "In-engine profiler: profile start|stop|reset|summary|counters|allocations|behaviors|frames|dump [path]", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
 			return uf::profile::command( arguments );
 		});
 

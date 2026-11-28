@@ -451,7 +451,8 @@ PIPELINE_INITIALIZATION_INVALID:
 	return;
 }
 void ext::vulkan::Pipeline::record( const Graphic& graphic, VkCommandBuffer commandBuffer, size_t pass, size_t draw, size_t offset ) const {
-	auto shaders = graphic.material.getShaders( descriptor.pipeline );
+	STATIC_THREAD_LOCAL(uf::stl::vector<const Shader*>, shaders);
+	graphic.material.getShaders( descriptor.pipeline, shaders );
 
 	// create dynamic offset ranges
 	STATIC_THREAD_LOCAL(uf::stl::vector<uint32_t>, dynamicOffsets);
@@ -575,7 +576,8 @@ void ext::vulkan::DescriptorSets::record( const Graphic& graphic, VkCommandBuffe
 	return record( graphic, descriptor, commandBuffer, pass, draw, offset );
 }
 void ext::vulkan::DescriptorSets::record( const Graphic& graphic, const GraphicDescriptor& descriptor, VkCommandBuffer commandBuffer, size_t pass, size_t draw, size_t offset ) const {
-	auto shaders = graphic.material.getShaders( descriptor.pipeline );
+	STATIC_THREAD_LOCAL(uf::stl::vector<const Shader*>, shaders);
+	graphic.material.getShaders( descriptor.pipeline, shaders );
 	auto& pipeline = graphic.getPipeline( descriptor );
 
 	// create dynamic offset ranges
@@ -1098,8 +1100,14 @@ void ext::vulkan::DescriptorSets::destroy() {
 }
 
 uf::stl::vector<const ext::vulkan::Shader*> ext::vulkan::Material::getShaders( const uf::stl::string& type ) const {
-	uf::stl::unordered_map<uf::stl::string, const ext::vulkan::Shader*> map;
 	uf::stl::vector<const ext::vulkan::Shader*> res;
+	this->getShaders( type, res );
+	return res;
+}
+// The shaders of a pipeline, one per type (the last one attached wins), ordered by type: the same set is the same list whatever order they were attached in (the shared pipelines
+// are keyed by it). It was built through a hash map of strings per call, a few calls per graphic every frame, and the order was the hash map's.
+void ext::vulkan::Material::getShaders( const uf::stl::string& type, uf::stl::vector<const ext::vulkan::Shader*>& res ) const {
+	res.clear();
 	bool isCompute = false;
 	for ( auto& shader : shaders ) {
 		if ( shader.metadata.pipeline != "" && shader.metadata.pipeline != type ) continue;
@@ -1108,10 +1116,10 @@ uf::stl::vector<const ext::vulkan::Shader*> ext::vulkan::Material::getShaders( c
 	for ( auto& shader : shaders ) {
 		if ( shader.metadata.pipeline != "" && shader.metadata.pipeline != type ) continue;
 		if ( isCompute && shader.descriptor.stage != VK_SHADER_STAGE_COMPUTE_BIT ) continue;
-		map[shader.metadata.type] = &shader;
+		auto at = std::lower_bound( res.begin(), res.end(), &shader, []( const ext::vulkan::Shader* a, const ext::vulkan::Shader* b ){ return a->metadata.type < b->metadata.type; } );
+		if ( at != res.end() && (*at)->metadata.type == shader.metadata.type ) *at = &shader;
+		else res.insert( at, &shader );
 	}
-	for ( auto pair : map ) res.insert( res.begin(), pair.second);
-	return res;
 }
 void ext::vulkan::Material::initialize( Device& device ) {
 	this->device = &device;
@@ -2048,7 +2056,8 @@ void ext::vulkan::Graphic::record( VkCommandBuffer commandBuffer, const GraphicD
 	pipeline.record( *this, commandBuffer, pass, draw, offset );
 	descriptorSet.record( *this, descriptor, commandBuffer, pass, draw, offset );
 
-	auto shaders = material.getShaders( descriptor.pipeline );
+	STATIC_THREAD_LOCAL(uf::stl::vector<const Shader*>, shaders);
+	material.getShaders( descriptor.pipeline, shaders );
 
 	uint32_t width = descriptor.bind.width ? descriptor.bind.width : ext::vulkan::settings::width;
 	uint32_t height = descriptor.bind.height ? descriptor.bind.height : ext::vulkan::settings::height;

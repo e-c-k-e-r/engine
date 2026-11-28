@@ -1143,59 +1143,72 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	// struct that contains our skybox cubemap, noise texture, and VXGI voxels
 	auto& sceneTextures = this->getComponent<pod::SceneTextures>();
 	auto& storage = uf::graph::getStorage( *this );
-	uf::stl::vector<uf::renderer::Texture> textures2D;
-	textures2D.reserve( metadata.max.textures2D );
-
-	uf::stl::vector<uf::renderer::Texture> textures3D;
-	textures3D.reserve( metadata.max.textures3D );
-	
-	uf::stl::vector<uf::renderer::Texture> texturesCube;
-	texturesCube.reserve( metadata.max.texturesCube );
+	// What is bound is the 2D textures, then the cube maps, then the 3D ones, each group padded to its maximum with the empty one, in the graphic's own list: a slot is only
+	// written when what it should alias is not what it aliases already (view, sampler and layout), which is also how it is known whether the descriptor sets have to be
+	// rewritten (below). It used to build three vectors of full Texture structs every call, copy them into the graphic after a clear, and compare that with a copy of the old
+	// list: ~700 struct copies and ~560 KiB of allocations a call, a few calls a frame, to find out that nothing had changed.
+	auto& bound = graphic.material.textures;
+	size_t slot = 0;
+	bool changed = false;
+	auto put = [&]( const uf::renderer::Texture& source ) {
+		if ( slot < bound.size() ) {
+			// (aliasTexture() builds the alias's descriptor from the source's view, sampler and layout, not from the source's own descriptor, which can be stale: that is what is compared)
+			auto& current = bound[slot].descriptor;
+			if ( current.imageView != source.view || current.sampler != source.sampler.sampler || current.imageLayout != source.layout ) {
+				bound[slot].aliasTexture( source );
+				changed = true;
+			}
+		} else {
+			bound.emplace_back().aliasTexture( source );
+			changed = true;
+		}
+		++slot;
+	};
 
 	// bind scene textures
 	for ( auto& key : storage.images.keys ) {
 		auto& texture = storage.images.map[key].handle;
 		if ( texture.viewType != uf::renderer::enums::Image::VIEW_TYPE_2D ) continue;
-		textures2D.emplace_back().aliasTexture( texture );
+		put( texture );
 	}
 	
 	size_t indexSkybox = 0;
 	size_t indexNoise = 0;
 
+	// the shadow maps come with the 2D textures
+	if ( shaderPipeline == "deferred" ) for ( auto& texture : storage.shadow2Ds ) put( texture );
+	while ( slot < metadata.max.textures2D ) put( uf::renderer::Texture2D::empty );
+
 	// bind only if this is the deferred rendermode
+	const size_t cubeStart = slot;
 	if ( shaderPipeline == "deferred" ) {
 		// bind cubemaps
 		for ( auto& key : storage.images.keys ) {
 			auto& texture = storage.images.map[key].handle;
 			if ( texture.viewType != uf::renderer::enums::Image::VIEW_TYPE_CUBE ) continue;
-			texturesCube.emplace_back().aliasTexture(texture);
+			put( texture );
 		}
 		// bind shadow maps
-		for ( auto& texture : storage.shadow2Ds ) textures2D.emplace_back().aliasTexture(texture);
-		for ( auto& texture : storage.shadowCubes ) texturesCube.emplace_back().aliasTexture(texture);
+		for ( auto& texture : storage.shadowCubes ) put( texture );
 
 		// bind skybox
-		indexSkybox = texturesCube.size();
-		texturesCube.emplace_back().aliasTexture(sceneTextures.skybox);
-		// bind noise texture
-		indexNoise = textures3D.size();
-		textures3D.emplace_back().aliasTexture(sceneTextures.noise);
+		indexSkybox = slot - cubeStart;
+		put( sceneTextures.skybox );
 	}
+	while ( slot - cubeStart < metadata.max.texturesCube ) put( uf::renderer::TextureCube::empty );
 
+	const size_t volumeStart = slot;
+	if ( shaderPipeline == "deferred" ) {
+		// bind noise texture
+		indexNoise = slot - volumeStart;
+		put( sceneTextures.noise );
+	}
 	// attach VXGI voxels
 	if ( uf::renderer::settings::pipelines::vxgi ) {
-	/*
-		for ( auto& t : sceneTextures.voxels.id ) textures3D.emplace_back().aliasTexture(t);
-		for ( auto& t : sceneTextures.voxels.normal ) textures3D.emplace_back().aliasTexture(t);
-		for ( auto& t : sceneTextures.voxels.radiance ) textures3D.emplace_back().aliasTexture(t);
-	*/
-		for ( auto& t : sceneTextures.voxels.output ) textures3D.emplace_back().aliasTexture(t);
+		for ( auto& t : sceneTextures.voxels.output ) put( t );
 	}
-
-	// bind textures
-	while ( textures2D.size() < metadata.max.textures2D ) textures2D.emplace_back().aliasTexture(uf::renderer::Texture2D::empty);
-	while ( texturesCube.size() < metadata.max.texturesCube ) texturesCube.emplace_back().aliasTexture(uf::renderer::TextureCube::empty);
-	while ( textures3D.size() < metadata.max.textures3D ) textures3D.emplace_back().aliasTexture(uf::renderer::Texture3D::empty);
+	while ( slot - volumeStart < metadata.max.textures3D ) put( uf::renderer::Texture3D::empty );
+	if ( bound.size() > slot ) { bound.erase( bound.begin() + slot, bound.end() ); changed = true; } // (fewer than before)
 
 	static uf::stl::unordered_map<uf::stl::string, UniformDescriptor> previousUniformsMap;
 	auto& previousUniforms = previousUniformsMap[FMT_FORMAT("{}:{}:{}", shaderType, shaderPipeline, (size_t)&graphic)];
@@ -1280,26 +1293,10 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		};
 	}
 
-	// what the graphic's descriptor sets were last written with, to be compared with what is bound now
-	uf::stl::vector<VkDescriptorImageInfo> previousTextures;
-	previousTextures.reserve( graphic.material.textures.size() );
-	for ( auto& texture : graphic.material.textures ) previousTextures.emplace_back( texture.descriptor );
-	graphic.material.textures.clear();
-
-	// attach our textures to the graphic
-	for ( auto& t : textures2D ) graphic.material.textures.emplace_back().aliasTexture(t);
-	for ( auto& t : texturesCube ) graphic.material.textures.emplace_back().aliasTexture(t);
-	for ( auto& t : textures3D ) graphic.material.textures.emplace_back().aliasTexture(t);
-
-	// rewrite the descriptor sets only when what they point at changed (a different count, view, sampler or layout in any slot).
+	// rewrite the descriptor sets only when what they point at changed (a different count, view, sampler or layout in any slot: `changed`, above).
 	// It used to be `metadata.shader.invalidated`, which starts true and is never cleared, so every graphic that comes through here had its sets rewritten every frame
 	// and, because writing a set re-records the render mode (DescriptorSets::update), the swapchain and VXGI render modes re-recorded their whole command buffers every frame
-	bool shouldUpdate = graphic.material.textures.size() != previousTextures.size();
-	for ( size_t i = 0; !shouldUpdate && i < previousTextures.size(); ++i ) {
-		auto& before = previousTextures[i];
-		auto& after = graphic.material.textures[i].descriptor;
-		if ( before.imageView != after.imageView || before.sampler != after.sampler || before.imageLayout != after.imageLayout ) shouldUpdate = true;
-	}
+	bool shouldUpdate = changed;
 /*
 	if ( shouldUpdate ) {
 	//	graphic.updatePipelines();

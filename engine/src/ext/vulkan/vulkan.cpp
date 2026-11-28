@@ -15,6 +15,7 @@
 #include <ostream>
 #include <fstream>
 #include <atomic>
+#include <optional>
 
 #if UF_USE_CPPTRACE
 #define VK_REGISTER_HANDLE( handle ) if ( ext::vulkan::settings::validation::checkpoints ) {\
@@ -129,11 +130,34 @@ uf::stl::vector<ext::vulkan::RenderMode*> ext::vulkan::renderModes = {
 	new ext::vulkan::BaseRenderMode,
 };
 uf::stl::unordered_map<uf::stl::string, ext::vulkan::RenderMode*> ext::vulkan::renderModesMap;
+std::atomic<size_t> ext::vulkan::renderModeRevision{ 0 };
 
 namespace {
+	const uf::stl::vector<ext::vulkan::RenderMode*>& fetchRenderModesCached();
+	// (a copy: for the callers that keep the list or change what is in it while they use it)
 	uf::stl::vector<ext::vulkan::RenderMode*> fetchRenderModes( bool initGraphics = false ) {
+		return fetchRenderModesCached();
+	}
+	// The list itself, good until this thread asks again: for the ones that only look through it
+	const uf::stl::vector<ext::vulkan::RenderMode*>& fetchRenderModesCached() {
 		auto& scene = uf::scene::getCurrentScene(); 
 		auto/*&*/ graph = scene.getGraph();
+
+		// What this builds (the registered modes and the ones entities carry as components, grouped and ordered) only changes when a render mode is made, copied or destroyed
+		// (renderModeRevision), the scene graph is a new snapshot, the registered list changes, or one is renamed. It was built again, with a walk of every entity, by each of the
+		// ten or so callers a frame (tick, render, one per render mode in its own render, every getRenderMode(name) of a name that is not in the map).
+		struct Cache {
+			size_t revision = (size_t) -1;
+			std::optional<decltype(graph)> snapshot;
+			uf::stl::vector<ext::vulkan::RenderMode*> registered, result;
+			uf::stl::vector<uf::stl::string> names; // (of `result`)
+		};
+		static thread_local Cache cache;
+		const size_t revision = ext::vulkan::renderModeRevision.load();
+		bool valid = cache.revision == revision && cache.snapshot && &cache.snapshot->get() == &graph.get() && cache.registered == ext::vulkan::renderModes;
+		for ( size_t i = 0; valid && i < cache.result.size(); ++i ) valid = cache.result[i]->metadata.name == cache.names[i];
+		if ( valid ) return cache.result;
+		UF_PROFILE_ZONE("renderer: render mode list rebuilt");
 
 		uf::stl::vector<uf::renderer::RenderMode*> renderModes = ext::vulkan::renderModes;
 		for ( auto entity : graph ) {
@@ -179,7 +203,9 @@ namespace {
 		}
 		renderModes.insert( renderModes.end(), end.begin(), end.end() );
 
-		return renderModes;
+		cache.revision = revision; cache.snapshot.emplace( graph ); cache.registered = ext::vulkan::renderModes; cache.result = renderModes;
+		cache.names.clear(); for ( auto* renderMode : renderModes ) cache.names.emplace_back( renderMode->metadata.name );
+		return cache.result;
 	}
 }
 
@@ -271,9 +297,9 @@ VkSampleCountFlagBits ext::vulkan::sampleCount( uint8_t count ) {
 }
 bool ext::vulkan::hasRenderMode( const uf::stl::string& name, bool isName ) {
 	if ( isName && ext::vulkan::renderModesMap.count(name) > 0 ) return true;
-	auto renderModes = ::fetchRenderModes();
+	auto& renderModes = ::fetchRenderModesCached();
 	for ( auto& renderMode: renderModes ) {
-		if ( isName && renderMode->getName() == name ) return true;
+		if ( isName && renderMode->metadata.name == name ) return true;
 		else if ( renderMode->getType() == name ) return true;
 	}
 	return false;
@@ -309,12 +335,13 @@ ext::vulkan::RenderMode& ext::vulkan::addRenderMode( ext::vulkan::RenderMode* mo
 }
 ext::vulkan::RenderMode& ext::vulkan::getRenderMode( const uf::stl::string& name, bool isName ) {
 	if ( isName && renderModesMap.count(name) > 0 ) return *renderModesMap[name];
-	auto renderModes = ::fetchRenderModes();
+	UF_PROFILE_ZONE("renderer: getRenderMode (not in the map)");
+	auto& renderModes = ::fetchRenderModesCached();
 	RenderMode* target = renderModes[0];
 	for ( auto& renderMode: renderModes ) {
 		if ( isName ) {
-			if ( renderMode->getName() == "" )  target = renderMode;
-			if ( renderMode->getName() == name ) {
+			if ( renderMode->metadata.name == "" )  target = renderMode;
+			if ( renderMode->metadata.name == name ) {
 				target = renderMode;
 				break;
 			}
@@ -334,12 +361,12 @@ uf::stl::vector<ext::vulkan::RenderMode*> ext::vulkan::getRenderModes( const uf:
 }
 uf::stl::vector<ext::vulkan::RenderMode*> ext::vulkan::getRenderModes( const uf::stl::vector<uf::stl::string>& names, bool isName ) {
 	uf::stl::vector<RenderMode*> targets;
-	auto renderModes = ::fetchRenderModes();
+	auto& renderModes = ::fetchRenderModesCached();
 #if 1
 	// this way keeps the render mode ordered as requested
 	for ( auto& name : names ) {
 		for ( auto& renderMode: renderModes ) {
-			if ( (isName && renderMode->getName() == name) || (!isName && renderMode->getType() == name) ) {
+			if ( (isName && renderMode->metadata.name == name) || (!isName && renderMode->getType() == name) ) {
 				targets.emplace_back( renderMode );
 			}
 		}
@@ -570,6 +597,7 @@ void ext::vulkan::tick() {
 //	ext::vulkan::mutex.unlock();
 }
 void ext::vulkan::render() {
+	UF_PROFILE_ZONE("renderer render");
 //	ext::vulkan::mutex.lock();
 	ext::vulkan::flushCommandBuffers();
 

@@ -15,6 +15,8 @@
 #include <uf/utils/mesh/mesh.h>
 
 #include <cfloat>
+#include <atomic>
+#include <mutex>
 
 #define ASSERT_COLLIDER_TYPES( A, B ) UF_ASSERT( a.collider.type == pod::ShapeType::A && b.collider.type == pod::ShapeType::B );
 
@@ -510,6 +512,20 @@ namespace pod {
 		pod::CollisionEvent::events_t collisionEvents; // what happened in the most recent step (cleared at the start of each step, so a tick without a step keeps the last one's): ENTER the step a pair starts touching, SUSTAIN while it does, EXIT the step it stops
 		pod::CollisionEvent::array_t activeCollisions;
 		pod::CollisionEvent::array_t previousCollisions; // the last step's activeCollisions (these used to be thread_local statics: they outlived the world and dangled across scene loads)
+
+		// collisionEvents by body, for uf::physics::getCollisionEvents( body ): scripts ask for one body's events every frame (a trigger each, hundreds in a scene), which was a scan of
+		// every event in the world per call. Built when first asked after the events changed (the step invalidates it; it also checks what it was built from), `mutable`: asking is const
+		struct EventIndex {
+			std::mutex mutex;
+			std::atomic<bool> valid{ false };
+			const pod::CollisionEvent* data = NULL; // what it was built from
+			size_t size = 0;
+			uf::stl::vector<std::pair<const pod::PhysicsBody*, uint32_t>> entries; // (body, index into collisionEvents), ordered by body, then by index
+			EventIndex() = default;
+			EventIndex( const EventIndex& ) {} // (a world is copied into its component: the copy starts without an index)
+			EventIndex& operator=( const EventIndex& ) { valid = false; return *this; }
+		};
+		mutable EventIndex eventIndex;
 	};
 }
 
