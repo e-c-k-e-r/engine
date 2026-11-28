@@ -58,6 +58,12 @@ namespace uf {
 		
 		void UF_API invalidateGraphs();
 
+		// A behavior whose tick can be skipped, on one of the entity's sleep channels (uf::Component::sleepChannels): when its tick finds nothing to do it calls
+		// entity.sleepAt( channel, token ) with the token it read at the start (uf::Component::wakeToken()), and the scene does not call it again until the entity is woken
+		// (entity.wake(): a hook queued, a collision, a component added or removed, a sound started...).
+		enum SleepChannel : size_t { SLEEP_OBJECT = 0, SLEEP_LUA = 1, SLEEP_AUDIO = 2, SLEEP_LIGHT = 3, SLEEP_GRAPH = 4 };
+		void UF_API registerSleeper( void (*tick)( uf::Object& ), size_t channel );
+
 		Scene& UF_API getCurrentScene();
 		Scene& UF_API loadScene( const uf::stl::string& name, const uf::stl::string& filename = "" );
 		Scene& UF_API loadScene( const uf::stl::string& name, const uf::Serializer& );

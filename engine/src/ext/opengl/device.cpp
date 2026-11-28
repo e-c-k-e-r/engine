@@ -139,7 +139,8 @@ spec::Context& ext::opengl::Device::activateContext( uf::thread::id_t id ) {
 	bool exists = this->contexts.has(id);
 	auto& context = this->contexts.get(id);
 	if ( !exists ) {
-		context = (spec::Context*) spec::uni::Context::create( contextSettings, *this->window );
+		// (uf::Window is the runtime-selected spec::uni::Window; the OpenGL back ends only run on a platform's own window)
+		context = (spec::Context*) spec::uni::Context::create( contextSettings, static_cast<const spec::Context::window_t&>( *this->window ) );
 	}
 	context->setActive(true);
 	return *context;

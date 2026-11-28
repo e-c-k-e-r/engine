@@ -170,9 +170,10 @@ local function updateMusicState(playerPos, forceInitialization)
 	end
 end
 
+-- (looked at ten times a second, not every frame: the markers are rooms, and this is a search for the player by name)
 ent:bind( "tick", function(self)
 	local player = scene:findByName("Player")
-	if not player then return end
+	if not player then return 0.5 end
 
 	local playerPos = player:getComponent("Transform").position
 
@@ -183,4 +184,5 @@ ent:bind( "tick", function(self)
 	else
 		updateMusicState(playerPos, false)
 	end
-end)
+	return 0.1
+end, { sleeps = true })

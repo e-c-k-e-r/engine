@@ -83,7 +83,7 @@ template<typename T> T& uf::Component::addComponent( const T& data ) {
 	auto emplaced = this->m_container.try_emplace( id ); // one lookup for "is it there" and for making it
 	pod::Component& component = emplaced.first->second;
 	if ( !emplaced.second ) return *this->getComponentPointer<T>(); // already there
-	++m_revision;
+	componentsChanged();
 	component.id = id;
 #if UF_COMPONENT_POINTERED_USERDATA
 	component.userdata = uf::pointeredUserdata::create(uf::component::memoryPool, data);
@@ -105,5 +105,5 @@ template<typename T> void uf::Component::deleteComponent() {
 	uf::userdata::destroy(uf::component::memoryPool, component.userdata);
 #endif
 	this->m_container.erase( found );
-	++m_revision; // keep the entry and hasComponent stays true: the next getComponent reads a destroyed (void-typed, zero-length) userdata and aborts in the userdata check
+	componentsChanged(); // keep the entry and hasComponent stays true: the next getComponent reads a destroyed (void-typed, zero-length) userdata and aborts in the userdata check
 }

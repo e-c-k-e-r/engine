@@ -25,7 +25,16 @@
 uf::io::socket::line_handler_t uf::io::socket::onLine = nullptr;
 uf::io::socket::disconnect_handler_t uf::io::socket::onDisconnect = nullptr;
 
-#if !UF_ENV_WINDOWS
+#if UF_ENV_DREAMCAST
+// KOS has no AF_UNIX and a console has nothing to drive a line server from: the same interface, doing nothing
+bool uf::io::socket::start( const uf::stl::string& ) { return false; }
+void uf::io::socket::stop() {}
+bool uf::io::socket::listening() { return false; }
+const uf::stl::string& uf::io::socket::getPath() { static const uf::stl::string path; return path; }
+void uf::io::socket::poll() {}
+bool uf::io::socket::send( size_t, const uf::stl::string& ) { return false; }
+void uf::io::socket::broadcast( const uf::stl::string& ) {}
+#elif !UF_ENV_WINDOWS
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>

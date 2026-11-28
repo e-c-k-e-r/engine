@@ -1,9 +1,10 @@
 // The render mode list is cached against ext::vulkan::renderModeRevision, which every render mode bumps when it is made, copied or destroyed (`test Vulkan`)
-#include <uf/ext/vulkan/rendermode.h>
-#include <uf/ext/vulkan/vulkan.h>
 #include <uf/utils/tests/tests.h>
 
 #if UF_USE_VULKAN
+#include <uf/ext/vulkan/rendermode.h>
+#include <uf/ext/vulkan/vulkan.h>
+
 TEST(Vulkan_RenderModeRevisionFollowsItsLifecycle, {
 	const size_t start = ext::vulkan::renderModeRevision.load();
 	size_t afterMake, afterCopy, afterDestroy;

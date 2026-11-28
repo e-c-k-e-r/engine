@@ -5,6 +5,7 @@
 #include <uf/utils/memory/string.h>
 #include <uf/utils/memory/unordered_map.h>
 #include <uf/utils/memory/key_map.h>
+#include <uf/utils/singletons/pre_main.h>
 
 // Unit tests: TEST(Name, { ... EXPECT_*(...) ... }) registers a test at static initialization; every expectation in it is recorded and the test fails if any of them did
 // (it used to keep only the last expectation's verdict, so a later passing EXPECT hid an earlier failing one).

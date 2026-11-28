@@ -42,6 +42,9 @@ namespace binds {
 		bool hasCollisionEvents( const pod::PhysicsBody& body ) {
 			return uf::physics::hasCollisionEvents( body );
 		}
+		auto getTouching( const pod::PhysicsBody& body ) {
+			return sol::as_table( uf::physics::getTouching( body ) );
+		}
 		auto getCollisionEvents( const pod::PhysicsBody& body ) {
 			auto events = uf::physics::getCollisionEvents( body );
 			return sol::as_table( std::move( events ) ); // (as_table of the lvalue is returned by value, which copied the vector: one allocation more per call)
@@ -297,6 +300,7 @@ UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::PhysicsBody,
 	UF_LUA_REGISTER_USERTYPE_DEFINE( getTransform, UF_LUA_C_FUN(::binds::body::getTransform) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( getCollisionEvents, UF_LUA_C_FUN(::binds::body::getCollisionEvents) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( hasCollisionEvents, UF_LUA_C_FUN(::binds::body::hasCollisionEvents) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( getTouching, UF_LUA_C_FUN(::binds::body::getTouching) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( setGravity, UF_LUA_C_FUN(::binds::body::setGravity) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( enableGravity, UF_LUA_C_FUN(::binds::body::enableGravity) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( rayCast, UF_LUA_C_FUN(::binds::body::rayCast) ),

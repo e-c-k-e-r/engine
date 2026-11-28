@@ -53,7 +53,8 @@ local function advanceWaypoint(darkID)
 end
 
 ent:bind("tick", function(self)
-	if state == 1 and currentTargetPos then
+	if not ( state == 1 and currentTargetPos ) then return false end -- asleep until the entity is woken: setting `state` to 1 below does it
+	do
 		local myPos = transform.position
 		local dir = currentTargetPos - myPos
 
@@ -81,7 +82,8 @@ ent:bind("tick", function(self)
 			end
 		end
 	end
-end)
+	return true
+end, { sleeps = true })
 
 ent:addHook("link:Message.%UID%", function(payload)
 	local msg = payload.message
@@ -102,6 +104,7 @@ ent:addHook("link:Message.%UID%", function(payload)
 			currentTargetPos = targetPos
 			activeWaypointDarkID = currentWaypointID
 			state = 1
+			ent:wake() -- (the tick sleeps while it is not moving)
 		end
 	end
 end)

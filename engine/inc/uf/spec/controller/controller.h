@@ -1,5 +1,8 @@
 #pragma once
 
+// Selects the controller back end for this platform. (This file and its siblings in spec/ are otherwise byte for byte the same, which makes
+// GCC take them for one file under #pragma once when their modification times match: the second one included was silently skipped, and spec::controller was undeclared.)
+
 #include <uf/config.h>
 #include <uf/spec/universal.h>
 

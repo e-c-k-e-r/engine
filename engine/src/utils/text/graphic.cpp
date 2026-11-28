@@ -1,5 +1,6 @@
 #include <uf/utils/text/glyph.h>
 #include <uf/utils/text/graphic.h>
+#include <uf/utils/io/file.h>
 
 #if UF_USE_OPENGL
 #define EXT_COLOR_FLOATS 0

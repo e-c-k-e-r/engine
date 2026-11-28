@@ -15,6 +15,7 @@ namespace uf {
 		~AudioEmitter();
 
 		bool has( const uf::stl::string& key ) const;
+		bool empty() const; // no sources at all (nothing to update, nothing to clean up)
 
 		pod::AudioSource& emit( const uf::stl::string& key, pod::AudioClip* clip, bool unique = false );
 

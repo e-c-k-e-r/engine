@@ -330,6 +330,8 @@ local function gravityTick( self, factor )
 	local affected = st.gravAffected or {}
 	st.gravAffected = affected
 	local current = {}
+	-- asleep (not called, no Lua) until the entity is woken, which a collision does, while nothing touches it and nothing is held in its gravity
+	if not body:hasCollisionEvents() and next( affected ) == nil then return false end
 
 	local events = body:getCollisionEvents()
 	for i = 1, #events do
@@ -366,12 +368,14 @@ local function gravityTick( self, factor )
 			affected[uid] = nil
 		end
 	end
+	return #events > 0 or next( affected ) ~= nil -- (what is touching it is only known to have left by looking again)
 end
 
 -- destruction / teleport / message traps
 local function destroyTick( self )
 	local body = self:getComponent("PhysicsBody")
 	if not body or not body:initialized() then return end
+	if not body:hasCollisionEvents() then return false end -- asleep until a collision wakes it
 
 	local events = body:getCollisionEvents()
 	for i = 1, #events do
@@ -390,6 +394,7 @@ local function destroyTick( self )
 			end
 		end
 	end
+	return true
 end
 
 -- destroys dynamic objects that touch it
@@ -502,8 +507,8 @@ for i = 1, #myScripts do
 	if script == "TrapGravity" or script == "ZeroGravRoom" then
 		local factor = tonumber( darkMeta["gravity"] )
 		if factor == nil then factor = 0.0 end
-		ent:bind( "tick", function(self) gravityTick( self, factor ) end )
+		ent:bind( "tick", function(self) return gravityTick( self, factor ) end, { sleeps = true } )
 	elseif script == "TriggerDestroy" or script == "triggerdestroy" or script == "TrapDestroyer" or script == "TrapDestroy" then
-		ent:bind( "tick", function(self) destroyTick( self ) end )
+		ent:bind( "tick", function(self) return destroyTick( self ) end, { sleeps = true } )
 	end
 end

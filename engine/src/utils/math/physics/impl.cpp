@@ -382,13 +382,15 @@ void uf::physics::step( pod::World& world, float dt ) {
 	// flatten all transforms into a contiguous buffer
 	static thread_local uf::stl::vector<pod::Transform<>*> originalTransforms; // stores the pointer to the original transform
 	static thread_local uf::stl::vector<pod::Transform<>> flattenedTransforms; // stores the flattened transforms
-	static thread_local uf::stl::unordered_map<pod::Transform<>*, pod::Transform<>*> transformsMap; // maps the original transform to the flattened one (for querying)
+	// maps the original transform to the index of its flattened one (for querying). It used to be made again every step, one hash insert (and a node) per body; the bodies are the same
+	// from step to step, so it is made again only when they are not
+	static thread_local uf::stl::unordered_map<pod::Transform<>*, size_t> transformsMap;
 
 	const bool interpolating = ::interpolating();
 	if ( uf::physics::settings.flattenTransforms ) {
+		bool mapStale = originalTransforms.size() != bodies.size();
 		originalTransforms.resize( bodies.size() );
 		flattenedTransforms.resize( bodies.size() );
-		transformsMap.clear();
 
 		// copy all transforms, flatten them, and map the original to the reference
 		for ( auto i = 0; i < bodies.size(); ++i ) {
@@ -398,6 +400,7 @@ void uf::physics::step( pod::World& world, float dt ) {
 			auto& flattenedTransform = flattenedTransforms[i];
 			auto& originalTransform = originalTransforms[i];
 
+			mapStale |= originalTransform != body.transform;
 			originalTransform = body.transform;
 			if ( interpolating && body.pose.valid ) {
 				// start from the sim's own pose; only the parent chain is read from the entity's transform
@@ -408,8 +411,11 @@ void uf::physics::step( pod::World& world, float dt ) {
 			} else {
 				flattenedTransform = uf::transform::flatten( transform );
 			}
-			transformsMap[originalTransform] = &flattenedTransform;
 			body.transform = &flattenedTransform; // body now points to the flattened transform
+		}
+		if ( mapStale ) {
+			transformsMap.clear();
+			for ( size_t i = 0; i < originalTransforms.size(); ++i ) transformsMap[originalTransforms[i]] = i; // (the last of bodies that share a transform, as before)
 		}
 	}
 
@@ -645,6 +651,11 @@ void uf::physics::step( pod::World& world, float dt ) {
 			std::sort( activeCollisions.begin(), activeCollisions.end() );
 		}
 		world.eventIndex.valid = false;
+		// whoever is touching something has something to look at: wake the entities (their scripts and behaviors sleep until something does, see uf::scene::registerSleeper)
+		for ( auto& event : collisionEvents ) {
+			if ( event.a && event.a->object ) event.a->object->wake();
+			if ( event.b && event.b->object ) event.b->object->wake();
+		}
 		//for ( auto& event : collisionEvents ) {
 		//	UF_MSG_DEBUG("event: state={}, a={}, b={}, point={}, normal={}, impulse={}", (int) event.state, uf::string::toString( *event.a->object ), uf::string::toString( *event.b->object ), uf::string::toString( event.point ), uf::string::toString( event.normal ), event.impulse );
 		//}
@@ -684,12 +695,13 @@ void uf::physics::step( pod::World& world, float dt ) {
 		// referential transform: convert new world space into local space (to original transform)
 		} else {
 			pod::Transform<> parentTransform;
+			auto parent = transformsMap.find( originalTransform->reference );
 			// parent is not within the physics system, use original reference
-			if ( transformsMap.count( originalTransform->reference ) == 0 ) {
+			if ( parent == transformsMap.end() ) {
 				parentTransform = uf::transform::flatten( *originalTransform->reference );
 			// parent is within the physics system, use the already-flattened transform
 			} else {
-				parentTransform = *transformsMap[originalTransform->reference];
+				parentTransform = flattenedTransforms[parent->second];
 			}
 
 			auto localPosition = impl::applyInverse( parentTransform, flattenedTransform.position );
@@ -994,6 +1006,19 @@ pod::CollisionEvent::events_t uf::physics::getCollisionEvents( const pod::Physic
 	withEventsOf( body, [&]( const auto& events, auto first, auto last ) {
 		res.reserve( last - first ); // (one allocation, not the 1, 2, 4... of growing it)
 		for ( ; first != last; ++first ) res.emplace_back( events[first->second] );
+	});
+	return res;
+}
+uf::stl::vector<size_t> uf::physics::getTouching( const pod::PhysicsBody& body ) {
+	uf::stl::vector<size_t> res;
+	if ( !body.world ) return res; // destroyed
+	withEventsOf( body, [&]( const auto& events, auto first, auto last ) {
+		res.reserve( last - first );
+		for ( ; first != last; ++first ) {
+			const auto& event = events[first->second];
+			const pod::PhysicsBody* other = event.a == &body ? event.b : event.a;
+			if ( other && other != &body && other->object ) res.emplace_back( other->object->getUid() );
+		}
 	});
 	return res;
 }

@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <optional>
 
 #include <uf/utils/time/time.h>
 #include <uf/utils/debug/profile.h>
@@ -565,8 +566,21 @@ void ext::ExtSceneBehavior::tick( uf::Object& self ) {
 			}
 		}
 
-		// traverse scene graph
-		for ( auto entity : graph ) {
+		// The lights of the scene graph, in its order: they were found by walking the whole graph (every entity, a component lookup each) every frame to get at a couple of hundred.
+		// The list is made again when the scene graph is a new snapshot or a light is made or destroyed.
+		struct LightList {
+			std::optional<decltype(graph)> snapshot;
+			size_t revision = (size_t) -1;
+			uf::stl::vector<uf::Entity*> lights;
+		};
+		static thread_local LightList lightList;
+		if ( !lightList.snapshot || &lightList.snapshot->get() != &graph.get() || lightList.revision != ext::LightBehavior::revision.load() ) {
+			lightList.revision = ext::LightBehavior::revision.load();
+			lightList.snapshot.emplace( graph );
+			lightList.lights.clear();
+			for ( auto entity : graph ) if ( entity->hasComponent<ext::LightBehavior::Metadata>() ) lightList.lights.emplace_back( entity );
+		}
+		for ( auto entity : lightList.lights ) {
 			// ignore this scene, our controller, and anything that isn't actually a light
 			if ( entity == this || entity == &controller || !entity->hasComponent<ext::LightBehavior::Metadata>() ) continue;
 			auto& metadata = entity->getComponent<ext::LightBehavior::Metadata>();

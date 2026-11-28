@@ -1864,6 +1864,18 @@ void uf::graph::initialize( pod::Graph& graph ) {
 	scene.invalidateGraph();
 }
 
+namespace {
+	// A graph that is neither animated nor streamed is not ticked (ObjectBehavior::tick sleeps it) except for one thing update() does: rebind its buffers when they were
+	// reallocated. This is what tells the graphs that use `storage` about it
+	void wakeGraphs( pod::Graph::Storage& storage ) {
+		auto graph = uf::scene::getCurrentScene().getGraph();
+		for ( auto* entity : graph ) {
+			if ( !entity->hasComponent<pod::Graph>() ) continue;
+			if ( &uf::graph::getStorage( entity->getComponent<pod::Graph>() ) == &storage ) entity->wake();
+		}
+	}
+}
+
 void uf::graph::tick() {
 	auto& scene = uf::scene::getCurrentScene();
 
@@ -1872,6 +1884,7 @@ void uf::graph::tick() {
 		case pod::Graph::Storage::GLOBAL: {
 			auto& storage = uf::graph::globalStorage;
 			storage.shouldRebind = uf::graph::tick( storage );
+			if ( storage.shouldRebind ) ::wakeGraphs( storage );
 			return;
 		} break;
 		case pod::Graph::Storage::SCENE:{
@@ -1893,6 +1906,7 @@ void uf::graph::tick( uf::Object& object ) {
 //	auto& graph = object.getComponent<pod::Graph>();
 //	if ( !graph.root.entity || !graph.root.entity->isValid() ) return;
 	storage.shouldRebind = uf::graph::tick( storage );
+	if ( storage.shouldRebind ) ::wakeGraphs( storage );
 }
 bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	std::lock_guard<std::mutex> lock(*storage.mutex);
@@ -1902,7 +1916,6 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Instance::Addresses>, addresses);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::LODMetadata>, lodMetadata);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Matrix4f>, joints);
-	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Instance::Object>, objects);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Material>, materials);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Texture>, textures);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::DrawCommand>, drawCommands);
@@ -1913,11 +1926,16 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	}
 	}
 
+	auto& tickCache = storage.tickCache;
+	bool uploadObjects = false;
 	{ UF_PROFILE_ZONE("graph tick: objects");
 		// The model of every object, from its entity's transform. It walked the keys, looked each up in two string-keyed maps and in the entity's components (three times, one of them
 		// unused), and built a matrix from the flattened transform, every frame, for objects that almost never move: the slots are found when the maps change, the transform when the
-		// entity's components do, and the matrix is only built when the flattened transform is not the one the last was made from. Big graphs go to the workers.
-		auto& cache = storage.tickCache;
+		// entity's components do, and the matrix is only built when the flattened transform is not the one the last was made from. An object that did not move is not written, copied
+		// or compared with what was uploaded (that was most of what a frame cost for the ones that never move: ~150 bytes each, read and written a few times over). Big graphs go to
+		// the workers.
+		auto& cache = tickCache;
+		bool resync = !cache.uploadedValid; // (the buffer was written by someone else, or never: start from what the storage has)
 		if ( cache.entitiesRevision != storage.entities.revision || cache.objectsRevision != storage.objects.revision || cache.keys != storage.objects.keys.size() ) {
 			cache.items.clear();
 			cache.items.reserve( storage.objects.keys.size() );
@@ -1927,29 +1945,35 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 				item.object = &storage.objects.map[key];
 			}
 			cache.entitiesRevision = storage.entities.revision; cache.objectsRevision = storage.objects.revision; cache.keys = storage.objects.keys.size();
+			resync = true;
 		}
 		const size_t count = cache.items.size();
-		objects.resize( count );
-		auto& out = objects; // (`objects` is a thread_local: inside a task it would be the worker's own, not this thread's)
+		if ( cache.objects.size() != count ) { cache.objects.resize( count ); resync = true; }
+		if ( resync ) for ( size_t i = 0; i < count; ++i ) cache.objects[i] = *cache.items[i].object;
+		auto& out = cache.objects;
+		std::atomic<bool> anyMoved{ false };
 		auto tick = [&]( size_t i ) {
 			auto& item = cache.items[i];
 			uf::Entity* entity = *item.entity;
-			if ( entity ) {
-				if ( item.revision != entity->componentRevision() ) {
-					item.transform = const_cast<pod::Transform<>*>( static_cast<const uf::Component*>( entity )->getComponentPointer<pod::Transform<>>() ); // (the const one: it does not add what is not there)
-					item.revision = entity->componentRevision();
-				}
-				if ( item.transform ) {
-					item.object->previous = item.object->model;
-					auto flat = uf::transform::flatten( *item.transform );
-					// (field by field: they are aligned to 16, there is padding between them)
-					if ( !item.flatValid || std::memcmp( &flat.position, &item.flat.position, sizeof(flat.position) ) != 0 || std::memcmp( &flat.orientation, &item.flat.orientation, sizeof(flat.orientation) ) != 0 || std::memcmp( &flat.scale, &item.flat.scale, sizeof(flat.scale) ) != 0 ) {
-						item.object->model = uf::transform::model( *item.transform );
-						item.flat = flat; item.flatValid = true;
-					}
-				}
+			if ( !entity ) return;
+			if ( item.revision != entity->componentRevision() ) {
+				item.transform = const_cast<pod::Transform<>*>( static_cast<const uf::Component*>( entity )->getComponentPointer<pod::Transform<>>() ); // (the const one: it does not add what is not there)
+				item.revision = entity->componentRevision();
 			}
-			out[i] = *item.object;
+			if ( !item.transform ) return;
+			auto flat = uf::transform::flatten( *item.transform );
+			// (field by field: they are aligned to 16, there is padding between them)
+			const bool moved = !item.flatValid || std::memcmp( &flat.position, &item.flat.position, sizeof(flat.position) ) != 0 || std::memcmp( &flat.orientation, &item.flat.orientation, sizeof(flat.orientation) ) != 0 || std::memcmp( &flat.scale, &item.flat.scale, sizeof(flat.scale) ) != 0;
+			if ( !moved && !item.prevStale ) return;
+			auto& object = *item.object;
+			object.previous = object.model; // (what the last frame drew: the motion vectors are the difference)
+			if ( moved ) {
+				object.model = uf::transform::model( *item.transform );
+				item.flat = flat; item.flatValid = true;
+			}
+			item.prevStale = moved;
+			out[i] = object;
+			anyMoved.store( true, std::memory_order_relaxed );
 		};
 		constexpr size_t chunk = 128;
 		if ( count >= chunk * 4 && uf::thread::workers > 0 ) {
@@ -1961,15 +1985,13 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 			work(); // (this thread takes its share)
 			uf::thread::wait( tracker );
 		} else for ( size_t i = 0; i < count; ++i ) tick( i );
+		uploadObjects = resync || anyMoved.load( std::memory_order_relaxed );
 	}
 
 	{ UF_PROFILE_ZONE("graph tick: upload");
 	if ( !joints.empty() ) rebuild = storage.buffers.joint.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
-	auto& tickCache = storage.tickCache;
-	const size_t objectBytes = objects.size() * sizeof(pod::Instance::Object);
-	if ( !tickCache.uploadedValid || tickCache.uploaded.size() != objects.size() || ( objectBytes && std::memcmp( tickCache.uploaded.data(), objects.data(), objectBytes ) != 0 ) ) {
-		rebuild = storage.buffers.object.update( (const void*) objects.data(), objectBytes ) || rebuild;
-		tickCache.uploaded.assign( objects.begin(), objects.end() );
+	if ( uploadObjects ) {
+		rebuild = storage.buffers.object.update( (const void*) tickCache.objects.data(), tickCache.objects.size() * sizeof(pod::Instance::Object) ) || rebuild;
 		tickCache.uploadedValid = true;
 	}
 	}
@@ -3051,6 +3073,14 @@ void uf::graph::reload() {
 	}
 }
 
+const pod::Graph::Flags& uf::graph::flags( pod::Graph& graph ) {
+	if ( graph.flags.revision != graph.metadataRevision ) {
+		graph.flags.skinned = graph.metadata["renderer"]["skinned"].as<bool>();
+		graph.flags.drawArmature = graph.metadata["debug"]["draw"]["armature"].as<bool>(false);
+		graph.flags.revision = graph.metadataRevision;
+	}
+	return graph.flags;
+}
 void uf::graph::update( pod::Graph& graph ) {
 	return update( graph, uf::physics::time::delta );
 }

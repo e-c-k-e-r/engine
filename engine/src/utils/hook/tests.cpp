@@ -1,5 +1,6 @@
 // Hook dispatch: hooks that add or remove hooks while they run, and dispatch racing registration from other threads (run them with `test Hooks`; ASAN / TSAN are the point)
 #include <uf/utils/hook/hook.h>
+#include <uf/engine/object/object.h>
 #include <uf/utils/tests/tests.h>
 
 #include <atomic>
@@ -103,4 +104,14 @@ TEST(Hooks_DispatchWhileOtherThreadsRegister, {
 	EXPECT_GE( permanentRuns.load(), calls ); // the churners call too
 	uf::hooks.removeHook( "test:Hooks.Threads", permanent );
 	EXPECT_FALSE( uf::hooks.exists( "test:Hooks.Threads" ) );
+})
+
+// the name of a hook on an entity is the hash of its name and uid; it used to format the uid into a string for that, and has to stay the same number
+TEST(Hooks_EntityHookNamesAreTheSameHashAsBefore, {
+	const size_t uids[] = { 0, 1, 9, 10, 99, 100, 123456789, 4294967295ull, 18446744073709551615ull };
+	for ( size_t uid : uids ) {
+		uf::hashed_string base{ uf::stl::string_view( "test:Hooks.Name." ) };
+		size_t before = uf::algo::fnv1a( FMT_FORMAT( "{}", uid ), base );
+		EXPECT_EQ( (size_t) uf::Object::formatHookName( "test:Hooks.Name.%UID%", uid, false ), before );
+	}
 })

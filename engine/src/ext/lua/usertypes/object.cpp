@@ -38,7 +38,10 @@ namespace binds {
 		UF_MSG_ERROR("Invalid component of {} requested for {}", type, uf::string::toString(self));
 		return sol::make_object(ext::lua::state, sol::lua_nil);
 	}
-	bool bind(uf::Object& self, const uf::stl::string& type, LUA_FUN fun ) {
+	void wake( uf::Object& self ) {
+		self.wake();
+	}
+	bool bind(uf::Object& self, const uf::stl::string& type, LUA_FUN fun, sol::optional<sol::table> options = sol::nullopt ) {
 		if ( !self.hasBehavior({.type = TYPE(uf::LuaBehavior::Metadata)}) ) uf::instantiator::bind( "LuaBehavior", self );
 		pod::Behavior* behaviorPointer = NULL;
 		auto& behaviors = self.getBehaviors();
@@ -59,6 +62,12 @@ namespace binds {
 		else if ( type == "destroy" ) functionPointer = &metadata.destroy;
 		if ( !functionPointer ) return false;
 		functionPointer->emplace_back( fun );
+		if ( type == "tick" ) {
+			auto& tickOptions = metadata.tickOptions.emplace_back();
+			if ( options ) {
+				tickOptions.sleeps = options.value().get_or( "sleeps", false );
+			}
+		}
 
 #if 0
 		pod::Behavior::function_t* functionPointer = NULL;
@@ -230,6 +239,7 @@ UF_LUA_REGISTER_USERTYPE(uf::Object,
 	//UF_LUA_REGISTER_USERTYPE_DEFINE( setComponent, UF_LUA_C_FUN(::binds::setComponent) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( getComponent, UF_LUA_C_FUN(::binds::getComponent) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( bind, UF_LUA_C_FUN(::binds::bind) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( wake, UF_LUA_C_FUN(::binds::wake) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( findByUid, UF_LUA_C_FUN(::binds::findByUid) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( findByName, UF_LUA_C_FUN(::binds::findByName) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( globalFindByUid, UF_LUA_C_FUN(::binds::globalFindByUid) ),

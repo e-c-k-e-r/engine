@@ -328,11 +328,12 @@ bool uf::Object::load( const uf::Serializer& _json ) {
 		if ( ext::json::isNull( json[key] ) )
 			json[key] = value;
 	});
-#if UF_ENV_DREAMCST
-	metadata.system.hotReload.enabled = false;
+#if UF_ENV_DREAMCAST
+	metadata.system.hotReload.enabled = false; // (there is nothing polling the file on the Dreamcast, and an entity that is waiting for it never sleeps)
 #else
 	metadata.system.hotReload.enabled = json["system"]["hot reload"]["enabled"].as<bool>();
 #endif
+	this->wake();
 	// Basic entity information
 	// Set name
 	this->m_name = json["name"].is<uf::stl::string>() ? json["name"].as<uf::stl::string>() : json["type"].as<uf::stl::string>();

@@ -1875,6 +1875,22 @@ TEST(PhysicsPlane_IsNormalizedWhenCreated, {
 	if ( !m.points.empty() ) EXPECT_NEAR( m.points[0].penetration, 2.0f, 1.0e-5f );
 })
 
+TEST(Wake_ACollisionWakesTheObjectsOfBothBodies, {
+	pod::World world;
+	world.gravity = {};
+	uf::Object a, b, c;
+	auto& bodyA = uf::physics::create( world, a, pod::Sphere{1.0f}, 1.0f );
+	auto& bodyB = uf::physics::create( world, b, pod::Sphere{1.0f}, 1.0f );
+	auto& bodyC = uf::physics::create( world, c, pod::Sphere{1.0f}, 1.0f );
+	bodyA.transform->position = { 0, 0, 0 }; bodyB.transform->position = { 1.5f, 0, 0 }; bodyC.transform->position = { 100, 0, 0 };
+	uf::physics::update( bodyA ); uf::physics::update( bodyB ); uf::physics::update( bodyC );
+	auto tokenA = a.wakeToken(), tokenB = b.wakeToken(), tokenC = c.wakeToken();
+	uf::physics::step( world, uf::physics::settings.timestep );
+	EXPECT_TRUE( a.wakeToken() != tokenA );
+	EXPECT_TRUE( b.wakeToken() != tokenB );
+	EXPECT_EQ( c.wakeToken(), tokenC ); // nothing touches it: nothing to look at
+})
+
 // getCollisionEvents( body ) is a lookup in an index of the world's events by body (scripts ask for hundreds of bodies a frame): the same events, in the same order, as scanning them
 TEST(PhysicsEvents_PerBodyLookupMatchesAScan, {
 	pod::World world;
@@ -1894,6 +1910,15 @@ TEST(PhysicsEvents_PerBodyLookupMatchesAScan, {
 	}
 	EXPECT_EQ( uf::physics::getCollisionEvents( a ).size(), (size_t) 2 );
 	EXPECT_EQ( uf::physics::getCollisionEvents( d ).size(), (size_t) 0 );
+	// the uids of the others: a touches b (a, b) and c (c, a); d touches nothing
+	{
+		auto touching = uf::physics::getTouching( a );
+		EXPECT_EQ( touching.size(), (size_t) 2 );
+		if ( touching.size() == 2 ) EXPECT_TRUE( ( touching[0] == objB.getUid() && touching[1] == objC.getUid() ) || ( touching[0] == objC.getUid() && touching[1] == objB.getUid() ) );
+		EXPECT_EQ( uf::physics::getTouching( d ).size(), (size_t) 0 );
+		auto ofB = uf::physics::getTouching( b );
+		EXPECT_EQ( ofB.size(), (size_t) 2 ); // (a, and c through the exit)
+	}
 	EXPECT_TRUE( uf::physics::hasCollisionEvents( a ) ); EXPECT_TRUE( uf::physics::hasCollisionEvents( c ) );
 	EXPECT_FALSE( uf::physics::hasCollisionEvents( d ) );
 	// the events change (a step does this): the index follows

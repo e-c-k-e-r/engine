@@ -6,6 +6,7 @@
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/camera/camera.h>
+#include <uf/utils/singletons/pre_main.h>
 
 namespace {
 	struct {
@@ -22,11 +23,13 @@ namespace {
 	};
 }
 
+std::atomic<size_t> ext::LightBehavior::revision{ 0 };
 UF_BEHAVIOR_REGISTER_CPP(ext::LightBehavior)
 UF_BEHAVIOR_TRAITS_CPP(ext::LightBehavior, ticks = true, renders = false, thread = uf::thread::asyncThreadName)
 #define this (&self)
 void ext::LightBehavior::initialize( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
+	++ext::LightBehavior::revision;
 	auto& metadataJson = this->getComponent<uf::Serializer>();
 	auto& transform = this->getComponent<pod::Transform<>>();
 	auto& camera = this->getComponent<uf::Camera>();
@@ -109,6 +112,7 @@ void ext::LightBehavior::initialize( uf::Object& self ) {
 }
 void ext::LightBehavior::tick( uf::Object& self ) {
 #if !UF_USE_OPENGL
+	const uint32_t token = this->wakeToken(); // (read first: a wake during this tick must not be slept through)
 	auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
 	auto& metadataJson = this->getComponent<uf::Serializer>();
 	if ( this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
@@ -235,8 +239,11 @@ void ext::LightBehavior::tick( uf::Object& self ) {
 #if UF_ENTITY_METADATA_USE_JSON
 	metadata.serialize(self, metadataJson);
 #endif
+	// a light without a shadow map has nothing to do here: asleep until the entity is woken (a render target added is a component change), see uf::scene::registerSleeper
+	if ( !this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) this->sleepAt( uf::scene::SLEEP_LIGHT, token ); else this->stayAwake( uf::scene::SLEEP_LIGHT );
 #endif
 }
+static uf::StaticInitialization LightBehaviorSleeper( []{ uf::scene::registerSleeper( &ext::LightBehavior::tick, uf::scene::SLEEP_LIGHT ); } );
 void ext::LightBehavior::render( uf::Object& self ){}
 void ext::LightBehavior::destroy( uf::Object& self ){
 /*
@@ -250,6 +257,7 @@ void ext::LightBehavior::destroy( uf::Object& self ){
 
 	::roundRobin.lights.erase(std::remove(::roundRobin.lights.begin(), ::roundRobin.lights.end(), this), ::roundRobin.lights.end());
 	::roundRobin.current = 0;
+	++ext::LightBehavior::revision;
 }
 void ext::LightBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
 	serializer["light"]["color"] = uf::vector::encode( /*this->*/color );

@@ -12,6 +12,7 @@
 #include <uf/utils/renderer/renderer.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/singletons/pre_main.h>
 
 UF_BEHAVIOR_ENTITY_CPP_BEGIN(uf::Object)
 UF_BEHAVIOR_TRAITS_CPP(uf::ObjectBehavior, ticks = true, renders = false, thread = "") // segfaults @  engine/src/ext/lua/lua.cpp:298 `auto result = state.safe_script_file( s.file, s.env, sol::script_pass_on_error );`
@@ -243,6 +244,7 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 	this->unsetUid();
 }
 void uf::ObjectBehavior::tick( uf::Object& self ) {
+	const uint32_t token = this->wakeToken(); // (read first: a wake during this tick must not be slept through)
 	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
 	// which components there are to look after: asked of the entity when its set of components changes, not every frame (a hash lookup each, for every entity)
 	if ( metadata.components.revision != this->componentRevision() ) {
@@ -266,9 +268,12 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 			audio.cleanup();
 		}
 	}
+	// a graph that is neither animated nor streamed does nothing in update() but rebind its buffers when they were reallocated, and the graph tick wakes the graphs for that
+	bool graphBusy = false;
 	if ( metadata.components.graph ) {
 		auto& graph = this->getComponent<pod::Graph>();
 		uf::graph::update( graph );
+		graphBusy = uf::graph::flags( graph ).skinned || graph.settings.stream.enabled || uf::graph::getStorage( graph ).shouldRebind;
 	}
 
 #if UF_ENTITY_METADATA_USE_JSON
@@ -276,7 +281,9 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 #endif
 	// listen for metadata file changes
 #if !UF_ENV_DREAMCAST
-	if ( metadata.system.hotReload.enabled ) {
+	// (a stat() of the file, so a few times a second and not every frame; spread by uid so that the entities of a scene do not all look in the same frame)
+	if ( metadata.system.hotReload.enabled && metadata.system.hotReload.nextCheck <= uf::time::current ) {
+		metadata.system.hotReload.nextCheck = uf::time::current + 0.5 + 0.01 * (double) ( this->getUid() & 15 );
 		size_t mtime = uf::io::mtime( metadata.system.filename );
 		if ( metadata.system.hotReload.mtime < mtime ) {
 			metadata.system.hotReload.mtime = mtime;
@@ -328,6 +335,20 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 		queue = std::move(unprocessed);
 	}
 
+	// nothing to do until something wakes the entity: no audio playing (an emitter with no sources has nothing to update or clean up: the behavior that starts a sound wakes it), no
+	// animated or streamed graph, no parent to follow, and no queued hook that is due. The next hot reload check and the delayed hooks are work at their time, not before: the entity
+	// is woken then (Component::wakeAt)
+	bool idle = !hasSource && !graphBusy && !metadata.transform.trackParent;
+	if ( idle && hasEmitter ) idle = this->getComponent<uf::AudioEmitter>().empty();
+	double wakeAt = 0;
+	if ( idle && metadata.system.hotReload.enabled ) wakeAt = metadata.system.hotReload.nextCheck;
+	if ( idle ) for ( auto& q : queue ) wakeAt = wakeAt > 0 ? MIN( wakeAt, q.timeout ) : q.timeout;
+	if ( idle && wakeAt > 0 && wakeAt <= uf::time::current ) idle = false; // (due already: the next tick runs it)
+	// (ObjectBehavior::tick found nothing to do: the scene does not call it again until the entity is woken, see uf::scene::registerSleeper)
+	if ( !idle ) this->stayAwake( uf::scene::SLEEP_OBJECT );
+	else if ( wakeAt > 0 ) this->sleepUntil( uf::scene::SLEEP_OBJECT, token, wakeAt );
+	else this->sleepAt( uf::scene::SLEEP_OBJECT, token );
+
 #if UF_ENTITY_METADATA_USE_JSON
 	metadata.serialize(self, metadataJson);
 #endif
@@ -341,5 +362,8 @@ void uf::ObjectBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& 
 void uf::ObjectBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
 	if ( !transform.trackParent ) /*this->*/transform.initial = self.getComponent<pod::Transform<>>();
 	/*this->*/transform.trackParent = serializer["system"]["transform"]["track"].as<uf::stl::string>(/*this->*/transform.trackParent ? "parent" : "") == "parent";
+	self.wake();
 }
 UF_BEHAVIOR_ENTITY_CPP_END(Object)
+// the scene skips this tick while it is asleep (uf::scene::registerSleeper)
+static uf::StaticInitialization ObjectBehaviorSleeper( []{ uf::scene::registerSleeper( &uf::ObjectBehavior::tick, uf::scene::SLEEP_OBJECT ); } );

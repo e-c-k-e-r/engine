@@ -63,6 +63,7 @@ namespace uf {
 		pod::World& UF_API getWorld();
 		const pod::CollisionEvent::events_t& UF_API getCollisionEvents( const pod::World& world );
 		pod::CollisionEvent::events_t UF_API getCollisionEvents( const pod::PhysicsBody& body );
+		uf::stl::vector<size_t> UF_API getTouching( const pod::PhysicsBody& body ); // the uids of the objects of the other bodies in its events (what a trigger asks, without a table of events to read them from)
 		bool UF_API hasCollisionEvents( const pod::PhysicsBody& body ); // whether getCollisionEvents( body ) is not empty, without building the list (what an idle trigger asks every frame)
 		uf::stl::string UF_API getCollisionMaterialName( const pod::CollisionEvent& event );
 

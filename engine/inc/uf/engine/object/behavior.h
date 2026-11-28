@@ -34,6 +34,7 @@ namespace uf {
 				uf::stl::string filename = "";
 				struct {
 					size_t mtime = 0;
+					double nextCheck = 0; // (uf::time::current: the file is looked at a few times a second, not every frame)
 					bool enabled = false;
 				} hotReload;
 

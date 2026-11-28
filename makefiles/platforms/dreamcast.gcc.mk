@@ -11,5 +11,5 @@ FLAGS 				+= $(KOS_CPPFLAGS) -m4-single -fdiagnostics-color=always
 TARGET_EXTENSION 	= .elf
 
 # KOS
-INCS 				:= $(KOS_INC_PATHS) -I/opt/dreamcast/sh-elf/sh-elf/include $(INCS)
-LIBS 				:= $(KOS_LIB_PATHS) -L/opt/dreamcast/sh-elf/sh-elf/lib $(LIBS)
+INCS 				:= $(KOS_INC_PATHS) -I$(KOS_CC_BASE)/sh-elf/include $(INCS)
+LIBS 				:= $(KOS_LIB_PATHS) -L$(KOS_CC_BASE)/sh-elf/lib $(LIBS)

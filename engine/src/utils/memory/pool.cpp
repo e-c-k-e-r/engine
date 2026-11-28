@@ -1,4 +1,5 @@
 #include <uf/utils/memory/pool.h>
+#include <uf/utils/string/ext.h>
 #include <uf/utils/memory/alignment.h>
 #include <uf/utils/memory/allocator.h>
 #include <uf/utils/memory/reader.h>

@@ -1,3 +1,5 @@
+#include <uf/engine/scene/awake.h>
+#include <uf/utils/time/time.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/scene/behavior.h>
 #include <uf/engine/graph/graph.h>
@@ -23,15 +25,6 @@ UF_OBJECT_REGISTER_END()
 uf::Scene::Scene() UF_BEHAVIOR_ENTITY_CPP_ATTACH(uf::Scene)
 
 #define UF_SCENE_GLOBAL_GRAPH 1
-#define UF_TICK_SINGLETHREAD_OVERRIDE 0
-#define UF_TICK_MULTITHREAD_OVERRIDE 0
-#define UF_SCENE_INVALIDATE_IMMEDIATE 1
-
-#if UF_ENV_DREAMCAST
-	#define UF_TICK_FROM_TASKS 0
-#else
-	#define UF_TICK_FROM_TASKS 1
-#endif
 
 #if UF_SCENE_GLOBAL_GRAPH
 namespace {
@@ -43,12 +36,46 @@ namespace {
 		struct Ticker {
 			uf::Object* self;
 			uf::stl::vector<pod::Behavior::function_t> functions;
+			// the sleep channel of each function that has one (parallel to `functions`, empty when none does) and the entity's wake block: a tick is skipped while the entity's verdict
+			// for its channel is its current token (see uf::scene::registerSleeper). The pointer is good while the entity is: the graph is made again when one goes
+			uf::stl::vector<uint8_t> channels;
+			const uf::Component::WakeToken* wake = NULL;
+			bool asleep( size_t i ) const { return !channels.empty() && channels[i] != 0xff && wake->sleptAt[channels[i]] == wake->value.load( std::memory_order_seq_cst ); }
+			bool allAsleep() const {
+				if ( channels.empty() ) return false;
+				for ( size_t i = 0; i < channels.size(); ++i ) if ( !asleep( i ) ) return false;
+				return true;
+			}
 		};
+		// an entity with something to tick: where its tickers are (-1: none of that kind). Numbered in the order the ticks run: the scheduler (uf::scene::Awake) works in these
+		struct Entry {
+			const uf::Component::WakeToken* wake = NULL;
+			int32_t serial = -1;
+			int32_t parallel = -1;
+		};
+
+		uint64_t generation = 0; // (which list this is: the scheduler starts over when it changes)
 		uf::stl::vector<uf::Entity*> entities;
+		uf::stl::vector<Entry> entries;
 		uf::stl::vector<Ticker> serial;   // run on the calling thread, entity by entity
 		uf::stl::vector<Ticker> parallel; // handed out to the worker threads one entity at a time; an entity's behaviours never overlap each other
+		// whether every tick of entry `i` is asleep (so the scheduler can park it)
+		bool asleep( size_t i ) const {
+			const auto& entry = entries[i];
+			return ( entry.serial < 0 || serial[entry.serial].allAsleep() ) && ( entry.parallel < 0 || parallel[entry.parallel].allAsleep() );
+		}
+		uf::stl::vector<uf::Object*> render; // the entities with something to render, in graph order (nearly none do: the render pass used to ask every one)
 	};
 	uf::stl::cow<GraphCache> graphCache;
+	// which of those entities may have a tick to run, for the list above (`awakeFor` is its generation); only the scene tick, on the main thread, touches them
+	uf::scene::Awake& awake = *new uf::scene::Awake; // (never destroyed: an entity destroyed at exit still looks at its queue)
+	uint64_t awakeFor = 0;
+	uint64_t generations = 0; // (under graphRebuildMutex)
+	// the behaviors whose ticks can sleep (registered by the behaviors themselves, at static initialization)
+	uf::stl::unordered_map<void(*)( uf::Object& ), size_t>& sleepers() {
+		static uf::stl::unordered_map<void(*)( uf::Object& ), size_t> map;
+		return map;
+	}
 	std::atomic<bool> graphInvalidated{false};
 	std::mutex graphRebuildMutex;
 
@@ -173,16 +200,28 @@ uf::Scene::Graph uf::Scene::getGraph() {
 				if ( eMetadata.system.ignoreGraph ) return;
 
 				next.entities.emplace_back(entity);
+				if ( !entity->getGraph().render.empty() ) next.render.emplace_back( (uf::Object*) entity );
 
-			#if UF_TICK_FROM_TASKS
 				auto* self = (uf::Object*) entity;
 				auto& behaviorGraph = entity->getGraph();
 				// not queued behaviour by behaviour: the ones that ran concurrently on the same entity raced (TSAN: PlayerInput writing while Movement/Camera/Interaction read it)
-				if ( !behaviorGraph.tick.serial.empty() ) next.serial.push_back({ self, behaviorGraph.tick.serial });
-				if ( !behaviorGraph.tick.parallel.empty() ) next.parallel.push_back({ self, behaviorGraph.tick.parallel });
-			#endif
+				auto sleepChannelsOf = [&]( GraphCache::Ticker& ticker ) {
+					ticker.wake = self->wakeBlock();
+					bool any = false;
+					ticker.channels.assign( ticker.functions.size(), 0xff );
+					for ( size_t i = 0; i < ticker.functions.size(); ++i ) {
+						auto it = ::sleepers().find( ticker.functions[i] );
+						if ( it != ::sleepers().end() ) { ticker.channels[i] = (uint8_t) it->second; any = true; }
+					}
+					if ( !any ) ticker.channels.clear();
+				};
+				GraphCache::Entry entry{ self->wakeBlock() };
+				if ( !behaviorGraph.tick.serial.empty() ) { entry.serial = (int32_t) next.serial.size(); sleepChannelsOf( next.serial.emplace_back( GraphCache::Ticker{ self, behaviorGraph.tick.serial } ) ); }
+				if ( !behaviorGraph.tick.parallel.empty() ) { entry.parallel = (int32_t) next.parallel.size(); sleepChannelsOf( next.parallel.emplace_back( GraphCache::Ticker{ self, behaviorGraph.tick.parallel } ) ); }
+				if ( entry.serial >= 0 || entry.parallel >= 0 ) next.entries.emplace_back( entry );
 			});
 
+			next.generation = ++generations;
 			graphCache.publish( std::move( next ) );
 			snapshot = graphCache.snapshot();
 			uf::renderer::states::rebuild = true;
@@ -282,6 +321,9 @@ uf::Scene& uf::scene::getCurrentScene() {
 
 	return *uf::scene::scenes.back();
 }
+void uf::scene::registerSleeper( void (*tick)( uf::Object& ), size_t channel ) {
+	::sleepers()[tick] = channel;
+}
 void uf::scene::invalidateGraphs() {
 	for ( auto scene : uf::scene::scenes ) {
 		if ( !scene ) continue;
@@ -302,45 +344,77 @@ void uf::scene::tick() {
 	auto& metadata = scene.getComponent<uf::SceneBehavior::Metadata>();
 #endif
 
-#if UF_TICK_FROM_TASKS
-	// only dispatch if we have tasks that requested parallelization
 	// (the cache is the one the graph above came from unless something invalidated it in between, which only changes next frame's lists)
 	auto cache = graphCache.snapshot();
+	// the entities that may have a tick to run: a new list starts with every entity that is not asleep, after that the ones whose behaviors all sleep are parked after their tick and
+	// not visited again until a wake() puts them back (what used to be one read of every entity, every frame, to find that it was asleep)
+	{
+		UF_PROFILE_ZONE("scene awake");
+		uf::Component::wakeDue( uf::time::current ); // (the entities that asked to be woken at a time: see Component::wakeAt)
+		if ( awakeFor != cache->generation ) {
+			uf::stl::vector<const uf::Component::WakeToken*> tokens;
+			tokens.reserve( cache->entries.size() );
+			for ( auto& entry : cache->entries ) tokens.emplace_back( entry.wake );
+			awake.reset( tokens );
+			awakeFor = cache->generation;
+			awake.park( [&]( size_t i ){ return cache->asleep( i ); } );
+		} else awake.drain();
+	}
+	if ( uf::profile::enabled ) {
+		size_t serial = 0, parallel = 0;
+		for ( auto i : awake.entries() ) { serial += cache->entries[i].serial >= 0; parallel += cache->entries[i].parallel >= 0; }
+		uf::profile::count( "entities awake: serial", serial );
+		uf::profile::count( "entities awake: parallel", parallel );
+	}
+	// the async behaviours: one task per worker, each pulling the next entity off a shared counter (no per-entity task object, and the load balances itself). The ring is waited
+	// for before the serial one starts, so with one worker (or none: the Dreamcast has one) a task has nothing to run beside and the entities are ticked here instead
 	if ( !cache->parallel.empty() ) {
-		// the async behaviours: one task per worker, each pulling the next entity off a shared counter (no per-entity task object, and the load balances itself)
-		std::atomic<size_t> next{0};
-		auto tasks = uf::thread::schedule( true, false );
-		size_t count = std::min<size_t>( uf::thread::workers, cache->parallel.size() );
-		for ( size_t i = 0; i < count; ++i ) tasks.queue([&next, &cache]{
-			UF_PROFILE_ZONE("scene async behavior task"); // (one per worker per frame: it is what the allocations of the behaviours run there are counted against)
-			const auto& parallel = cache->parallel;
-			for ( size_t i = next.fetch_add( 1 ); i < parallel.size(); i = next.fetch_add( 1 ) ) {
-				auto& ticker = parallel[i];
-				for ( auto fun : ticker.functions ) {
-					if ( uf::profile::enabled ) { auto start = uf::profile::now(); fun( *ticker.self ); uf::profile::behavior( (const void*) fun, uf::profile::now() - start ); } // (`profile behaviors`)
-					else fun( *ticker.self );
-				}
+		const auto& awakeList = awake.entries();
+		auto tickAsync = [&cache]( size_t index ) {
+			const auto& entry = cache->entries[index];
+			if ( entry.parallel < 0 ) return;
+			auto& ticker = cache->parallel[entry.parallel];
+			for ( size_t k = 0; k < ticker.functions.size(); ++k ) {
+				if ( ticker.asleep( k ) ) continue;
+				auto fun = ticker.functions[k];
+				if ( uf::profile::enabled ) { auto start = uf::profile::now(); fun( *ticker.self ); uf::profile::behavior( (const void*) fun, uf::profile::now() - start ); } // (`profile behaviors`)
+				else fun( *ticker.self );
 			}
-		});
-		// two rings, in order: the async behaviours (all workers), then the serial ones on this thread. They used to overlap, which let a serial behaviour read an entity's state
-		// (player camera and input, audio emitters) while its async behaviours wrote it: TSAN found them. The overlap bought ~0.05 ms in dark, so it is not worth the races.
-		{
+		};
+		const size_t count = uf::thread::workers > 1 ? std::min<size_t>( uf::thread::workers, awakeList.size() ) : 0;
+		if ( count == 0 ) {
+			UF_PROFILE_ZONE("scene async behaviors");
+			for ( auto index : awakeList ) tickAsync( index );
+		} else {
+			std::atomic<size_t> next{0};
+			auto tasks = uf::thread::schedule( true, false );
+			for ( size_t i = 0; i < count; ++i ) tasks.queue([&next, &awakeList, &tickAsync]{
+				UF_PROFILE_ZONE("scene async behavior task"); // (one per worker per frame: it is what the allocations of the behaviours run there are counted against)
+				for ( size_t n = next.fetch_add( 1 ); n < awakeList.size(); n = next.fetch_add( 1 ) ) tickAsync( awakeList[n] );
+			});
+			// two rings, in order: the async behaviours (all workers), then the serial ones on this thread. They used to overlap, which let a serial behaviour read an entity's state
+			// (player camera and input, audio emitters) while its async behaviours wrote it: TSAN found them. The overlap bought ~0.05 ms in dark, so it is not worth the races.
 			UF_PROFILE_ZONE("scene async behaviors");
 			auto workers = uf::thread::execute( tasks );
 			uf::thread::wait( workers );
 		}
-		{
-			UF_PROFILE_ZONE("scene serial behaviors");
-			uf::profile::count( "entities ticked: serial", cache->serial.size() );
-			for ( auto& ticker : cache->serial ) for ( auto fun : ticker.functions ) {
+	}
+	awake.drain(); // (what the async behaviours woke gets its serial tick this frame)
+	{
+		UF_PROFILE_ZONE("scene serial behaviors");
+		for ( auto index : awake.entries() ) {
+			const auto& entry = cache->entries[index];
+			if ( entry.serial < 0 ) continue;
+			auto& ticker = cache->serial[entry.serial];
+			for ( size_t i = 0; i < ticker.functions.size(); ++i ) {
+				if ( ticker.asleep( i ) ) continue;
+				auto fun = ticker.functions[i];
 				if ( uf::profile::enabled ) { auto start = uf::profile::now(); fun( *ticker.self ); uf::profile::behavior( (const void*) fun, uf::profile::now() - start ); }
 				else fun( *ticker.self );
 			}
 		}
-		uf::profile::count( "entities ticked: parallel", cache->parallel.size() );
-	} else
-#endif
-	for ( auto entity : std::views::reverse( graph ) ) entity->tick();
+	}
+	{ UF_PROFILE_ZONE("scene awake"); awake.park( [&]( size_t i ){ return cache->asleep( i ); } ); }
 	{ UF_PROFILE_ZONE("graph tick"); uf::graph::tick(); }
 
 	uf::debug::draw( uf::time::delta );
@@ -349,7 +423,7 @@ void uf::scene::render() {
 	if ( scenes.empty() ) return;
 	auto& scene = uf::scene::getCurrentScene();
 	auto graph = scene.getGraph();
-	{ UF_PROFILE_ZONE("scene render"); for ( auto entity : std::views::reverse( graph ) ) entity->render(); }
+	{ UF_PROFILE_ZONE("scene render"); auto cache = graphCache.snapshot(); for ( auto entity : std::views::reverse( cache->render ) ) entity->render(); }
 	{ UF_PROFILE_ZONE("graph render"); uf::graph::render(); }
 }
 void uf::scene::destroy() {

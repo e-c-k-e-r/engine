@@ -14,6 +14,7 @@
 #include <uf/utils/string/hash.h>
 #include <uf/utils/io/inputs.h>
 #include <uf/utils/debug/draw.h>
+#include <uf/utils/singletons/pre_main.h>
 
 UF_BEHAVIOR_REGISTER_CPP(uf::GraphBehavior)
 UF_BEHAVIOR_TRAITS_CPP(uf::GraphBehavior, ticks = true, renders = false, thread = "")
@@ -70,10 +71,13 @@ void uf::GraphBehavior::initialize( uf::Object& self ) {
 }
 void uf::GraphBehavior::destroy( uf::Object& self ) {}
 void uf::GraphBehavior::tick( uf::Object& self ) {
-	if ( !this->hasComponent<pod::Graph>() ) return;
+	// (this only draws the armature when the metadata asks for it: the entity is woken when the graph component is added or its metadata set)
+	const auto token = this->wakeToken();
+	this->stayAwake( uf::scene::SLEEP_GRAPH );
+	if ( !this->hasComponent<pod::Graph>() ) return this->sleepAt( uf::scene::SLEEP_GRAPH, token );
 	auto& graph = this->getComponent<pod::Graph>();
-	if ( !graph.root.entity || !graph.root.entity->isValid() ) return;
-	if ( !graph.metadata["debug"]["draw"]["armature"].as<bool>(false) ) return;
+	if ( !graph.root.entity || !graph.root.entity->isValid() ) return; // (not ready: looks again next frame)
+	if ( !uf::graph::flags( graph ).drawArmature ) return this->sleepAt( uf::scene::SLEEP_GRAPH, token );
 	auto& transform = this->getComponent<pod::Transform<>>();
 	auto& storage = uf::graph::getStorage( graph );
 	for ( auto& node : graph.nodes ) {
@@ -105,3 +109,5 @@ void uf::GraphBehavior::render( uf::Object& self ) {}
 void uf::GraphBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {}
 void uf::GraphBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {}
 #undef this
+// the scene skips this tick while it is asleep (uf::scene::registerSleeper)
+static uf::StaticInitialization GraphBehaviorSleeper( []{ uf::scene::registerSleeper( &uf::GraphBehavior::tick, uf::scene::SLEEP_GRAPH ); } );

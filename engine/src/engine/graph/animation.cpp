@@ -150,7 +150,7 @@ void uf::graph::override( pod::Graph& graph ) {
 void uf::graph::animate( pod::Graph& graph, const uf::stl::string& _name, float speed, bool immediate ) {
 	auto& storage = uf::graph::getStorage( graph );
 
-	if ( !(graph.metadata["renderer"]["skinned"].as<bool>()) ) return;
+	if ( !uf::graph::skinned( graph ) ) return;
 	uf::stl::string key = graph.metadata["key"].as<uf::stl::string>("");
 	if ( key != "" ) key += ":";
 	uf::stl::string name = key + _name;
@@ -187,7 +187,7 @@ void uf::graph::updateAnimation( pod::Graph& graph, float delta ) {
 	auto& storage = uf::graph::getStorage( graph );
 
 	// no skins
-	if ( !(graph.metadata["renderer"]["skinned"].as<bool>()) ) {
+	if ( !uf::graph::skinned( graph ) ) {
 		return;
 	}
 

@@ -23,6 +23,14 @@ namespace pod {
 	struct UF_API Graph {
 		uf::stl::string name = "";
 		uf::Serializer metadata;
+		// What the code that runs every frame asks of `metadata` (a few string-keyed std::map lookups each: a lot more than the answer is worth on an SH4), kept until the metadata
+		// is set again: whatever assigns or imports into `metadata` says so with uf::graph::metadataChanged() (the loaders do)
+		uint32_t metadataRevision = 0;
+		struct Flags {
+			uint32_t revision = (uint32_t) -1;
+			bool skinned = false;      // metadata["renderer"]["skinned"]
+			bool drawArmature = false; // metadata["debug"]["draw"]["armature"]
+		} flags;
 
 		pod::Node root;
 		uf::stl::vector<pod::Node> nodes; //
@@ -145,17 +153,19 @@ namespace pod {
 					pod::Transform<>* transform = NULL;
 					pod::Transform<> flat; // the flattened transform `object->model` was made from
 					bool flatValid = false;
+					bool prevStale = false; // the object moved last tick, so `previous` is not its model yet (it is, from the tick after)
 				};
 				uf::stl::vector<Item> items;
 				uint32_t entitiesRevision = (uint32_t) -1, objectsRevision = (uint32_t) -1;
 				size_t keys = 0;
-				// what the object buffer was last given by the tick: a frame in which no object moved does not upload it again (a staged upload is a transfer submit that is waited for).
-				// Whoever else writes that buffer (aggregate) says so with `uploadedValid = false`
-				uf::stl::vector<pod::Instance::Object> uploaded;
+				// what the object buffer was last given by the tick, kept between ticks: an object that did not move is not touched, copied or compared again, and a frame in which none
+				// did not upload the buffer (a staged upload is a transfer submit that is waited for). Whoever else writes that buffer (aggregate) says so with `uploadedValid = false`
+				// and the tick starts from the objects in the storage again
+				uf::stl::vector<pod::Instance::Object> objects;
 				bool uploadedValid = false;
 				TickCache() = default;
 				TickCache( const TickCache& ) {} // (it points into the storage it was made for: a copy starts without)
-				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; uploaded.clear(); uploadedValid = false; return *this; }
+				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; objects.clear(); uploadedValid = false; return *this; }
 			} tickCache;
 
 			bool stale = false;
@@ -180,6 +190,10 @@ namespace uf {
 	namespace graph {
 		pod::Node* UF_API find( pod::Graph& graph, int32_t index );
 		pod::Node* UF_API find( pod::Graph& graph, const uf::stl::string& name );
+
+		inline void metadataChanged( pod::Graph& graph ) { ++graph.metadataRevision; }
+		const pod::Graph::Flags& UF_API flags( pod::Graph& );
+		inline bool skinned( pod::Graph& graph ) { return flags( graph ).skinned; }
 
 		pod::Matrix4f UF_API local( pod::Graph&, int32_t );
 		pod::Matrix4f UF_API matrix( pod::Graph&, int32_t );
