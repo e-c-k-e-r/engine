@@ -533,7 +533,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 
 	if ( !settings.combined ) target = directory + "/graph.json";
 	serializer.writeToFile( target );
-	UF_MSG_DEBUG("Saved graph to {}", target);
+	UF_MSG_DEBUG_IN(Graph, "Saved graph to {}", target);
 
 /*
 	if ( graph.metadata["exporter"]["quit"].as<bool>(true) ) {
@@ -570,80 +570,6 @@ uf::stl::string uf::graph::print( const pod::Graph& graph ) {
 }
 uf::Serializer uf::graph::stats( const pod::Graph& graph ) {
 	ext::json::Value json;
-#if 0
-	size_t memoryTextures = sizeof(pod::Texture) * graph.textures.size();
-	size_t memoryMaterials = sizeof(pod::Material) * graph.materials.size();
-	size_t memoryLights = sizeof(pod::Light) * graph.lights.size();
-	size_t memoryImages = 0;
-	size_t memoryMeshes = 0;
-	size_t memoryAnimations = 0;
-	size_t memoryNodes = 0;
-	size_t memoryStrings = 0;
-	size_t stringsCount = 0;
-
-	for ( auto& texture : graph.textures ) {
-		memoryStrings += sizeof(char) * texture.name.length();
-		++memoryStrings;
-	}
-	for ( auto& material : graph.materials ) {
-		memoryStrings += sizeof(char) * material.name.length();
-		++memoryStrings;
-	}
-	for ( auto& light : graph.lights ) {
-		memoryStrings += sizeof(char) * light.name.length();
-		++memoryStrings;
-	}
-
-	for ( auto& image : graph.images ) memoryImages += image.getPixels().size();
-	for ( auto& mesh : graph.meshes ) {
-	//	memoryMeshes += sizeof(uf::Mesh::vertex_t) * mesh.vertices.size();
-	//	memoryMeshes += sizeof(uf::Mesh::index_t) * mesh.indices.size();
-		memoryMeshes += mesh.attributes.vertex.size * mesh.attributes.vertex.length;
-		memoryMeshes += mesh.attributes.index.size * mesh.attributes.index.length;
-	}
-	for ( auto pair : graph.animations ) {
-		memoryAnimations += sizeof(float) * 3;
-		for ( auto& sampler : pair.second.samplers ) {
-			memoryAnimations += sizeof(float) * 1 * sampler.inputs.size();
-			memoryAnimations += sizeof(float) * 4 * sampler.outputs.size();
-			memoryStrings += sizeof(char) * sampler.interpolator.length();
-			++stringsCount;
-		}
-		for ( auto& channel : pair.second.channels ) {
-			memoryAnimations += sizeof(uint32_t) * 2;
-			memoryStrings += sizeof(char) * channel.path.length();
-			++stringsCount;
-		}
-	}
-	for ( auto& node : graph.nodes ) {
-		memoryNodes += sizeof(int32_t) * 4;
-		memoryNodes += sizeof(int32_t) * node.children.size();
-		memoryStrings += sizeof(char) * node.name.length();
-		++stringsCount;
-	}
-
-	json["strings"]["size"] = stringsCount; json["strings"]["bytes"] = memoryStrings;
-	json["images"]["size"] = graph.images.size(); json["images"]["bytes"] = memoryImages;
-	json["textures"]["size"] = graph.textures.size(); json["textures"]["bytes"] = memoryTextures;
-	json["materials"]["size"] = graph.materials.size(); json["materials"]["bytes"] = memoryMaterials;
-	json["lights"]["size"] = graph.lights.size(); json["lights"]["bytes"] = memoryLights;
-	json["meshes"]["size"] = graph.meshes.size(); json["meshes"]["bytes"] = memoryMeshes;
-	json["animations"]["size"] = graph.animations.size(); json["animations"]["bytes"] = memoryAnimations;
-	json["nodes"]["size"] = graph.nodes.size(); json["nodes"]["bytes"] = memoryNodes;
-	json["bytes"] = (memoryTextures + memoryMaterials + memoryLights + memoryImages + memoryMeshes + memoryAnimations + memoryNodes + memoryStrings);
-/*
-	std::cout << "Graph stats: " << 
-		"\n\tNames: Bytes: " << memoryStrings << ""
-		"\n\tImages: " << graph.images.size() << " | Bytes: " << memoryImages << ""
-		"\n\tTextures: " << graph.textures.size() << " | Bytes: " << memoryTextures << ""
-		"\n\tMaterials: " << graph.materials.size() << " | Bytes: " << memoryMaterials << ""
-		"\n\tLights: " << graph.lights.size() << " | Bytes: " << memoryLights << ""
-		"\n\tMeshes: " << graph.meshes.size() << " | Bytes: " << memoryMeshes << ""
-		"\n\tAnimations: " << graph.animations.size() << " | Bytes: " << memoryAnimations << ""
-		"\n\tNodes: " << graph.nodes.size() << " | Bytes: " << memoryNodes << ""
-		"\n\tTotal: " << (memoryTextures + memoryMaterials + memoryLights + memoryImages + memoryMeshes + memoryAnimations + memoryNodes + memoryStrings) << std::endl;
-*/
-#endif
 	return json;
 }
 #endif

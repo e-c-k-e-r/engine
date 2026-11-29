@@ -1,4 +1,6 @@
 #include <uf/utils/tests/tests.h>
+#include <uf/utils/math/physics/material.h>
+#include <uf/utils/debug/profile.h>
 
 #define FRAMERATE 60
 #define INV_FRAMERATE 1.0f / FRAMERATE
@@ -202,8 +204,8 @@ TEST(RayAabb_Miss, {
 	EXPECT_TRUE(!hit.hit);
 })
 
-// GJK shouldn't be used for sphere sphere
-#if 0
+// two spheres on an axis: origin on a simplex edge sent GJK in circles and aborted EPA
+#if 1
 TEST(Gjk_SphereSphereOverlap, {
 	pod::World world;
 	uf::Object objA, objB;
@@ -214,15 +216,14 @@ TEST(Gjk_SphereSphereOverlap, {
 	b.transform->position = {1.5f,0,0};
 
 	pod::Simplex simplex;
-	bool inside = gjk(a, b, simplex);
+	bool inside = impl::gjk(a, b, simplex);
 	EXPECT_TRUE(inside);
-	auto contact = epa(a, b, simplex);
+	auto contact = impl::epa(a, b, simplex);
 	EXPECT_GT(contact.penetration, 0.0f);
 })
 #endif
 
-// only works when stepping for dt=1.0f
-#if 0
+#if 1
 TEST(PhysicsStep_Gravity, {
 	pod::World world;
 	uf::Object obj;
@@ -232,7 +233,7 @@ TEST(PhysicsStep_Gravity, {
 
 	PHYSICS_STEP(1)
 
-	EXPECT_NEAR(body.transform->position.y, 10.0f - world.gravity.y, 0.05f);
+	EXPECT_NEAR(body.transform->position.y, 10.0f + 0.5f * world.gravity.y, 0.15f);
 })
 #endif
 
@@ -323,8 +324,7 @@ TEST(SphereSphere_TouchingButNotOverlapping, {
 	EXPECT_NEAR(m.points[0].penetration, 0.0f, EPS);
 })
 
-// expects being inside the body will set the hit to where the origin is
-#if 0
+#if 1
 TEST(RaySphere_OriginInside, {
 	pod::World world;
 	uf::Object obj;
@@ -380,8 +380,8 @@ TEST(PhysicsStep_StaticFriction_Slips, {
     EXPECT_GT(fabs(bodyA.transform->position.x), 0.1f);
 })
 
-// not really a good way to check as these are solver-dependent
-#if 0
+// capsule with angularFactor 0 on a 45 degree slope with enough friction is caught where it lands
+#if 1
 TEST(CapsulePlane_Slope_StaticHold, {
 	pod::World world;
 	uf::Object objA, objB;
@@ -390,8 +390,11 @@ TEST(CapsulePlane_Slope_StaticHold, {
 
 	// Place capsule on slope
 	bodyA.transform->position = {0,2,0};
-	bodyA.material.staticFriction = 2.0f;   // More than tan(45) = 1
-	bodyA.material.dynamicFriction = 1.0f;
+	bodyA.angularFactor = {0,0,0};
+	bodyA.material.staticFriction = 2.0f;
+	bodyA.material.dynamicFriction = 1.5f;
+	bodyB.material.staticFriction = 2.0f;
+	bodyB.material.dynamicFriction = 1.5f;
 
 	PHYSICS_STEP(5);
 
@@ -463,7 +466,7 @@ TEST(CapsulePlane_Settling, {
 	EXPECT_NEAR(bodyA.transform->position.y, 1.5f, 0.05f);
 })
 
-#if 0
+#if 1
 TEST(CapsulePlane_SlopeStaticFriction, {
 	pod::World world;
 	uf::Object objA, objB;
@@ -472,8 +475,11 @@ TEST(CapsulePlane_SlopeStaticFriction, {
 	auto& bodyB = uf::physics::create(world, objB, pod::Plane{{0,1,1},0.0f}, 0.0f); // 45° slope
 
 	bodyA.transform->position = {0, 3.0f, 0};
+	bodyA.angularFactor = {0,0,0}; // see CapsulePlane_Slope_StaticHold
 	bodyA.material.staticFriction = 2.0f;
-	bodyA.material.dynamicFriction = 1.0f;
+	bodyA.material.dynamicFriction = 1.5f;
+	bodyB.material.staticFriction = 2.0f;
+	bodyB.material.dynamicFriction = 1.5f;
 
 	PHYSICS_STEP(4);
 
@@ -535,7 +541,7 @@ TEST(CapsulePlane_ContactNormal, {
 	EXPECT_TRUE(collided);
 	EXPECT_TRUE(!m.points.empty());
 	if ( !m.points.empty() ) {
-		EXPECT_NEAR(m.points[0].normal.y, 1.0f, 1e-3f); // Normal should point UP
+		EXPECT_NEAR(m.points[0].normal.y, -1.0f, 1e-3f);
 	} else {
 		EXPECT_NEAR(1.0f, 0.0f, 0.0f);
 	}
@@ -1270,8 +1276,8 @@ TEST(BallSocketJoint_Constraint, {
 	pod::World world;
 	uf::Object objA, objB;
 
-	auto& bodyA = uf::physics::create(world, objA, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f);
-	auto& bodyB = uf::physics::create(world, objB, pod::AABB{{-1,-1,-1},{1,1,1}}, 1.0f);
+	auto& bodyA = uf::physics::create(world, objA, pod::OBB{ .center = {}, .extent = {1,1,1} }, 0.0f);
+	auto& bodyB = uf::physics::create(world, objB, pod::OBB{ .center = {}, .extent = {1,1,1} }, 1.0f);
 
 	bodyA.transform->position = {0, 0, 0};
 	bodyB.transform->position = {5, 0, 0};
@@ -1311,8 +1317,8 @@ TEST(Hinge_Constraint, {
 	pod::World world;
 	uf::Object objA, objB;
 
-	auto& bodyA = uf::physics::create(world, objA, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f);
-	auto& bodyB = uf::physics::create(world, objB, pod::AABB{{-1,-1,-1},{1,1,1}}, 1.0f);
+	auto& bodyA = uf::physics::create(world, objA, pod::OBB{ .center = {}, .extent = {1,1,1} }, 0.0f);
+	auto& bodyB = uf::physics::create(world, objB, pod::OBB{ .center = {}, .extent = {1,1,1} }, 1.0f);
 
 	bodyA.transform->position = {0, 0, 0};
 	bodyA.transform->orientation = {0, 0, 0, 1};
@@ -1373,8 +1379,8 @@ TEST(ConeTwist_Constraint, {
     pod::World world;
     uf::Object objA, objB;
 
-    auto& bodyA = uf::physics::create(world, objA, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f);
-    auto& bodyB = uf::physics::create(world, objB, pod::AABB{{-1,-1,-1},{1,1,1}}, 1.0f);
+    auto& bodyA = uf::physics::create(world, objA, pod::OBB{ .center = {}, .extent = {1,1,1} }, 0.0f);
+    auto& bodyB = uf::physics::create(world, objB, pod::OBB{ .center = {}, .extent = {1,1,1} }, 1.0f);
 
     bodyA.transform->position = {0, 0, 0};
     bodyA.transform->orientation = {0, 0, 0, 1};
@@ -1463,8 +1469,8 @@ TEST(DistanceJoint_Constraint, {
     pod::World world;
     uf::Object objA, objB;
 
-    auto& bodyA = uf::physics::create(world, objA, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f);
-    auto& bodyB = uf::physics::create(world, objB, pod::AABB{{-1,-1,-1},{1,1,1}}, 1.0f);
+    auto& bodyA = uf::physics::create(world, objA, pod::OBB{ .center = {}, .extent = {1,1,1} }, 0.0f);
+    auto& bodyB = uf::physics::create(world, objB, pod::OBB{ .center = {}, .extent = {1,1,1} }, 1.0f);
 
     bodyA.transform->position = {0, 10, 0};
     bodyB.transform->position = {0, 5, 0};
@@ -1507,8 +1513,8 @@ TEST(WeldJoint_Constraint, {
     pod::World world;
     uf::Object objA, objB;
 
-    auto& bodyA = uf::physics::create(world, objA, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f);
-    auto& bodyB = uf::physics::create(world, objB, pod::AABB{{-1,-1,-1},{1,1,1}}, 1.0f);
+    auto& bodyA = uf::physics::create(world, objA, pod::OBB{ .center = {}, .extent = {1,1,1} }, 0.0f);
+    auto& bodyB = uf::physics::create(world, objB, pod::OBB{ .center = {}, .extent = {1,1,1} }, 1.0f);
 
     bodyA.transform->position = {0, 0, 0};
     bodyB.transform->position = {2, 0, 0};
@@ -1551,8 +1557,8 @@ TEST(SliderJoint_Constraint, {
     pod::World world;
     uf::Object objA, objB;
 
-    auto& bodyA = uf::physics::create(world, objA, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f);
-    auto& bodyB = uf::physics::create(world, objB, pod::AABB{{-1,-1,-1},{1,1,1}}, 1.0f);
+    auto& bodyA = uf::physics::create(world, objA, pod::OBB{ .center = {}, .extent = {1,1,1} }, 0.0f);
+    auto& bodyB = uf::physics::create(world, objB, pod::OBB{ .center = {}, .extent = {1,1,1} }, 1.0f);
 
     bodyA.transform->position = {0, 0, 0};
     bodyB.transform->position = {2, 0, 0};
@@ -1632,3 +1638,1374 @@ TEST(SpringJoint_Constraint, {
     EXPECT_LT( distance, constraint.spring.restLength + 2.0f );
     EXPECT_GT( distance, constraint.spring.restLength - 0.1f );
 })
+
+// ---- render interpolation (PhysicsBody::Pose, sync() / present()) ----
+namespace {
+	// restores the settings these tests change
+	struct SettingsGuard {
+		pod::PhysicsSettings saved = uf::physics::settings;
+		SettingsGuard( bool interpolate ) {
+			auto& settings = uf::physics::settings;
+			settings.interpolate = interpolate;
+			settings.fixedStep = true;
+			settings.timestep = 1.0f / 60.0f;
+			settings.substeps = 1;
+			settings.debugDraw.mask = pod::Collider::CATEGORY_NONE;
+		}
+		~SettingsGuard() { uf::physics::settings = saved; }
+	};
+	uf::stl::vector<float> freeFall( float y, int steps ) {
+		pod::World world;
+		uf::Object obj;
+		auto& body = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
+		body.transform->position = { 0, y, 0 };
+		uf::stl::vector<float> positions = { y };
+		for ( int i = 0; i < steps; ++i ) {
+			uf::physics::step( world, uf::physics::settings.timestep );
+			positions.emplace_back( body.transform->position.y );
+		}
+		return positions;
+	}
+}
+
+// ticks shorter than a step: presented position is the lerp of the last two steps
+TEST(PhysicsInterpolation_MatchesTheSteps, {
+	SettingsGuard guard( true );
+	const float timestep = uf::physics::settings.timestep;
+	const float tick = 0.37f * timestep;
+	const auto reference = freeFall( 10.0f, 16 );
+
+	pod::World world;
+	uf::Object obj;
+	auto& body = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
+	auto& entity = obj.getComponent<pod::Transform<>>();
+	entity.position = { 0, 10, 0 };
+
+	float previous = 10.0f;
+	bool alwaysMoved = true, matches = true;
+	for ( int k = 1; k <= 40; ++k ) {
+		uf::physics::tick( world, tick );
+		float y = entity.position.y;
+		// nothing to interpolate before the first step, bodies move with the last solve's velocity
+		if ( k * tick >= 2.0f * timestep && !( y < previous ) ) alwaysMoved = false;
+		previous = y;
+
+		float elapsed = tick * k;
+		int steps = (int) std::floor( elapsed / timestep + 1.0e-4f );
+		float alpha = elapsed / timestep - steps;
+		if ( steps + 1 >= (int) reference.size() ) break;
+		float expected = steps == 0 ? reference[0] : reference[steps - 1] + ( reference[steps] - reference[steps - 1] ) * alpha;
+		if ( std::fabs( y - expected ) > 2.0e-3f ) matches = false;
+	}
+	EXPECT_TRUE( alwaysMoved );
+	EXPECT_TRUE( matches );
+})
+
+// without interpolation the transform is the last step's, ticks with no step leave it
+TEST(PhysicsInterpolation_OffIsTheLastStep, {
+	SettingsGuard guard( false );
+	const float timestep = uf::physics::settings.timestep;
+	const auto reference = freeFall( 10.0f, 6 );
+
+	pod::World world;
+	uf::Object obj;
+	auto& body = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
+	auto& entity = obj.getComponent<pod::Transform<>>();
+	entity.position = { 0, 10, 0 };
+
+	for ( int k = 1; k <= 5; ++k ) {
+		uf::physics::tick( world, timestep );
+		EXPECT_NEAR( entity.position.y, reference[k], 1.0e-5f );
+	}
+	float before = entity.position.y;
+	uf::physics::tick( world, 0.3f * timestep );
+	EXPECT_EQ( entity.position.y, before );
+})
+
+TEST(PhysicsInterpolation_AdoptsExternalWrites, {
+	SettingsGuard guard( true );
+	const float timestep = uf::physics::settings.timestep;
+
+	pod::World world;
+	uf::Object obj;
+	auto& body = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
+	auto& entity = obj.getComponent<pod::Transform<>>();
+	entity.position = { 0, 10, 0 };
+
+	for ( int k = 0; k < 5; ++k ) uf::physics::tick( world, 0.6f * timestep );
+	float y = entity.position.y;
+	EXPECT_LT( y, 10.0f );
+
+	// teleport sideways: x is taken as written, y carries on
+	entity.position.x = 5.0f;
+	uf::physics::tick( world, 0.3f * timestep );
+	EXPECT_NEAR( entity.position.x, 5.0f, 1.0e-6f );
+	EXPECT_LT( entity.position.y, y );
+	y = entity.position.y;
+
+	// turn it: the position keeps interpolating and the turn is kept
+	auto turned = uf::quaternion::axisAngle( pod::Vector3f{ 0, 1, 0 }, 1.0f );
+	entity.orientation = turned;
+	uf::physics::tick( world, 0.3f * timestep );
+	EXPECT_NEAR( entity.orientation.y, turned.y, 1.0e-4f );
+	EXPECT_NEAR( entity.position.x, 5.0f, 1.0e-6f );
+	EXPECT_LT( entity.position.y, y );
+})
+
+// the sim never writes the entity's transform (that raced async physics): step() moves the pose, present() the transform
+TEST(PhysicsInterpolation_StepLeavesTheTransformAlone, {
+	SettingsGuard guard( true );
+	const float timestep = uf::physics::settings.timestep;
+
+	pod::World world;
+	uf::Object obj;
+	auto& body = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
+	auto& entity = obj.getComponent<pod::Transform<>>();
+	entity.position = { 0, 10, 0 };
+
+	uf::physics::sync( world );
+	for ( int k = 0; k < 4; ++k ) uf::physics::step( world, timestep );
+	EXPECT_EQ( entity.position.y, 10.0f );
+	EXPECT_LT( body.sim.position.y, 10.0f );
+	EXPECT_TRUE( body.transform == &body.sim );
+
+	uf::physics::tick( world, 1.5f * timestep ); // one fixed step, half of the next
+	EXPECT_NEAR( entity.position.y, 0.5f * ( body.pose.prevPosition.y + body.pose.currPosition.y ), 1.0e-5f );
+	EXPECT_LT( entity.position.y, 10.0f );
+})
+
+
+
+// compound bodies share the first one's sim transform, the first is bridged
+TEST(PhysicsBridge_ACompoundSharesOneSimTransform, {
+	pod::World world;
+	uf::Object obj;
+	auto& a = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
+	auto& b = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
+	EXPECT_TRUE( a.transform == &a.sim );
+	EXPECT_TRUE( b.transform == &a.sim );
+	EXPECT_TRUE( a.owner == &a );
+	EXPECT_TRUE( b.owner == &a );
+	EXPECT_TRUE( a.entityTransform == b.entityTransform );
+	uf::physics::destroy( obj );
+})
+
+TEST(PhysicsBridge_AStaticBodyFollowsItsParent, {
+	SettingsGuard guard( false );
+	pod::World world;
+	uf::Object parentObj, childObj;
+	auto& parent = parentObj.getComponent<pod::Transform<>>();
+	auto& child = childObj.getComponent<pod::Transform<>>();
+	auto& body = uf::physics::create( world, childObj, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f );
+	child.reference = &parent;
+	parent.position = { 10, 0, 0 };
+	child.position = { 1, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_NEAR( body.sim.position.x, 11.0f, 1.0e-5f );
+	parent.position = { 15, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_NEAR( body.sim.position.x, 16.0f, 1.0e-5f );
+	EXPECT_NEAR( child.position.x, 1.0f, 1.0e-6f );
+	uf::physics::destroy( childObj );
+})
+
+// a door turning on its hinge calls applyRotation each tick, a static or kinematic body's sim transform under a reference must keep it
+TEST(PhysicsBridge_ApplyRotationReachesTheEntityOfAKinematicBodyUnderAParent, {
+	SettingsGuard guard( false );
+	pod::World world;
+	uf::Object parentObj, childObj;
+	auto& parent = parentObj.getComponent<pod::Transform<>>();
+	auto& child = childObj.getComponent<pod::Transform<>>();
+	auto& body = uf::physics::create( world, childObj, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f );
+	child.reference = &parent;
+	parent.position = { 10, 0, 0 };
+	child.position = { 1, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	const pod::Quaternion<> step = uf::quaternion::axisAngle( pod::Vector3f{ 0, 1, 0 }, 0.05f );
+	for ( int i = 0; i < 10; ++i ) {
+		uf::physics::applyRotation( body, step );
+		uf::physics::tick( world, 1.0f / 60.0f );
+	}
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_NEAR( child.orientation.y, std::sin( 0.25f ), 1.0e-3f ); // 10 * 0.05 rad about y
+	EXPECT_NEAR( child.orientation.w, std::cos( 0.25f ), 1.0e-3f );
+	EXPECT_NEAR( body.sim.orientation.y, std::sin( 0.25f ), 1.0e-3f ); // and the simulation agrees
+	EXPECT_NEAR( child.position.x, 1.0f, 1.0e-5f ); // turning did not move it
+	uf::physics::destroy( childObj );
+})
+TEST(PhysicsBridge_ApplyRotationReachesTheEntityOfABodyWithNoParent, {
+	SettingsGuard guard( false );
+	pod::World world;
+	uf::Object obj;
+	auto& transform = obj.getComponent<pod::Transform<>>();
+	auto& body = uf::physics::create( world, obj, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f );
+	transform.position = { 3, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	const pod::Quaternion<> step = uf::quaternion::axisAngle( pod::Vector3f{ 0, 1, 0 }, 0.05f );
+	for ( int i = 0; i < 10; ++i ) {
+		uf::physics::applyRotation( body, step );
+		uf::physics::tick( world, 1.0f / 60.0f );
+	}
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_NEAR( transform.orientation.y, std::sin( 0.25f ), 1.0e-3f );
+	EXPECT_NEAR( transform.position.x, 3.0f, 1.0e-5f );
+	uf::physics::destroy( obj );
+})
+
+// a dynamic body's world pose is its own: the parent moving doesn't carry it
+TEST(PhysicsBridge_ADynamicBodyKeepsItsWorldPoseWhenItsParentMoves, {
+	SettingsGuard guard( false );
+	pod::World world;
+	world.gravity = {};
+	uf::Object parentObj, childObj;
+	auto& parent = parentObj.getComponent<pod::Transform<>>();
+	auto& child = childObj.getComponent<pod::Transform<>>();
+	auto& body = uf::physics::create( world, childObj, pod::Sphere{1.0f}, 1.0f );
+	child.reference = &parent;
+	parent.position = { 10, 0, 0 };
+	child.position = { 1, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_NEAR( body.sim.position.x, 11.0f, 1.0e-4f );
+	parent.position = { 15, 0, 0 };
+	for ( int i = 0; i < 4; ++i ) uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_NEAR( body.sim.position.x, 11.0f, 1.0e-3f ); // not carried
+	EXPECT_NEAR( uf::transform::flatten( child ).position.x, body.sim.position.x, 1.0e-3f ); // and the entity says where it is
+	uf::physics::destroy( childObj );
+})
+
+// a chain of bodies (ragdoll limbs): the parent moves, the child simulates on its own, its transform is relative to the parent's body not to where its entity was left
+TEST(PhysicsBridge_AChainOfBodiesIsConsistentAtOnePointInTime, {
+	SettingsGuard guard( false );
+	pod::World world;
+	world.gravity = {};
+	uf::Object parentObj, childObj;
+	auto& parentBody = uf::physics::create( world, parentObj, pod::Sphere{1.0f}, 1.0f );
+	auto& childBody = uf::physics::create( world, childObj, pod::Sphere{1.0f}, 1.0f );
+	auto& parent = parentObj.getComponent<pod::Transform<>>();
+	auto& child = childObj.getComponent<pod::Transform<>>();
+	child.reference = &parent;
+	parent.position = { 0, 0, 0 };
+	child.position = { 5, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_TRUE( childBody.parent == &parentBody );
+	uf::physics::setVelocity( parentBody, { 1, 0, 0 } );
+	for ( int i = 0; i < 60; ++i ) {
+		uf::physics::tick( world, 1.0f / 60.0f );
+		EXPECT_NEAR( uf::transform::flatten( child ).position.x, childBody.sim.position.x, 1.0e-3f ); // the same point in time, every tick
+	}
+	EXPECT_GT( parentBody.sim.position.x, 0.5f );
+	EXPECT_NEAR( childBody.sim.position.x, 5.0f, 1.0e-3f );
+	uf::physics::destroy( childObj );
+	uf::physics::destroy( parentObj );
+})
+
+// destroyed parent body is forgotten, child's transform is parented under the entity again
+TEST(PhysicsBridge_ADestroyedParentBodyIsForgotten, {
+	SettingsGuard guard( false );
+	pod::World world;
+	world.gravity = {};
+	uf::Object parentObj, childObj;
+	auto& parentBody = uf::physics::create( world, parentObj, pod::Sphere{1.0f}, 1.0f );
+	auto& childBody = uf::physics::create( world, childObj, pod::Sphere{1.0f}, 1.0f );
+	auto& parent = parentObj.getComponent<pod::Transform<>>();
+	auto& child = childObj.getComponent<pod::Transform<>>();
+	child.reference = &parent;
+	child.position = { 5, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_TRUE( childBody.parent == &parentBody );
+	uf::physics::destroy( parentObj );
+	EXPECT_TRUE( childBody.parent == NULL );
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_TRUE( childBody.parent == NULL );
+	uf::physics::destroy( childObj );
+})
+
+// ---- activity and islands ----
+
+// waking an already awake still static body hasn't moved it, the static BVH must not be rebuilt
+// scripts call setVelocity on doors every frame, which rebuilt the whole static BVH each step
+TEST(PhysicsActivity_WakingAStillStaticBodyKeepsTheBvh, {
+	pod::World world;
+	uf::Object obj;
+	auto& body = uf::physics::create( world, obj, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f );
+	body.transform->position = { 3, 0, 0 };
+	uf::physics::update( body );
+
+	world.staticBvh.dirty = false;
+	impl::wakeBody( body );
+	EXPECT_FALSE( world.staticBvh.dirty );
+
+	// it moved (a sliding door): the BVH has to follow
+	body.transform->position.x = 4.0f;
+	impl::wakeBody( body );
+	EXPECT_TRUE( world.staticBvh.dirty );
+
+	// it was asleep: bounds may be stale, so it is dirtied too
+	world.staticBvh.dirty = false;
+	impl::sleepBody( body );
+	impl::wakeBody( body );
+	EXPECT_TRUE( world.staticBvh.dirty );
+})
+
+TEST(PhysicsIslands_GroupTouchingDynamicBodies, {
+	pod::World world;
+	uf::Object objA, objB, objC, objS;
+	auto& a = uf::physics::create( world, objA, pod::Sphere{1.0f}, 1.0f );
+	auto& b = uf::physics::create( world, objB, pod::Sphere{1.0f}, 1.0f );
+	auto& c = uf::physics::create( world, objC, pod::Sphere{1.0f}, 1.0f );
+	auto& s = uf::physics::create( world, objS, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f );
+	// bodies: 0 = a, 1 = b, 2 = c, 3 = s
+
+	uf::stl::vector<pod::Island> islands;
+	{
+		pod::BVH::pairs_t pairs;
+		pairs.emplace_back( 0, 1 ); // a-b
+		pairs.emplace_back( 0, 3 ); // a-s
+		pairs.emplace_back( 2, 3 );
+		impl::buildIslands( pairs, world.bodies, world.constraints, islands );
+		EXPECT_EQ( islands.size(), (size_t) 2 );
+		if ( islands.size() == 2 ) {
+			EXPECT_EQ( islands[0].indices.size(), (size_t) 2 );
+			EXPECT_EQ( islands[1].indices.size(), (size_t) 1 );
+			EXPECT_EQ( islands[0].pairs.size(), (size_t) 2 ); // a-b, a-s
+			EXPECT_EQ( islands[1].pairs.size(), (size_t) 1 ); // c-s
+		}
+	}
+	{
+		// a constraint between b and c joins everything
+		pod::Constraint constraint;
+		constraint.type = pod::ConstraintType::DISTANCE;
+		constraint.a = &b;
+		constraint.b = &c;
+		world.constraints.emplace_back( &constraint );
+		pod::BVH::pairs_t pairs;
+		pairs.emplace_back( 0, 1 );
+		impl::buildIslands( pairs, world.bodies, world.constraints, islands );
+		world.constraints.clear();
+		EXPECT_EQ( islands.size(), (size_t) 1 );
+		if ( islands.size() == 1 ) {
+			EXPECT_EQ( islands[0].indices.size(), (size_t) 3 );
+			EXPECT_EQ( islands[0].constraints.size(), (size_t) 1 );
+		}
+	}
+})
+
+
+// ---- world bookkeeping ----
+
+// planes are unit vectors, {0,3,4} offset 5 is n = {0,.6,.8} offset 1
+TEST(PhysicsPlane_IsNormalizedWhenCreated, {
+	pod::World world;
+	uf::Object objPlane, objSphere;
+	auto& plane = uf::physics::create( world, objPlane, pod::Plane{ {0,3,4}, 5.0f }, 0.0f );
+	EXPECT_NEAR( plane.collider.plane.normal.y, 0.6f, 1.0e-6f );
+	EXPECT_NEAR( plane.collider.plane.normal.z, 0.8f, 1.0e-6f );
+	EXPECT_NEAR( plane.collider.plane.offset, 1.0f, 1.0e-6f );
+
+	// a unit sphere at the origin is 1 below the plane: dist = -1, penetration = r - dist = 2
+	auto& sphere = uf::physics::create( world, objSphere, pod::Sphere{1.0f}, 1.0f );
+	sphere.transform->position = {};
+	sphere.bounds = impl::computeAABB( sphere );
+	pod::Manifold m;
+	EXPECT_TRUE( impl::planeSphere( plane, sphere, m ) );
+	if ( !m.points.empty() ) EXPECT_NEAR( m.points[0].penetration, 2.0f, 1.0e-5f );
+})
+
+TEST(Wake_ACollisionWakesTheObjectsOfBothBodies, {
+	pod::World world;
+	world.gravity = {};
+	uf::Object a, b, c;
+	auto& bodyA = uf::physics::create( world, a, pod::Sphere{1.0f}, 1.0f );
+	auto& bodyB = uf::physics::create( world, b, pod::Sphere{1.0f}, 1.0f );
+	auto& bodyC = uf::physics::create( world, c, pod::Sphere{1.0f}, 1.0f );
+	bodyA.transform->position = { 0, 0, 0 }; bodyB.transform->position = { 1.5f, 0, 0 }; bodyC.transform->position = { 100, 0, 0 };
+	uf::physics::update( bodyA ); uf::physics::update( bodyB ); uf::physics::update( bodyC );
+	auto tokenA = a.wakeToken(), tokenB = b.wakeToken(), tokenC = c.wakeToken();
+	uf::physics::step( world, uf::physics::settings.timestep );
+	EXPECT_TRUE( a.wakeToken() != tokenA );
+	EXPECT_TRUE( b.wakeToken() != tokenB );
+	EXPECT_EQ( c.wakeToken(), tokenC ); // nothing touches it: nothing to look at
+})
+
+TEST(PhysicsEvents_PerBodyLookupMatchesAScan, {
+	pod::World world;
+	uf::Object objA, objB, objC, objD;
+	auto& a = uf::physics::create( world, objA, pod::Sphere{1.0f}, 1.0f );
+	auto& b = uf::physics::create( world, objB, pod::Sphere{1.0f}, 1.0f );
+	auto& c = uf::physics::create( world, objC, pod::Sphere{1.0f}, 1.0f );
+	auto& d = uf::physics::create( world, objD, pod::Sphere{1.0f}, 1.0f );
+	world.collisionEvents.push_back({ pod::CollisionState::ENTER, &a, &b });
+	world.collisionEvents.push_back({ pod::CollisionState::SUSTAIN, &c, &a });
+	world.collisionEvents.push_back({ pod::CollisionState::EXIT, &b, &c });
+	auto scan = [&]( const pod::PhysicsBody& body ) { pod::CollisionEvent::events_t res; for ( auto& e : world.collisionEvents ) if ( e.a == &body || e.b == &body ) res.emplace_back( e ); return res; };
+	for ( auto* body : { &a, &b, &c, &d } ) {
+		auto got = uf::physics::getCollisionEvents( *body ), expected = scan( *body );
+		EXPECT_EQ( got.size(), expected.size() );
+		for ( size_t i = 0; i < got.size() && i < expected.size(); ++i ) EXPECT_TRUE( got[i].a == expected[i].a && got[i].b == expected[i].b && got[i].state == expected[i].state );
+	}
+	EXPECT_EQ( uf::physics::getCollisionEvents( a ).size(), (size_t) 2 );
+	EXPECT_EQ( uf::physics::getCollisionEvents( d ).size(), (size_t) 0 );
+	// the uids of the others: a touches b (a, b) and c (c, a); d touches nothing
+	{
+		auto touching = uf::physics::getTouching( a );
+		EXPECT_EQ( touching.size(), (size_t) 2 );
+		if ( touching.size() == 2 ) EXPECT_TRUE( ( touching[0] == objB.getUid() && touching[1] == objC.getUid() ) || ( touching[0] == objC.getUid() && touching[1] == objB.getUid() ) );
+		EXPECT_EQ( uf::physics::getTouching( d ).size(), (size_t) 0 );
+		auto ofB = uf::physics::getTouching( b );
+		EXPECT_EQ( ofB.size(), (size_t) 2 ); // a, and c through the exit
+	}
+	EXPECT_TRUE( uf::physics::hasCollisionEvents( a ) ); EXPECT_TRUE( uf::physics::hasCollisionEvents( c ) );
+	EXPECT_FALSE( uf::physics::hasCollisionEvents( d ) );
+	// the events change (a step does this): the index follows
+	world.collisionEvents.push_back({ pod::CollisionState::ENTER, &d, &a });
+	EXPECT_EQ( uf::physics::getCollisionEvents( d ).size(), (size_t) 1 );
+	EXPECT_EQ( uf::physics::getCollisionEvents( a ).size(), (size_t) 3 );
+	world.collisionEvents.clear();
+	world.eventIndex.valid = false;
+	EXPECT_EQ( uf::physics::getCollisionEvents( a ).size(), (size_t) 0 );
+	// and a step's own events come through it
+	world.gravity = {};
+	a.transform->position = { 0, 0, 0 }; b.transform->position = { 0.5f, 0, 0 };
+	uf::physics::update( a ); uf::physics::update( b );
+	uf::physics::step( world, uf::physics::settings.timestep );
+	EXPECT_EQ( uf::physics::getCollisionEvents( a ).size(), scan( a ).size() );
+	EXPECT_EQ( uf::physics::getCollisionEvents( b ).size(), scan( b ).size() );
+})
+
+// destroying a body takes exactly that body out and leaves nothing pointing at it
+TEST(PhysicsDestroy_LeavesNothingPointingAtTheBody, {
+	pod::World world;
+	uf::Object objA, objB;
+	auto& a = uf::physics::create( world, objA, pod::Sphere{1.0f}, 1.0f );
+	auto& b = uf::physics::create( world, objB, pod::Sphere{1.0f}, 1.0f );
+	b.activity.referenceFrame = &a;
+	world.activeCollisions.push_back({ 1, &a, &b });
+	world.previousCollisions.push_back({ 1, &b, &a });
+	world.collisionEvents.push_back({ pod::CollisionState::EXIT, &a, &b });
+
+	uf::physics::destroy( a );
+	EXPECT_EQ( world.bodies.size(), (size_t) 1 );
+	EXPECT_TRUE( world.bodies.size() == 1 && world.bodies[0] == &b );
+	EXPECT_TRUE( b.activity.referenceFrame == NULL );
+	EXPECT_TRUE( world.activeCollisions.empty() );
+	EXPECT_TRUE( world.previousCollisions.empty() );
+	EXPECT_TRUE( world.collisionEvents.empty() );
+})
+
+// an object with several colliders is a chain of bodies, destroying it removes all
+TEST(PhysicsDestroy_CompoundObject, {
+	pod::World world;
+	uf::Object obj, other;
+	uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
+	uf::physics::create( world, other, pod::Sphere{1.0f}, 1.0f );
+	uf::physics::create( world, obj, pod::Sphere{0.5f}, 1.0f ); // second body on the same object
+	EXPECT_EQ( world.bodies.size(), (size_t) 3 );
+	uf::physics::destroy( obj );
+	EXPECT_EQ( world.bodies.size(), (size_t) 1 );
+	EXPECT_TRUE( world.bodies.size() == 1 && world.bodies[0]->object == &other );
+})
+
+// events describe the most recent step (scripts read them as "what is touching me right now")
+TEST(PhysicsEvents_EnterOnceThenSustain, {
+	pod::World world;
+	uf::Object floorObj, ball;
+	uf::physics::create( world, floorObj, pod::Plane{ {0,1,0}, 0.0f }, 0.0f );
+	auto& b = uf::physics::create( world, ball, pod::Sphere{0.5f}, 1.0f );
+	b.transform->position = { 0, 0.45f, 0 };
+	// stays awake the first few steps: a grounded body sleeps after 0.125 s
+	for ( int i = 0; i < 6; ++i ) {
+		uf::physics::step( world, uf::physics::settings.timestep );
+		EXPECT_EQ( world.collisionEvents.size(), (size_t) 1 );
+		if ( world.collisionEvents.empty() ) break;
+		EXPECT_TRUE( world.collisionEvents[0].state == ( i == 0 ? pod::CollisionState::ENTER : pod::CollisionState::SUSTAIN ) );
+	}
+	// a tick too short to run a step leaves the last step's events in place
+	uf::physics::tick( world, uf::physics::settings.timestep * 0.1f );
+	EXPECT_EQ( world.collisionEvents.size(), (size_t) 1 );
+})
+
+// a step that has nothing colliding replaces the last step's events
+TEST(PhysicsEvents_ReplacedByNextStep, {
+	pod::World world;
+	uf::Object obj;
+	uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
+	world.collisionEvents.push_back({});
+	EXPECT_EQ( world.collisionEvents.size(), (size_t) 1 );
+	uf::physics::step( world, uf::physics::settings.timestep );
+	EXPECT_TRUE( world.collisionEvents.empty() );
+})
+
+// a queued for deletion entity takes its bodies out at the next sync (the world kept a pointer to the freed body: a crash after the GC)
+TEST(PhysicsLifecycle_QueueDestroyLeavesAtNextSync, {
+	pod::World world;
+	uf::Object a, b;
+	uf::physics::create( world, a, pod::Sphere{1.0f}, 1.0f );
+	uf::physics::create( world, b, pod::Sphere{1.0f}, 1.0f );
+	uf::physics::queueDestroy( a );
+	EXPECT_EQ( world.bodies.size(), (size_t) 2 );
+	uf::physics::sync( world );
+	EXPECT_EQ( world.bodies.size(), (size_t) 1 );
+	EXPECT_TRUE( world.bodies.size() == 1 && world.bodies[0]->object == &b );
+	EXPECT_TRUE( a.getComponent<pod::PhysicsBody>().world == NULL );
+	uf::physics::destroy( a );
+	EXPECT_EQ( world.bodies.size(), (size_t) 1 );
+	uf::physics::tick( world, uf::physics::settings.timestep ); // and the world keeps working
+	EXPECT_EQ( world.bodies.size(), (size_t) 1 );
+})
+
+// the GC can free an entity before the next sync: its queued destroy must not be left behind
+TEST(PhysicsLifecycle_DestroyCancelsQueuedDestroy, {
+	pod::World world;
+	uf::Object a, b;
+	uf::physics::create( world, a, pod::Sphere{1.0f}, 1.0f );
+	uf::physics::create( world, b, pod::Sphere{1.0f}, 1.0f );
+	uf::physics::queueDestroy( a );
+	uf::physics::destroy( a );
+	EXPECT_EQ( world.bodies.size(), (size_t) 1 );
+	uf::physics::sync( world );
+	EXPECT_EQ( world.bodies.size(), (size_t) 1 );
+})
+
+// a script may ask a destroyed body things later in the frame
+TEST(PhysicsLifecycle_DestroyedBodyIsInert, {
+	pod::World world;
+	uf::Object a;
+	auto& body = uf::physics::create( world, a, pod::Sphere{1.0f}, 1.0f );
+	uf::physics::destroy( a );
+	EXPECT_TRUE( body.world == NULL );
+	EXPECT_TRUE( uf::physics::getCollisionEvents( body ).empty() );
+	uf::physics::update( body );
+	uf::physics::unconstrain( body );
+	uf::physics::setVelocity( body, { 0, 1, 0 } );
+	EXPECT_TRUE( world.bodies.empty() );
+	// and the object can get a new one
+	uf::physics::create( world, a, pod::Sphere{1.0f}, 1.0f );
+	EXPECT_EQ( world.bodies.size(), (size_t) 1 );
+})
+
+// bodies of a compound (two colliders on one entity) share the entity's transform that the solver writes, so they are solved together not by two island tasks
+TEST(PhysicsStep_CompoundBodiesAreOneIsland, {
+	pod::World world;
+	world.gravity = {};
+	uf::Object a, b;
+	uf::physics::create( world, a, pod::Sphere{0.5f}, 1.0f );
+	auto& first = uf::physics::create( world, b, pod::Sphere{0.5f}, 1.0f );
+	auto& second = uf::physics::create( world, b, pod::Sphere{0.25f}, 1.0f ); // a compound with b's first
+	second.transform->position = first.transform->position = { 10, 0, 0 }; // far from `a`: nothing touches anything
+	EXPECT_TRUE( first.next == &second || second.next == &first || first.next != NULL || second.next != NULL );
+	uf::stl::vector<pod::PhysicsBody*> bodies( world.bodies.begin(), world.bodies.end() );
+	uf::stl::vector<pod::Constraint*> constraints;
+	pod::BVH::pairs_t pairs;
+	uf::stl::vector<pod::Island> islands;
+	impl::buildIslands( pairs, bodies, constraints, islands );
+	size_t withFirst = 0, withSecond = 0; bool together = false;
+	for ( auto& island : islands ) {
+		bool hasFirst = false, hasSecond = false;
+		for ( auto index : island.indices ) { hasFirst |= bodies[index] == &first; hasSecond |= bodies[index] == &second; }
+		withFirst += hasFirst; withSecond += hasSecond; together |= hasFirst && hasSecond;
+	}
+	EXPECT_EQ( islands.size(), (size_t) 2 ); // `a` alone, and b's two together
+	EXPECT_TRUE( together );
+	EXPECT_EQ( withFirst, (size_t) 1 ); EXPECT_EQ( withSecond, (size_t) 1 );
+})
+
+// terminate() destroys every body, compound chains included
+TEST(PhysicsLifecycle_TerminateDestroysEverything, {
+	pod::World world;
+	uf::Object a, b, c;
+	uf::physics::create( world, a, pod::Sphere{1.0f}, 1.0f );
+	uf::physics::create( world, b, pod::Sphere{1.0f}, 1.0f );
+	uf::physics::create( world, b, pod::Sphere{0.5f}, 1.0f ); // compound: a chain of two
+	uf::physics::create( world, c, pod::Plane{ {0,1,0}, 0.0f }, 0.0f );
+	uf::physics::tick( world, uf::physics::settings.timestep );
+	EXPECT_EQ( world.bodies.size(), (size_t) 4 );
+	uf::physics::terminate( world );
+	EXPECT_TRUE( world.bodies.empty() );
+	EXPECT_TRUE( world.activeCollisions.empty() && world.previousCollisions.empty() );
+	EXPECT_TRUE( a.getComponent<pod::PhysicsBody>().world == NULL );
+	EXPECT_TRUE( b.getComponent<pod::PhysicsBody>().world == NULL && b.getComponent<pod::PhysicsBody>().next == NULL );
+	EXPECT_TRUE( c.getComponent<pod::PhysicsBody>().world == NULL );
+	uf::physics::tick( world, uf::physics::settings.timestep ); // an empty world still ticks
+})
+
+// a door driven every step lives with the dynamic bodies while it moves, no static BVH rebuild
+TEST(PhysicsActivity_MovingKinematicBodyLeavesTheStaticBvhAlone, {
+	pod::World world;
+	world.gravity = {};
+	uf::Object wallObj, doorObj;
+	uf::physics::create( world, wallObj, pod::AABB{{-10,-1,-10},{10,0,10}}, 0.0f );
+	auto& door = uf::physics::create( world, doorObj, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f );
+	door.transform->position = { 0, 5, 0 };
+	uf::physics::update( door );
+	float dt = uf::physics::settings.timestep;
+
+	uf::physics::step( world, dt ); // builds both BVHs
+	EXPECT_FALSE( door.activity.kinematic );
+
+	int rebuilds = 0;
+	for ( int i = 0; i < 30; ++i ) {
+		uf::physics::setVelocity( door, { 1, 0, 0 } ); // what the door script does, every frame
+		bool wasDirty = world.staticBvh.dirty;
+		uf::physics::step( world, dt );
+		if ( wasDirty ) ++rebuilds;
+	}
+	EXPECT_TRUE( door.activity.kinematic );
+	EXPECT_TRUE( rebuilds <= 1 );
+	EXPECT_FALSE( world.staticBvh.dirty );
+	EXPECT_TRUE( door.transform->position.x > 0.4f ); // and it moved
+
+	uf::physics::setVelocity( door, {} );
+	uf::physics::step( world, dt );
+	EXPECT_FALSE( door.activity.kinematic );
+	uf::physics::step( world, dt );
+	EXPECT_FALSE( world.staticBvh.dirty );
+})
+
+// ...and it is still solid while it is in the dynamic BVH
+TEST(PhysicsActivity_MovingKinematicBodyStillPushesThings, {
+	pod::World world;
+	world.gravity = {};
+	uf::Object doorObj, ballObj;
+	auto& door = uf::physics::create( world, doorObj, pod::AABB{{-0.5f,-2,-2},{0.5f,2,2}}, 0.0f );
+	door.transform->position = { -3, 0, 0 };
+	uf::physics::update( door );
+	auto& ball = uf::physics::create( world, ballObj, pod::Sphere{0.5f}, 1.0f );
+	ball.transform->position = { 0, 0, 0 };
+	uf::physics::update( ball );
+	float dt = uf::physics::settings.timestep;
+	for ( int i = 0; i < 180; ++i ) {
+		uf::physics::setVelocity( door, { 2, 0, 0 } );
+		uf::physics::step( world, dt );
+	}
+	EXPECT_TRUE( door.activity.kinematic );
+	EXPECT_TRUE( ball.transform->position.x > 1.0f );
+	EXPECT_TRUE( door.transform->position.x < ball.transform->position.x ); // still behind it
+})
+
+// GJK / EPA against brute force
+// depth is min over unit n of (support_A(n) - support_B(-n)) . n, apart when negative
+namespace {
+	struct GjkCase { const char* name; int a, b; };
+	const GjkCase gjkCases[] = {
+		{ "sphere-sphere", 0, 0 }, { "aabb-aabb", 1, 1 }, { "obb-obb", 2, 2 }, { "sphere-aabb", 0, 1 }, { "sphere-obb", 0, 2 },
+		{ "capsule-sphere", 3, 0 }, { "capsule-capsule", 3, 3 }, { "aabb-obb", 1, 2 }, { "aabb-capsule", 1, 3 }, { "obb-capsule", 2, 3 },
+		{ "hull-hull", 4, 4 }, { "hull-sphere", 4, 0 }, { "sphere-hull", 0, 4 }, { "hull-obb", 4, 2 }, { "aabb-hull", 1, 4 }, { "hull-capsule", 4, 3 }, { "capsule-hull", 3, 4 },
+	};
+	// one convex hull: box 0.6 x 0.5 x 0.7 as a mesh of one buffer view with the hull BVH the engine builds
+	struct HullAsset {
+		uf::Mesh mesh;
+		pod::BVH bvh;
+		HullAsset() {
+			mesh.bind<pod::Vertex_3F2F, uint16_t>();
+			pod::Vector3f e = { 0.6f, 0.5f, 0.7f };
+			uf::stl::vector<pod::Vertex_3F2F> vertices;
+			for ( int i = 0; i < 8; ++i ) vertices.emplace_back( pod::Vertex_3F2F{ pod::Vector3f{ ( i & 1 ) ? e.x : -e.x, ( i & 2 ) ? e.y : -e.y, ( i & 4 ) ? e.z : -e.z }, pod::Vector2f{} } );
+			mesh.insertVertices<pod::Vertex_3F2F>( vertices );
+			mesh.insertIndices<uint16_t>({ 0,2,1, 1,2,3,  4,5,6, 5,7,6,  0,1,4, 1,5,4,  2,6,3, 3,6,7,  0,4,2, 2,4,6,  1,3,5, 3,7,5 });
+			mesh.updateDescriptor();
+			impl::buildConvexHullBVH( bvh, mesh );
+		}
+	};
+	HullAsset& hullAsset() { static HullAsset asset; return asset; }
+	pod::PhysicsBody& makeGjkBody( pod::World& world, uf::Object& object, int type, const pod::Vector3f& position, float turn ) {
+		pod::PhysicsBody* body = NULL;
+		switch ( type ) {
+			case 0: body = &uf::physics::create( world, object, pod::Sphere{ 0.8f }, 1.0f ); break;
+			case 1: body = &uf::physics::create( world, object, pod::AABB{ {-0.6f,-0.5f,-0.7f}, {0.6f,0.5f,0.7f} }, 1.0f ); break;
+			case 2: body = &uf::physics::create( world, object, pod::OBB{ .center = {}, .extent = { 0.6f, 0.5f, 0.7f } }, 1.0f ); break;
+			case 4: body = &uf::physics::create( world, object, 1.0f ); uf::physics::initialize( *body, hullAsset().mesh, hullAsset().bvh, true ); break;
+			default: body = &uf::physics::create( world, object, pod::Capsule{ 0.4f, { 0, 0.6f, 0 } }, 1.0f ); break;
+		}
+		body->transform->position = position;
+		if ( type != 1 ) body->transform->orientation = uf::quaternion::axisAngle( pod::Vector3f{ 0.3f, 1.0f, 0.2f }, turn );
+		body->bounds = impl::computeAABB( *body );
+		return *body;
+	}
+	// smallest h(n) over a spread of directions (and the axes: boxes have their minimum exactly there)
+	float bruteForceDepth( const pod::PhysicsBody& a, const pod::PhysicsBody& b ) {
+		float best = FLT_MAX;
+		auto consider = [&]( const pod::Vector3f& n ) { best = std::min( best, uf::vector::dot( impl::supportMinkowski( a, b, n ), n ) ); };
+		for ( int axis = 0; axis < 3; ++axis ) for ( float sign : { -1.0f, 1.0f } ) { pod::Vector3f n = {}; n[axis] = sign; consider( n ); }
+		const int count = 2000;
+		for ( int i = 0; i < count; ++i ) { // fibonacci sphere
+			float y = 1.0f - 2.0f * ( i + 0.5f ) / count, r = std::sqrt( 1.0f - y * y ), phi = i * 2.399963f;
+			consider( pod::Vector3f{ std::cos( phi ) * r, y, std::sin( phi ) * r } );
+		}
+		return best;
+	}
+	template<typename F> void forEachGjkConfiguration( F&& fun ) {
+		const pod::Vector3f directions[] = {
+			{ 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { -1, 0, 0 }, { 0, -1, 0 },
+			uf::vector::normalize( pod::Vector3f{ 1, 1, 0 } ), uf::vector::normalize( pod::Vector3f{ 0.5f, 0.3f, -0.6f } ), uf::vector::normalize( pod::Vector3f{ -0.2f, 0.9f, 0.4f } ),
+		};
+		for ( auto& c : gjkCases ) for ( auto& direction : directions ) for ( float distance : { 0.5f, 0.9f, 1.3f, 1.7f, 2.4f, 4.0f } ) for ( float turn : { 0.0f, 0.7f } ) {
+			pod::World world;
+			uf::Object objA, objB;
+			auto& a = makeGjkBody( world, objA, c.a, {}, 0.0f );
+			auto& b = makeGjkBody( world, objB, c.b, direction * distance, turn );
+			fun( c, direction, distance, turn, a, b );
+		}
+	}
+}
+
+TEST(Gjk_EpaMatchesBruteForce, {
+	size_t compared = 0, overlaps = 0, failures = 0;
+	forEachGjkConfiguration( [&]( const GjkCase& c, const pod::Vector3f& direction, float distance, float turn, pod::PhysicsBody& a, pod::PhysicsBody& b ) {
+		float truth = bruteForceDepth( a, b );
+		if ( std::fabs( truth ) < 0.03f ) return; // touching: either answer is right
+		++compared;
+		pod::Simplex simplex;
+		bool hit = impl::gjk( a, b, simplex );
+		bool ok = hit == ( truth > 0.0f );
+		float depth = 0.0f;
+		if ( ok && hit ) {
+			++overlaps;
+			auto contact = impl::epa( a, b, simplex );
+			depth = contact.penetration;
+			float along = uf::vector::dot( impl::supportMinkowski( a, b, contact.normal ), contact.normal );
+			ok = uf::vector::isValid( contact.point ) && std::fabs( depth - truth ) < 0.04f && std::fabs( along - depth ) < 0.04f;
+		}
+		if ( !ok ) {
+			if ( ++failures <= 12 ) UF_MSG_DEBUG("GJK/EPA wrong {} dir=({},{},{}) d={} turn={}: truth={} gjk hit={} depth={}", c.name, direction.x, direction.y, direction.z, distance, turn, truth, hit, depth );
+		}
+	});
+	UF_MSG_DEBUG("GJK/EPA compared {} configurations ({} overlapping), {} wrong", compared, overlaps, failures);
+	EXPECT_TRUE( overlaps > 100 );
+	EXPECT_EQ( failures, (size_t) 0 );
+})
+
+TEST(Narrowphase_VerdictsMatchBruteForce, {
+	const bool useGjk = uf::physics::settings.useGjk;
+	for ( bool general : { false, true } ) {
+		size_t compared = 0, failures = 0;
+		uf::physics::settings.useGjk = general;
+		forEachGjkConfiguration( [&]( const GjkCase& c, const pod::Vector3f& direction, float distance, float turn, pod::PhysicsBody& a, pod::PhysicsBody& b ) {
+			float truth = bruteForceDepth( a, b );
+			if ( std::fabs( truth ) < 0.03f ) return;
+			++compared;
+			pod::Manifold manifold;
+			bool hit = impl::generateManifold( a, b, manifold, 0.016f ) && !manifold.points.empty();
+			if ( hit != ( truth > 0.0f ) ) {
+				if ( ++failures <= 12 ) UF_MSG_DEBUG("narrowphase verdict wrong ({}) {} dir=({},{},{}) d={} turn={}: truth={} hit={}", general ? "gjk" : "specialised", c.name, direction.x, direction.y, direction.z, distance, turn, truth, hit );
+			}
+		});
+		UF_MSG_DEBUG("narrowphase ({}) compared {} configurations, {} wrong verdicts", general ? "gjk" : "specialised", compared, failures);
+		EXPECT_EQ( failures, (size_t) 0 );
+	}
+	uf::physics::settings.useGjk = useGjk;
+})
+
+// relative(a, b) takes a point in b's space to a's; its rotation was component-wise
+TEST(Transform_RelativeIsBInA, {
+	pod::Transform<> a, b;
+	a.position = { 1, -2, 0.5f }; a.orientation = uf::quaternion::axisAngle( uf::vector::normalize( pod::Vector3f{ 0.2f, 1.0f, 0.3f } ), 0.9f );
+	b.position = { 2.5f, 0.3f, -1 }; b.orientation = uf::quaternion::axisAngle( uf::vector::normalize( pod::Vector3f{ -0.4f, 0.5f, 1.0f } ), 0.7f );
+	auto rel = uf::transform::relative( a, b );
+	for ( auto p : { pod::Vector3f{ 0, 0, 0 }, pod::Vector3f{ 1, 0, 0 }, pod::Vector3f{ 0.3f, -0.8f, 0.6f } } ) {
+		auto viaRelative = impl::apply( a, impl::apply( rel, p ) );
+		auto direct = impl::apply( b, p );
+		EXPECT_NEAR( viaRelative.x, direct.x, 1e-4f ); EXPECT_NEAR( viaRelative.y, direct.y, 1e-4f ); EXPECT_NEAR( viaRelative.z, direct.z, 1e-4f );
+	}
+})
+
+TEST(Ray_OriginInside_HitsAtTheOriginForEveryShape, {
+	const pod::Ray ray{ { 0.1f, 0.0f, 0.0f }, { 0, 0, 1 } };
+	for ( int type = 0; type < 4; ++type ) {
+		pod::World world;
+		uf::Object obj;
+		pod::PhysicsBody* body = NULL;
+		switch ( type ) {
+			case 0: body = &uf::physics::create( world, obj, pod::Sphere{ 2.0f }, 1.0f ); break;
+			case 1: body = &uf::physics::create( world, obj, pod::AABB{ {-2,-2,-2}, {2,2,2} }, 1.0f ); break;
+			case 2: body = &uf::physics::create( world, obj, pod::OBB{ .center = {}, .extent = { 2, 2, 2 } }, 1.0f ); break;
+			default: body = &uf::physics::create( world, obj, pod::Capsule{ 1.0f, { 0, 1.0f, 0 } }, 1.0f ); break;
+		}
+		body->bounds = impl::computeAABB( *body );
+		impl::buildBroadphaseBVH( world.dynamicBvh, world.bodies );
+		auto q = uf::physics::rayCast( ray, world, 100.0f );
+		EXPECT_TRUE( q.hit );
+		EXPECT_NEAR( q.contact.penetration, 0.0f, EPS );
+		EXPECT_NEAR( q.contact.normal.z, -1.0f, 1.0e-4f ); // back along the ray
+	}
+})
+
+// ...and one that starts outside is not affected: it hits the near surface
+TEST(Ray_OriginOutside_HitsTheNearSurface, {
+	const pod::Ray ray{ { 0.0f, 0.0f, -5.0f }, { 0, 0, 1 } };
+	for ( int type = 0; type < 3; ++type ) {
+		pod::World world;
+		uf::Object obj;
+		pod::PhysicsBody* body = NULL;
+		switch ( type ) {
+			case 0: body = &uf::physics::create( world, obj, pod::Sphere{ 2.0f }, 1.0f ); break;
+			case 1: body = &uf::physics::create( world, obj, pod::AABB{ {-2,-2,-2}, {2,2,2} }, 1.0f ); break;
+			default: body = &uf::physics::create( world, obj, pod::Capsule{ 1.0f, { 0, 1.0f, 0 } }, 1.0f ); break;
+		}
+		body->bounds = impl::computeAABB( *body );
+		impl::buildBroadphaseBVH( world.dynamicBvh, world.bodies );
+		auto q = uf::physics::rayCast( ray, world, 100.0f );
+		EXPECT_TRUE( q.hit );
+		EXPECT_NEAR( q.contact.penetration, type == 2 ? 4.0f : 3.0f, 1.0e-3f ); // capsule radius 1, sphere / box 2
+		EXPECT_NEAR( q.contact.normal.z, -1.0f, 1.0e-3f );
+	}
+})
+
+namespace {
+	struct FrictionRig {
+		pod::World world;
+		uf::Object objA, objB;
+		pod::PhysicsBody* body = NULL;
+		pod::Vector3f normal;
+		pod::Vector3f downhill; // along the slope, downwards
+		FrictionRig( bool capsule, const pod::Vector3f& planeNormal, float staticFriction, float dynamicFriction, bool lockRotation = true ) {
+			normal = uf::vector::normalize( planeNormal );
+			body = capsule ? &uf::physics::create( world, objA, pod::Capsule{ 0.5f, pod::Vector3f{ 0, 1, 0 } }, 1.0f ) : &uf::physics::create( world, objA, pod::Sphere{ 0.5f }, 1.0f );
+			auto& plane = uf::physics::create( world, objB, pod::Plane{ planeNormal, 0.0f }, 0.0f );
+			body->material.staticFriction = plane.material.staticFriction = staticFriction;
+			body->material.dynamicFriction = plane.material.dynamicFriction = dynamicFriction;
+			if ( lockRotation ) body->angularFactor = {};
+			world.gravity = { 0, -9.81f, 0 };
+			downhill = uf::vector::normalize( pod::Vector3f{ 0, -1, 0 } - normal * uf::vector::dot( pod::Vector3f{ 0, -1, 0 }, normal ) );
+			if ( uf::vector::magnitude( downhill ) < 0.5f ) downhill = {}; // flat
+			// resting on the plane, the lowest point of the shape just touching it
+			float lowest = capsule ? 1.0f * normal.y + 0.5f : 0.5f;
+			body->transform->position = normal * lowest + ( capsule ? pod::Vector3f{ 0, 1, 0 } - normal * normal.y : pod::Vector3f{} ) * 0.0f;
+			if ( capsule ) body->transform->position = normal * 0.5f + pod::Vector3f{ 0, 1, 0 };
+		}
+		void run( float seconds ) { for ( int i = 0; i < (int) std::round( seconds * 60.0f ); ++i ) uf::physics::step( world, 1.0f / 60.0f ); }
+	};
+}
+
+// mu 2 > tan 45, so a body on a 45 degree slope stays, sphere and capsule
+TEST(Friction_HoldsOnASlope, {
+	for ( bool capsule : { false, true } ) {
+		FrictionRig rig( capsule, { 0, 1, 1 }, 2.0f, 1.5f );
+		auto start = rig.body->transform->position;
+		rig.run( 3.0f );
+		EXPECT_TRUE( uf::vector::distance( rig.body->transform->position, start ) < 0.005f );
+		EXPECT_NEAR( uf::vector::dot( rig.body->velocity, rig.downhill ), 0.0f, 0.02f );
+	}
+})
+
+// ...and with too little (mu 0.3 < tan 45) it accelerates at g (sin - mu cos)
+TEST(Friction_SlidesOnASlopeAtTheRightAcceleration, {
+	const float theta = 3.14159265f / 4.0f, mu = 0.3f;
+	const float expected = 9.81f * ( std::sin( theta ) - mu * std::cos( theta ) );
+	for ( bool capsule : { false, true } ) {
+		FrictionRig rig( capsule, { 0, 1, 1 }, mu, mu );
+		rig.run( 1.0f );
+		float speed = uf::vector::dot( rig.body->velocity, rig.downhill );
+		EXPECT_NEAR( speed, expected * 1.0f, expected * 0.08f );
+		EXPECT_NEAR( uf::vector::dot( rig.body->velocity, rig.normal ), 0.0f, 0.05f ); // stays on the plane
+	}
+})
+
+// a body pushed along level ground slows at mu g and stops after v^2 / (2 mu g)
+TEST(Friction_StopsASlidingBodyOnLevelGround, {
+	const float mu = 0.5f, v0 = 3.0f;
+	for ( bool capsule : { false, true } ) {
+		FrictionRig rig( capsule, { 0, 1, 0 }, mu, mu );
+		float x0 = rig.body->transform->position.x;
+		rig.body->velocity = { v0, 0, 0 };
+		rig.run( 0.3f );
+		EXPECT_NEAR( rig.body->velocity.x, v0 - mu * 9.81f * 0.3f, 0.15f ); // slowing at mu g
+		rig.run( 2.0f );
+		EXPECT_NEAR( rig.body->velocity.x, 0.0f, 0.02f );
+		EXPECT_NEAR( rig.body->transform->position.x - x0, v0 * v0 / ( 2.0f * mu * 9.81f ), 0.12f );
+	}
+})
+
+TEST(Friction_ActsAgainstSlipInEveryDirection, {
+	FrictionRig rig( false, { 0, 1, 1 }, 2.0f, 1.5f );
+	rig.body->velocity = { 2.0f, 0, 0 }; // across the slope
+	rig.run( 2.0f );
+	EXPECT_NEAR( rig.body->velocity.x, 0.0f, 0.02f );
+	EXPECT_NEAR( uf::vector::dot( rig.body->velocity, rig.downhill ), 0.0f, 0.02f );
+})
+
+// kinetic friction is what a sliding body feels, static is the threshold: mu_s 1 holds, mu_d 0.2 once pushed
+TEST(Friction_StaticHoldsKineticSlides, {
+	{
+		FrictionRig rig( false, { 0, 1.7320508f, 1 }, 1.0f, 0.2f );
+		rig.run( 2.0f );
+		EXPECT_NEAR( uf::vector::dot( rig.body->velocity, rig.downhill ), 0.0f, 0.02f );
+	}
+	{
+		FrictionRig rig( false, { 0, 1.7320508f, 1 }, 1.0f, 0.2f );
+		rig.body->velocity = rig.downhill * 5.0f;
+		rig.run( 0.5f );
+		float expected = 5.0f + 9.81f * ( 0.5f - 0.2f * 0.8660254f ) * 0.5f;
+		EXPECT_NEAR( uf::vector::dot( rig.body->velocity, rig.downhill ), expected, expected * 0.08f );
+	}
+})
+
+TEST(Friction_DoesNotEatAScriptDrivenBodysSpeed, {
+	FrictionRig rig( true, { 0, 1, 0 }, 0.5f, 0.3f ); // the default materials
+	float x0 = rig.body->transform->position.x;
+	for ( int i = 0; i < 60; ++i ) {
+		rig.body->velocity.x = 5.0f; // what the movement script does
+		uf::physics::step( rig.world, 1.0f / 60.0f );
+	}
+	EXPECT_NEAR( rig.body->transform->position.x - x0, 5.0f, 0.25f ); // 1 s at 5 m/s
+	EXPECT_NEAR( rig.body->transform->position.y, 1.5f, 0.05f ); // and still on the ground
+})
+
+namespace {
+	pod::Vector3f bruteForceDirection( const pod::PhysicsBody& a, const pod::PhysicsBody& b, float& depth ) {
+		float best = FLT_MAX; pod::Vector3f bestN = {};
+		auto consider = [&]( const pod::Vector3f& n ) { float h = uf::vector::dot( impl::supportMinkowski( a, b, n ), n ); if ( h < best ) { best = h; bestN = n; } };
+		for ( int axis = 0; axis < 3; ++axis ) for ( float sign : { -1.0f, 1.0f } ) { pod::Vector3f n = {}; n[axis] = sign; consider( n ); }
+		const int count = 2000;
+		for ( int i = 0; i < count; ++i ) { float y = 1.0f - 2.0f * ( i + 0.5f ) / count, r = std::sqrt( 1.0f - y * y ), phi = i * 2.399963f; consider( pod::Vector3f{ std::cos( phi ) * r, y, std::sin( phi ) * r } ); }
+		depth = best;
+		return bestN;
+	}
+}
+// every narrowphase normal points A to B, step() used to reorient them by origin which broke floors
+TEST(Narrowphase_NormalsPointFromAToB, {
+	const bool useGjk = uf::physics::settings.useGjk;
+	size_t checked = 0, wrong = 0;
+	uf::stl::unordered_map<uf::stl::string, size_t> wrongBy;
+	auto report = [&]( const char* what, const char* name, float dot ) { ++wrong; ++wrongBy[FMT_FORMAT("({}) {}", what, name)]; };
+
+	// the shapes that can be brute forced: the push direction is the n with the smallest h(n)
+	for ( bool general : { false, true } ) {
+		uf::physics::settings.useGjk = general;
+		forEachGjkConfiguration( [&]( const GjkCase& c, const pod::Vector3f& direction, float distance, float turn, pod::PhysicsBody& a, pod::PhysicsBody& b ) {
+			float depth; auto truth = bruteForceDirection( a, b, depth );
+			if ( depth < 0.1f ) return; // clearly overlapping
+			if ( uf::vector::dot( impl::supportMinkowski( a, b, -truth ), -truth ) < depth + 0.1f ) return;
+			pod::Manifold manifold;
+			if ( !impl::generateManifold( a, b, manifold, 0.016f ) || manifold.points.empty() ) return;
+			size_t best = 0; for ( size_t i = 1; i < manifold.points.size(); ++i ) if ( manifold.points[i].penetration > manifold.points[best].penetration ) best = i;
+			float d = uf::vector::dot( manifold.points[best].normal, truth );
+			if ( std::fabs( d ) < 0.5f ) return;
+			++checked;
+			if ( d < 0 ) report( general ? "gjk" : "specialised", c.name, d );
+		});
+	}
+	uf::physics::settings.useGjk = false;
+
+	// planes and meshes, with the plane / mesh as A and as B
+	for ( int type = 0; type < 4; ++type ) for ( int surface = 0; surface < 2; ++surface ) for ( bool surfaceFirst : { true, false } ) {
+		const char* names[] = { "sphere", "aabb", "obb", "capsule" };
+		pod::World world;
+		uf::Object surfaceObj, bodyObj;
+		uf::Mesh floorMesh = impl::generateMesh( 4.0f );
+		pod::Vector3f up = surface == 0 ? uf::vector::normalize( pod::Vector3f{ 0, 1, 1 } ) : pod::Vector3f{ 0, 1, 0 };
+		pod::PhysicsBody* surfaceBody = NULL;
+		if ( surface == 0 ) surfaceBody = &uf::physics::create( world, surfaceObj, pod::Plane{ up, 0.0f }, 0.0f );
+		else surfaceBody = &uf::physics::create( world, surfaceObj, floorMesh, 0.0f );
+		pod::PhysicsBody* body = NULL;
+		switch ( type ) {
+			case 0: body = &uf::physics::create( world, bodyObj, pod::Sphere{ 0.5f }, 1.0f ); break;
+			case 1: body = &uf::physics::create( world, bodyObj, pod::AABB{ {-0.5f,-0.5f,-0.5f}, {0.5f,0.5f,0.5f} }, 1.0f ); break;
+			case 2: body = &uf::physics::create( world, bodyObj, pod::OBB{ .center = {}, .extent = { 0.5f, 0.5f, 0.5f } }, 1.0f ); break;
+			default: body = &uf::physics::create( world, bodyObj, pod::Capsule{ 0.4f, { 0, 0.6f, 0 } }, 1.0f ); break;
+		}
+		if ( type == 2 ) body->transform->orientation = uf::quaternion::axisAngle( pod::Vector3f{ 0.3f, 0.2f, 1.0f }, 0.3f );
+		body->transform->position = {};
+		body->bounds = impl::computeAABB( *body );
+		// sunk 0.1 into the surface: its lowest point along the way out is that far below it
+		float below = -uf::vector::dot( impl::support( *body, -up ), up );
+		body->transform->position = up * ( below - 0.1f );
+		surfaceBody->bounds = impl::computeAABB( *surfaceBody );
+		body->bounds = impl::computeAABB( *body );
+		pod::PhysicsBody& a = surfaceFirst ? *surfaceBody : *body;
+		pod::PhysicsBody& b = surfaceFirst ? *body : *surfaceBody;
+		pod::Manifold manifold;
+		if ( !impl::generateManifold( a, b, manifold, 0.016f ) || manifold.points.empty() ) { ++checked; report( "no contact at all", FMT_FORMAT("{} vs {}{}", names[type], surface == 0 ? "plane" : "mesh", surfaceFirst ? " (surface is A)" : " (surface is B)").c_str(), 0 ); continue; }
+		size_t best = 0; for ( size_t i = 1; i < manifold.points.size(); ++i ) if ( manifold.points[i].penetration > manifold.points[best].penetration ) best = i;
+		pod::Vector3f expected = surfaceFirst ? up : -up;
+		float d = uf::vector::dot( manifold.points[best].normal, expected );
+		++checked;
+		if ( d < 0.8f ) report( surface == 0 ? "plane" : "mesh", FMT_FORMAT("{} {}", names[type], surfaceFirst ? "vs surface as B" : "surface as A").c_str(), d );
+	}
+	uf::physics::settings.useGjk = useGjk;
+	for ( auto& [name, count] : wrongBy ) UF_MSG_DEBUG("normal points the wrong way {}: {} times", name, count);
+	UF_MSG_DEBUG("normal directions: {} checked, {} wrong", checked, wrong);
+	EXPECT_TRUE( checked > 150 );
+	EXPECT_EQ( wrong, (size_t) 0 );
+})
+
+// capsule axis crossing a triangle: both sides are ways out, the nearer is the normal
+TEST(Narrowphase_CapsuleCrossingATriangleLeavesByTheNearerSide, {
+	const float useGjk = uf::physics::settings.useGjk;
+	uf::physics::settings.useGjk = false;
+	// the capsule is 0.4 round with its axis from y - 0.6 to y + 0.6; the quad is at y = 0 facing up
+	for ( bool surfaceFirst : { true, false } ) for ( float y : { 0.1f, -0.1f, 0.3f, -0.3f } ) {
+		pod::World world;
+		uf::Object surfaceObj, bodyObj;
+		uf::Mesh floorMesh = impl::generateMesh( 4.0f );
+		auto& surface = uf::physics::create( world, surfaceObj, floorMesh, 0.0f );
+		auto& capsule = uf::physics::create( world, bodyObj, pod::Capsule{ 0.4f, { 0, 0.6f, 0 } }, 1.0f );
+		capsule.transform->position = { 0, y, 0 };
+		surface.bounds = impl::computeAABB( surface );
+		capsule.bounds = impl::computeAABB( capsule );
+		pod::PhysicsBody& a = surfaceFirst ? surface : capsule;
+		pod::PhysicsBody& b = surfaceFirst ? capsule : surface;
+		pod::Manifold manifold;
+		bool hit = impl::generateManifold( a, b, manifold, 0.016f ) && !manifold.points.empty();
+		EXPECT_TRUE( hit );
+		if ( !hit ) continue;
+		size_t best = 0; for ( size_t i = 1; i < manifold.points.size(); ++i ) if ( manifold.points[i].penetration > manifold.points[best].penetration ) best = i;
+		float depth = 1.0f - std::abs( y );
+		pod::Vector3f way = { 0, y >= 0.0f ? 1.0f : -1.0f, 0 }; // from the surface out to the capsule
+		pod::Vector3f expected = surfaceFirst ? way : -way;
+		EXPECT_GT( uf::vector::dot( manifold.points[best].normal, expected ), 0.9f );
+		EXPECT_NEAR( manifold.points[best].penetration, depth, 0.02f );
+	}
+	uf::physics::settings.useGjk = useGjk;
+})
+
+// ---- sleeping and stacking ----
+namespace {
+	struct Rest {
+		pod::World world;
+		uf::Object floorObj;
+		Rest() { uf::physics::create( world, floorObj, pod::Plane{ {0,1,0}, 0.0f }, 0.0f ); }
+		void run( float seconds ) { for ( int i = 0; i < (int) std::round( seconds * 60.0f ); ++i ) uf::physics::step( world, 1.0f / 60.0f ); }
+	};
+	bool touching( const pod::World& world, const pod::PhysicsBody& a, const pod::PhysicsBody& b ) {
+		for ( auto& e : world.collisionEvents ) if ( ( e.a == &a && e.b == &b ) || ( e.a == &b && e.b == &a ) ) return e.state != pod::CollisionState::EXIT;
+		return false;
+	}
+}
+
+// a stack at rest sleeps as a whole
+TEST(Sleep_AStackSleepsTogether, {
+	Rest rig;
+	uf::Object objs[3];
+	pod::PhysicsBody* boxes[3];
+	for ( int i = 0; i < 3; ++i ) { boxes[i] = &uf::physics::create( rig.world, objs[i], pod::OBB{ .center = {}, .extent = { 0.5f, 0.5f, 0.5f } }, 1.0f ); boxes[i]->transform->position = { 0, 0.52f + i * 1.02f, 0 }; }
+	rig.run( 4.0f );
+	for ( int i = 0; i < 3; ++i ) {
+		EXPECT_FALSE( boxes[i]->activity.awake );
+		EXPECT_NEAR( boxes[i]->transform->position.y, 0.5f + i * 1.0f, 0.06f );
+		EXPECT_NEAR( boxes[i]->transform->position.x, 0.0f, 0.05f );
+	}
+})
+
+// not asleep while any body of it moves or is kept awake from outside
+TEST(Sleep_AnIslandSleepsOnlyWhenEveryBodyIsStill, {
+	Rest rig;
+	uf::Object lowObj, highObj;
+	auto& low = uf::physics::create( rig.world, lowObj, pod::OBB{ .center = {}, .extent = { 0.5f, 0.5f, 0.5f } }, 1.0f );
+	auto& high = uf::physics::create( rig.world, highObj, pod::OBB{ .center = {}, .extent = { 0.5f, 0.5f, 0.5f } }, 1.0f );
+	low.transform->position = { 0, 0.52f, 0 }; high.transform->position = { 0, 1.54f, 0 };
+	for ( int i = 0; i < 180; ++i ) { uf::physics::applyForce( high, { 0, 0, 0 } ); uf::physics::step( rig.world, 1.0f / 60.0f ); }
+	EXPECT_TRUE( high.activity.awake );
+	EXPECT_TRUE( low.activity.awake );
+	rig.run( 3.0f );
+	EXPECT_FALSE( high.activity.awake );
+	EXPECT_FALSE( low.activity.awake );
+})
+
+// the still time is consecutive: 0.3 s still, a bump, 0.3 s still is not asleep (it used to add up)
+TEST(Sleep_TheTimerResetsWhenTheBodyMoves, {
+	pod::World world;
+	world.gravity = {};
+	uf::Object obj;
+	auto& body = uf::physics::create( world, obj, pod::Sphere{ 0.5f }, 1.0f );
+	for ( int i = 0; i < 18; ++i ) uf::physics::step( world, 1.0f / 60.0f ); // 0.3 s still
+	EXPECT_TRUE( body.activity.awake );
+	body.velocity = { 2, 0, 0 }; // moved from outside, not through the API
+	uf::physics::step( world, 1.0f / 60.0f );
+	body.velocity = {};
+	for ( int i = 0; i < 24; ++i ) uf::physics::step( world, 1.0f / 60.0f );
+	EXPECT_TRUE( body.activity.awake );
+	for ( int i = 0; i < 12; ++i ) uf::physics::step( world, 1.0f / 60.0f ); // 0.6 s since it moved
+	EXPECT_FALSE( body.activity.awake );
+})
+
+// a body that must not sleep, and what it is in an island with, does not
+TEST(Sleep_AllowSleepFalseNeverSleeps, {
+	Rest rig;
+	uf::Object lowObj, highObj;
+	auto& low = uf::physics::create( rig.world, lowObj, pod::OBB{ .center = {}, .extent = { 0.5f, 0.5f, 0.5f } }, 1.0f );
+	auto& high = uf::physics::create( rig.world, highObj, pod::OBB{ .center = {}, .extent = { 0.5f, 0.5f, 0.5f } }, 1.0f );
+	low.transform->position = { 0, 0.52f, 0 }; high.transform->position = { 0, 1.54f, 0 };
+	high.activity.allowSleep = false;
+	rig.run( 5.0f );
+	EXPECT_TRUE( high.activity.awake );
+	EXPECT_TRUE( low.activity.awake );
+})
+
+// sleeping does not end a contact, waking does not start one
+TEST(Sleep_ContactsPersistWhileAsleep, {
+	Rest rig;
+	uf::Object obj;
+	auto& body = uf::physics::create( rig.world, obj, pod::Sphere{ 0.5f }, 1.0f );
+	body.transform->position = { 0, 0.52f, 0 };
+	size_t enters = 0, exits = 0; bool everUntouching = false;
+	for ( int i = 0; i < 240; ++i ) {
+		uf::physics::step( rig.world, 1.0f / 60.0f );
+		for ( auto& e : rig.world.collisionEvents ) { if ( e.state == pod::CollisionState::ENTER ) ++enters; if ( e.state == pod::CollisionState::EXIT ) ++exits; }
+		if ( i > 20 && !touching( rig.world, body, *rig.world.bodies[0] ) ) everUntouching = true;
+	}
+	EXPECT_FALSE( body.activity.awake );
+	EXPECT_EQ( enters, (size_t) 1 );
+	EXPECT_EQ( exits, (size_t) 0 );
+	EXPECT_FALSE( everUntouching );
+	for ( auto& e : rig.world.collisionEvents ) EXPECT_NEAR( e.impulse, 0.0f, 1.0e-6f );
+	uf::physics::setVelocity( body, { 0, 0.5f, 0 } ); // woken from outside
+	rig.run( 0.5f );
+	for ( auto& e : rig.world.collisionEvents ) EXPECT_TRUE( e.state != pod::CollisionState::ENTER );
+})
+
+TEST(Sleep_WakesWhenItsSupportIsRemoved, {
+	pod::World world;
+	uf::Object platformObj, boxObj, topObj;
+	uf::physics::create( world, platformObj, pod::AABB{ {-5,-1,-5}, {5,0,5} }, 0.0f );
+	auto& box = uf::physics::create( world, boxObj, pod::OBB{ .center = {}, .extent = { 0.5f, 0.5f, 0.5f } }, 1.0f );
+	auto& top = uf::physics::create( world, topObj, pod::OBB{ .center = {}, .extent = { 0.5f, 0.5f, 0.5f } }, 1.0f );
+	box.transform->position = { 0, 0.52f, 0 }; top.transform->position = { 0, 1.54f, 0 };
+	for ( int i = 0; i < 240; ++i ) uf::physics::step( world, 1.0f / 60.0f );
+	EXPECT_FALSE( box.activity.awake );
+	EXPECT_FALSE( top.activity.awake );
+	float y = box.transform->position.y;
+	uf::physics::destroy( platformObj );
+	EXPECT_TRUE( box.activity.awake );
+	for ( int i = 0; i < 30; ++i ) uf::physics::step( world, 1.0f / 60.0f );
+	EXPECT_TRUE( box.transform->position.y < y - 0.5f ); // it fell, and took what was on it along
+	EXPECT_TRUE( top.transform->position.y < 1.0f );
+})
+
+// moving a sleeping body from outside (a teleport) wakes it where it was put
+TEST(Sleep_WakesWhenMovedFromOutside, {
+	Rest rig;
+	uf::Object obj;
+	auto& body = uf::physics::create( rig.world, obj, pod::Sphere{ 0.5f }, 1.0f );
+	auto& entity = obj.getComponent<pod::Transform<>>();
+	entity.position = { 0, 0.52f, 0 };
+	for ( int i = 0; i < 240; ++i ) uf::physics::tick( rig.world, 1.0f / 60.0f );
+	EXPECT_FALSE( body.activity.awake );
+	entity.position = { 3, 4, 0 }; // what a script does
+	uf::physics::tick( rig.world, 1.0f / 60.0f );
+	EXPECT_TRUE( body.activity.awake );
+	rig.run( 0.3f );
+	EXPECT_TRUE( body.transform->position.y < 4.0f && body.transform->position.x > 2.9f ); // it falls from where it was put
+})
+
+// a body on a moving platform is carried by friction and doesn't sleep while it is
+TEST(Sleep_AMovingPlatformKeepsWhatItCarriesAwake, {
+	pod::World world;
+	uf::Object platformObj, boxObj;
+	auto& platform = uf::physics::create( world, platformObj, pod::AABB{ {-50,-1,-50}, {50,0,50} }, 0.0f );
+	auto& box = uf::physics::create( world, boxObj, pod::OBB{ .center = {}, .extent = { 0.5f, 0.5f, 0.5f } }, 1.0f );
+	box.material.staticFriction = box.material.dynamicFriction = platform.material.staticFriction = platform.material.dynamicFriction = 0.8f;
+	box.transform->position = { 0, 0.52f, 0 };
+	for ( int i = 0; i < 120; ++i ) uf::physics::step( world, 1.0f / 60.0f ); // settle
+	for ( int i = 0; i < 180; ++i ) { uf::physics::setVelocity( platform, { 0.05f, 0, 0 } ); uf::physics::step( world, 1.0f / 60.0f ); } // 3 s at 5 cm/s: below the sleep speed
+	EXPECT_TRUE( box.activity.awake );
+	EXPECT_NEAR( box.velocity.x, 0.05f, 0.02f );
+	for ( int i = 0; i < 120; ++i ) { uf::physics::setVelocity( platform, { 1.0f, 0, 0 } ); uf::physics::step( world, 1.0f / 60.0f ); }
+	EXPECT_NEAR( box.velocity.x, 1.0f, 0.1f ); // carried along at the platform's speed
+	uf::physics::setVelocity( platform, {} );
+	for ( int i = 0; i < 240; ++i ) uf::physics::step( world, 1.0f / 60.0f );
+	EXPECT_FALSE( box.activity.awake ); // and asleep again once nothing moves
+})
+
+TEST(Stacking_OffCentreBoxesComeToRest, {
+	for ( int floorType = 0; floorType < 3; ++floorType ) {
+		pod::World world;
+		uf::Object floorObj, aObj, bObj;
+		if ( floorType == 0 ) uf::physics::create( world, floorObj, pod::Plane{ {0,1,0}, 0.0f }, 0.0f );
+		else if ( floorType == 1 ) uf::physics::create( world, floorObj, pod::AABB{ {-10,-1,-10}, {10,0,10} }, 0.0f );
+		else uf::physics::create( world, floorObj, pod::OBB{ .center = { 0, -0.5f, 0 }, .extent = { 10, 0.5f, 10 } }, 0.0f );
+		auto& a = uf::physics::create( world, aObj, pod::OBB{ .center = {}, .extent = { 0.5f, 0.5f, 0.5f } }, 1.0f );
+		auto& b = uf::physics::create( world, bObj, pod::OBB{ .center = {}, .extent = { 0.5f, 0.5f, 0.5f } }, 1.0f );
+		a.transform->position = { 0, 0.8f, 0 }; a.transform->orientation = uf::quaternion::axisAngle( pod::Vector3f{ 0, 1, 0 }, 0.4f );
+		b.transform->position = { 0.1f, 2.2f, 0 };
+		for ( int i = 0; i < 480; ++i ) uf::physics::step( world, 1.0f / 60.0f );
+		EXPECT_FALSE( a.activity.awake );
+		EXPECT_FALSE( b.activity.awake );
+		EXPECT_TRUE( uf::vector::norm( b.velocity ) < 0.01f );
+		EXPECT_TRUE( std::fabs( b.transform->position.x ) < 3.0f ); // not wandered off
+	}
+})
+
+TEST(Narrowphase_DegenerateDirectionsAreGeometric, {
+	pod::World world;
+	uf::Object capsuleObj, sphereObj, capsule2Obj;
+	auto& capsule = uf::physics::create( world, capsuleObj, pod::Capsule{ 0.5f, { 0, 1.0f, 0 } }, 1.0f );
+	auto& sphere = uf::physics::create( world, sphereObj, pod::Sphere{ 1.2f }, 0.0f );
+	capsule.transform->position = { 0, 1.0f, 0 }; sphere.transform->position = { 0, 0.15f, 0 };
+	capsule.bounds = impl::computeAABB( capsule ); sphere.bounds = impl::computeAABB( sphere );
+	pod::Manifold m;
+	EXPECT_TRUE( impl::capsuleSphere( capsule, sphere, m ) && !m.points.empty() );
+	if ( !m.points.empty() ) EXPECT_TRUE( m.points[0].normal.y < -0.99f );
+	pod::Manifold reversed;
+	EXPECT_TRUE( impl::sphereCapsule( sphere, capsule, reversed ) && !reversed.points.empty() );
+	if ( !reversed.points.empty() ) EXPECT_TRUE( reversed.points[0].normal.y > 0.99f );
+
+	// two capsules whose axes cross
+	auto& other = uf::physics::create( world, capsule2Obj, pod::Capsule{ 0.5f, { 1.0f, 0, 0 } }, 1.0f );
+	other.transform->position = { 0, 1.2f, 0 };
+	other.bounds = impl::computeAABB( other );
+	pod::Manifold crossing;
+	EXPECT_TRUE( impl::capsuleCapsule( capsule, other, crossing ) && !crossing.points.empty() );
+	if ( !crossing.points.empty() ) {
+		EXPECT_TRUE( uf::vector::isValid( crossing.points[0].normal ) );
+		EXPECT_NEAR( uf::vector::norm( crossing.points[0].normal ), 1.0f, 1.0e-3f );
+		EXPECT_TRUE( crossing.points[0].normal.y > 0.9f );
+	}
+})
+
+// ...which lets a capsule starting inside a static sphere (the player's spawn in dark) come out of the top and stand
+TEST(Capsule_StartingInsideAStaticSphereIsPushedOutTheNearestWay, {
+	pod::World world;
+	uf::Object capsuleObj, sphereObj;
+	auto& capsule = uf::physics::create( world, capsuleObj, pod::Capsule{ 0.5f, { 0, 1.0f, 0 } }, 1.0f );
+	auto& sphere = uf::physics::create( world, sphereObj, pod::Sphere{ 1.2f }, 0.0f );
+	capsule.angularFactor = {};
+	sphere.transform->position = { 0, 0.15f, 0 };
+	capsule.transform->position = { 0, 1.0f, 0 };
+	for ( int i = 0; i < 240; ++i ) uf::physics::step( world, 1.0f / 60.0f );
+	EXPECT_TRUE( capsule.transform->position.y > 2.5f && capsule.transform->position.y < 3.0f );
+	EXPECT_TRUE( std::fabs( capsule.transform->position.x ) < 0.3f );
+	EXPECT_TRUE( uf::vector::norm( capsule.velocity ) < 0.2f );
+})
+
+// ---- materials: how coefficients combine, rolling resistance, damping ----
+
+// PhysX's rule: the later of AVERAGE < MIN < MULTIPLY < MAX wins
+TEST(Material_CombineModes, {
+	using M = pod::CombineMode;
+	EXPECT_NEAR( impl::combineMaterial( M::AVERAGE, M::AVERAGE, 2.0f, 0.5f ), 1.25f, 1e-6f );
+	EXPECT_NEAR( impl::combineMaterial( M::MIN, M::MIN, 2.0f, 0.5f ), 0.5f, 1e-6f );
+	EXPECT_NEAR( impl::combineMaterial( M::MULTIPLY, M::MULTIPLY, 2.0f, 0.5f ), 1.0f, 1e-6f );
+	EXPECT_NEAR( impl::combineMaterial( M::MAX, M::MAX, 2.0f, 0.5f ), 2.0f, 1e-6f );
+	EXPECT_NEAR( impl::combineMaterial( M::AVERAGE, M::MIN, 2.0f, 0.5f ), 0.5f, 1e-6f ); // the higher priority of the two modes
+	EXPECT_NEAR( impl::combineMaterial( M::MIN, M::MAX, 2.0f, 0.5f ), 2.0f, 1e-6f );
+	EXPECT_NEAR( impl::combineMaterial( M::MULTIPLY, M::MIN, 2.0f, 0.5f ), 1.0f, 1e-6f );
+	EXPECT_NEAR( impl::combineMaterial( M::MAX, M::AVERAGE, 2.0f, 0.5f ), 2.0f, 1e-6f );
+})
+
+TEST(Material_CombineModeDecidesWhetherItHolds, {
+	struct Case { pod::CombineMode mode; bool holds; };
+	const Case cases[] = {
+		{ pod::CombineMode::AVERAGE, true }, // 1.25
+		{ pod::CombineMode::MIN, false }, // 0.5
+		{ pod::CombineMode::MULTIPLY, false },
+		{ pod::CombineMode::MAX, true }, // 2.0
+	};
+	for ( auto& c : cases ) {
+		FrictionRig rig( false, { 0, 1.0f, 1.1917536f }, 2.0f, 2.0f ); // 50 degrees: the slope's tangent is z / y
+		rig.world.bodies[1]->material.staticFriction = rig.world.bodies[1]->material.dynamicFriction = 0.5f; // the plane
+		rig.body->material.frictionCombine = c.mode;
+		rig.run( 1.5f );
+		float speed = uf::vector::dot( rig.body->velocity, rig.downhill );
+		if ( c.holds ) { EXPECT_NEAR( speed, 0.0f, 0.05f ); } else { EXPECT_TRUE( speed > 1.0f ); }
+	}
+})
+
+// rolling friction slows a ball at mu_r g / (r (1 + I / (m r^2))), without it keeps rolling
+TEST(Material_RollingResistanceStopsABall, {
+	const float radius = 0.5f, v0 = 2.0f;
+	for ( float rolling : { 0.0f, 0.05f } ) {
+		FrictionRig rig( false, { 0, 1, 0 }, 0.5f, 0.5f, false ); // free to rotate
+		rig.body->angularDamping = 0.0f;
+		rig.body->material.rollingFriction = rolling;
+		rig.body->velocity = { v0, 0, 0 };
+		rig.body->angularVelocity = { 0, 0, -v0 / radius }; // rolling without slipping
+		float x0 = rig.body->transform->position.x;
+		if ( rolling == 0.0f ) {
+			rig.run( 3.0f );
+			EXPECT_NEAR( rig.body->velocity.x, v0, 0.15f ); // keeps rolling
+		} else {
+			float inertiaRatio = ( 1.0f / rig.body->inverseInertiaTensor.z ) / ( 1.0f * radius * radius );
+			float deceleration = rolling * 9.81f / ( radius * ( 1.0f + inertiaRatio ) );
+			rig.run( 1.0f );
+			EXPECT_NEAR( rig.body->velocity.x, v0 - deceleration * 1.0f, 0.15f );
+			rig.run( v0 / deceleration );
+			EXPECT_NEAR( rig.body->velocity.x, 0.0f, 0.1f ); // stopped
+			EXPECT_NEAR( rig.body->transform->position.x - x0, v0 * v0 / ( 2.0f * deceleration ), 0.35f );
+		}
+	}
+})
+
+TEST(Material_SpinningFrictionStopsASpinningBall, {
+	const float w0 = 4.0f;
+	for ( float spinning : { 0.0f, 0.02f } ) {
+		FrictionRig rig( false, { 0, 1, 0 }, 0.5f, 0.5f, false ); // free to rotate
+		rig.body->angularDamping = 0.0f;
+		rig.body->material.spinningFriction = spinning;
+		rig.body->angularVelocity = { 0, w0, 0 };
+		if ( spinning == 0.0f ) {
+			rig.run( 2.0f );
+			EXPECT_NEAR( rig.body->angularVelocity.y, w0, 0.1f ); // keeps turning
+		} else {
+			float inertia = 1.0f / rig.body->inverseInertiaTensor.y; // m = 1
+			float deceleration = spinning * 9.81f / inertia;
+			rig.run( 1.0f );
+			EXPECT_NEAR( rig.body->angularVelocity.y, w0 - deceleration, 0.15f );
+			rig.run( w0 / deceleration );
+			EXPECT_NEAR( rig.body->angularVelocity.y, 0.0f, 0.1f ); // stopped, and not spun the other way
+		}
+	}
+})
+
+// damping is per body, in the air as on the ground: v *= 1 - d dt each step
+TEST(Material_DampingIsPerBody, {
+	pod::World world;
+	world.gravity = {};
+	uf::Object obj;
+	auto& body = uf::physics::create( world, obj, pod::Sphere{ 0.5f }, 1.0f );
+	body.activity.allowSleep = false;
+	body.linearDamping = 0.5f; body.angularDamping = 1.0f;
+	body.velocity = { 4, 0, 0 }; body.angularVelocity = { 0, 3, 0 };
+	for ( int i = 0; i < 60; ++i ) uf::physics::step( world, 1.0f / 60.0f );
+	float linear = std::pow( 1.0f - 0.5f / 60.0f, 60.0f ), angular = std::pow( 1.0f - 1.0f / 60.0f, 60.0f );
+	EXPECT_NEAR( body.velocity.x, 4.0f * linear, 0.05f );
+	EXPECT_NEAR( body.angularVelocity.y, 3.0f * angular, 0.05f );
+})
+
+// the material of a body from its metadata
+TEST(Material_ConfiguredFromMetadata, {
+	pod::World world;
+	uf::Object obj;
+	auto& body = uf::physics::create( world, obj, pod::Sphere{ 0.5f }, 1.0f );
+	ext::json::Value json;
+	json["friction"] = 1.5f; json["dynamicFriction"] = 1.1f; json["rollingFriction"] = 0.02f; json["spinningFriction"] = 0.03f; json["restitution"] = 0.6f;
+	json["frictionCombine"] = "multiply"; json["restitutionCombine"] = "max";
+	json["linearDamping"] = 0.1f; json["angularDamping"] = 0.3f;
+	uf::physics::configureMaterial( body, json );
+	EXPECT_NEAR( body.material.staticFriction, 1.5f, 1e-6f );
+	EXPECT_NEAR( body.material.dynamicFriction, 1.1f, 1e-6f );
+	EXPECT_NEAR( body.material.rollingFriction, 0.02f, 1e-6f );
+	EXPECT_NEAR( body.material.spinningFriction, 0.03f, 1e-6f );
+	EXPECT_NEAR( body.material.restitution, 0.6f, 1e-6f );
+	EXPECT_TRUE( body.material.frictionCombine == pod::CombineMode::MULTIPLY );
+	EXPECT_TRUE( body.material.restitutionCombine == pod::CombineMode::MAX );
+	EXPECT_NEAR( body.linearDamping, 0.1f, 1e-6f );
+	EXPECT_NEAR( body.angularDamping, 0.3f, 1e-6f );
+	ext::json::Value empty;
+	auto& other = uf::physics::create( world, obj, pod::Sphere{ 0.5f }, 1.0f );
+	uf::physics::configureMaterial( other, empty ); // nothing there: nothing changes
+	EXPECT_NEAR( other.material.staticFriction, 0.5f, 1e-6f );
+	EXPECT_TRUE( other.material.frictionCombine == pod::CombineMode::AVERAGE );
+})
+
+// ---- allocations ----
+
+// once buffers have grown a step does not allocate, only the island task closures
+TEST(Physics_AWarmStepAllocatesNextToNothing, {
+	Rest rig;
+	uf::Object objs[8];
+	for ( int i = 0; i < 8; ++i ) {
+		auto& box = uf::physics::create( rig.world, objs[i], pod::OBB{ .center = {}, .extent = { 0.5f, 0.5f, 0.5f } }, 1.0f );
+		box.transform->position = { 0.05f * i, 0.52f + i * 1.03f, 0 };
+		box.activity.allowSleep = false;
+	}
+	rig.run( 4.0f ); // buffers grow
+	uf::profile::command( "reset" );
+	uf::profile::enabled = true;
+	const int steps = 120;
+	rig.run( steps / 60.0f );
+	uf::profile::enabled = false;
+	double perStep = (double) uf::profile::allocations() / steps;
+	UF_MSG_DEBUG("allocations per warm step: {}", perStep);
+	EXPECT_TRUE( perStep < 12.0 );
+})
+

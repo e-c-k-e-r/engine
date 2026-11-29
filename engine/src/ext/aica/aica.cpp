@@ -96,7 +96,7 @@ namespace impl {
 		auto it = g_activeStreams.find(hnd);
 		if ( it == g_activeStreams.end() ) {
 			*bytes_returned = 0;
-			UF_MSG_DEBUG("[AICA] No active stream found: {}", hnd);
+			UF_MSG_DEBUG_IN(Audio, "[AICA] No active stream found: {}", hnd);
 			return nullptr;
 		}
 
@@ -122,7 +122,7 @@ namespace impl {
 				impl::sources[i] = {
 					.active = true,
 				};
-				UF_MSG_DEBUG("Assigning Source index: {}", i);
+				UF_MSG_DEBUG_IN(Audio, "Assigning Source index: {}", i);
 				return i;
 			}
 		}
@@ -135,7 +135,7 @@ namespace impl {
 				impl::buffers[i] = {
 					.active = true,
 				};
-				UF_MSG_DEBUG("Assigning Buffer index: {}", i);
+				UF_MSG_DEBUG_IN(Audio, "Assigning Buffer index: {}", i);
 				return i;
 			}
 		}
@@ -238,7 +238,7 @@ namespace impl {
 		}
 
 		if ( victim_buf && victim_src ) {
-			UF_MSG_DEBUG("[AICA] Evicting active stream handle {} to release hardware slot", victim_buf->stream_hnd);
+			UF_MSG_DEBUG_IN(Audio, "[AICA] Evicting active stream handle {} to release hardware slot", victim_buf->stream_hnd);
 			snd_stream_stop( victim_buf->stream_hnd );
 
 			mutex_lock(&impl::g_streamMutex);
@@ -391,7 +391,7 @@ namespace impl {
 			spu_memload(aica_addr, (void*)data, size);
 		}
 
-		UF_MSG_DEBUG("[AICA] Static Buffer ID {} allocated {} bytes at SPU addr 0x{:X}", index, alloc_size, aica_addr);
+		UF_MSG_DEBUG_IN(Audio, "[AICA] Static Buffer ID {} allocated {} bytes at SPU addr 0x{:X}", index, alloc_size, aica_addr);
 	}
 
 	void update( impl::Source& src, impl::Buffer& buffer ) {
@@ -460,7 +460,7 @@ void ext::al::initialize() {
 	impl::thread_handle = thd_create(0, impl::audio_thread, NULL);
 #endif
 
-	UF_MSG_DEBUG("Initialized AICA.");
+	UF_MSG_DEBUG_IN(Audio, "Initialized AICA.");
 }
 
 void ext::al::destroy() {

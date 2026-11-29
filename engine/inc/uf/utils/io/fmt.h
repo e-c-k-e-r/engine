@@ -9,6 +9,7 @@
 	#include <fmt/chrono.h>
 #endif
 #include <uf/utils/memory/string.h>
+#include <cstdint>
 
 
 namespace uf {
@@ -17,6 +18,28 @@ namespace uf {
 #endif
 	namespace io {
 	//	void UF_API exception( const uf::stl::string& message );
+
+		// what a UF_MSG_DEBUG_IN line belongs to, on or off at run time (engine.debug.log.<name>, console `log <name> on|off`), all start on
+		namespace category {
+			enum : uint32_t {
+				General = 1 << 0,
+				Engine = 1 << 1,
+				Asset = 1 << 2,
+				Graph = 1 << 3, // graph processing and saving
+				Scene = 1 << 4,
+				Render = 1 << 5, // the renderer, shaders, upscaling, VR
+				Audio = 1 << 6, // the audio backends
+				Input = 1 << 7, // controller state dumps
+				Memory = 1 << 8, // pools, garbage collection, leak reports
+				Thread = 1 << 9, // worker threads
+			};
+		}
+		extern UF_API uint32_t debugCategories;
+		inline bool wanted( uint32_t category ) { return debugCategories & category; }
+		size_t UF_API categoryCount();
+		const char* UF_API categoryName( size_t index );
+		bool UF_API setCategory( const uf::stl::string& name, bool on );
+		uf::stl::string UF_API describeCategories(); // "name=on name=off ..." one per category
 		uf::stl::string UF_API log( const uf::stl::string& category, const uf::stl::string& file, const uf::stl::string& function, size_t line, const uf::stl::string& message );
 	}
 }

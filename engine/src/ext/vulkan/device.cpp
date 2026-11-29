@@ -922,415 +922,40 @@ std::unique_lock<std::mutex> ext::vulkan::Device::lockPool( VkCommandPool pool )
 	return std::unique_lock<std::mutex>( *it->second );
 }
 
-void ext::vulkan::Device::initialize() {
-	auto& device = *this;
-
-	this->queueLocks = std::make_unique<QueueLocks>();
-
-	uf::stl::vector<uf::stl::string> instanceLayers = {
-	//	"VK_LAYER_KHRONOS_synchronization2",
-	};
-	// Assert validation layers
-	if ( ext::vulkan::settings::validation::enabled ) instanceLayers.emplace_back("VK_LAYER_KHRONOS_validation");
-	
-	{
-		uint32_t layerCount;
-		vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
-		uf::stl::vector<VkLayerProperties> availableLayers(layerCount);
-		vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
-
-		for ( auto& layerName : instanceLayers ) {
-			bool layerFound = false;
-			for ( auto& layerProperties : availableLayers ) {
-				if ( layerName == layerProperties.layerName ) {
-					layerFound = true;
-					break;
-				}
-			}
-			if ( layerFound ) {
-				VK_VALIDATION_MESSAGE("Vulkan layer enabled: {}", layerName);
-			} else UF_EXCEPTION("Vulkan error: layer requested, but not available: {}", layerName);
-		}
-	}
-	// 
-	// Get extensions
-	uf::stl::vector<uf::stl::string> requestedExtensions = window->getExtensions( ext::vulkan::settings::validation::enabled );
-	// Load any requested extensions
-	requestedExtensions.insert( requestedExtensions.end(), ext::vulkan::settings::requested::instanceExtensions.begin(), ext::vulkan::settings::requested::instanceExtensions.end() );
-
-#if UF_USE_OPENVR
-	// OpenVR Support
-	if ( ext::openvr::enabled ) VRInstanceExtensions(requestedExtensions);
-#endif
-	{
-		if ( ext::vulkan::settings::validation::enabled )
-			for ( auto ext : requestedExtensions )
-				UF_MSG_INFO("Requested instance extension: {}", ext);
-
-		uint32_t extensionsCount = 0;
-		uint32_t enabledExtensionsCount = 0;
-		
-		VK_CHECK_RESULT(vkEnumerateInstanceExtensionProperties( NULL, &extensionsCount, NULL ));
-		extensions.properties.instance.resize(extensionsCount);
-		VK_CHECK_RESULT( vkEnumerateInstanceExtensionProperties( NULL, &extensionsCount, extensions.properties.instance.data() ) );
-
-		validateRequestedExtensions( extensions.properties.instance, requestedExtensions, extensions.supported.instance );
-	}
-	//
-	// headless mode can't create a headless surface; render offscreen with no VkSurfaceKHR and no swapchain
-	if ( uf::headless && std::find( extensions.supported.instance.begin(), extensions.supported.instance.end(), uf::stl::string( VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME ) ) == extensions.supported.instance.end() ) {
-		this->surfaceless = true;
-		UF_MSG_ERROR("Driver does not expose VK_EXT_headless_surface; continuing surfaceless");
-		// un-request the surface extensions so the instance can be created without them
-		requestedExtensions.erase( std::remove( requestedExtensions.begin(), requestedExtensions.end(), uf::stl::string( VK_KHR_SURFACE_EXTENSION_NAME ) ), requestedExtensions.end() );
-		requestedExtensions.erase( std::remove( requestedExtensions.begin(), requestedExtensions.end(), uf::stl::string( VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME ) ), requestedExtensions.end() );
-		extensions.supported.instance.erase( std::remove( extensions.supported.instance.begin(), extensions.supported.instance.end(), uf::stl::string( VK_KHR_SURFACE_EXTENSION_NAME ) ), extensions.supported.instance.end() );
-		extensions.supported.instance.erase( std::remove( extensions.supported.instance.begin(), extensions.supported.instance.end(), uf::stl::string( VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME ) ), extensions.supported.instance.end() );
-	}
-	// Create instance
-	{
-		uf::stl::vector<uf::stl::string> instanceExtensions;
-		for ( auto& s : extensions.supported.instance ) {
-			VK_VALIDATION_MESSAGE("Enabled instance extension: {}", s);
-			instanceExtensions.emplace_back( s );
-			extensions.enabled.instance[s] = true;
-		}
-
-		auto cInstanceExtensions = uf::string::cStrings( instanceExtensions );
-		auto cInstanceLayers = uf::string::cStrings( instanceLayers );
-
-		VkApplicationInfo appInfo = {};
-		appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-		appInfo.pApplicationName = "Program";
-		appInfo.pEngineName = "Engine";
-		appInfo.applicationVersion = VK_MAKE_VERSION(1, 3, 0);
-		appInfo.engineVersion = VK_MAKE_VERSION(1, 3, 0);
-		appInfo.apiVersion = VK_API_VERSION_1_3;
-
-		if ( uf::renderer::settings::version <= 1.0 ) {
-			appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
-			appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
-			appInfo.apiVersion = VK_API_VERSION_1_0;
-		} else if ( uf::renderer::settings::version <= 1.1 ) {
-			appInfo.applicationVersion = VK_MAKE_VERSION(1, 1, 0);
-			appInfo.engineVersion = VK_MAKE_VERSION(1, 1, 0);
-			appInfo.apiVersion = VK_API_VERSION_1_1;
-		} else if ( uf::renderer::settings::version <= 1.2 ) {
-			appInfo.applicationVersion = VK_MAKE_VERSION(1, 2, 0);
-			appInfo.engineVersion = VK_MAKE_VERSION(1, 2, 0);
-			appInfo.apiVersion = VK_API_VERSION_1_2;
-		} else if ( uf::renderer::settings::version <= 1.3 ) {
-			appInfo.applicationVersion = VK_MAKE_VERSION(1, 3, 0);
-			appInfo.engineVersion = VK_MAKE_VERSION(1, 3, 0);
-			appInfo.apiVersion = VK_API_VERSION_1_3;
-		}
-
-		VkInstanceCreateInfo createInfo = {};
-		createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-		createInfo.pApplicationInfo = &appInfo;
-
-		createInfo.enabledExtensionCount = static_cast<uint32_t>(cInstanceExtensions.size());
-		createInfo.ppEnabledExtensionNames = cInstanceExtensions.data();
-
-		createInfo.enabledLayerCount = static_cast<uint32_t>(cInstanceLayers.size());
-		createInfo.ppEnabledLayerNames = cInstanceLayers.data();
-
-		VK_CHECK_RESULT( vkCreateInstance( &createInfo, nullptr, &this->instance ));
-		VK_REGISTER_HANDLE( this->instance );
-
-		{
-			ext::json::Value payload = ext::json::array();
-			for ( auto& s : instanceExtensions ) {
-				payload.emplace_back( s );
-			}
-			uf::hooks.call("vulkan:Instance.ExtensionsEnabled", payload);
-		}
-	}
-	// Setup debug
-	if ( ext::vulkan::settings::validation::enabled ) {
-		VkDebugUtilsMessengerCreateInfoEXT createInfo = {};
-
-		createInfo.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
-		createInfo.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-		createInfo.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
-		createInfo.pfnUserCallback = ext::vulkan::debugCallback;
-		createInfo.pUserData = nullptr; // Optional
-
-		VK_CHECK_RESULT(CreateDebugUtilsMessengerEXT( this->instance, &createInfo, nullptr, &this->debugMessenger ));
-	}
-	// Create surface
-	{
-		if ( !surfaceless ) window->createSurface( instance, surface );
-	}
-	// Create physical device
-	
-	uint32_t deviceCount = 0;
-	uf::stl::vector<VkPhysicalDevice> physicalDevices;
-	uf::stl::vector<::DeviceInfo> deviceInfos; // defined outside if we want to "multi"-gpu
-	{
-		vkEnumeratePhysicalDevices( this->instance, &deviceCount, nullptr );
-		if ( deviceCount == 0 ) UF_EXCEPTION("Vulkan error: failed to find GPUs with Vulkan support!");
-
-
-		deviceInfos.reserve(deviceCount);
-		physicalDevices.resize(deviceCount);
-
-		vkEnumeratePhysicalDevices( this->instance, &deviceCount, physicalDevices.data() );
-		
-		size_t bestDeviceIndex = 0;
-		for ( size_t i = 0; i < deviceCount; ++i ) {
-			auto& deviceInfo = deviceInfos.emplace_back( rate(*this, physicalDevices[i]) );
-			VK_VALIDATION_MESSAGE("[{}] Found device: {} (score: {} | device ID: {} | vendor ID: {} | API version: {} | driver version: {})", i, deviceInfo.properties.deviceName, deviceInfo.score, deviceInfo.properties.deviceID, deviceInfo.properties.vendorID, deviceInfo.properties.apiVersion, deviceInfo.properties.driverVersion );
-		/*
-			VK_VALIDATION_MESSAGE("[" << i << "] "
-				"Found device: " << deviceInfo.properties.deviceName << " ("
-				"score: " << deviceInfo.score << " | "
-				"device ID: " << deviceInfo.properties.deviceID << " | "
-				"vendor ID: " << deviceInfo.properties.vendorID << " | "
-				"API version: " << deviceInfo.properties.apiVersion << " | "
-				"driver version: " << deviceInfo.properties.driverVersion << ")"
-			);
-		*/
-			if ( ext::vulkan::settings::gpuID == deviceInfo.properties.deviceID ) {
-				bestDeviceIndex = i;
-				break;
-			}
-			
-			if ( settings::experimental::enableMultiGPU && deviceInfos[bestDeviceIndex].properties.vendorID != deviceInfo.properties.vendorID ) settings::experimental::enableMultiGPU = false;
-			if ( deviceInfos[bestDeviceIndex].score >= deviceInfo.score ) continue;
-			bestDeviceIndex = i;
-		}
-		if ( 0 <= ext::vulkan::settings::gpuID && ext::vulkan::settings::gpuID < deviceCount ) {
-			bestDeviceIndex = ext::vulkan::settings::gpuID;
-		}
-		auto& deviceInfo = deviceInfos[bestDeviceIndex];
-		this->physicalDevice = deviceInfo.handle;
-		VK_VALIDATION_MESSAGE("Using device #{}: (score: {} | device ID: {} | vendor ID: {} | API version: {} | driver version: {})", bestDeviceIndex, deviceInfo.properties.deviceName, deviceInfo.score, deviceInfo.properties.deviceID, deviceInfo.properties.vendorID, deviceInfo.properties.apiVersion, deviceInfo.properties.driverVersion );
-	/*
-		VK_VALIDATION_MESSAGE("Using device #" << bestDeviceIndex << " ("
-			"score: " << deviceInfo.score << " | "
-			"device ID: " << deviceInfo.properties.deviceID << " | "
-			"vendor ID: " << deviceInfo.properties.vendorID << " | "
-			"API version: " << deviceInfo.properties.apiVersion << " | "
-			"driver version: " << deviceInfo.properties.driverVersion << ")"
-		);
-	*/
-	}
-	// Update properties
-	{
-		{
-			vkGetPhysicalDeviceProperties( this->physicalDevice, &properties );
-			// Features should be checked by the examples before using them
-			vkGetPhysicalDeviceFeatures( this->physicalDevice, &features );
-			// Memory properties are used regularly for creating all kinds of buffers
-			vkGetPhysicalDeviceMemoryProperties( this->physicalDevice, &memoryProperties );
-		}
-		{
-			properties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-			features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-			memoryProperties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
-
-			vkGetPhysicalDeviceProperties2( this->physicalDevice, &properties2 );
-			// Features should be checked by the examples before using them
-			vkGetPhysicalDeviceFeatures2( this->physicalDevice, &features2 );
-			// Memory properties are used regularly for creating all kinds of buffers
-			vkGetPhysicalDeviceMemoryProperties2( this->physicalDevice, &memoryProperties2 );
-		}
-		// Queue family properties, used for setting up requested queues upon device creation
-		uint32_t queueFamilyCount;
-		vkGetPhysicalDeviceQueueFamilyProperties( this->physicalDevice, &queueFamilyCount, nullptr );
-		// assert(queueFamilyCount > 0);
-		queueFamilyProperties.resize(queueFamilyCount);
-		vkGetPhysicalDeviceQueueFamilyProperties( this->physicalDevice, &queueFamilyCount, queueFamilyProperties.data() );
-		{
-			VkSampleCountFlags counts = properties.limits.framebufferColorSampleCounts & properties.limits.framebufferDepthSampleCounts;
-			uint8_t maxSamples = 1;
-			if (counts & VK_SAMPLE_COUNT_64_BIT) maxSamples = 64;
-			else if (counts & VK_SAMPLE_COUNT_32_BIT) maxSamples = 32;
-			else if (counts & VK_SAMPLE_COUNT_16_BIT) maxSamples = 16;
-			else if (counts & VK_SAMPLE_COUNT_8_BIT) maxSamples = 8;
-			else if (counts & VK_SAMPLE_COUNT_4_BIT) maxSamples = 4;
-			else if (counts & VK_SAMPLE_COUNT_2_BIT) maxSamples = 2;
-			ext::vulkan::settings::msaa = std::min( maxSamples, ext::vulkan::settings::msaa );
-		}
-	}
-	// Create logical device
-	{
-		bool useSwapChain = true;
-		VkQueueFlags requestedQueueTypes = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
-		uf::stl::vector<uf::stl::string> requestedExtensions;
-		requestedExtensions.insert( requestedExtensions.end(), ext::vulkan::settings::requested::deviceExtensions.begin(), ext::vulkan::settings::requested::deviceExtensions.end() );
-	#if UF_USE_OPENVR		
-		// OpenVR Support
-		if ( ext::openvr::enabled ) {
-			VRDeviceExtensions( this->physicalDevice, requestedExtensions);
-		}
-	#endif
-		{
-			// Allocate enough ExtensionProperties to support all extensions being enabled
-			for ( auto ext : requestedExtensions ) VK_VALIDATION_MESSAGE("Requested device extension: {}", ext);
-
-			uint32_t extensionsCount = 0;
-			uint32_t enabledExtensionsCount = 0;
-			
-			VK_CHECK_RESULT(vkEnumerateDeviceExtensionProperties( this->physicalDevice, NULL, &extensionsCount, NULL ));
-			extensions.properties.device.resize( extensionsCount );
-			VK_CHECK_RESULT( vkEnumerateDeviceExtensionProperties( this->physicalDevice, NULL, &extensionsCount, extensions.properties.device.data() ) );
-			
-			validateRequestedExtensions( extensions.properties.device, requestedExtensions, extensions.supported.device );
-		}
-		uf::stl::vector<uf::stl::string> deviceExtensions;
-		if ( !surfaceless ) deviceExtensions.emplace_back( VK_KHR_SWAPCHAIN_EXTENSION_NAME );
-		for ( auto& s : extensions.supported.device ) {
-			// swapchain requires the surface instance extension, which surfaceless mode dropped
-			if ( surfaceless && s == VK_KHR_SWAPCHAIN_EXTENSION_NAME ) continue;
-			VK_VALIDATION_MESSAGE("Enabled device extension: {}", s);
-			deviceExtensions.emplace_back( s );
-			extensions.enabled.device[s] = true;
-		}
-
-
-		// Desired queues need to be requested upon logical device creation
-		// Due to differing queue family configurations of Vulkan implementations this can be a bit tricky, especially if the application
-		// requests different queue types
-		uf::stl::vector<VkDeviceQueueCreateInfo> queueCreateInfos{};
-		// Get queue family indices for the requested queue family types
-		// Note that the indices may overlap depending on the implementation
-		uf::stl::vector<uf::stl::vector<float>> queuePriorities;
-
-		// Graphics queue
-		if ( requestedQueueTypes & VK_QUEUE_GRAPHICS_BIT ) {
-			queueFamilyIndices.graphics = getQueueFamilyIndex(VK_QUEUE_GRAPHICS_BIT);
-		} else {
-			queueFamilyIndices.graphics = 0; // VK_NULL_HANDLE;
-		}
-		// Dedicated compute queue
-		if ( requestedQueueTypes & VK_QUEUE_COMPUTE_BIT ) {
-			queueFamilyIndices.compute = getQueueFamilyIndex(VK_QUEUE_COMPUTE_BIT);
-		} else {
-			// Else we use the same queue
-			queueFamilyIndices.compute = queueFamilyIndices.graphics;
-		}
-		// Dedicated transfer queue
-		if ( requestedQueueTypes & VK_QUEUE_TRANSFER_BIT ) {
-			queueFamilyIndices.transfer = getQueueFamilyIndex(VK_QUEUE_TRANSFER_BIT);
-		} else {
-			// Else we use the same queue
-			queueFamilyIndices.transfer = queueFamilyIndices.graphics;
-		}
-		// Present queue (must be resolved before tallying, queues are created per-family)
-		{
-			uint32_t graphicsQueueNodeIndex = UINT32_MAX;
-			uint32_t presentQueueNodeIndex = UINT32_MAX;
-			uint32_t computeQueueNodeIndex = UINT32_MAX;
-			uint32_t transferQueueNodeIndex = UINT32_MAX;
-
-			int i = 0;
-			for (const auto& queueFamily : queueFamilyProperties) {
-				if ( queueFamily.queueCount > 0 && queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT ) {
-					graphicsQueueNodeIndex = i;
-				}
-
-				if ( queueFamily.queueCount > 0 && queueFamily.queueFlags & VK_QUEUE_COMPUTE_BIT ) {
-					computeQueueNodeIndex = i;
-				}
-
-				if ( queueFamily.queueCount > 0 && queueFamily.queueFlags & VK_QUEUE_TRANSFER_BIT ) {
-					transferQueueNodeIndex = i;
-				}
-
-				VkBool32 presentSupport = false;
-				if ( !surfaceless ) vkGetPhysicalDeviceSurfaceSupportKHR( this->physicalDevice, i, surface, &presentSupport );
-				if ( queueFamily.queueCount > 0 && presentSupport ) {
-					presentQueueNodeIndex = i;
-				}
-
-				if ( graphicsQueueNodeIndex != UINT32_MAX && presentQueueNodeIndex != UINT32_MAX && computeQueueNodeIndex != UINT32_MAX ) break;
-
-				i++;
-			}
-
-			if ( presentQueueNodeIndex == UINT32_MAX ) presentQueueNodeIndex = queueFamilyIndices.graphics;
-			queueFamilyIndices.present = presentQueueNodeIndex;
-		}
-		// Dedicated acquire queue
-		{
-			queueFamilyIndices.acquire = queueFamilyIndices.present;
-		}
-
-		// tally up how many queues we need
-		std::map<uint32_t, uint32_t> requestedQueuesPerFamily;
-		requestedQueuesPerFamily[queueFamilyIndices.graphics]++;
-		requestedQueuesPerFamily[queueFamilyIndices.compute]++;
-		requestedQueuesPerFamily[queueFamilyIndices.transfer]++;
-		requestedQueuesPerFamily[queueFamilyIndices.present]++;
-		requestedQueuesPerFamily[queueFamilyIndices.acquire]++;
-
-		for ( const auto& [ familyIndex, requestedCount ] : requestedQueuesPerFamily ) {
-			uint32_t maxSupported = queueFamilyProperties[familyIndex].queueCount;
-			uint32_t actualCount = std::min( requestedCount, maxSupported );
-
-			queuePriorities.emplace_back(uf::stl::vector<float>(actualCount, 1.0f));
-
-			VkDeviceQueueCreateInfo queueInfo{};
-			queueInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-			queueInfo.queueFamilyIndex = familyIndex;
-			queueInfo.queueCount = actualCount;
-			queueInfo.pQueuePriorities = queuePriorities.back().data();
-
-			queueCreateInfos.emplace_back(queueInfo);
-		}
-
-		{
-			std::map<uint32_t, uint32_t> familyIndexCounters;
-			auto assignQueueIndex = [&](uint32_t family) -> uint32_t {
-				// roles may share a queue when the family has fewer queues than requested
-				uint32_t available = MAX( 1, std::min( requestedQueuesPerFamily[family], queueFamilyProperties[family].queueCount ) );
-				auto& counter = familyIndexCounters[family];
-				uint32_t index = counter % available;
-				counter++;
-				return index;
-			};
-
-			device.queueIndices.graphics = assignQueueIndex( device.queueFamilyIndices.graphics );
-			device.queueIndices.compute  = assignQueueIndex( device.queueFamilyIndices.compute );
-			device.queueIndices.transfer = assignQueueIndex( device.queueFamilyIndices.transfer );
-			device.queueIndices.present  = assignQueueIndex( device.queueFamilyIndices.present );
-			device.queueIndices.acquire  = assignQueueIndex( device.queueFamilyIndices.acquire );
-		}
-
-		// Create the logical device representation
-		if ( useSwapChain && !surfaceless ) {
-			// If the device will be used for presenting to a display via a swapchain we need to request the swapchain extension
-			deviceExtensions.emplace_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-		}
-
-		enableRequestedDeviceFeatures( *this );
-
-		auto cDeviceExtensions = uf::string::cStrings( deviceExtensions );
-
-		VkDeviceCreateInfo deviceCreateInfo = {};
-		deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-		deviceCreateInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());;
-		deviceCreateInfo.pQueueCreateInfos = queueCreateInfos.data();
-		deviceCreateInfo.pEnabledFeatures = ext::vulkan::settings::requested::featureChain["physicalDevice2"].as<bool>(false) ? nullptr : &enabledFeatures;
-		
-		VkDeviceGroupDeviceCreateInfo groupDeviceCreateInfo = {};
-		groupDeviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO;
-		groupDeviceCreateInfo.physicalDeviceCount = physicalDevices.size();
-		groupDeviceCreateInfo.pPhysicalDevices = physicalDevices.data();
-
-		if ( deviceExtensions.size() > 0 ) {
-			deviceCreateInfo.enabledExtensionCount = (uint32_t) cDeviceExtensions.size();
-			deviceCreateInfo.ppEnabledExtensionNames = cDeviceExtensions.data();
-		}
-
-		struct BaseStructure {
-			VkStructureType	sType;
-			void*			  pNext;
+namespace {
+	uf::stl::vector<uf::stl::string> requestInstanceLayers() {
+		uf::stl::vector<uf::stl::string> instanceLayers = {
+		//	"VK_LAYER_KHRONOS_synchronization2",
 		};
-		std::queue<void*> chain = {};
+		// Assert validation layers
+		if ( ext::vulkan::settings::validation::enabled ) instanceLayers.emplace_back("VK_LAYER_KHRONOS_validation");
+		
+		{
+			uint32_t layerCount;
+			vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+			uf::stl::vector<VkLayerProperties> availableLayers(layerCount);
+			vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
 
+			for ( auto& layerName : instanceLayers ) {
+				bool layerFound = false;
+				for ( auto& layerProperties : availableLayers ) {
+					if ( layerName == layerProperties.layerName ) {
+						layerFound = true;
+						break;
+					}
+				}
+				if ( layerFound ) {
+					VK_VALIDATION_MESSAGE("Vulkan layer enabled: {}", layerName);
+				} else UF_EXCEPTION("Vulkan error: layer requested, but not available: {}", layerName);
+			}
+		}
+		return instanceLayers;
+	}
+}
+
+namespace {
+	// feature structs are chained through pNext, they live until vkCreateDevice has read them
+	struct DeviceFeatureStructs {
 		VkPhysicalDeviceFeatures2 physicalDeviceFeatures2{};
 		VkPhysicalDeviceVulkan11Features physicalDeviceVulkan11Features{};
 		VkPhysicalDeviceVulkan12Features physicalDeviceVulkan12Features{};
@@ -1344,6 +969,31 @@ void ext::vulkan::Device::initialize() {
 		VkPhysicalDeviceShaderClockFeaturesKHR shaderClockFeatures{};
 		VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR fragmentShaderBarycentricFeatures{};
 		VkPhysicalDeviceSubgroupSizeControlFeatures subgroupSizeControlFeatures{};
+	};
+
+	void chainDeviceFeatures( ext::vulkan::Device& device, DeviceFeatureStructs& features, VkDeviceCreateInfo& deviceCreateInfo, VkDeviceGroupDeviceCreateInfo& groupDeviceCreateInfo ) {
+		auto& extensions = device.extensions;
+		auto& enabledFeatures = device.enabledFeatures;
+		auto& physicalDeviceFeatures2 = features.physicalDeviceFeatures2;
+		auto& physicalDeviceVulkan11Features = features.physicalDeviceVulkan11Features;
+		auto& physicalDeviceVulkan12Features = features.physicalDeviceVulkan12Features;
+		auto& descriptorIndexingFeatures = features.descriptorIndexingFeatures;
+		auto& bufferDeviceAddressFeatures = features.bufferDeviceAddressFeatures;
+		auto& shaderDrawParametersFeatures = features.shaderDrawParametersFeatures;
+		auto& robustnessFeatures = features.robustnessFeatures;
+		auto& rayTracingPipelineFeatures = features.rayTracingPipelineFeatures;
+		auto& rayQueryFeatures = features.rayQueryFeatures;
+		auto& accelerationStructureFeatures = features.accelerationStructureFeatures;
+		auto& shaderClockFeatures = features.shaderClockFeatures;
+		auto& fragmentShaderBarycentricFeatures = features.fragmentShaderBarycentricFeatures;
+		auto& subgroupSizeControlFeatures = features.subgroupSizeControlFeatures;
+
+		struct BaseStructure {
+			VkStructureType	sType;
+			void*			  pNext;
+		};
+		std::queue<void*> chain = {};
+
 
 		VkPhysicalDeviceFeatures2 enabledDeviceFeatures2{};
 		VkPhysicalDeviceVulkan11Features enabledPhysicalDeviceVulkan11Features{};
@@ -1461,35 +1111,428 @@ void ext::vulkan::Device::initialize() {
 			next = front;
 			chain.pop();
 		}
-	
-		if ( settings::experimental::enableMultiGPU ) {
-			UF_MSG_DEBUG("Multiple devices supported, using {} devices...", groupDeviceCreateInfo.physicalDeviceCount);
+
+		if ( ext::vulkan::settings::experimental::enableMultiGPU ) {
+			UF_MSG_DEBUG_IN(Render, "Multiple devices supported, using {} devices...", groupDeviceCreateInfo.physicalDeviceCount);
 			accelerationStructureFeatures.pNext = &groupDeviceCreateInfo;
 		}
+	}
+}
 
-		if ( vkCreateDevice( this->physicalDevice, &deviceCreateInfo, nullptr, &this->logicalDevice) != VK_SUCCESS ) UF_EXCEPTION("Vulkan error: failed to create logical device!"); 
-		VK_REGISTER_HANDLE( this->logicalDevice );
+// initialize(), a stage at a time
+void ext::vulkan::Device::enumerateInstanceExtensions() {
+	[[maybe_unused]] auto& device = *this;
+	// Get extensions
+	uf::stl::vector<uf::stl::string> requestedExtensions = window->getExtensions( ext::vulkan::settings::validation::enabled );
+	// Load any requested extensions
+	requestedExtensions.insert( requestedExtensions.end(), ext::vulkan::settings::requested::instanceExtensions.begin(), ext::vulkan::settings::requested::instanceExtensions.end() );
 
-		{
-			ext::json::Value payload = ext::json::array();
-			for ( auto& s : deviceExtensions ) {
-				payload.emplace_back( s );
+#if UF_USE_OPENVR
+	// OpenVR Support
+	if ( ext::openvr::enabled ) VRInstanceExtensions(requestedExtensions);
+#endif
+	{
+		if ( ext::vulkan::settings::validation::enabled )
+			for ( auto ext : requestedExtensions )
+				UF_MSG_INFO("Requested instance extension: {}", ext);
+
+		uint32_t extensionsCount = 0;
+		uint32_t enabledExtensionsCount = 0;
+		
+		VK_CHECK_RESULT(vkEnumerateInstanceExtensionProperties( NULL, &extensionsCount, NULL ));
+		extensions.properties.instance.resize(extensionsCount);
+		VK_CHECK_RESULT( vkEnumerateInstanceExtensionProperties( NULL, &extensionsCount, extensions.properties.instance.data() ) );
+
+		validateRequestedExtensions( extensions.properties.instance, requestedExtensions, extensions.supported.instance );
+	}
+	//
+	// headless mode can't create a headless surface; render offscreen with no VkSurfaceKHR and no swapchain
+	if ( uf::headless && std::find( extensions.supported.instance.begin(), extensions.supported.instance.end(), uf::stl::string( VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME ) ) == extensions.supported.instance.end() ) {
+		this->surfaceless = true;
+		UF_MSG_ERROR("Driver does not expose VK_EXT_headless_surface; continuing surfaceless");
+		// un-request the surface extensions so the instance can be created without them
+		requestedExtensions.erase( std::remove( requestedExtensions.begin(), requestedExtensions.end(), uf::stl::string( VK_KHR_SURFACE_EXTENSION_NAME ) ), requestedExtensions.end() );
+		requestedExtensions.erase( std::remove( requestedExtensions.begin(), requestedExtensions.end(), uf::stl::string( VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME ) ), requestedExtensions.end() );
+		extensions.supported.instance.erase( std::remove( extensions.supported.instance.begin(), extensions.supported.instance.end(), uf::stl::string( VK_KHR_SURFACE_EXTENSION_NAME ) ), extensions.supported.instance.end() );
+		extensions.supported.instance.erase( std::remove( extensions.supported.instance.begin(), extensions.supported.instance.end(), uf::stl::string( VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME ) ), extensions.supported.instance.end() );
+	}
+}
+
+void ext::vulkan::Device::createInstance( const uf::stl::vector<uf::stl::string>& instanceLayers ) {
+	[[maybe_unused]] auto& device = *this;
+	uf::stl::vector<uf::stl::string> instanceExtensions;
+	for ( auto& s : extensions.supported.instance ) {
+		VK_VALIDATION_MESSAGE("Enabled instance extension: {}", s);
+		instanceExtensions.emplace_back( s );
+		extensions.enabled.instance[s] = true;
+	}
+
+	auto cInstanceExtensions = uf::string::cStrings( instanceExtensions );
+	auto cInstanceLayers = uf::string::cStrings( instanceLayers );
+
+	VkApplicationInfo appInfo = {};
+	appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+	appInfo.pApplicationName = "Program";
+	appInfo.pEngineName = "Engine";
+	appInfo.applicationVersion = VK_MAKE_VERSION(1, 3, 0);
+	appInfo.engineVersion = VK_MAKE_VERSION(1, 3, 0);
+	appInfo.apiVersion = VK_API_VERSION_1_3;
+
+	if ( uf::renderer::settings::version <= 1.0 ) {
+		appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
+		appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
+		appInfo.apiVersion = VK_API_VERSION_1_0;
+	} else if ( uf::renderer::settings::version <= 1.1 ) {
+		appInfo.applicationVersion = VK_MAKE_VERSION(1, 1, 0);
+		appInfo.engineVersion = VK_MAKE_VERSION(1, 1, 0);
+		appInfo.apiVersion = VK_API_VERSION_1_1;
+	} else if ( uf::renderer::settings::version <= 1.2 ) {
+		appInfo.applicationVersion = VK_MAKE_VERSION(1, 2, 0);
+		appInfo.engineVersion = VK_MAKE_VERSION(1, 2, 0);
+		appInfo.apiVersion = VK_API_VERSION_1_2;
+	} else if ( uf::renderer::settings::version <= 1.3 ) {
+		appInfo.applicationVersion = VK_MAKE_VERSION(1, 3, 0);
+		appInfo.engineVersion = VK_MAKE_VERSION(1, 3, 0);
+		appInfo.apiVersion = VK_API_VERSION_1_3;
+	}
+
+	VkInstanceCreateInfo createInfo = {};
+	createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+	createInfo.pApplicationInfo = &appInfo;
+
+	createInfo.enabledExtensionCount = static_cast<uint32_t>(cInstanceExtensions.size());
+	createInfo.ppEnabledExtensionNames = cInstanceExtensions.data();
+
+	createInfo.enabledLayerCount = static_cast<uint32_t>(cInstanceLayers.size());
+	createInfo.ppEnabledLayerNames = cInstanceLayers.data();
+
+	VK_CHECK_RESULT( vkCreateInstance( &createInfo, nullptr, &this->instance ));
+	VK_REGISTER_HANDLE( this->instance );
+
+	{
+		ext::json::Value payload = ext::json::array();
+		for ( auto& s : instanceExtensions ) {
+			payload.emplace_back( s );
+		}
+		uf::hooks.call("vulkan:Instance.ExtensionsEnabled", payload);
+	}
+}
+
+void ext::vulkan::Device::setupDebugMessenger() {
+	[[maybe_unused]] auto& device = *this;
+	if ( ext::vulkan::settings::validation::enabled ) {
+		VkDebugUtilsMessengerCreateInfoEXT createInfo = {};
+
+		createInfo.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+		createInfo.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+		createInfo.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+		createInfo.pfnUserCallback = ext::vulkan::debugCallback;
+		createInfo.pUserData = nullptr; // Optional
+
+		VK_CHECK_RESULT(CreateDebugUtilsMessengerEXT( this->instance, &createInfo, nullptr, &this->debugMessenger ));
+	}
+}
+
+void ext::vulkan::Device::pickPhysicalDevice( uf::stl::vector<VkPhysicalDevice>& physicalDevices ) {
+	[[maybe_unused]] auto& device = *this;
+	
+	uint32_t deviceCount = 0;
+	uf::stl::vector<::DeviceInfo> deviceInfos; // defined outside if we want to "multi"-gpu
+	{
+		vkEnumeratePhysicalDevices( this->instance, &deviceCount, nullptr );
+		if ( deviceCount == 0 ) UF_EXCEPTION("Vulkan error: failed to find GPUs with Vulkan support!");
+
+
+		deviceInfos.reserve(deviceCount);
+		physicalDevices.resize(deviceCount);
+
+		vkEnumeratePhysicalDevices( this->instance, &deviceCount, physicalDevices.data() );
+		
+		size_t bestDeviceIndex = 0;
+		for ( size_t i = 0; i < deviceCount; ++i ) {
+			auto& deviceInfo = deviceInfos.emplace_back( rate(*this, physicalDevices[i]) );
+			VK_VALIDATION_MESSAGE("[{}] Found device: {} (score: {} | device ID: {} | vendor ID: {} | API version: {} | driver version: {})", i, deviceInfo.properties.deviceName, deviceInfo.score, deviceInfo.properties.deviceID, deviceInfo.properties.vendorID, deviceInfo.properties.apiVersion, deviceInfo.properties.driverVersion );
+		/*
+			VK_VALIDATION_MESSAGE("[" << i << "] "
+				"Found device: " << deviceInfo.properties.deviceName << " ("
+				"score: " << deviceInfo.score << " | "
+				"device ID: " << deviceInfo.properties.deviceID << " | "
+				"vendor ID: " << deviceInfo.properties.vendorID << " | "
+				"API version: " << deviceInfo.properties.apiVersion << " | "
+				"driver version: " << deviceInfo.properties.driverVersion << ")"
+			);
+		*/
+			if ( ext::vulkan::settings::gpuID == deviceInfo.properties.deviceID ) {
+				bestDeviceIndex = i;
+				break;
 			}
-			uf::hooks.call("vulkan:Device.ExtensionsEnabled", payload);
+			
+			if ( settings::experimental::enableMultiGPU && deviceInfos[bestDeviceIndex].properties.vendorID != deviceInfo.properties.vendorID ) settings::experimental::enableMultiGPU = false;
+			if ( deviceInfos[bestDeviceIndex].score >= deviceInfo.score ) continue;
+			bestDeviceIndex = i;
 		}
-		{
-			ext::json::Value payload = retrieveDeviceFeatures( *this );
-			VK_VALIDATION_MESSAGE("{}", payload.dump());
-			uf::hooks.call("vulkan:Device.FeaturesEnabled", payload);
+		if ( 0 <= ext::vulkan::settings::gpuID && ext::vulkan::settings::gpuID < deviceCount ) {
+			bestDeviceIndex = ext::vulkan::settings::gpuID;
 		}
+		auto& deviceInfo = deviceInfos[bestDeviceIndex];
+		this->physicalDevice = deviceInfo.handle;
+		VK_VALIDATION_MESSAGE("Using device #{}: (score: {} | device ID: {} | vendor ID: {} | API version: {} | driver version: {})", bestDeviceIndex, deviceInfo.properties.deviceName, deviceInfo.score, deviceInfo.properties.deviceID, deviceInfo.properties.vendorID, deviceInfo.properties.apiVersion, deviceInfo.properties.driverVersion );
 	/*
-		{
-			ext::json::Value payload = retrieveDeviceFeatures12( *this );
-			VK_VALIDATION_MESSAGE("{}", payload.dump());
-			uf::hooks.call("vulkan:Device.FeaturesEnabled", payload);
-		}
+		VK_VALIDATION_MESSAGE("Using device #" << bestDeviceIndex << " ("
+			"score: " << deviceInfo.score << " | "
+			"device ID: " << deviceInfo.properties.deviceID << " | "
+			"vendor ID: " << deviceInfo.properties.vendorID << " | "
+			"API version: " << deviceInfo.properties.apiVersion << " | "
+			"driver version: " << deviceInfo.properties.driverVersion << ")"
+		);
 	*/
 	}
+}
+
+void ext::vulkan::Device::queryPhysicalDevice() {
+	[[maybe_unused]] auto& device = *this;
+	{
+		vkGetPhysicalDeviceProperties( this->physicalDevice, &properties );
+		// Features should be checked by the examples before using them
+		vkGetPhysicalDeviceFeatures( this->physicalDevice, &features );
+		// Memory properties are used regularly for creating all kinds of buffers
+		vkGetPhysicalDeviceMemoryProperties( this->physicalDevice, &memoryProperties );
+	}
+	{
+		properties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+		features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+		memoryProperties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+
+		vkGetPhysicalDeviceProperties2( this->physicalDevice, &properties2 );
+		// Features should be checked by the examples before using them
+		vkGetPhysicalDeviceFeatures2( this->physicalDevice, &features2 );
+		// Memory properties are used regularly for creating all kinds of buffers
+		vkGetPhysicalDeviceMemoryProperties2( this->physicalDevice, &memoryProperties2 );
+	}
+	// Queue family properties, used for setting up requested queues upon device creation
+	uint32_t queueFamilyCount;
+	vkGetPhysicalDeviceQueueFamilyProperties( this->physicalDevice, &queueFamilyCount, nullptr );
+	// assert(queueFamilyCount > 0);
+	queueFamilyProperties.resize(queueFamilyCount);
+	vkGetPhysicalDeviceQueueFamilyProperties( this->physicalDevice, &queueFamilyCount, queueFamilyProperties.data() );
+	{
+		VkSampleCountFlags counts = properties.limits.framebufferColorSampleCounts & properties.limits.framebufferDepthSampleCounts;
+		uint8_t maxSamples = 1;
+		if (counts & VK_SAMPLE_COUNT_64_BIT) maxSamples = 64;
+		else if (counts & VK_SAMPLE_COUNT_32_BIT) maxSamples = 32;
+		else if (counts & VK_SAMPLE_COUNT_16_BIT) maxSamples = 16;
+		else if (counts & VK_SAMPLE_COUNT_8_BIT) maxSamples = 8;
+		else if (counts & VK_SAMPLE_COUNT_4_BIT) maxSamples = 4;
+		else if (counts & VK_SAMPLE_COUNT_2_BIT) maxSamples = 2;
+		ext::vulkan::settings::msaa = std::min( maxSamples, ext::vulkan::settings::msaa );
+	}
+}
+
+void ext::vulkan::Device::planQueues( VkQueueFlags requestedQueueTypes, uf::stl::vector<VkDeviceQueueCreateInfo>& queueCreateInfos, uf::stl::vector<uf::stl::vector<float>>& queuePriorities ) {
+	[[maybe_unused]] auto& device = *this;
+	// Desired queues need to be requested upon logical device creation
+	// Due to differing queue family configurations of Vulkan implementations this can be a bit tricky, especially if the application
+	// requests different queue types
+	// Get queue family indices for the requested queue family types
+	// Note that the indices may overlap depending on the implementation
+
+	// Graphics queue
+	if ( requestedQueueTypes & VK_QUEUE_GRAPHICS_BIT ) {
+		queueFamilyIndices.graphics = getQueueFamilyIndex(VK_QUEUE_GRAPHICS_BIT);
+	} else {
+		queueFamilyIndices.graphics = 0; // VK_NULL_HANDLE;
+	}
+	// Dedicated compute queue
+	if ( requestedQueueTypes & VK_QUEUE_COMPUTE_BIT ) {
+		queueFamilyIndices.compute = getQueueFamilyIndex(VK_QUEUE_COMPUTE_BIT);
+	} else {
+		// Else we use the same queue
+		queueFamilyIndices.compute = queueFamilyIndices.graphics;
+	}
+	// Dedicated transfer queue
+	if ( requestedQueueTypes & VK_QUEUE_TRANSFER_BIT ) {
+		queueFamilyIndices.transfer = getQueueFamilyIndex(VK_QUEUE_TRANSFER_BIT);
+	} else {
+		// Else we use the same queue
+		queueFamilyIndices.transfer = queueFamilyIndices.graphics;
+	}
+	// Present queue (must be resolved before tallying, queues are created per-family)
+	{
+		uint32_t graphicsQueueNodeIndex = UINT32_MAX;
+		uint32_t presentQueueNodeIndex = UINT32_MAX;
+		uint32_t computeQueueNodeIndex = UINT32_MAX;
+		uint32_t transferQueueNodeIndex = UINT32_MAX;
+
+		int i = 0;
+		for (const auto& queueFamily : queueFamilyProperties) {
+			if ( queueFamily.queueCount > 0 && queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT ) {
+				graphicsQueueNodeIndex = i;
+			}
+
+			if ( queueFamily.queueCount > 0 && queueFamily.queueFlags & VK_QUEUE_COMPUTE_BIT ) {
+				computeQueueNodeIndex = i;
+			}
+
+			if ( queueFamily.queueCount > 0 && queueFamily.queueFlags & VK_QUEUE_TRANSFER_BIT ) {
+				transferQueueNodeIndex = i;
+			}
+
+			VkBool32 presentSupport = false;
+			if ( !surfaceless ) vkGetPhysicalDeviceSurfaceSupportKHR( this->physicalDevice, i, surface, &presentSupport );
+			if ( queueFamily.queueCount > 0 && presentSupport ) {
+				presentQueueNodeIndex = i;
+			}
+
+			if ( graphicsQueueNodeIndex != UINT32_MAX && presentQueueNodeIndex != UINT32_MAX && computeQueueNodeIndex != UINT32_MAX ) break;
+
+			i++;
+		}
+
+		if ( presentQueueNodeIndex == UINT32_MAX ) presentQueueNodeIndex = queueFamilyIndices.graphics;
+		queueFamilyIndices.present = presentQueueNodeIndex;
+	}
+	// Dedicated acquire queue
+	{
+		queueFamilyIndices.acquire = queueFamilyIndices.present;
+	}
+
+	// tally up how many queues we need
+	std::map<uint32_t, uint32_t> requestedQueuesPerFamily;
+	requestedQueuesPerFamily[queueFamilyIndices.graphics]++;
+	requestedQueuesPerFamily[queueFamilyIndices.compute]++;
+	requestedQueuesPerFamily[queueFamilyIndices.transfer]++;
+	requestedQueuesPerFamily[queueFamilyIndices.present]++;
+	requestedQueuesPerFamily[queueFamilyIndices.acquire]++;
+
+	for ( const auto& [ familyIndex, requestedCount ] : requestedQueuesPerFamily ) {
+		uint32_t maxSupported = queueFamilyProperties[familyIndex].queueCount;
+		uint32_t actualCount = std::min( requestedCount, maxSupported );
+
+		queuePriorities.emplace_back(uf::stl::vector<float>(actualCount, 1.0f));
+
+		VkDeviceQueueCreateInfo queueInfo{};
+		queueInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+		queueInfo.queueFamilyIndex = familyIndex;
+		queueInfo.queueCount = actualCount;
+		queueInfo.pQueuePriorities = queuePriorities.back().data();
+
+		queueCreateInfos.emplace_back(queueInfo);
+	}
+
+	{
+		std::map<uint32_t, uint32_t> familyIndexCounters;
+		auto assignQueueIndex = [&](uint32_t family) -> uint32_t {
+			// roles may share a queue when the family has fewer queues than requested
+			uint32_t available = MAX( 1, std::min( requestedQueuesPerFamily[family], queueFamilyProperties[family].queueCount ) );
+			auto& counter = familyIndexCounters[family];
+			uint32_t index = counter % available;
+			counter++;
+			return index;
+		};
+
+		device.queueIndices.graphics = assignQueueIndex( device.queueFamilyIndices.graphics );
+		device.queueIndices.compute  = assignQueueIndex( device.queueFamilyIndices.compute );
+		device.queueIndices.transfer = assignQueueIndex( device.queueFamilyIndices.transfer );
+		device.queueIndices.present  = assignQueueIndex( device.queueFamilyIndices.present );
+		device.queueIndices.acquire  = assignQueueIndex( device.queueFamilyIndices.acquire );
+	}
+}
+
+void ext::vulkan::Device::createLogicalDevice( const uf::stl::vector<VkPhysicalDevice>& physicalDevices ) {
+	[[maybe_unused]] auto& device = *this;
+	bool useSwapChain = true;
+	VkQueueFlags requestedQueueTypes = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+	uf::stl::vector<uf::stl::string> requestedExtensions;
+	requestedExtensions.insert( requestedExtensions.end(), ext::vulkan::settings::requested::deviceExtensions.begin(), ext::vulkan::settings::requested::deviceExtensions.end() );
+#if UF_USE_OPENVR		
+	// OpenVR Support
+	if ( ext::openvr::enabled ) {
+		VRDeviceExtensions( this->physicalDevice, requestedExtensions);
+	}
+#endif
+	{
+		// Allocate enough ExtensionProperties to support all extensions being enabled
+		for ( auto ext : requestedExtensions ) VK_VALIDATION_MESSAGE("Requested device extension: {}", ext);
+
+		uint32_t extensionsCount = 0;
+		uint32_t enabledExtensionsCount = 0;
+		
+		VK_CHECK_RESULT(vkEnumerateDeviceExtensionProperties( this->physicalDevice, NULL, &extensionsCount, NULL ));
+		extensions.properties.device.resize( extensionsCount );
+		VK_CHECK_RESULT( vkEnumerateDeviceExtensionProperties( this->physicalDevice, NULL, &extensionsCount, extensions.properties.device.data() ) );
+		
+		validateRequestedExtensions( extensions.properties.device, requestedExtensions, extensions.supported.device );
+	}
+	uf::stl::vector<uf::stl::string> deviceExtensions;
+	if ( !surfaceless ) deviceExtensions.emplace_back( VK_KHR_SWAPCHAIN_EXTENSION_NAME );
+	for ( auto& s : extensions.supported.device ) {
+		// swapchain requires the surface instance extension, which surfaceless mode dropped
+		if ( surfaceless && s == VK_KHR_SWAPCHAIN_EXTENSION_NAME ) continue;
+		VK_VALIDATION_MESSAGE("Enabled device extension: {}", s);
+		deviceExtensions.emplace_back( s );
+		extensions.enabled.device[s] = true;
+	}
+
+
+	uf::stl::vector<VkDeviceQueueCreateInfo> queueCreateInfos{};
+	uf::stl::vector<uf::stl::vector<float>> queuePriorities; // what the queue create infos point at
+	planQueues( requestedQueueTypes, queueCreateInfos, queuePriorities );
+
+	// Create the logical device representation
+	if ( useSwapChain && !surfaceless ) {
+		// If the device will be used for presenting to a display via a swapchain we need to request the swapchain extension
+		deviceExtensions.emplace_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+	}
+
+	enableRequestedDeviceFeatures( *this );
+
+	auto cDeviceExtensions = uf::string::cStrings( deviceExtensions );
+
+	VkDeviceCreateInfo deviceCreateInfo = {};
+	deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+	deviceCreateInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());;
+	deviceCreateInfo.pQueueCreateInfos = queueCreateInfos.data();
+	deviceCreateInfo.pEnabledFeatures = ext::vulkan::settings::requested::featureChain["physicalDevice2"].as<bool>(false) ? nullptr : &enabledFeatures;
+	
+	VkDeviceGroupDeviceCreateInfo groupDeviceCreateInfo = {};
+	groupDeviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO;
+	groupDeviceCreateInfo.physicalDeviceCount = physicalDevices.size();
+	groupDeviceCreateInfo.pPhysicalDevices = physicalDevices.data();
+
+	if ( deviceExtensions.size() > 0 ) {
+		deviceCreateInfo.enabledExtensionCount = (uint32_t) cDeviceExtensions.size();
+		deviceCreateInfo.ppEnabledExtensionNames = cDeviceExtensions.data();
+	}
+
+	DeviceFeatureStructs featureStructs;
+	chainDeviceFeatures( *this, featureStructs, deviceCreateInfo, groupDeviceCreateInfo );
+
+	if ( vkCreateDevice( this->physicalDevice, &deviceCreateInfo, nullptr, &this->logicalDevice) != VK_SUCCESS ) UF_EXCEPTION("Vulkan error: failed to create logical device!"); 
+	VK_REGISTER_HANDLE( this->logicalDevice );
+
+	{
+		ext::json::Value payload = ext::json::array();
+		for ( auto& s : deviceExtensions ) {
+			payload.emplace_back( s );
+		}
+		uf::hooks.call("vulkan:Device.ExtensionsEnabled", payload);
+	}
+	{
+		ext::json::Value payload = retrieveDeviceFeatures( *this );
+		VK_VALIDATION_MESSAGE("{}", payload.dump());
+		uf::hooks.call("vulkan:Device.FeaturesEnabled", payload);
+	}
+/*
+	{
+		ext::json::Value payload = retrieveDeviceFeatures12( *this );
+		VK_VALIDATION_MESSAGE("{}", payload.dump());
+		uf::hooks.call("vulkan:Device.FeaturesEnabled", payload);
+	}
+*/
+}
+
+void ext::vulkan::Device::setupQueues() {
+	[[maybe_unused]] auto& device = *this;
 	// Create command pool
 	getCommandPool( QueueEnum::GRAPHICS );
 	getCommandPool( QueueEnum::COMPUTE );
@@ -1508,151 +1551,158 @@ void ext::vulkan::Device::initialize() {
 		getQueue( QueueEnum::TRANSFER );
 		getQueue( QueueEnum::ACQUIRE );
 	}
-	// Set formats
-	{
-		if ( surfaceless ) {
-			// no surface to query formats from; assume the B8G8R8A8_SRGB (or HDR) default
-			bool SRGB = true;
-			auto TARGET_FORMAT = SRGB ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;
-			auto TARGET_COLORSPACE = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-			if ( ext::vulkan::settings::pipelines::hdr ) {
-				TARGET_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT;
-				TARGET_COLORSPACE = VK_COLOR_SPACE_HDR10_ST2084_EXT;
-			}
+}
+
+void ext::vulkan::Device::chooseColorFormat() {
+	[[maybe_unused]] auto& device = *this;
+	if ( surfaceless ) {
+		// no surface to query formats from; assume the B8G8R8A8_SRGB (or HDR) default
+		bool SRGB = true;
+		auto TARGET_FORMAT = SRGB ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;
+		auto TARGET_COLORSPACE = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+		if ( ext::vulkan::settings::pipelines::hdr ) {
+			TARGET_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT;
+			TARGET_COLORSPACE = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+		}
+		ext::vulkan::settings::formats::color = TARGET_FORMAT;
+		ext::vulkan::settings::formats::colorSpace = TARGET_COLORSPACE;
+	} else {
+		uf::stl::vector<VkSurfaceFormatKHR> formats;
+		uint32_t formatCount; vkGetPhysicalDeviceSurfaceFormatsKHR( this->physicalDevice, device.surface, &formatCount, nullptr);
+		formats.resize( formatCount );
+		vkGetPhysicalDeviceSurfaceFormatsKHR( this->physicalDevice, device.surface, &formatCount, formats.data() );
+
+		bool SRGB = true;
+		auto TARGET_FORMAT = SRGB ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;
+		auto TARGET_COLORSPACE = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+		if ( ext::vulkan::settings::pipelines::hdr ) {
+			TARGET_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT;
+			TARGET_COLORSPACE = VK_COLOR_SPACE_HDR10_ST2084_EXT;	
+		}
+
+		// If the surface format list only includes one entry with VK_FORMAT_UNDEFINED,
+		// there is no preferered format, so we assume VK_FORMAT_B8G8R8A8_SRGB
+		if ( formatCount == 1 && formats[0].format == VK_FORMAT_UNDEFINED ) {
 			ext::vulkan::settings::formats::color = TARGET_FORMAT;
-			ext::vulkan::settings::formats::colorSpace = TARGET_COLORSPACE;
+			ext::vulkan::settings::formats::colorSpace = formats[0].colorSpace;
 		} else {
-			uf::stl::vector<VkSurfaceFormatKHR> formats;
-			uint32_t formatCount; vkGetPhysicalDeviceSurfaceFormatsKHR( this->physicalDevice, device.surface, &formatCount, nullptr);
-			formats.resize( formatCount );
-			vkGetPhysicalDeviceSurfaceFormatsKHR( this->physicalDevice, device.surface, &formatCount, formats.data() );
-
-			bool SRGB = true;
-			auto TARGET_FORMAT = SRGB ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;
-			auto TARGET_COLORSPACE = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-			if ( ext::vulkan::settings::pipelines::hdr ) {
-				TARGET_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT;
-				TARGET_COLORSPACE = VK_COLOR_SPACE_HDR10_ST2084_EXT;	
+			// iterate over the list of available surface format and
+			// check for the presence of VK_FORMAT_B8G8R8A8_SRGB
+			bool found = false;
+			for ( auto&& surfaceFormat : formats ) {
+				if ( surfaceFormat.format == ext::vulkan::settings::formats::color ) {
+					ext::vulkan::settings::formats::color = surfaceFormat.format;
+					ext::vulkan::settings::formats::colorSpace = surfaceFormat.colorSpace;
+					found = true;
+					break;
+				}
 			}
-
-			// If the surface format list only includes one entry with VK_FORMAT_UNDEFINED,
-			// there is no preferered format, so we assume VK_FORMAT_B8G8R8A8_SRGB
-			if ( formatCount == 1 && formats[0].format == VK_FORMAT_UNDEFINED ) {
-				ext::vulkan::settings::formats::color = TARGET_FORMAT;
-				ext::vulkan::settings::formats::colorSpace = formats[0].colorSpace;
-			} else {
-				// iterate over the list of available surface format and
-				// check for the presence of VK_FORMAT_B8G8R8A8_SRGB
-				bool found = false;
+			if ( !found ) {
 				for ( auto&& surfaceFormat : formats ) {
-					if ( surfaceFormat.format == ext::vulkan::settings::formats::color ) {
+					if ( surfaceFormat.format == TARGET_FORMAT ) {
 						ext::vulkan::settings::formats::color = surfaceFormat.format;
 						ext::vulkan::settings::formats::colorSpace = surfaceFormat.colorSpace;
 						found = true;
 						break;
 					}
 				}
+				// in case VK_FORMAT_B8G8R8A8_SRGB is not available
+				// select the first available color format
 				if ( !found ) {
-					for ( auto&& surfaceFormat : formats ) {
-						if ( surfaceFormat.format == TARGET_FORMAT ) {
-							ext::vulkan::settings::formats::color = surfaceFormat.format;
-							ext::vulkan::settings::formats::colorSpace = surfaceFormat.colorSpace;
-							found = true;
-							break;
-						}
-					}
-					// in case VK_FORMAT_B8G8R8A8_SRGB is not available
-					// select the first available color format
-					if ( !found ) {
-						ext::vulkan::settings::formats::color = formats[0].format;
-						ext::vulkan::settings::formats::colorSpace = formats[0].colorSpace;
-					}
+					ext::vulkan::settings::formats::color = formats[0].format;
+					ext::vulkan::settings::formats::colorSpace = formats[0].colorSpace;
 				}
 			}
 		}
 	}
-	// Grab depth/stencil format
-	{
-		// Since all depth formats may be optional, we need to find a suitable depth format to use
-		// Start with the highest precision packed format
-		uf::stl::vector<VkFormat> depthFormats = {
-			VK_FORMAT_D32_SFLOAT_S8_UINT,
-			VK_FORMAT_D32_SFLOAT,
-			VK_FORMAT_D24_UNORM_S8_UINT,
-			VK_FORMAT_D16_UNORM_S8_UINT,
-			VK_FORMAT_D16_UNORM,
-			ext::vulkan::settings::formats::depth
-		};
+}
 
-		for ( auto& format : depthFormats ) {
-			VkFormatProperties formatProps;
-			vkGetPhysicalDeviceFormatProperties( this->physicalDevice, format, &formatProps );
-			// Format must support depth stencil attachment for optimal tiling
-			if (formatProps.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
-				ext::vulkan::settings::formats::depth = format;
-			}
+void ext::vulkan::Device::chooseDepthFormat() {
+	[[maybe_unused]] auto& device = *this;
+	// Since all depth formats may be optional, we need to find a suitable depth format to use
+	// Start with the highest precision packed format
+	uf::stl::vector<VkFormat> depthFormats = {
+		VK_FORMAT_D32_SFLOAT_S8_UINT,
+		VK_FORMAT_D32_SFLOAT,
+		VK_FORMAT_D24_UNORM_S8_UINT,
+		VK_FORMAT_D16_UNORM_S8_UINT,
+		VK_FORMAT_D16_UNORM,
+		ext::vulkan::settings::formats::depth
+	};
+
+	for ( auto& format : depthFormats ) {
+		VkFormatProperties formatProps;
+		vkGetPhysicalDeviceFormatProperties( this->physicalDevice, format, &formatProps );
+		// Format must support depth stencil attachment for optimal tiling
+		if (formatProps.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+			ext::vulkan::settings::formats::depth = format;
 		}
 	}
-	// create pipeline cache
-	{
-		VkPipelineCacheCreateInfo pipelineCacheCreateInfo = {};
-		pipelineCacheCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
-		
-		uf::stl::vector<uint8_t> buffer;
-		// read from cache on disk
-		if ( uf::io::exists( uf::io::root + "/cache/vulkan/cache.bin" ) ) {
-			uf::io::readAsBuffer( buffer, uf::io::root + "/cache/vulkan/cache.bin" );
-			pipelineCacheCreateInfo.initialDataSize = buffer.size();
-			pipelineCacheCreateInfo.pInitialData	= buffer.data();
-		}
+}
 
-		VK_CHECK_RESULT(vkCreatePipelineCache( device, &pipelineCacheCreateInfo, nullptr, &this->pipelineCache));
-		VK_REGISTER_HANDLE( this->pipelineCache );
-	}
-	// setup allocator
-	{
-	/*
-		VmaAllocatorCreateInfo allocatorInfo = {};
-		allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_3;
-		allocatorInfo.physicalDevice = physicalDevice;
-		allocatorInfo.instance = instance;
-		allocatorInfo.device = logicalDevice;
-
-		allocatorInfo.frameInUseCount = 1;
-		vmaCreateAllocator(&allocatorInfo, &allocator);
-	*/
-		VmaVulkanFunctions vulkanFunctions = {};
-		vulkanFunctions.vkGetInstanceProcAddr = &vkGetInstanceProcAddr;
-		vulkanFunctions.vkGetDeviceProcAddr = &vkGetDeviceProcAddr;
-		 
-		VmaAllocatorCreateInfo allocatorInfo = {};
-		allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_2;
-		allocatorInfo.physicalDevice = physicalDevice;
-		allocatorInfo.instance = instance;
-		allocatorInfo.device = logicalDevice;
-		allocatorInfo.pVulkanFunctions = &vulkanFunctions;
-
-		if ( uf::renderer::settings::version <= 1.0 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_0;
-		else if ( uf::renderer::settings::version <= 1.1 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_1;
-		else if ( uf::renderer::settings::version <= 1.2 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_2;
-	//	else if ( uf::renderer::settings::version <= 1.3 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_3;
-
-		if ( uf::renderer::settings::invariant::deviceAddressing ) {
-			allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
-		} else {
-			allocatorInfo.flags = 0;
-		}
-		if ( uf::renderer::settings::experimental::memoryBudgetBit ) {
-			UF_MSG_DEBUG("MEMORY BUDGET BIT SET");
-			allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
-		}
-
-		UF_MSG_DEBUG("Allocator flags: {}", allocatorInfo.flags);
-		 
-		vmaCreateAllocator(&allocatorInfo, &allocator);
-		VK_REGISTER_HANDLE( allocator );
+void ext::vulkan::Device::createPipelineCache() {
+	[[maybe_unused]] auto& device = *this;
+	VkPipelineCacheCreateInfo pipelineCacheCreateInfo = {};
+	pipelineCacheCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+	
+	uf::stl::vector<uint8_t> buffer;
+	// read from cache on disk
+	if ( uf::io::exists( uf::io::root + "/cache/vulkan/cache.bin" ) ) {
+		uf::io::readAsBuffer( buffer, uf::io::root + "/cache/vulkan/cache.bin" );
+		pipelineCacheCreateInfo.initialDataSize = buffer.size();
+		pipelineCacheCreateInfo.pInitialData	= buffer.data();
 	}
 
+	VK_CHECK_RESULT(vkCreatePipelineCache( device, &pipelineCacheCreateInfo, nullptr, &this->pipelineCache));
+	VK_REGISTER_HANDLE( this->pipelineCache );
+}
+
+void ext::vulkan::Device::createAllocator() {
+	[[maybe_unused]] auto& device = *this;
+/*
+	VmaAllocatorCreateInfo allocatorInfo = {};
+	allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_3;
+	allocatorInfo.physicalDevice = physicalDevice;
+	allocatorInfo.instance = instance;
+	allocatorInfo.device = logicalDevice;
+
+	allocatorInfo.frameInUseCount = 1;
+	vmaCreateAllocator(&allocatorInfo, &allocator);
+*/
+	VmaVulkanFunctions vulkanFunctions = {};
+	vulkanFunctions.vkGetInstanceProcAddr = &vkGetInstanceProcAddr;
+	vulkanFunctions.vkGetDeviceProcAddr = &vkGetDeviceProcAddr;
+	 
+	VmaAllocatorCreateInfo allocatorInfo = {};
+	allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_2;
+	allocatorInfo.physicalDevice = physicalDevice;
+	allocatorInfo.instance = instance;
+	allocatorInfo.device = logicalDevice;
+	allocatorInfo.pVulkanFunctions = &vulkanFunctions;
+
+	if ( uf::renderer::settings::version <= 1.0 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_0;
+	else if ( uf::renderer::settings::version <= 1.1 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_1;
+	else if ( uf::renderer::settings::version <= 1.2 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_2;
+//	else if ( uf::renderer::settings::version <= 1.3 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_3;
+
+	if ( uf::renderer::settings::invariant::deviceAddressing ) {
+		allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+	} else {
+		allocatorInfo.flags = 0;
+	}
+	if ( uf::renderer::settings::experimental::memoryBudgetBit ) {
+		UF_MSG_DEBUG_IN(Render, "MEMORY BUDGET BIT SET");
+		allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+	}
+
+	UF_MSG_DEBUG_IN(Render, "Allocator flags: {}", allocatorInfo.flags);
+	 
+	vmaCreateAllocator(&allocatorInfo, &allocator);
+	VK_REGISTER_HANDLE( allocator );
+}
+
+void ext::vulkan::Device::loadFunctions() {
+	[[maybe_unused]] auto& device = *this;
 	{
 		descriptorAllocator.initialize( logicalDevice );
 	}
@@ -1676,6 +1726,28 @@ void ext::vulkan::Device::initialize() {
 			vkGetQueueCheckpointDataNV = reinterpret_cast<PFN_vkGetQueueCheckpointDataNV>(vkGetDeviceProcAddr(device, "vkGetQueueCheckpointDataNV"));
 		}
 	}
+}
+
+void ext::vulkan::Device::initialize() {
+	this->queueLocks = std::make_unique<QueueLocks>();
+
+	auto instanceLayers = requestInstanceLayers();
+	enumerateInstanceExtensions();
+	createInstance( instanceLayers );
+	setupDebugMessenger();
+	if ( !surfaceless ) window->createSurface( instance, surface );
+
+	uf::stl::vector<VkPhysicalDevice> physicalDevices;
+	pickPhysicalDevice( physicalDevices );
+	queryPhysicalDevice();
+	createLogicalDevice( physicalDevices );
+
+	setupQueues();
+	chooseColorFormat();
+	chooseDepthFormat();
+	createPipelineCache();
+	createAllocator();
+	loadFunctions();
 }
 
 void ext::vulkan::Device::destroy() {
@@ -1775,7 +1847,7 @@ void ext::vulkan::Device::destroy() {
 		uint32_t allocationCount = 0;
 		for ( auto& detail : statistics.memoryType ) allocationCount += detail.statistics.allocationCount;
 		if ( allocationCount > 0 ) {
-			UF_MSG_DEBUG("VMA allocator still owns {} allocations at shutdown", allocationCount );
+			UF_MSG_DEBUG_IN(Memory, "VMA allocator still owns {} allocations at shutdown", allocationCount );
 		}
 		vmaDestroyAllocator( allocator );
 		VK_UNREGISTER_HANDLE( allocator );

@@ -13,6 +13,7 @@
 #include <uf/utils/memory/reader.h>
 #include <uf/utils/memory/writer.h>
 #include <uf/utils/io/vfs.h>
+#include <uf/utils/string/ext.h>
 #include <vector>
 #include <cstring>
 

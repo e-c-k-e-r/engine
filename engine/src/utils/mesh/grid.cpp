@@ -67,7 +67,7 @@ namespace {
 }
 
 void uf::meshgrid::print( const uf::meshgrid::Grid& grid ) {
-	UF_MSG_DEBUG( "== == == ==");
+	UF_MSG_DEBUG_IN(Asset, "== == == ==");
 	float total = 0.0f;
 	for ( auto& pair : grid.nodes ) { auto& node = pair.second;
 		size_t indices = 0;

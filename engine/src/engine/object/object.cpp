@@ -48,7 +48,12 @@ namespace impl {
 }
 
 void uf::Object::queueDeletion() {
-	//UF_MSG_DEBUG("Marked for deletion: {}", uf::string::toString(*this));
+	// once is enough, destroying a parent queues its children and scripts may destroy them twice
+	{
+		auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
+		if ( metadata.system.markedForDeletion ) return;
+		metadata.system.markedForDeletion = true;
+	}
 	uf::scene::invalidateGraphs();
 	uf::renderer::states::rebuild = true;
 
@@ -56,11 +61,10 @@ void uf::Object::queueDeletion() {
 	for ( uf::Entity* kv : children ) ((uf::Object*) kv)->queueDeletion();
 
 	if ( this->hasParent() ) this->getParent().removeChild(*this);
-	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
 
-	// mark for destruction
-	metadata.system.markedForDeletion = true;
 	uf::instantiator::queueDeletion( *this );
+	// stops colliding now, not when the GC frees it
+	uf::physics::queueDestroy( *this );
 	// dispatch deletion hooks
 	this->callHook("entity:Destroy.%UID%");
 }
@@ -194,11 +198,11 @@ void uf::Object::loadAssets( const uf::Serializer& _json ){
 					if ( ext::json::isObject(metadata["bgm"]) ) {
 						ext::json::Value payload;
 						payload["filename"] = metadata["bgm"]["load"];
-						UF_MSG_DEBUG("{}", payload.dump(1, '\t'));
+						UF_MSG_DEBUG_IN(Scene, "{}", payload.dump(1, '\t'));
 						scene.queueHook("bgm:Load.%UID%", payload, 0.5f);
 					} else if ( metadata["bgm"].is<uf::stl::string>() ) {
 						ext::json::Value payload;
-						UF_MSG_DEBUG("{}", payload.dump(1, '\t'));
+						UF_MSG_DEBUG_IN(Scene, "{}", payload.dump(1, '\t'));
 						scene.queueHook("bgm:Load.%UID%", payload, 0.5f);
 					}
 					*/
@@ -226,41 +230,6 @@ bool uf::Object::load( const uf::Serializer& _json ) {
 		metadata.system.root = json["root"].as<uf::stl::string>();
 	}
 	// import
-#if 0
-	{
-		if ( json["import"].is<uf::stl::string>() || json["include"].is<uf::stl::string>() ) {
-			uf::Serializer chain = json;
-			uf::stl::string root = metadata.system.root;
-			uf::Serializer separated;
-			separated["assets"] = ext::json::isArray( json["assets"] ) ? json["assets"] : ext::json::array();
-			separated["behaviors"] = ext::json::isArray( json["behaviors"] ) ? json["behaviors"] : ext::json::array();
-			do {
-				uf::stl::string filename = chain["import"].is<uf::stl::string>() ? chain["import"].as<uf::stl::string>() : chain["include"].as<uf::stl::string>();
-				filename = uf::io::resolveURI( filename, root );
-				chain.readFromFile( filename );
-				root = uf::io::directory( filename );
-				ext::json::forEach(chain["assets"], [&](ext::json::Value& value){
-					if ( ext::json::isObject( value ) ) {
-						value["filename"] = uf::io::resolveURI( value["filename"].as<uf::stl::string>(), root );
-					} else {
-						value = uf::io::resolveURI( value.as<uf::stl::string>(), root );
-					}
-					separated["assets"].emplace_back( value );
-				});
-				ext::json::forEach(chain["behaviors"], [&](ext::json::Value& value){
-					separated["behaviors"].emplace_back(value);
-				});
-				chain["assets"] = ext::json::null();
-				chain["behaviors"] = ext::json::null();
-				// merge table
-				json.import( chain );
-			} while ( chain["import"].is<uf::stl::string>() || chain["include"].is<uf::stl::string>() );
-			json["import"] = ext::json::null();
-			json["assets"] = separated["assets"];
-			json["behaviors"] = separated["behaviors"];
-		}
-	}
-#else
 	{
 		uf::stl::vector<impl::ImportJob> queue;
 		uf::Serializer separated;
@@ -315,17 +284,17 @@ bool uf::Object::load( const uf::Serializer& _json ) {
 		json["assets"] = separated["assets"];
 		json["behaviors"] = separated["behaviors"];
 	}
-#endif
 	// copy system table to base
 	ext::json::forEach( json["system"], [&](const uf::stl::string& key, const ext::json::Value& value){
 		if ( ext::json::isNull( json[key] ) )
 			json[key] = value;
 	});
-#if UF_ENV_DREAMCST
+#if UF_ENV_DREAMCAST
 	metadata.system.hotReload.enabled = false;
 #else
 	metadata.system.hotReload.enabled = json["system"]["hot reload"]["enabled"].as<bool>();
 #endif
+	this->wake();
 	// Basic entity information
 	// Set name
 	this->m_name = json["name"].is<uf::stl::string>() ? json["name"].as<uf::stl::string>() : json["type"].as<uf::stl::string>();

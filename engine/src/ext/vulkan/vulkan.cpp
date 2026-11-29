@@ -1,5 +1,6 @@
 #if UF_USE_VULKAN
 
+#include <uf/utils/debug/profile.h>
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/ext/vulkan/graphic.h>
@@ -14,6 +15,7 @@
 #include <ostream>
 #include <fstream>
 #include <atomic>
+#include <optional>
 
 #if UF_USE_CPPTRACE
 #define VK_REGISTER_HANDLE( handle ) if ( ext::vulkan::settings::validation::checkpoints ) {\
@@ -128,11 +130,31 @@ uf::stl::vector<ext::vulkan::RenderMode*> ext::vulkan::renderModes = {
 	new ext::vulkan::BaseRenderMode,
 };
 uf::stl::unordered_map<uf::stl::string, ext::vulkan::RenderMode*> ext::vulkan::renderModesMap;
+std::atomic<size_t> ext::vulkan::renderModeRevision{ 0 };
 
 namespace {
+	const uf::stl::vector<ext::vulkan::RenderMode*>& fetchRenderModesCached();
 	uf::stl::vector<ext::vulkan::RenderMode*> fetchRenderModes( bool initGraphics = false ) {
+		return fetchRenderModesCached();
+	}
+	// The list itself, good until this thread asks again: for the ones that only look through it
+	const uf::stl::vector<ext::vulkan::RenderMode*>& fetchRenderModesCached() {
 		auto& scene = uf::scene::getCurrentScene(); 
-		auto/*&*/ graph = scene.getGraph();
+		auto graph = scene.getGraph();
+
+		// rebuilt only when a render mode is made, copied or destroyed, or the scene changes
+		struct Cache {
+			size_t revision = (size_t) -1;
+			std::optional<decltype(graph)> snapshot;
+			uf::stl::vector<ext::vulkan::RenderMode*> registered, result;
+			uf::stl::vector<uf::stl::string> names; // of `result`
+		};
+		static thread_local Cache cache;
+		const size_t revision = ext::vulkan::renderModeRevision.load();
+		bool valid = cache.revision == revision && cache.snapshot && &cache.snapshot->get() == &graph.get() && cache.registered == ext::vulkan::renderModes;
+		for ( size_t i = 0; valid && i < cache.result.size(); ++i ) valid = cache.result[i]->metadata.name == cache.names[i];
+		if ( valid ) return cache.result;
+		UF_PROFILE_ZONE("renderer: render mode list rebuilt");
 
 		uf::stl::vector<uf::renderer::RenderMode*> renderModes = ext::vulkan::renderModes;
 		for ( auto entity : graph ) {
@@ -178,7 +200,9 @@ namespace {
 		}
 		renderModes.insert( renderModes.end(), end.begin(), end.end() );
 
-		return renderModes;
+		cache.revision = revision; cache.snapshot.emplace( graph ); cache.registered = ext::vulkan::renderModes; cache.result = renderModes;
+		cache.names.clear(); for ( auto* renderMode : renderModes ) cache.names.emplace_back( renderMode->metadata.name );
+		return cache.result;
 	}
 }
 
@@ -270,9 +294,9 @@ VkSampleCountFlagBits ext::vulkan::sampleCount( uint8_t count ) {
 }
 bool ext::vulkan::hasRenderMode( const uf::stl::string& name, bool isName ) {
 	if ( isName && ext::vulkan::renderModesMap.count(name) > 0 ) return true;
-	auto renderModes = ::fetchRenderModes();
+	auto& renderModes = ::fetchRenderModesCached();
 	for ( auto& renderMode: renderModes ) {
-		if ( isName && renderMode->getName() == name ) return true;
+		if ( isName && renderMode->metadata.name == name ) return true;
 		else if ( renderMode->getType() == name ) return true;
 	}
 	return false;
@@ -308,12 +332,13 @@ ext::vulkan::RenderMode& ext::vulkan::addRenderMode( ext::vulkan::RenderMode* mo
 }
 ext::vulkan::RenderMode& ext::vulkan::getRenderMode( const uf::stl::string& name, bool isName ) {
 	if ( isName && renderModesMap.count(name) > 0 ) return *renderModesMap[name];
-	auto renderModes = ::fetchRenderModes();
+	UF_PROFILE_ZONE("renderer: getRenderMode (not in the map)");
+	auto& renderModes = ::fetchRenderModesCached();
 	RenderMode* target = renderModes[0];
 	for ( auto& renderMode: renderModes ) {
 		if ( isName ) {
-			if ( renderMode->getName() == "" )  target = renderMode;
-			if ( renderMode->getName() == name ) {
+			if ( renderMode->metadata.name == "" )  target = renderMode;
+			if ( renderMode->metadata.name == name ) {
 				target = renderMode;
 				break;
 			}
@@ -333,12 +358,12 @@ uf::stl::vector<ext::vulkan::RenderMode*> ext::vulkan::getRenderModes( const uf:
 }
 uf::stl::vector<ext::vulkan::RenderMode*> ext::vulkan::getRenderModes( const uf::stl::vector<uf::stl::string>& names, bool isName ) {
 	uf::stl::vector<RenderMode*> targets;
-	auto renderModes = ::fetchRenderModes();
+	auto& renderModes = ::fetchRenderModesCached();
 #if 1
 	// this way keeps the render mode ordered as requested
 	for ( auto& name : names ) {
 		for ( auto& renderMode: renderModes ) {
-			if ( (isName && renderMode->getName() == name) || (!isName && renderMode->getType() == name) ) {
+			if ( (isName && renderMode->metadata.name == name) || (!isName && renderMode->getType() == name) ) {
 				targets.emplace_back( renderMode );
 			}
 		}
@@ -519,7 +544,7 @@ void ext::vulkan::tick() {
 	}
 
 	auto& scene = uf::scene::getCurrentScene(); 
-	auto/*&*/ graph = scene.getGraph();
+	auto graph = scene.getGraph();
 	for ( auto entity : graph ) {
 		if ( entity->hasComponent<ext::vulkan::Graphics>() ) {
 			auto& graphics = entity->getComponent<ext::vulkan::Graphics>();
@@ -539,6 +564,11 @@ void ext::vulkan::tick() {
 
 	auto tasks = uf::thread::schedule( settings::invariant::multithreadedRecording );
 	for ( auto& renderMode : renderModes ) { if ( !renderMode || (renderMode->executed && !renderMode->execute) ) continue;
+		if ( uf::profile::enabled ) {
+			if ( ext::vulkan::states::rebuild ) uf::profile::count( FMT_FORMAT( "renderer rebuild (global flag): {}", renderMode->getDisplayName() ).c_str() );
+			else if ( renderMode->rebuild ) uf::profile::count( FMT_FORMAT( "renderer rebuild (its own flag): {}", renderMode->getDisplayName() ).c_str() );
+			else if ( renderMode->rerecord ) uf::profile::count( FMT_FORMAT( "renderer re-record: {}", renderMode->getDisplayName() ).c_str() );
+		}
 		if ( ext::vulkan::states::rebuild || renderMode->rebuild ) tasks.queue([renderMode]{
 			renderMode->synchronize();
 			renderMode->cleanupAllCommands();
@@ -563,6 +593,7 @@ void ext::vulkan::tick() {
 //	ext::vulkan::mutex.unlock();
 }
 void ext::vulkan::render() {
+	UF_PROFILE_ZONE("renderer render");
 //	ext::vulkan::mutex.lock();
 	ext::vulkan::flushCommandBuffers();
 
@@ -796,100 +827,36 @@ void ext::vulkan::destroy( bool soft ) {
 
 	// check for any leaked resources
 	if ( ext::vulkan::settings::validation::checkpoints ) {
-		UF_MSG_DEBUG("Leaked resources:");
+		UF_MSG_DEBUG_IN(Memory, "Leaked resources:");
 
-		for ( auto& resource : ext::vulkan::Resource<VkBuffer_T*>::handles ) {
-			auto name = TYPE_NAME(VkBuffer_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VmaAllocator_T*>::handles ) {
-			auto name = TYPE_NAME(VmaAllocator_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkInstance_T*>::handles ) {
-			auto name = TYPE_NAME(VkInstance_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkSurfaceKHR_T*>::handles ) {
-			auto name = TYPE_NAME(VkSurfaceKHR_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkDevice_T*>::handles ) {
-			auto name = TYPE_NAME(VkDevice_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkPipelineCache_T*>::handles ) {
-			auto name = TYPE_NAME(VkPipelineCache_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkCommandBuffer_T*>::handles ) {
-			auto name = TYPE_NAME(VkCommandBuffer_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkCommandPool_T*>::handles ) {
-			auto name = TYPE_NAME(VkCommandPool_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkFence_T*>::handles ) {
-			auto name = TYPE_NAME(VkFence_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkAccelerationStructureKHR_T*>::handles ) {
-			auto name = TYPE_NAME(VkAccelerationStructureKHR_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkQueryPool_T*>::handles ) {
-			auto name = TYPE_NAME(VkQueryPool_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkDescriptorSetLayout_T*>::handles ) {
-			auto name = TYPE_NAME(VkDescriptorSetLayout_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkPipeline_T*>::handles ) {
-			auto name = TYPE_NAME(VkPipeline_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkPipelineLayout_T*>::handles ) {
-			auto name = TYPE_NAME(VkPipelineLayout_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkDescriptorPool_T*>::handles ) {
-			auto name = TYPE_NAME(VkDescriptorPool_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkSemaphore_T*>::handles ) {
-			auto name = TYPE_NAME(VkSemaphore_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkImage_T*>::handles ) {
-			auto name = TYPE_NAME(VkImage_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkFramebuffer_T*>::handles ) {
-			auto name = TYPE_NAME(VkFramebuffer_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkRenderPass_T*>::handles ) {
-			auto name = TYPE_NAME(VkRenderPass_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkImageView_T*>::handles ) {
-			auto name = TYPE_NAME(VkImageView_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkShaderModule_T*>::handles ) {
-			auto name = TYPE_NAME(VkShaderModule_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkSwapchainKHR_T*>::handles ) {
-			auto name = TYPE_NAME(VkSwapchainKHR_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
-		for ( auto& resource : ext::vulkan::Resource<VkSampler_T*>::handles ) {
-			auto name = TYPE_NAME(VkSampler_T*);
-			UF_MSG_DEBUG("Orphaned resource: {}: {} (owned by: {})", name, (void*) resource.handle, resource.id );
-		}
+		auto report = [&]<typename T>() {
+			for ( auto& resource : ext::vulkan::Resource<T>::handles ) {
+				UF_MSG_DEBUG_IN(Memory, "Orphaned resource: {}: {} (owned by: {})", TYPE_NAME(T), (void*) resource.handle, resource.id );
+			}
+		};
+		report.template operator()<VkBuffer_T*>();
+		report.template operator()<VmaAllocator_T*>();
+		report.template operator()<VkInstance_T*>();
+		report.template operator()<VkSurfaceKHR_T*>();
+		report.template operator()<VkDevice_T*>();
+		report.template operator()<VkPipelineCache_T*>();
+		report.template operator()<VkCommandBuffer_T*>();
+		report.template operator()<VkCommandPool_T*>();
+		report.template operator()<VkFence_T*>();
+		report.template operator()<VkAccelerationStructureKHR_T*>();
+		report.template operator()<VkQueryPool_T*>();
+		report.template operator()<VkDescriptorSetLayout_T*>();
+		report.template operator()<VkPipeline_T*>();
+		report.template operator()<VkPipelineLayout_T*>();
+		report.template operator()<VkDescriptorPool_T*>();
+		report.template operator()<VkSemaphore_T*>();
+		report.template operator()<VkImage_T*>();
+		report.template operator()<VkFramebuffer_T*>();
+		report.template operator()<VkRenderPass_T*>();
+		report.template operator()<VkImageView_T*>();
+		report.template operator()<VkShaderModule_T*>();
+		report.template operator()<VkSwapchainKHR_T*>();
+		report.template operator()<VkSampler_T*>();
 	}
 }
 void ext::vulkan::synchronize( uint8_t flag ) {
@@ -928,23 +895,6 @@ void ext::vulkan::flushCommandBuffers() {
 		return true;
 	});
 }
-#if 0
-	// process reusable commands
-	{
-		for ( auto& pair : device.reusable.commandBuffers ) {
-			auto queueType = pair.first;
-			auto& cb = pair.second;
-			auto& commandBuffer = cb.commandBuffer;
-
-			auto queue = device.getQueue( queueType );
-			auto commandPool = device.getCommandPool( queueType );
-
-			VK_CHECK_RESULT(vkQueueWaitIdle( queue ));
-			vkResetCommandBuffer(device, commandPool, 1, &commandBuffer);
-			cb.state = 0;
-		}
-	}
-#endif
 }
 
 uf::stl::string ext::vulkan::allocatorStats() {

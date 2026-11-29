@@ -1,0 +1,180 @@
+#if UF_USE_LGS
+#include "mis_internal.h"
+
+namespace impl {
+	void loadMaterials( pod::Graph& graph, impl::DarkContext& ctx ) {
+		auto& storage = uf::graph::getStorage(graph);
+		uf::stl::vector<uint8_t> missing_pixels = { 255, 0, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 0, 255, 255 };
+		uf::stl::vector<uint8_t> buffer;
+
+		for ( const auto& matName : graph.materials ) {
+			auto& image = storage.images[matName].data;
+			if ( !image.getPixels().empty() ) continue; // already loaded
+
+			bool loaded = false;
+			uf::stl::string family = "";
+			uf::stl::string texName = matName;
+
+			size_t slashPos = matName.find('/');
+			if ( slashPos != uf::stl::string::npos ) {
+				family = matName.substr(0, slashPos);
+				texName = matName.substr(slashPos + 1);
+			}
+
+			uf::stl::string targetPath = "";
+			if ( ctx.fileDatabase.count(matName) ) {
+				targetPath = ctx.fileDatabase[matName];
+			} else {
+				for ( const auto& fam : ctx.families ) {
+					if ( ctx.fileDatabase.count(fam + "/" + texName) ) {
+						targetPath = ctx.fileDatabase[fam + "/" + texName];
+						family = fam;
+						break;
+					}
+				}
+			}
+			if ( targetPath.empty() && ctx.fileDatabase.count(texName) ) {
+				targetPath = ctx.fileDatabase[texName];
+			}
+
+			if ( !targetPath.empty() && uf::io::readAsBuffer( buffer, targetPath ) ) {
+				uf::stl::string lowerTarget = targetPath;
+				std::transform(lowerTarget.begin(), lowerTarget.end(), lowerTarget.begin(), ::tolower);
+
+				if ( lowerTarget.ends_with(".pcx") ) {
+					if ( !family.empty() ) ext::lgs::loadPalette( family, ctx.palettes[family] );
+					const uint8_t* palette = (!family.empty() && !ctx.palettes[family].empty()) ? ctx.palettes[family].data() : nullptr;
+					if ( !ext::lgs::loadPcx( image, buffer, palette ) ) {
+						UF_MSG_ERROR("Failed to load PCX: {}", targetPath);
+					} else {
+						loaded = true;
+					}
+				} else if ( uf::image::open(image, buffer, targetPath ) ) {
+					loaded = true;
+				}
+
+				if ( loaded && lowerTarget.find("/anim/") != uf::stl::string::npos ) {
+					UF_MSG_DEBUG_IN(Asset, "Animated texture found: {}", targetPath);
+				}
+			}
+
+			if ( !loaded ) {
+				UF_MSG_DEBUG_IN(Asset, "Could not load material: {}", matName);
+				image.loadFromBuffer( missing_pixels, { 2, 2 }, 8, 4 );
+			}
+			bool hasTransparency = false;
+			if ( image.channels == 4 && !image.pixels.empty() ) {
+				for ( size_t i = 3; i < image.pixels.size(); i += 4 ) {
+					if ( image.pixels[i] == 255 ) continue;
+					hasTransparency = true;
+					break;
+				}
+			}
+
+			size_t imageID = graph.images.size();
+			size_t textureID = graph.textures.size();
+
+			graph.images.emplace_back( matName );
+			graph.textures.emplace_back( matName );
+			storage.textures[matName].index = imageID;
+
+			auto& material = storage.materials[matName];
+			material.colorBase = { 1.0f, 1.0f, 1.0f, 1.0f };
+			material.factorRoughness = 1.0f;
+			material.factorMetallic = 0.0f;
+			material.factorOcclusion = 1.0f;
+			material.factorAlphaCutoff = 0.5f;
+			material.indexAlbedo = textureID;
+			material.indexNormal = -1;
+			material.indexEmissive = -1;
+			material.indexMetallicRoughness = -1;
+			material.indexOcclusion = -1;
+			material.indexCubemap = -1;
+		/*
+			if ( hasTransparency ) {
+				material.modeAlpha = pod::Material::AlphaMode::MASK;
+			}
+		*/
+			uf::stl::string mtlPath = targetPath;
+			size_t extPos = mtlPath.find_last_of('.');
+			if ( extPos != uf::stl::string::npos ) {
+				mtlPath = mtlPath.substr(0, extPos) + ".mtl";
+			}
+
+			uf::stl::vector<uint8_t> mtlBuffer;
+			if ( uf::io::exists( mtlPath ) && uf::io::readAsBuffer( mtlBuffer, mtlPath ) ) {
+				uf::stl::string mtlText(mtlBuffer.begin(), mtlBuffer.end());
+				std::transform(mtlText.begin(), mtlText.end(), mtlText.begin(), ::tolower);
+
+				UF_MSG_DEBUG_IN(Asset, "Found NewDark MTL for: {}: {}", matName, mtlText);
+			}
+		}
+	}
+
+	void processMaterials( pod::Graph& graph, impl::DarkContext& ctx ) {
+		auto& storage = uf::graph::getStorage(graph);
+
+		uf::stl::unordered_set<uf::stl::string> updated;
+		
+		for ( auto nodeID = 0; nodeID < graph.nodes.size(); ++nodeID ) {
+			auto& node = graph.nodes[nodeID];
+			if ( !(0 <= node.mesh && node.mesh < graph.meshes.size()) ) continue;
+
+			auto& renderMeta = node.metadata["dark"]["render"];
+			if ( !renderMeta.isObject() ) continue;
+
+			float alpha = renderMeta["alpha"].as<float>(1.0f);
+			float selfIllum = renderMeta["emissive"].as<float>(0.0f);
+			bool unlit = renderMeta["unlit"].as<bool>(false);
+
+			// If this node uses standard opaque/lit rendering, no patching needed.
+			if ( alpha >= 1.0f && selfIllum <= 0.0f && !unlit ) continue;
+
+			// Check if this node owns a light (for tinting emissives)
+			auto nameID = FMT_FORMAT( "{}_{}", node.name, nodeID );
+			auto lightName = node.name;
+			if ( graph.lights.count( nameID ) > 0 ) lightName = nameID;
+			bool hasLight = graph.lights.count( lightName ) > 0;
+
+			// Iterate primitives for materials
+			auto& primitives = storage.primitives.map[graph.primitives[node.mesh]];
+			for ( auto& primitive : primitives ) {
+				auto materialID = primitive.instance.materialID;
+				if ( !(0 <= materialID && materialID <= graph.materials.size()) ) continue;
+
+				auto& materialName = graph.materials[materialID];
+				auto& material = storage.materials[materialName];
+
+				if ( updated.count( materialName ) ) continue;
+				updated.insert( materialName );
+
+				// Apply Alpha
+				if ( alpha < 1.0f ) {
+					// Only override to BLEND if it wasn't already set to MASK (grates/fences)
+					if ( material.modeAlpha != pod::Material::AlphaMode::MASK ) {
+						material.modeAlpha = pod::Material::AlphaMode::BLEND;
+					}
+					// Multiply base color alpha
+					material.colorBase.w *= alpha;
+					UF_MSG_DEBUG_IN(Asset, "node={}, material={}, alpha={}", node.name, materialName, alpha);
+				}
+
+				// Apply Emissive (SelfIllum or Unlit)
+				if ( selfIllum > 0.0f || unlit ) {
+					material.modeAlpha = pod::Material::AlphaMode::EMISSIVE;
+					float glow = (selfIllum > 0.0f) ? selfIllum : 1.0f;
+
+					if ( hasLight ) {
+						auto& light = graph.lights[lightName];
+						material.colorEmissive = light.color * (light.intensity * glow);
+					} else {
+						material.colorEmissive = { glow, glow, glow, 1.0f };
+					}
+					UF_MSG_DEBUG_IN(Asset, "node={}, material={}, emissive={}", node.name, materialName, uf::vector::toString(material.colorEmissive));
+				}
+			}
+		}
+	}
+}
+
+#endif

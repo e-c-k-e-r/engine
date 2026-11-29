@@ -38,11 +38,7 @@ namespace uf {
 			std::function<bool(const uint8_t* data, size_t size, size_t fileOffset)> callback;
 		};
 
-	#if UF_COMPONENT_POINTERED_USERDATA
 		typedef pod::PointeredUserdata userdata_t;
-	#else
-		typedef pod::Userdata* userdata_t;
-	#endif
 
 		extern UF_API bool assertionLoad;
 		extern UF_API bool asyncQueue;
@@ -87,18 +83,10 @@ namespace uf {
 		template<typename T>
 		T& get( const uf::stl::string& url ) {
 			if ( !uf::asset::has( url ) ) {
-			#if UF_COMPONENT_POINTERED_USERDATA
 				uf::asset::map[url] = uf::pointeredUserdata::create<T>();
-			#else
-				uf::asset::map[url] = uf::userdata::create<T>();
-			#endif
 			}
 
-		#if UF_COMPONENT_POINTERED_USERDATA
 			return uf::pointeredUserdata::get<T>( uf::asset::map[url] );
-		#else
-			return uf::userdata::get<T>( uf::asset::map[url] );
-		#endif
 		}
 		template<typename T>
 		T& get( uf::asset::Payload& payload ) {
@@ -107,20 +95,12 @@ namespace uf {
 
 		template<typename T>
 		T& add( const uf::stl::string& url ) {
-		#if UF_COMPONENT_POINTERED_USERDATA
 			uf::asset::map[url] = uf::pointeredUserdata::create<T>();
-		#else
-			uf::asset::map[url] = uf::userdata::create<T>();
-		#endif
 			return uf::asset::get<T>( url );
 		}
 		template<typename T>
 		T& add( const uf::stl::string& url, const T& copy ) {
-		#if UF_COMPONENT_POINTERED_USERDATA
 			uf::asset::map[url] = uf::pointeredUserdata::create<T>( copy );
-		#else
-			uf::asset::map[url] = uf::userdata::create<T>( copy );
-		#endif
 			return uf::asset::get<T>( url );
 		}
 	}

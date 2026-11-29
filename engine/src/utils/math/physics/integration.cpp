@@ -154,14 +154,11 @@ pod::Vector3f impl::accumulateImpulseTo(
 	return jDelta;
 }
 
-void impl::applyRollingResistance( pod::PhysicsBody& body, float dt ) {
+// per-body damping v *= 1 - damping * dt, rolling resistance is solved with contacts
+void impl::applyDamping( pod::PhysicsBody& body, float dt ) {
 	if ( body.inverseMass == 0.0f ) return;
-
-	float rollingFriction = 0.02f; // to-do: derive from material
-	float angularSpeed2 = uf::vector::magnitude( body.angularVelocity );
-	if ( angularSpeed2 < EPS2 ) return;
-
-	body.angularVelocity *= std::max(0.0f, 1.0f - rollingFriction * dt);
+	if ( body.linearDamping > 0.0f ) body.velocity *= std::max( 0.0f, 1.0f - body.linearDamping * dt );
+	if ( body.angularDamping > 0.0f && uf::vector::magnitude( body.angularVelocity ) >= EPS2 ) body.angularVelocity *= std::max( 0.0f, 1.0f - body.angularDamping * dt );
 }
 
 // snap velocity for grounded bodies
@@ -213,6 +210,11 @@ void impl::integrate( pod::PhysicsBody& body, float dt ) {
 	}
 
 
+	// move with the velocity the last solve left, then add this step's acceleration for the solver to cancel
+	// with gravity added first the position still went: a body held still on a slope crept down g sin(theta) dt^2 a step, one on a floor sank g dt^2
+	const auto previousVelocity = body.velocity;
+	const auto previousAngularVelocity = body.angularVelocity;
+
 	// linear integration
 	pod::Vector3f acceleration = (body.forceAccumulator * body.inverseMass);
 	acceleration += gravity; // apply gravity
@@ -232,13 +234,13 @@ void impl::integrate( pod::PhysicsBody& body, float dt ) {
 	}
 
 	// update position
-	transform.position += body.velocity * dt;
+	transform.position += previousVelocity * dt;
 
 	// update orientation
-	float angularSpeed2 = uf::vector::magnitude( body.angularVelocity );
+	float angularSpeed2 = uf::vector::magnitude( previousAngularVelocity );
 	if ( angularSpeed2 > EPS2 ) {
 		float angularSpeed = std::sqrt( angularSpeed2 );
-		pod::Quaternion<> dq = uf::quaternion::axisAngle( body.angularVelocity / angularSpeed, angularSpeed * dt);
+		pod::Quaternion<> dq = uf::quaternion::axisAngle( previousAngularVelocity / angularSpeed, angularSpeed * dt);
 		uf::transform::rotate( transform, dq );
 	}
 
@@ -265,8 +267,8 @@ void impl::integrate( pod::PhysicsBody& body, float dt ) {
 	body.forceAccumulator = {};
 	body.torqueAccumulator = {};
 
-	// apply rolling resistance
-	impl::applyRollingResistance( body, dt );
+	// damping
+	impl::applyDamping( body, dt );
 
 	// update activity state
 	impl::updateActivity( body, dt );

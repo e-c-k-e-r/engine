@@ -1,24 +1,23 @@
 #pragma once
 
+#include <atomic>
+#include <mutex>
+
 #include <uf/config.h>
 #include <uf/utils/userdata/userdata.h>
 #include <uf/utils/io/iostream.h>
 
 #include <uf/utils/memory/unordered_map.h>
+#include <uf/utils/memory/vector.h>
 #include <typeinfo>
 
-#define UF_COMPONENT_POINTERED_USERDATA 1 //
 
 namespace pod {
 	struct UF_API Component {
 		typedef TYPE_HASH_T id_t;
 		typedef uf::stl::unordered_map<pod::Component::id_t, pod::Component> container_t;
 
-	#if UF_COMPONENT_POINTERED_USERDATA
 		typedef pod::PointeredUserdata userdata_t;
-	#else
-		typedef pod::Userdata* userdata_t;
-	#endif
 
 		pod::Component::id_t id;
 		pod::Component::userdata_t userdata;
@@ -35,6 +34,41 @@ namespace uf {
 	protected:
 		static const bool m_addOn404 = true;
 		pod::Component::container_t m_container;
+		uint32_t m_revision = 0;
+		void componentsChanged() { ++m_revision; wake(); }
+		// what happened to this entity since its behaviors last looked, a token that wakes them
+	public:
+		static constexpr size_t sleepChannels = 5;
+		struct WakeToken;
+		class UF_API WakeQueue {
+		public:
+			void push( const WakeToken* token );
+			void take( uf::stl::vector<const WakeToken*>& out ); // out: what was queued since the last call
+			void forget( const WakeToken* token );
+			void clear();
+		protected:
+			std::mutex m_mutex;
+			uf::stl::vector<const WakeToken*> m_list;
+		};
+		struct WakeToken {
+			std::atomic<uint32_t> value{ 0 };
+			uint32_t sleptAt[sleepChannels] = { (uint32_t) -1, (uint32_t) -1, (uint32_t) -1, (uint32_t) -1, (uint32_t) -1 };
+			// scheduler state: a parked entity is skipped until wake() queues it in `parkedIn`, `slot` is its place
+			mutable std::atomic<WakeQueue*> parkedIn{ NULL };
+			mutable uint32_t slot = (uint32_t) -1;
+			// when the scheduled wake comes, in ms of the engine clock (0: none)
+			std::atomic<uint32_t> timer{ 0 };
+			// seq_cst so wake and the scheduler's park cannot both miss each other
+			void wake() {
+				value.store( value.load( std::memory_order_relaxed ) + 1, std::memory_order_seq_cst );
+				if ( WakeQueue* queue = parkedIn.load( std::memory_order_seq_cst ) ) queue->push( this );
+			}
+			WakeToken() = default;
+			WakeToken( const WakeToken& ) {} // a copy is a new entity's: starts at 0
+			WakeToken& operator=( const WakeToken& ) { return *this; }
+		};
+	protected:
+		WakeToken m_wake;
 	//	pod::Component::alias_t m_aliases;
 	public:
 		~Component();
@@ -44,6 +78,19 @@ namespace uf {
 	*/
 		template<typename T> pod::Component::id_t getType() const;
 		template<typename T> bool hasComponent() const;
+		uint32_t componentRevision() const { return m_revision; }
+		void wake() { m_wake.wake(); }
+		// wake the entity at `seconds` of the engine's clock (uf::time::current), instead of staying awake to watch it
+		// one wake is kept per entity
+		void wakeAt( double seconds );
+		static void UF_API wakeDue( double seconds );
+		// the behavior on `channel` found nothing to do at `token` until `seconds`
+		void sleepUntil( size_t channel, uint32_t token, double seconds ) { sleepAt( channel, token ); wakeAt( seconds ); }
+		uint32_t wakeToken() const { return m_wake.value.load( std::memory_order_relaxed ); }
+		void sleepAt( size_t channel, uint32_t token ) { m_wake.sleptAt[channel] = token; }
+		void stayAwake( size_t channel ) { m_wake.sleptAt[channel] = (uint32_t) -1; }
+		bool sleeping( size_t channel ) const { return m_wake.sleptAt[channel] == m_wake.value.load( std::memory_order_relaxed ); }
+		const WakeToken* wakeBlock() const { return &m_wake; }
 
 		template<typename T> pod::Component* getRawComponentPointer();
 		template<typename T> const pod::Component* getRawComponentPointer() const;
@@ -57,7 +104,6 @@ namespace uf {
 		template<typename T> T& addComponent( const T& = T() );
 		template<typename T> void deleteComponent();
 
-	#if UF_COMPONENT_POINTERED_USERDATA
 		pod::PointeredUserdata addComponent( pod::PointeredUserdata& userdata );
 		pod::PointeredUserdata moveComponent( pod::PointeredUserdata& userdata );
 		
@@ -66,6 +112,7 @@ namespace uf {
 			pod::Component::id_t id = uf::component::type<T>();
 			auto userdata = this->m_container[id].userdata;
 			this->m_container.erase( id );
+			componentsChanged();
 			return userdata;
 		}
 
@@ -73,22 +120,6 @@ namespace uf {
 			this->moveComponent( userdata );
 			return this->getComponent<T>();
 		}
-	#else
-		pod::Userdata* addComponent( pod::Userdata* userdata );
-		pod::Userdata* moveComponent( pod::Userdata*& userdata );
-		template<typename T>
-		pod::Userdata* detachComponent() {
-			pod::Component::id_t id = uf::component::type<T>();
-			auto userdata = this->m_container[id].userdata;
-			this->m_container.erase( id );
-			return userdata;
-		}
-
-		template<typename T> T& moveComponent( pod::Userdata*& userdata ) {
-			this->moveComponent( userdata );
-			return this->getComponent<T>();
-		}
-	#endif
 
 		void destroyComponents();
 	};

@@ -33,6 +33,7 @@ namespace spec {
 		public:
 			void pushEvent( const uf::Hooks::name_t& name, const pod::Hook::userdata_t& payload );
 			template<typename T> void pushEvent( const uf::Hooks::name_t& name, const T& payload );
+			void dispatchEvents();
 			static bool focused;
 
 			UF_API_CALL Window();
@@ -88,4 +89,4 @@ namespace spec {
 	}
 }
 
-#include "universal.inl"
+#include "universal.inl"

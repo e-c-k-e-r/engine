@@ -71,6 +71,13 @@ size_t uf::instantiator::collect( uint8_t level ) {
 	::queueMutex.lock();
 	uf::stl::vector<uf::Entity*> queued = std::move( uf::instantiator::queue );
 	::queueMutex.unlock();
+	// an entity must not be freed twice, however it ended up in the queue twice
+	{
+		uf::stl::vector<uf::Entity*> seen;
+		seen.reserve( queued.size() );
+		for ( auto* p : queued ) if ( std::find( seen.begin(), seen.end(), p ) == seen.end() ) seen.emplace_back( p );
+		queued = std::move( seen );
+	}
 
 	for ( auto& p : queued ) {
 		if ( p->hasComponent<uf::SceneBehavior::Metadata>() ) continue;
@@ -138,7 +145,7 @@ void uf::instantiator::registerBehavior( const uf::stl::string& name, const pod:
 	if ( !uf::instantiator::behaviors ) uf::instantiator::behaviors = new uf::stl::unordered_map<uf::stl::string, pod::Behavior>;
 	(*uf::instantiator::behaviors)[name] = behavior;
 #if UF_INSTANTIATOR_ANNOUNCE
-	UF_MSG_DEBUG("Registered behavior for {} | {}", name, behavior.type.name().str());
+	UF_MSG_DEBUG_IN(Engine, "Registered behavior for {} | {}", name, behavior.type.name().str());
 #endif
 }
 void uf::instantiator::registerBinding( const uf::stl::string& object, const uf::stl::string& behavior ) {
@@ -148,7 +155,7 @@ void uf::instantiator::registerBinding( const uf::stl::string& object, const uf:
 	instantiator.behaviors.emplace_back( behavior );
 	
 #if UF_INSTANTIATOR_ANNOUNCE
-	UF_MSG_DEBUG("Registered binding: {} and {}: {}", object, behavior, instantiator.behaviors.size());
+	UF_MSG_DEBUG_IN(Engine, "Registered binding: {} and {}: {}", object, behavior, instantiator.behaviors.size());
 #endif
 }
 
@@ -175,7 +182,7 @@ void uf::instantiator::bind( const uf::stl::string& name, uf::Entity& entity ) {
 		if ( uf::instantiator::behaviors->count( name ) == 0 ) return;
 		auto& behavior = (*uf::instantiator::behaviors)[name];
 	#if UF_INSTANTIATOR_ANNOUNCE
-		UF_MSG_DEBUG("Attaching {} | {} to {}", name, behavior.type.name().str(), entity.getName());
+		UF_MSG_DEBUG_IN(Engine, "Attaching {} | {} to {}", name, behavior.type.name().str(), entity.getName());
 	#endif
 		entity.addBehavior(behavior);
 		return;
@@ -184,7 +191,7 @@ void uf::instantiator::bind( const uf::stl::string& name, uf::Entity& entity ) {
 	for ( auto& name : instantiator.behaviors ) {
 		auto& behavior = (*uf::instantiator::behaviors)[name];
 	#if UF_INSTANTIATOR_ANNOUNCE
-		UF_MSG_DEBUG("Attaching {} | {} to {}", name, behavior.type.name().str(), entity.getName());
+		UF_MSG_DEBUG_IN(Engine, "Attaching {} | {} to {}", name, behavior.type.name().str(), entity.getName());
 	#endif
 		entity.addBehavior(behavior);
 	}

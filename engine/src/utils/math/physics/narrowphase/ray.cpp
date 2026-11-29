@@ -73,7 +73,10 @@ bool impl::rayAabb( const pod::Ray& ray, const pod::PhysicsBody& body, pod::RayQ
 		auto extents = (body.bounds.max - body.bounds.min) * 0.5f;
 		auto absLocal = uf::vector::abs( local );
 
-		if ( absLocal.x > absLocal.y && absLocal.x > absLocal.z ) {
+		if ( tMin <= 0.0f ) {
+			// starts inside: hits where it starts (distance 0, see raySphere) and has no face, so the normal is back along the ray
+			rayHit.contact.normal = -ray.direction;
+		} else if ( absLocal.x > absLocal.y && absLocal.x > absLocal.z ) {
 			rayHit.contact.normal = { (local.x > 0 ? 1.0f : -1.0f), 0, 0 };
 		} else if ( absLocal.y > absLocal.z ) {
 			rayHit.contact.normal = { 0, (local.y > 0 ? 1.0f : -1.0f), 0 };
@@ -111,7 +114,7 @@ bool impl::rayObb( const pod::Ray& ray, const pod::PhysicsBody& body, pod::RayQu
 		else if ( absDelta.y > absDelta.z ) localNormal.y = localDelta.y > 0 ? 1.0f : -1.0f;
 		else localNormal.z = localDelta.z > 0 ? 1.0f : -1.0f;
 
-		rayHit.contact.normal = uf::quaternion::rotate( tA.orientation, localNormal );
+		rayHit.contact.normal = tMin <= 0.0f ? -ray.direction : uf::vector::normalize( uf::quaternion::rotate( tA.orientation, localNormal ) ); // inside: see rayAabb
 	}
 	return true;
 }
@@ -125,6 +128,17 @@ bool impl::raySphere( const pod::Ray& ray, const pod::PhysicsBody& body, pod::Ra
 	float a = uf::vector::dot( ray.direction, ray.direction );
 	float b = 2.0f * uf::vector::dot( oc, ray.direction );
 	float c = uf::vector::dot( oc, oc ) - r*r;
+
+	// ray starting inside hits at distance 0 with the way back as normal
+	if ( c <= 0.0f ) {
+		if ( 0.0f >= rayHit.contact.penetration ) return false;
+		rayHit.hit = true;
+		rayHit.body = &body;
+		rayHit.contact.point = ray.origin;
+		rayHit.contact.normal = -ray.direction;
+		rayHit.contact.penetration = 0.0f;
+		return true;
+	}
 
 	float disc = b*b - 4*a*c;
 
@@ -175,6 +189,19 @@ bool impl::rayCapsule( const pod::Ray& ray, const pod::PhysicsBody& body, pod::R
 	auto d = p2 - p1;			// segment direction
 	auto m = ray.origin - p1;
 	auto n = ray.direction;
+
+	{
+		auto closest = impl::closestPointOnSegment( ray.origin, p1, p2 );
+		if ( uf::vector::magnitude( ray.origin - closest ) <= r * r ) {
+			if ( 0.0f >= rayHit.contact.penetration ) return false;
+			rayHit.hit = true;
+			rayHit.body = &body;
+			rayHit.contact.point = ray.origin;
+			rayHit.contact.normal = -n;
+			rayHit.contact.penetration = 0.0f;
+			return true;
+		}
+	}
 
 	float md = uf::vector::dot(m, d);
 	float nd = uf::vector::dot(n, d);

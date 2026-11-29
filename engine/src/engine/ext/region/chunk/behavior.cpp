@@ -29,9 +29,6 @@ namespace {
 		auto& metadataJson = this->getComponent<uf::Serializer>();
 
 		auto& mesh = this->getComponent<uf::Mesh>();
-	#if 0
-		auto& collider = this->getComponent<pod::PhysicsState>();
-	#endif
 		
 		auto& graphic = this->getComponent<uf::Graphic>();
 		auto& texture = graphic.material.textures.emplace_back();
@@ -69,19 +66,6 @@ namespace {
 			uf::graph::convert( self );
 		}
 
-		#if 0
-		{
-			auto& phyziks = metadataJson["physics"];
-
-			if ( phyziks["mass"].as<float>() != 0.0f ) collider.stats.inverseMass = 1.0f / phyziks["mass"].as<float>();
-			collider.stats.friction = phyziks["friction"].as(collider.stats.friction);
-			collider.stats.restitution = phyziks["restitution"].as(collider.stats.restitution);
-			collider.stats.inertia = uf::vector::decode( phyziks["inertia"], collider.stats.inertia );
-			collider.stats.gravity = uf::vector::decode( phyziks["gravity"], collider.stats.gravity );
-
-			uf::physics::impl::create( self, mesh, !phyziks["static"].as<bool>(true) );
-		}
-		#endif
 	}
 }
 void ext::RegionChunkBehavior::initialize( uf::Object& self ) {
@@ -94,7 +78,7 @@ void ext::RegionChunkBehavior::initialize( uf::Object& self ) {
 		if ( !uf::asset::has( payload ) ) uf::asset::load( payload );
 		const auto& image = uf::asset::get<uf::Image>( payload );
 
-		UF_MSG_DEBUG("LOADING: {} // {}", payload.filename, uf::string::toString(transform.position));
+		UF_MSG_DEBUG_IN(Scene, "LOADING: {} // {}", payload.filename, uf::string::toString(transform.position));
 
 		::load( self, image );
 	});

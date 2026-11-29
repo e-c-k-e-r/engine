@@ -6,6 +6,7 @@
 #include <uf/engine/asset/asset.h>
 
 #include <mutex>
+#include <uf/utils/singletons/pre_main.h>
 
 UF_BEHAVIOR_REGISTER_CPP(ext::AudioEmitterBehavior)
 // TICK IS NOW TRUE!
@@ -20,6 +21,7 @@ void ext::AudioEmitterBehavior::initialize( uf::Object& self ) {
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
 
 	this->addHook( "sound:Stop.%UID%", [&](ext::json::Value& json){
+		this->wake();
 		uf::stl::string filename = json["filename"].as<uf::stl::string>();
 		auto& pools = emitter.get();
 		if ( pools.count(filename) > 0 ) {
@@ -28,6 +30,7 @@ void ext::AudioEmitterBehavior::initialize( uf::Object& self ) {
 	});
 
 	this->addHook( "sound:Emit.%UID%", [&]( pod::PCM& waveform ){
+		this->wake();
 		/*
 		uf::stl::string fakeUri = FMT_FORMAT("pcm_dynamic_{}", (size_t)&waveform);
 		if ( !uf::asset::has(fakeUri) ) {
@@ -39,6 +42,7 @@ void ext::AudioEmitterBehavior::initialize( uf::Object& self ) {
 	});
 
 	this->addHook( "sound:Emit.%UID%", [&](ext::json::Value& json){
+		this->wake();
 		//if ( uf::audio::muted ) return;
 
 		if ( ext::json::isNull(json["volume"]) ) json["volume"] = metadataJson["audio"]["volume"];
@@ -99,6 +103,7 @@ void ext::AudioEmitterBehavior::initialize( uf::Object& self ) {
 	});
 
 	this->addHook( "sound:QueueTrack.%UID%", [&](ext::json::Value& payload){
+		this->wake();
 		uf::stl::string filename = payload["filename"].as<uf::stl::string>();
 		int layer = payload["layer"].as<int>(1);
 		uf::stl::string channelName = FMT_FORMAT("managed_bgm_channel_{}", layer);
@@ -110,6 +115,7 @@ void ext::AudioEmitterBehavior::initialize( uf::Object& self ) {
 	});
 
 	this->addHook( "sound:PlayTrack.%UID%", [&](ext::json::Value& payload){
+		this->wake();
 		auto filename = payload["filename"].as<uf::stl::string>();
 
 		if ( filename == "" && !metadata.tracks.empty() ) {
@@ -136,6 +142,7 @@ void ext::AudioEmitterBehavior::initialize( uf::Object& self ) {
 	});
 
 	this->addHook( "asset:Load.%UID%", [&](pod::payloads::assetLoad& payload){
+		this->wake();
 		if ( !uf::asset::isExpected( payload, uf::asset::Type::AUDIO ) ) return;
 		if ( !uf::asset::has( payload ) ) uf::asset::load( payload );
 
@@ -178,13 +185,11 @@ void ext::AudioEmitterBehavior::initialize( uf::Object& self ) {
 }
 
 void ext::AudioEmitterBehavior::tick( uf::Object& self ) {
+	const uint32_t token = this->wakeToken();
 	auto& metadata = this->getComponent<ext::AudioEmitterBehavior::Metadata>();
 	auto& metadataJson = this->getComponent<uf::Serializer>();
 	auto& emitter = this->getComponent<uf::SoundEmitter>();
 
-#if UF_ENTITY_METADATA_USE_JSON
-	metadata.deserialize(self, metadataJson);
-#endif
 
 	auto& transform = this->getComponent<pod::Transform<>>();
 	float distance = uf::audio::distance( transform.position );
@@ -274,8 +279,13 @@ void ext::AudioEmitterBehavior::tick( uf::Object& self ) {
 			}
 		}
 	}
+
+	// nothing playing and no track to follow: nothing to do until a handler above wakes it
+	bool trackActive = metadata.tracks.count( metadata.current ) > 0 && metadata.tracks[metadata.current].active;
+	if ( emitter.empty() && !trackActive ) this->sleepAt( uf::scene::SLEEP_AUDIO, token ); else this->stayAwake( uf::scene::SLEEP_AUDIO );
 }
 
+static uf::StaticInitialization AudioEmitterBehaviorSleeper( []{ uf::scene::registerSleeper( &ext::AudioEmitterBehavior::tick, uf::scene::SLEEP_AUDIO ); } );
 void ext::AudioEmitterBehavior::render( uf::Object& self ){}
 void ext::AudioEmitterBehavior::destroy( uf::Object& self ){}
 void ext::AudioEmitterBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){

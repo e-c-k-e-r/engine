@@ -172,7 +172,7 @@ void ext::adp::load( pod::AudioClip& clip ) {
 	clip.info.format = (ctx->header.channels == 2) ? AL_FORMAT_STEREO16 : AL_FORMAT_MONO16;
 #endif
 
-	UF_MSG_DEBUG("filename={}, streamed={}", clip.filename, clip.streamed);
+	UF_MSG_DEBUG_IN(Audio, "filename={}, streamed={}", clip.filename, clip.streamed);
 	if ( !clip.streamed ) {
 		uf::stl::vector<uint8_t> rawAdp(ctx->header.dataSize);
 		ctx->file.read(ctx->file.handle, rawAdp.data(), ctx->header.dataSize);

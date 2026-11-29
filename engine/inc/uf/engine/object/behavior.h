@@ -34,6 +34,7 @@ namespace uf {
 				uf::stl::string filename = "";
 				struct {
 					size_t mtime = 0;
+					double nextCheck = 0;
 					bool enabled = false;
 				} hotReload;
 
@@ -52,6 +53,13 @@ namespace uf {
 				pod::Transform<> initial;
 				bool trackParent = false;
 			} transform;
+			// which components the tick cares about, as of `revision` (looked up once, not every frame)
+			struct {
+				uint32_t revision = (uint32_t) -1;
+				bool audioSource = false;
+				bool audioEmitter = false;
+				bool graph = false;
+			} components;
 		);
 	}
 }

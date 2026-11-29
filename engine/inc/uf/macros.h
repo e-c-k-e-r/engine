@@ -48,7 +48,9 @@
 	#define UF_MSG(CATEGORY, ...) uf::io::log(CATEGORY, __FILE__, __FUNCTION__, __LINE__, #__VA_ARGS__);
 #endif
 
-#define UF_MSG_DEBUG(...) if (UF_DEBUG)		UF_MSG("DEBUG", __VA_ARGS__);
+// debug lines have a runtime category; UF_MSG_DEBUG is the "General" one
+#define UF_MSG_DEBUG_IN(CATEGORY, ...) if ( UF_DEBUG && uf::io::wanted( uf::io::category::CATEGORY ) ) UF_MSG("DEBUG " #CATEGORY, __VA_ARGS__);
+#define UF_MSG_DEBUG(...) 					UF_MSG_DEBUG_IN(General, __VA_ARGS__)
 #define UF_MSG_INFO(...) 					UF_MSG("INFO", __VA_ARGS__);
 #define UF_MSG_WARNING(...) 				UF_MSG("WARNING", __VA_ARGS__);
 #define UF_MSG_ERROR(...) 					UF_MSG("ERROR", __VA_ARGS__);
@@ -108,21 +110,12 @@
 #define TYPE_SANITIZE(T) std::remove_cv_t<std::remove_reference_t<T>>
 
 #if UF_CTTI
-#if 0
-	#include <ctti/ctti.hpp>
-	#define TYPE_INDEX_T decltype(ctti::type_id_of<void>())
-	#define TYPE_HASH_T decltype(ctti::type_id_of<void>().hash())
-	#define TYPE(T) ctti::type_id_of<TYPE_SANITIZE(T)>()
-	#define TYPE_HASH(T) TYPE(T).hash()
-	#define TYPE_NAME(T) ctti::name_of<TYPE_SANITIZE(T)>()
-#else
 	#include <ctti/type_id.hpp>
 	#define TYPE_INDEX_T ctti::type_id_t
 	#define TYPE_HASH_T ctti::detail::hash_t
 	#define TYPE(T) ctti::type_id<TYPE_SANITIZE(T)>()
 	#define TYPE_HASH(T) TYPE(T).hash()
 	#define TYPE_NAME(T) ctti::nameof<T>().str()
-#endif
 #else
 	#define TYPE_INDEX_T std::type_index
 	#define TYPE_HASH_T std::size_t
@@ -171,6 +164,8 @@
 
 	#undef UF_MSG
 	#define UF_MSG(...) {}
+	#undef UF_MSG_DEBUG_IN
+	#define UF_MSG_DEBUG_IN(...) {}
 #endif
 
 #if UF_ENV_DREAMCAST

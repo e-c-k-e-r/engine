@@ -14,7 +14,7 @@ namespace {
 	std::mutex mutex;
 }
 
-#define UF_THREAD_ANNOUNCE(...) UF_MSG_DEBUG(__VA_ARGS__)
+#define UF_THREAD_ANNOUNCE(...) UF_MSG_DEBUG_IN(Thread, __VA_ARGS__)
 
 void uf::thread::start( pod::Thread& thread ) { if ( thread.running ) return;
 	// running must be set before the OS thread exists: tick() is `while ( thread.running )`, a thread that ran first read false and exited
@@ -109,11 +109,13 @@ std::shared_ptr<pod::Thread::Tasks::Tracker> uf::thread::execute( pod::Thread::T
 	} else {
 		// resolve the pool once per call, fetchWorker() took the thread-map lock per task (~800 a frame)
 		const int limit = uf::thread::workers;
-		uf::stl::vector<pod::Thread*> pool;
-		pool.reserve( limit );
+		static thread_local uf::stl::vector<pod::Thread*> pool;
+		pool.clear();
 		for ( int i = 0; i < limit; ++i ) pool.emplace_back( &uf::thread::get( FMT_FORMAT("{} {}", tasks.name, i) ) );
 
-		uf::stl::vector<uf::stl::vector<pod::Thread::function_t>> batches( limit );
+		static thread_local uf::stl::vector<uf::stl::vector<pod::Thread::function_t>> batches;
+		batches.resize( limit );
+		for ( auto& batch : batches ) batch.clear();
 		for ( auto& task : tasks.container ) {
 			int picked = -1;
 			for ( int tries = 0; tries < limit && picked < 0; ++tries ) {

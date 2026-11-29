@@ -17,7 +17,8 @@ bool impl::capsuleCapsule( const pod::PhysicsBody& a, const pod::PhysicsBody& b,
 	float dist = std::sqrt( dist2 );
 	
 	auto contact = ( pA + pB ) * 0.5f;
-	auto normal = impl::normalizeDelta( delta, dist );
+	auto between = ( B1 + B2 ) * 0.5f - ( A1 + A2 ) * 0.5f;
+	auto normal = impl::normalizeDelta( delta, dist, uf::vector::magnitude( between ) > EPS2 ? uf::vector::normalize( between ) : pod::Vector3f{ 1, 0, 0 } );
 	float penetration = r - dist;
 
 	manifold.points.emplace_back(pod::Contact{ contact, normal, penetration });
@@ -38,6 +39,15 @@ bool impl::capsuleAabb( const pod::PhysicsBody& a, const pod::PhysicsBody& b, po
 	float dist2 = uf::vector::magnitude( delta );
 	if ( dist2 > r * r ) return false;
 	float dist = std::sqrt( dist2 );
+
+	// axis through the box has no closest point direction, EPA finds the real one
+	if ( dist <= EPS ) {
+		pod::Simplex simplex;
+		if ( impl::gjk( a, b, simplex ) ) {
+			auto result = impl::epa( a, b, simplex );
+			if ( uf::vector::isValid( result.point ) && impl::generateClippingManifold( a, b, result, manifold ) ) return true;
+		}
+	}
 
 	float penetration = r - dist;
 	auto normal = ( dist > EPS ) ? ( delta / dist ) : pod::Vector3f{0,1,0};
@@ -70,7 +80,7 @@ bool impl::capsulePlane( const pod::PhysicsBody& a, const pod::PhysicsBody& b, p
 			auto contact = p - normal * ((dist + r) * 0.5f);
 
 			float penetration = r - dist;
-			manifold.points.emplace_back(pod::Contact{ contact, normal, penetration });
+			manifold.points.emplace_back(pod::Contact{ contact, -normal, penetration });
 			collided = true;
 		}
 	}
@@ -96,7 +106,9 @@ bool impl::capsuleSphere( const pod::PhysicsBody& a, const pod::PhysicsBody& b, 
 	float dist = std::sqrt( dist2 );
 
 	float penetration = r - dist;
-	auto normal = impl::normalizeDelta( delta, dist );
+	// sphere centre on the capsule axis: use middle of capsule to sphere, not a fixed up
+	auto between = sphereCenter - ( p1 + p2 ) * 0.5f;
+	auto normal = impl::normalizeDelta( delta, dist, uf::vector::magnitude( between ) > EPS2 ? uf::vector::normalize( between ) : pod::Vector3f{ 1, 0, 0 } );
 	auto contact = closest + normal * (capsule.collider.capsule.radius - penetration * 0.5f );
 
 	manifold.points.emplace_back(pod::Contact{ contact, normal, penetration });

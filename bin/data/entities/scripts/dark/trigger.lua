@@ -15,32 +15,24 @@ local hasFired = false
 
 ent:bind( "tick", function(self)
 	if not physicsBody:initialized() then return end
-	if triggerOnce and hasFired then return end
+	if triggerOnce and hasFired then return false end -- nothing left to do (it is called again only when the entity is woken: a collision)
 
 	local currentCollisions = {}
-	local collisionEvents = physicsBody:getCollisionEvents()
 
-	for i, event in ipairs(collisionEvents) do
-		local other = nil
-		if event.a:getObject():uid() == ent:uid() then
-			other = event.b
-		elseif event.b:getObject():uid() == ent:uid() then
-			other = event.a
+	-- (the uids of what touches it: a table of numbers, where the events were a table of userdata that each took a few calls into the engine to read)
+	for _, otherUid in ipairs( physicsBody:getTouching() ) do
+		currentCollisions[otherUid] = true
+
+		if triggerPlayer then
+			local otherEnt = entities.get( otherUid )
+			if not otherEnt or otherEnt:name() ~= "Player" then return end
 		end
 
-		if other then
-			local otherEnt = other:getObject()
-			local otherUid = otherEnt:uid()
-			currentCollisions[otherUid] = true
-
-			if triggerPlayer and otherEnt:name() ~= "Player" then return end
-
-			if not touching[otherUid] then
-				touching[otherUid] = true
-				if triggerOnEnter then
-					ent:queueHook("link:Broadcast.%UID%", { message = "TurnOn" }, 0)
-					if triggerOnce then hasFired = true end
-				end
+		if not touching[otherUid] then
+			touching[otherUid] = true
+			if triggerOnEnter then
+				ent:queueHook("link:Broadcast.%UID%", { message = "TurnOn" }, 0)
+				if triggerOnce then hasFired = true end
 			end
 		end
 	end
@@ -56,4 +48,7 @@ ent:bind( "tick", function(self)
 			end
 		end
 	end
-end )
+
+	-- asleep (not called, no Lua at all) until the entity is woken (a collision wakes it), while nothing is touching it: this is what almost every trigger does almost every frame
+	return next(touching) ~= nil
+end, { sleeps = true } )

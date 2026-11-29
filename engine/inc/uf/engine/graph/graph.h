@@ -23,6 +23,12 @@ namespace pod {
 	struct UF_API Graph {
 		uf::stl::string name = "";
 		uf::Serializer metadata;
+		uint32_t metadataRevision = 0;
+		struct Flags {
+			uint32_t revision = (uint32_t) -1;
+			bool skinned = false; // metadata["renderer"]["skinned"]
+			bool drawArmature = false; // metadata["debug"]["draw"]["armature"]
+		} flags;
 
 		pod::Node root;
 		uf::stl::vector<pod::Node> nodes; //
@@ -136,6 +142,27 @@ namespace pod {
 				uf::renderer::Texture2D depthPyramid;
 			} buffers;
 
+			struct TickCache {
+				struct Item {
+					uf::Entity** entity = NULL;
+					pod::Instance::Object* object = NULL;
+					uint32_t revision = (uint32_t) -1;
+					pod::Transform<>* transform = NULL;
+					pod::Transform<> flat;
+					bool flatValid = false;
+					bool prevStale = false;
+				};
+				uf::stl::vector<Item> items;
+				uint32_t entitiesRevision = (uint32_t) -1, objectsRevision = (uint32_t) -1;
+				size_t keys = 0;
+				// last uploaded objects so unmoved ones are not touched; set uploadedValid = false after writing the buffer elsewhere
+				uf::stl::vector<pod::Instance::Object> objects;
+				bool uploadedValid = false;
+				TickCache() = default;
+				TickCache( const TickCache& ) {}
+				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; objects.clear(); uploadedValid = false; return *this; }
+			} tickCache;
+
 			bool stale = false;
 			bool shouldRebind = false; 
 
@@ -158,6 +185,10 @@ namespace uf {
 	namespace graph {
 		pod::Node* UF_API find( pod::Graph& graph, int32_t index );
 		pod::Node* UF_API find( pod::Graph& graph, const uf::stl::string& name );
+
+		inline void metadataChanged( pod::Graph& graph ) { ++graph.metadataRevision; }
+		const pod::Graph::Flags& UF_API flags( pod::Graph& );
+		inline bool skinned( pod::Graph& graph ) { return flags( graph ).skinned; }
 
 		pod::Matrix4f UF_API local( pod::Graph&, int32_t );
 		pod::Matrix4f UF_API matrix( pod::Graph&, int32_t );

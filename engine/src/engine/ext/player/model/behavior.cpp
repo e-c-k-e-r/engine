@@ -45,9 +45,6 @@ void ext::PlayerModelBehavior::tick( uf::Object& self ) {
 
 	if ( !metadata.hide || metadata.set || this->getChildren().size() != 1 ) return;
 	auto& metadataJson = this->getComponent<uf::Serializer>();
-#if UF_ENTITY_METADATA_USE_JSON
-	metadata.deserialize();
-#endif
 #if !UF_USE_OPENGL
 	this->process([&](uf::Entity* entity){
 		if ( !entity->hasComponent<uf::Graphic>() ) return;

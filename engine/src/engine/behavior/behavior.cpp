@@ -92,7 +92,7 @@ void uf::Behaviors::tick() {
 	for ( auto& behavior : m_behaviors ) {
 		if ( behavior.traits.ticks ) {
 			auto& fun = behavior.tick;
-			UF_MSG_DEBUG("{}: {}", uf::string::toString(self), behavior.type.name().str() );
+			UF_MSG_DEBUG_IN(Engine, "{}: {}", uf::string::toString(self), behavior.type.name().str() );
 			fun(self);
 		}
 	}

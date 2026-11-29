@@ -99,15 +99,16 @@ void impl::solveSliderConstraint( pod::Constraint& constraint, float dt ) {
 	float currentDist = uf::vector::dot( positionError, waA );
 	if ( currentDist < joint.lowerLimit || currentDist > joint.upperLimit ) {
 		float invMassN = impl::computeEffectiveMass( a, b, rA, rB, waA );
-		UF_ASSERT( invMassN > EPS );
+		if ( invMassN > EPS ) {
 
-		float limitError = (currentDist < joint.lowerLimit) ? (currentDist - joint.lowerLimit) : (currentDist - joint.upperLimit);
-		float bias = (uf::physics::settings.baumgarteCorrectionPercent / dt) * limitError;
-		float j = -(uf::vector::dot(relVel, waA) + bias) / invMassN;
+			float limitError = (currentDist < joint.lowerLimit) ? (currentDist - joint.lowerLimit) : (currentDist - joint.upperLimit);
+			float bias = (uf::physics::settings.baumgarteCorrectionPercent / dt) * limitError;
+			float j = -(uf::vector::dot(relVel, waA) + bias) / invMassN;
 
-		float min = ( currentDist < joint.lowerLimit ) ? 0.0f : -FLT_MAX;
-		float max = ( currentDist < joint.lowerLimit ) ? FLT_MAX : 0.0f;
-		impl::applyImpulseTo( a, b, rA, rB, waA, j, joint.accumulatedLimitImpulse, min, max );
+			float min = ( currentDist < joint.lowerLimit ) ? 0.0f : -FLT_MAX;
+			float max = ( currentDist < joint.lowerLimit ) ? FLT_MAX : 0.0f;
+			impl::applyImpulseTo( a, b, rA, rB, waA, j, joint.accumulatedLimitImpulse, min, max );
+		}
 	}
 }
 

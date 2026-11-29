@@ -14,8 +14,11 @@ namespace uf {
 		void UF_API initialize( uf::Object& );
 		void UF_API initialize( pod::World& );
 		
+		// frame loop calls tick() at the start; with settings.async steps run between dispatch() and join()
 		void UF_API tick();
 		void UF_API tick( uf::Object& );
+		void UF_API dispatch();
+		void UF_API join();
 
 		void UF_API tick( float );
 		void UF_API tick( uf::Object&, float );
@@ -25,6 +28,8 @@ namespace uf {
 		void UF_API terminate( uf::Object& );
 		void UF_API terminate( pod::World& );
 
+		void UF_API sync( pod::World& );
+		void UF_API present( pod::World& );
 		void UF_API step( pod::World&, float dt );
 		void UF_API substep( pod::World&, float dt, int substeps );
 
@@ -58,11 +63,14 @@ namespace uf {
 		pod::World& UF_API getWorld();
 		const pod::CollisionEvent::events_t& UF_API getCollisionEvents( const pod::World& world );
 		pod::CollisionEvent::events_t UF_API getCollisionEvents( const pod::PhysicsBody& body );
+		uf::stl::vector<size_t> UF_API getTouching( const pod::PhysicsBody& body );
+		bool UF_API hasCollisionEvents( const pod::PhysicsBody& body );
 		uf::stl::string UF_API getCollisionMaterialName( const pod::CollisionEvent& event );
 
 		pod::PhysicsBody& UF_API create( uf::Object&, float mass = 0.0f, const pod::Vector3f& = {}, const pod::Quaternion<>& = {0,0,0,1} );
 		pod::PhysicsBody& UF_API create( pod::World&, uf::Object&, float mass = 0.0f, const pod::Vector3f& = {}, const pod::Quaternion<>& = {0,0,0,1} );
 		void UF_API destroy( uf::Object& );
 		void UF_API destroy( pod::PhysicsBody& );
+		void UF_API queueDestroy( uf::Object& );
 	}
 }

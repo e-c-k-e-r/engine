@@ -15,6 +15,8 @@
 #include <uf/utils/mesh/mesh.h>
 
 #include <cfloat>
+#include <atomic>
+#include <mutex>
 
 #define ASSERT_COLLIDER_TYPES( A, B ) UF_ASSERT( a.collider.type == pod::ShapeType::A && b.collider.type == pod::ShapeType::B );
 
@@ -176,8 +178,13 @@ namespace pod {
 		// warm-start cached values
 		int lifetime = 0;
 		pod::Vector3f tangent;
+		pod::Vector3f tangent2;
 		float accumulatedNormalImpulse = 0.0f;
-		float accumulatedTangentImpulse = 0.0f;
+		float accumulatedTangentImpulse = 0.0f; // along tangent
+		float accumulatedTangentImpulse2 = 0.0f; // along tangent2
+		float accumulatedRollingImpulse = 0.0f;
+		float accumulatedRollingImpulse2 = 0.0f; // ...and about tangent2
+		float accumulatedSpinImpulse = 0.0f;
 		float accumulatedPseudoImpulse = 0.0f;
 	
 		uint32_t featureA = (uint32_t)(-1);
@@ -239,6 +246,11 @@ namespace pod {
 		size_t pairKey;
 		pod::PhysicsBody* a;
 		pod::PhysicsBody* b;
+		// last contact of a pair, so asleep pairs keep reporting as touching
+		pod::Vector3f point = {};
+		pod::Vector3f normal = {};
+		uint32_t featureA = (uint32_t)(-1);
+		uint32_t featureB = (uint32_t)(-1);
 
 		bool operator<(const PairState& other) const {
 			return pairKey < other.pairKey;
@@ -312,15 +324,24 @@ namespace pod {
 		};
 	};
 
+	// how two contacting materials combine, the later one in the list wins
+	enum class CombineMode : uint8_t { AVERAGE, MIN, MULTIPLY, MAX };
+
 	struct PhysicsMaterial {
 		float restitution = 0.2f;
 		float staticFriction = 0.5f;
 		float dynamicFriction = 0.3f;
+		float spinningFriction = 0.0f;
+		float rollingFriction = 0.0f;
+		pod::CombineMode frictionCombine = pod::CombineMode::AVERAGE;
+		pod::CombineMode restitutionCombine = pod::CombineMode::MIN; // what it always was here
 	};
 	
 	struct Activity {
 		bool awake = true;
 		bool grounded = false;
+		bool allowSleep = true;
+		bool kinematic = false;
 		pod::PhysicsBody* referenceFrame = NULL;
 		float sleepTimer = 0.0f;
 		int32_t islandID = -1;
@@ -362,6 +383,7 @@ namespace pod {
 		uf::stl::vector<pod::Constraint*> constraints;
 		uf::stl::vector<pod::PairState> active;
 		uf::stl::vector<pod::CollisionEvent> events;
+		uf::stl::vector<uf::stl::vector<pod::Contact>> spareContacts;
 	};
 }
 	
@@ -390,6 +412,8 @@ namespace pod {
 		pod::Vector3f linearFactor = { 1.0f, 1.0f, 1.0f }; // probably better to just have a bitmask for these.......
 		pod::Vector3f angularFactor = { 1.0f, 1.0f, 1.0f };
 		pod::Vector3f inverseInertiaTensor = { 1, 1, 1 };
+		float linearDamping = 0.0f;
+		float angularDamping = 0.02f;
 
 		pod::Vector3f gravity = { NAN, NAN, NAN }; // an invalid gravity will fallback to world gravity
 
@@ -397,6 +421,24 @@ namespace pod {
 		pod::Collider collider;
 		pod::PhysicsMaterial material;
 		pod::Activity activity;
+
+		// what the entity was last given and holds, in its transform's local space
+		struct Pose {
+			bool valid = false;
+			uint32_t pass = 0;
+			pod::Vector3f prevPosition = {}, currPosition = {}, presentedPosition = {};
+			pod::Quaternion<> prevOrientation = { 0, 0, 0, 1 }, currOrientation = { 0, 0, 0, 1 }, presentedOrientation = { 0, 0, 0, 1 };
+		} pose;
+
+		// the simulation's own world-space transform, so a step needs no flattening
+		// sync() reads the entity's, present() writes it
+		pod::Transform<> sim;
+		bool simTouched = false;
+		pod::Transform<>* entityTransform = NULL;
+		pod::PhysicsBody* owner = NULL;
+		pod::PhysicsBody* parent = NULL;
+		const pod::Transform<>* parentSeen = NULL;
+		uint32_t parentRevision = 0; // World::bodiesRevision at that lookup
 	};
 }
 
@@ -408,7 +450,8 @@ namespace pod {
 		bool resolveBlockContact = true; // attempts to resolve an invalid BlockNxN solve with an BlockN-1xN-1 solve
 		bool useGjk = false; // currently don't have a way to broadphase mesh => narrowphase tri via GJK
 		
-		bool async = false; // dedicated thread for physics sim
+		bool async = false;
+		bool interpolate = true;
 		float timestep = 1.0f / 60.0f; // timestep for fixed step ticks
 		bool fixedStep = true; // run physics simulation with a fixed delta time (with accumulation), rather than rely on actual engine deltatime
 		uint32_t substeps = 4; // number of substeps per frame tick
@@ -417,7 +460,6 @@ namespace pod {
 		uint32_t broadphaseBvhCapacity = 1; // number of bodies per leaf node
 		uint32_t meshBvhCapacity = 1; // number of triangles per leaf node
 
-		bool flattenTransforms = true; // flatten transforms before a step, then unflattens it at end of step (to solve a problem involving hierarchies)
 
 		// additionally flattens a BVH for linear iteration, rather than a recursive / stack-based traversal
 		bool flattenBvhBodies = true;
@@ -476,6 +518,30 @@ namespace pod {
 
 		pod::CollisionEvent::events_t collisionEvents;
 		pod::CollisionEvent::array_t activeCollisions;
+		pod::CollisionEvent::array_t previousCollisions;
+
+		// collision events by body, built on first ask after a change (`mutable`): scripts ask every frame
+		struct EventIndex {
+			std::mutex mutex;
+			std::atomic<bool> valid{ false };
+			const pod::CollisionEvent* data = NULL; // what it was built from
+			size_t size = 0;
+			uf::stl::vector<std::pair<const pod::PhysicsBody*, uint32_t>> entries;
+			EventIndex() = default;
+			EventIndex( const EventIndex& ) {}
+			EventIndex& operator=( const EventIndex& ) { valid = false; return *this; }
+		};
+		mutable EventIndex eventIndex;
+
+		struct BodyIndex {
+			uf::stl::unordered_map<const pod::Transform<>*, pod::PhysicsBody*> map;
+			uint32_t revision = (uint32_t) -1;
+			BodyIndex() = default;
+			BodyIndex( const BodyIndex& ) {}
+			BodyIndex& operator=( const BodyIndex& ) { map.clear(); revision = (uint32_t) -1; return *this; }
+		};
+		BodyIndex bodyIndex;
+		uint32_t bodiesRevision = 0;
 	};
 }
 

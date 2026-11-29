@@ -293,11 +293,22 @@ bool impl::triangleCapsule( const pod::TriangleWithNormal& tri, const pod::Physi
 	float dist = std::sqrt( dist2 );
 	auto delta = ( closestSeg - closest );
 
-	// to-do: properly derive the contact information
 	auto triNormal = impl::triangleNormal( tri );
-	auto normal = ( dist > EPS ) ? ( delta / dist ) : triNormal;
-	float penetration = r - dist;
-	if ( uf::vector::dot( normal, triNormal ) > 0.98f ) normal = triNormal;
+	pod::Vector3f normal;
+	float penetration;
+	if ( dist > EPS ) {
+		normal = delta / dist;
+		penetration = r - dist;
+		if ( uf::vector::dot( normal, triNormal ) > 0.98f ) normal = triNormal;
+	} else {
+		// axis goes through the triangle, closest points say nothing of direction
+		float d1 = uf::vector::dot( p1 - tri.points[0], triNormal );
+		float d2 = uf::vector::dot( p2 - tri.points[0], triNormal );
+		float out = r - std::min( d1, d2 );
+		float through = r + std::max( d1, d2 );
+		if ( out <= through ) { normal = triNormal; penetration = out; }
+		else { normal = -triNormal; penetration = through; }
+	}
 
 #if REORIENT_NORMALS_ON_CONTACT
 	if ( uf::vector::dot( normal, delta ) < 0.0f ) normal = -normal;

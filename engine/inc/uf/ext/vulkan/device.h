@@ -193,6 +193,21 @@ namespace ext {
 			// RAII
 			void initialize();
 			void destroy();
+		private:
+			// the stages of initialize(), in order
+			void enumerateInstanceExtensions();
+			void createInstance( const uf::stl::vector<uf::stl::string>& instanceLayers );
+			void setupDebugMessenger();
+			void pickPhysicalDevice( uf::stl::vector<VkPhysicalDevice>& physicalDevices );
+			void queryPhysicalDevice();
+			void planQueues( VkQueueFlags requestedQueueTypes, uf::stl::vector<VkDeviceQueueCreateInfo>& queueCreateInfos, uf::stl::vector<uf::stl::vector<float>>& queuePriorities );
+			void createLogicalDevice( const uf::stl::vector<VkPhysicalDevice>& physicalDevices );
+			void setupQueues();
+			void chooseColorFormat();
+			void chooseDepthFormat();
+			void createPipelineCache();
+			void createAllocator();
+			void loadFunctions();
 		};
 	}
 }

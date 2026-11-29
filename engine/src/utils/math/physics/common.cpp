@@ -19,9 +19,12 @@ void impl::wakeBody( pod::PhysicsBody& body ) {
 
 	body.activity.awake = true;
 
-	if ( body.inverseMass == 0.0f ) {
-		body.bounds = impl::computeAABB( body );
-		if ( body.world ) body.world->staticBvh.dirty = true;
+	if ( body.inverseMass == 0.0f && !body.activity.kinematic ) {
+		// static bodies live in the static BVH, only dirty it for a body that moved or was asleep
+		auto bounds = impl::computeAABB( body );
+		bool moved = !wasAwake || bounds.min != body.bounds.min || bounds.max != body.bounds.max;
+		body.bounds = bounds;
+		if ( moved && body.world ) body.world->staticBvh.dirty = true;
 	}
 }
 // marks body as awake
@@ -53,18 +56,16 @@ void impl::updateActivity( pod::PhysicsBody& body, float dt ) {
 	float linSpeed2 = uf::vector::magnitude( velocity );
 	float angSpeed2 = uf::vector::magnitude( body.angularVelocity );
 
-	// body is nearly still
-	if ( linSpeed2 < pod::Activity::linearSleepEpsilon * pod::Activity::linearSleepEpsilon &&
+	// how long it has been still, consecutively: this only keeps the time, the island decides (see buildIslands: an island sleeps as a whole, when every body in it has been
+	// still for pod::Activity::sleepThreshold, and never because one body of it was). It used to put the body to sleep here, by itself, after a quarter of the time if it was
+	// grounded, and to keep the timer across movement (0.3 s still, a bump, 0.3 s still = asleep), so two touching bodies woke each other forever out of step and a stack
+	// that was perfectly at rest never went to sleep
+	if ( body.activity.allowSleep &&
+		linSpeed2 < pod::Activity::linearSleepEpsilon * pod::Activity::linearSleepEpsilon &&
 		angSpeed2 < pod::Activity::angularSleepEpsilon * pod::Activity::angularSleepEpsilon ) {
 		body.activity.sleepTimer += dt;
-		float threshold = pod::Activity::sleepThreshold;
-
-		if ( wasGrounded ) threshold *= 0.25f;
-		if ( body.activity.sleepTimer > threshold ) impl::sleepBody( body );
-	}
-	// body is moving, reset timer
-	else {
-		impl::wakeBody( body );
+	} else {
+		body.activity.sleepTimer = 0.0f;
 	}
 }
 
@@ -178,7 +179,8 @@ pod::Matrix3f impl::computeWorldInverseInertia( const pod::PhysicsBody& b ) {
 	if ( b.inverseMass == 0.0f ) return pod::Matrix3f{};
 
 	auto t = impl::getTransform( b );
-	pod::Matrix3f invI_local = uf::matrix::diagonal( b.inverseInertiaTensor );
+	// a locked axis (angularFactor 0) has no angular response, the solver used to take its share off the linear effect
+	pod::Matrix3f invI_local = uf::matrix::diagonal( b.inverseInertiaTensor * b.angularFactor );
 	pod::Matrix3f R = uf::quaternion::matrix3( t.orientation );
 
 #if 1
@@ -192,6 +194,15 @@ pod::Matrix3f impl::computeWorldInverseInertia( const pod::PhysicsBody& b ) {
 // a lot of collider v colliders use this semantic
 pod::Vector3f impl::normalizeDelta( const pod::Vector3f& delta, float dist, const pod::Vector3f& fallback ) {
 	return ( dist > EPS ) ? delta / dist : fallback;
+}
+
+float impl::combineMaterial( pod::CombineMode a, pod::CombineMode b, float valueA, float valueB ) {
+	switch ( std::max( a, b ) ) {
+		case pod::CombineMode::MIN: return std::min( valueA, valueB );
+		case pod::CombineMode::MULTIPLY: return valueA * valueB;
+		case pod::CombineMode::MAX: return std::max( valueA, valueB );
+		default: return ( valueA + valueB ) * 0.5f;
+	}
 }
 
 // computes the tangent of a normal
@@ -761,16 +772,11 @@ pod::AABB impl::computeAABB( const pod::PhysicsBody& body ) {
 			return impl::transformAabbToWorld( bounds, transform );
 		}
 		case pod::ShapeType::PLANE: {
-			// planes are infinite; use a large finite proxy box for broadphase
+			// planes are infinite, use a large finite proxy box for broadphase
 			// to-do: replace with a proper infinite-plane broadphase test
-			const auto& plane = body.collider.plane;
-			pod::Vector3f n = uf::vector::normalize( plane.normal );
-			pod::Vector3f t = impl::computeTangent( n );
-			pod::Vector3f b = uf::vector::normalize( uf::vector::cross( n, t ) );
-			pod::Vector3f center = n * plane.offset;
+			// a plane takes the half-space behind it, as big as the cube whatever way it faces; the old signed tangent sum was zero thick or inverted for sloped planes and walls
 			const float extent = 1.0e4f;
-			pod::Vector3f e = ( t + b + n ) * extent;
-			return { center - e, center + e };
+			return { { -extent, -extent, -extent }, { extent, extent, extent } };
 		} break;
 		case pod::ShapeType::TRIANGLE: {
 			// triangles are stored in world-space (transform is ignored in narrowphase)

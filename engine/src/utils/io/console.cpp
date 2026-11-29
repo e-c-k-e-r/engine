@@ -8,6 +8,8 @@
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/debug/profile.h>
+#include <uf/utils/tests/tests.h>
+#include <uf/utils/math/physics/impl.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/io/iostream.h>
@@ -306,7 +308,11 @@ namespace {
 			return runLua( code );
 		});
 
-		uf::console::registerCommand( "profile", "In-engine profiler: profile start|stop|reset|summary|counters|frames|dump [path]", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+		uf::console::registerCommand( "test", "Runs the unit tests whose name contains the argument (all when empty) and reports the failures", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+			return uf::unitTests::execute( trimmed( arguments ) );
+		});
+
+		uf::console::registerCommand( "profile", "In-engine profiler: profile start|stop|reset|summary|counters|allocations|behaviors|frames|dump [path]", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
 			return uf::profile::command( arguments );
 		});
 
@@ -327,6 +333,8 @@ namespace {
 			size_t entityCount = 0;
 			for ( uf::Scene* scene : uf::scene::scenes ) if ( scene ) entityCount += scene->getGraph().size();
 			uf::stl::string sceneName = uf::scene::scenes.empty() ? "none" : uf::scene::getCurrentScene().getName();
+			size_t bodyCount = 0;
+			if ( !uf::scene::scenes.empty() && uf::scene::getCurrentScene().hasComponent<pod::World>() ) bodyCount = uf::scene::getCurrentScene().getComponent<pod::World>().bodies.size();
 
 			uf::stl::string renderModeNames;
 			for ( auto* renderMode : uf::renderer::renderModes ) {
@@ -339,9 +347,9 @@ namespace {
 			if ( uf::paused ) state = uf::stepBudget > 0 ? FMT_FORMAT( "stepping={}", uf::stepBudget ) : "paused";
 
 		#if UF_USE_VULKAN
-			return FMT_FORMAT( "frame={} fps={:.2f} ms/frame={:.3f} entities={} scene={} renderModes={} surfaceless={} state={}", uf::time::frame, fps, msPerFrame, entityCount, sceneName, renderModeNames, uf::renderer::device.surfaceless, state );
+			return FMT_FORMAT( "frame={} fps={:.2f} ms/frame={:.3f} entities={} bodies={} scene={} renderModes={} surfaceless={} state={}", uf::time::frame, fps, msPerFrame, entityCount, bodyCount, sceneName, renderModeNames, uf::renderer::device.surfaceless, state );
 		#else
-			return FMT_FORMAT( "frame={} fps={:.2f} ms/frame={:.3f} entities={} scene={} renderModes={} state={}", uf::time::frame, fps, msPerFrame, entityCount, sceneName, renderModeNames, state );
+			return FMT_FORMAT( "frame={} fps={:.2f} ms/frame={:.3f} entities={} bodies={} scene={} renderModes={} state={}", uf::time::frame, fps, msPerFrame, entityCount, bodyCount, sceneName, renderModeNames, state );
 		#endif
 		});
 
@@ -380,6 +388,13 @@ namespace {
 			size_t refreshRate = uf::config["window"]["refresh rate"].as<size_t>( 60 );
 			uf::frameLimiter = multiplier > 0 ? 1.0 / ( (double)refreshRate * multiplier ) : 0.0f;
 			return FMT_FORMAT( "limiter={:.6f} ({} fps target)", uf::frameLimiter, multiplier > 0 ? (double)refreshRate * multiplier : 0.0 );
+		});
+
+		uf::console::registerCommand( "log", "Debug log categories: log (list them) | log <category|all> on|off", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+			auto words = uf::string::split( trimmed( arguments ), " " );
+			if ( words.empty() || words[0].empty() ) return uf::io::describeCategories();
+			if ( words.size() != 2 || ( words[1] != "on" && words[1] != "off" ) || !uf::io::setCategory( words[0], words[1] == "on" ) ) return "invalid invocation: log <category|all> on|off";
+			return uf::io::describeCategories();
 		});
 
 		uf::console::registerCommand( "entities", "Lists entities (name + location); entities [max], default 100", [&]( const uf::stl::string& arguments ) -> uf::stl::string {

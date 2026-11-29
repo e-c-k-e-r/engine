@@ -191,7 +191,7 @@ void ext::wav::load( pod::AudioClip& clip ) {
 		return;
 	}
 
-	UF_MSG_DEBUG("filename={}, streamed={}", clip.filename, clip.streamed);
+	UF_MSG_DEBUG_IN(Audio, "filename={}, streamed={}", clip.filename, clip.streamed);
 	if ( !clip.streamed ) {
 		pod::PCM pcm;
 		if ( funs::decode( &ctx->wav, pcm ) ) {

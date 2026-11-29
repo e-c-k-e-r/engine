@@ -166,7 +166,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto keyName = graph.images.emplace_back(key + i.name);
 			auto& image = storage.images[keyName].data;
 			if ( graph.metadata["debug"]["print"]["images"].as<bool>() ) {
-				UF_MSG_DEBUG("Image: {}", i.name );
+				UF_MSG_DEBUG_IN(Asset, "Image: {}", i.name );
 			}
 
 			if ( i.component == 4 ) {
@@ -206,7 +206,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto keyName = graph.samplers.emplace_back(key + s.name);
 			auto& sampler = storage.samplers[keyName];
 			if ( graph.metadata["debug"]["print"]["samplers"].as<bool>() ) {
-				UF_MSG_DEBUG("Sampler: {}", s.name );
+				UF_MSG_DEBUG_IN(Asset, "Sampler: {}", s.name );
 			}
 
 			sampler.descriptor.filter.min = getFilterMode( s.minFilter );
@@ -226,7 +226,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto keyName = graph.textures.emplace_back((t.name == "" ? graph.images[t.source] : (key + t.name)));
 			auto& texture = storage.textures[keyName];
 			if ( graph.metadata["debug"]["print"]["textures"].as<bool>() ) {
-				UF_MSG_DEBUG("Texture: {}", t.name );
+				UF_MSG_DEBUG_IN(Asset, "Texture: {}", t.name );
 			}
 
 			texture.index = t.source;
@@ -243,7 +243,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto keyName = graph.materials.emplace_back(key + m.name);
 			auto& material = storage.materials[keyName];
 			if ( graph.metadata["debug"]["print"]["materials"].as<bool>() ) {
-				UF_MSG_DEBUG("Material: {}", m.name );
+				UF_MSG_DEBUG_IN(Asset, "Material: {}", m.name );
 			}
 
 			material.indexAlbedo = m.pbrMetallicRoughness.baseColorTexture.index;
@@ -291,7 +291,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto meshID = graph.meshes.size();
 			auto keyName = graph.meshes.emplace_back(key + m.name);
 			if ( graph.metadata["debug"]["print"]["meshes"].as<bool>() ) {
-				UF_MSG_DEBUG("Mesh: {}", m.name );
+				UF_MSG_DEBUG_IN(Asset, "Mesh: {}", m.name );
 			}
 
 			graph.primitives.emplace_back(keyName);
@@ -354,7 +354,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto keyName = graph.skins.emplace_back(key + s.name);
 			auto& skin = storage.skins[keyName];
 			if ( graph.metadata["debug"]["print"]["skins"].as<bool>() ) {
-				UF_MSG_DEBUG("Skin: {}", s.name );
+				UF_MSG_DEBUG_IN(Asset, "Skin: {}", s.name );
 			}
 
 			skin.name = s.name;			
@@ -383,7 +383,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto keyName = graph.animations.emplace_back(key + a.name);
 			auto& animation = storage.animations[keyName];
 			if ( graph.metadata["debug"]["print"]["animations"].as<bool>() ) {
-				UF_MSG_DEBUG("Animation: {}", a.name );
+				UF_MSG_DEBUG_IN(Asset, "Animation: {}", a.name );
 			}
 
 			animation.name = a.name;
@@ -443,7 +443,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 		for ( auto& l : model.lights ) {
 			auto& light = graph.lights[l.name];
 			if ( graph.metadata["debug"]["print"]["lights"].as<bool>() ) {
-				UF_MSG_DEBUG("Light: {}", l.name );
+				UF_MSG_DEBUG_IN(Asset, "Light: {}", l.name );
 			}
 
 			light.range = l.range;

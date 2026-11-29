@@ -104,48 +104,6 @@ namespace {
 		return monitors;
 	}
 
-	#if 0
-			float getXftDPI(Display* dpy) {
-				char* rms = XResourceManagerString(dpy);
-				if (!rms) return 0.0f;
-
-				XrmInitialize();
-				XrmDatabase db = XrmGetStringDatabase(rms);
-				if (!db) return 0.0f;
-
-				XrmValue value;
-				char* type = nullptr;
-				if (XrmGetResource(db, "Xft.dpi", "Xft.dpi", &type, &value)) {
-					if (value.addr) {
-						return std::atof(value.addr);
-					}
-				}
-				return 0.0f;
-			}
-
-			float getRandRDPI(Display* dpy, int screen) {
-				Window root = RootWindow(dpy, screen);
-				XRRScreenResources* res = XRRGetScreenResourcesCurrent(dpy, root);
-				if (!res) return 96.0f;
-
-				XRROutputInfo* out_info = XRRGetOutputInfo(dpy, res, res->outputs[0]);
-				XRRCrtcInfo* crtc_info  = XRRGetCrtcInfo(dpy, res, out_info->crtc);
-
-				double mmWidth = out_info->mm_width;
-				double mmHeight = out_info->mm_height;
-				double width = crtc_info->width;
-				double height = crtc_info->height;
-
-				double dpiX = (width  * 25.4) / mmWidth;   // pixels per inch
-				double dpiY = (height * 25.4) / mmHeight;
-
-				XRRFreeCrtcInfo(crtc_info);
-				XRRFreeOutputInfo(out_info);
-				XRRFreeScreenResources(res);
-
-				return (dpiX + dpiY) * 0.5; // average
-			}
-	#endif
 
 	uf::stl::string KeySymToString(KeySym sym) {
 		char *name = XKeysymToString(sym);
@@ -1099,12 +1057,7 @@ bool spec::x11::Window::pollEvents(bool block) {
 	this->processEvents();
 
 	// Dispatch hook events from m_events (matching Win32 style)
-	while (!this->m_events.empty()) {
-		auto &event = this->m_events.front();
-		uf::hooks.call("window:Event", event.payload);
-		uf::hooks.call(event.name, event.payload);
-		this->m_events.pop();
-	}
+	this->dispatchEvents();
 	return true;
 }
 

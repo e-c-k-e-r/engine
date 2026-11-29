@@ -1,5 +1,6 @@
 #include <uf/utils/memory/allocator.h>
 #include <uf/utils/memory/pool.h>
+#include <uf/utils/debug/profile.h>
 
 namespace impl {
 	using alloc_func_t = void* (*)(size_t);
@@ -33,6 +34,7 @@ void uf::allocator::override( bool state ) {
 }
 
 void* uf::allocator::allocate( size_t n ) {
+	if ( uf::profile::enabled ) uf::profile::allocation( n );
 	return impl::alloc_fn( n );
 }
 

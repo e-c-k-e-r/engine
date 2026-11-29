@@ -14,6 +14,9 @@
 #include <vector>
 #if defined(__linux__)
 	#include <pthread.h>
+	#include <execinfo.h>
+	#include <dlfcn.h>
+	#include <cxxabi.h>
 #endif
 
 bool uf::profile::enabled = false;
@@ -25,12 +28,27 @@ namespace {
 		static constexpr size_t capacity = 1 << 14;
 		std::mutex mutex;
 		std::vector<Event> events = std::vector<Event>( capacity );
+		// allocations by the innermost zone, keyed by name pointer (open addressing, the hook can't allocate)
+		struct AllocationRow { std::atomic<const char*> name{ nullptr }; std::atomic<uint64_t> count{ 0 }, bytes{ 0 }; };
+		static constexpr size_t allocationSlots = 256;
+		AllocationRow allocations[allocationSlots];
+		// call stacks of one in every `sampleEvery` allocations, by hash
+		struct SiteRow { std::atomic<uint64_t> hash{ 0 }; std::atomic<uint64_t> samples{ 0 }, bytes{ 0 }; void* frames[16] = {}; const char* zone = nullptr; };
+		static constexpr size_t siteSlots = 512;
+		static constexpr uint32_t sampleEvery = 64;
+		SiteRow sites[siteSlots];
+		uint32_t sampleCounter = 0;
+		// time per behavior tick by function, same scheme as allocations
+		struct BehaviorRow { std::atomic<const void*> function{ nullptr }; std::atomic<uint64_t> calls{ 0 }, ns{ 0 }; };
+		static constexpr size_t behaviorSlots = 64;
+		BehaviorRow behaviors[behaviorSlots];
 		size_t head = 0; // total events ever written
 		int id = 0;
 		std::string name;
 	};
 	std::mutex buffersMutex;
 	std::vector<Buffer*> buffers;
+	thread_local const char* currentZone = nullptr; // the innermost zone open on this thread
 
 	Buffer& local() {
 		thread_local Buffer* buffer = nullptr;
@@ -84,12 +102,86 @@ void uf::profile::record( const char* name, uint64_t start, uint64_t end ) {
 	b.events[b.head++ % Buffer::capacity] = { name, start, end };
 }
 
+uint64_t uf::profile::allocations() {
+	uint64_t total = 0;
+	std::lock_guard<std::mutex> lock( buffersMutex );
+	for ( auto* b : buffers ) for ( auto& row : b->allocations ) total += row.count.load( std::memory_order_relaxed );
+	return total;
+}
+const char* uf::profile::enter( const char* name ) {
+	const char* previous = currentZone;
+	currentZone = name;
+	return previous;
+}
+void uf::profile::leave( const char* previous ) {
+	currentZone = previous;
+}
+void uf::profile::allocation( size_t bytes ) {
+	if ( !enabled ) return;
+	auto& b = local();
+	const char* zone = currentZone ? currentZone : "(outside any zone)";
+	size_t slot = ( (uintptr_t) zone >> 4 ) % Buffer::allocationSlots;
+	for ( size_t probe = 0; probe < Buffer::allocationSlots; ++probe, slot = ( slot + 1 ) % Buffer::allocationSlots ) {
+		auto& row = b.allocations[slot];
+		const char* current = row.name.load( std::memory_order_relaxed );
+		if ( current && current != zone ) continue;
+		if ( !current ) row.name.store( zone, std::memory_order_relaxed );
+		row.count.fetch_add( 1, std::memory_order_relaxed );
+		row.bytes.fetch_add( bytes, std::memory_order_relaxed );
+		break;
+	}
+#if defined(__linux__)
+	if ( ++b.sampleCounter % Buffer::sampleEvery == 0 ) {
+		void* frames[18];
+		int count = backtrace( frames, 18 );
+		if ( count > 2 ) {
+			uint64_t hash = 1469598103934665603ull;
+			for ( int i = 2; i < count && i < 18; ++i ) hash = ( hash ^ (uint64_t)(uintptr_t) frames[i] ) * 1099511628211ull;
+			hash |= 1;
+			size_t at = hash % Buffer::siteSlots;
+			for ( size_t probe = 0; probe < Buffer::siteSlots; ++probe, at = ( at + 1 ) % Buffer::siteSlots ) {
+				auto& site = b.sites[at];
+				uint64_t current = site.hash.load( std::memory_order_relaxed );
+				if ( current && current != hash ) continue;
+				if ( !current ) { for ( int i = 2; i < count && i < 18; ++i ) site.frames[i - 2] = frames[i]; site.zone = zone; site.hash.store( hash, std::memory_order_relaxed ); }
+				site.samples.fetch_add( 1, std::memory_order_relaxed );
+				site.bytes.fetch_add( bytes, std::memory_order_relaxed );
+				break;
+			}
+		}
+	}
+#endif
+}
+
 const char* uf::profile::intern( const uf::stl::string& name ) {
 	static std::mutex mutex; static std::map<std::string, std::unique_ptr<std::string>> names;
 	std::lock_guard<std::mutex> lock( mutex );
 	auto& slot = names[name.c_str()];
 	if ( !slot ) slot = std::make_unique<std::string>( name.c_str() );
 	return slot->c_str();
+}
+
+namespace {
+	std::mutex behaviorNamesMutex;
+	std::unordered_map<const void*, std::string> behaviorNames;
+}
+void uf::profile::behaviorName( const void* function, const char* name ) {
+	std::lock_guard<std::mutex> lock( behaviorNamesMutex );
+	behaviorNames[function] = name;
+}
+void uf::profile::behavior( const void* function, uint64_t ns ) {
+	if ( !enabled ) return;
+	auto& b = local();
+	size_t slot = ( (uintptr_t) function >> 4 ) % Buffer::behaviorSlots;
+	for ( size_t probe = 0; probe < Buffer::behaviorSlots; ++probe, slot = ( slot + 1 ) % Buffer::behaviorSlots ) {
+		auto& row = b.behaviors[slot];
+		const void* current = row.function.load( std::memory_order_relaxed );
+		if ( current && current != function ) continue;
+		if ( !current ) row.function.store( function, std::memory_order_relaxed );
+		row.calls.fetch_add( 1, std::memory_order_relaxed );
+		row.ns.fetch_add( ns, std::memory_order_relaxed );
+		break;
+	}
 }
 
 void uf::profile::gpu( const char* name, double ms ) {
@@ -143,6 +235,124 @@ namespace {
 		return out;
 	}
 
+	std::string sampledSites( size_t frames, const std::string& filter ) {
+	#if defined(__linux__)
+		struct Site { void* frames[16] = {}; const char* zone = nullptr; uint64_t samples = 0, bytes = 0; };
+		std::map<uint64_t, Site> sites;
+		{
+			std::lock_guard<std::mutex> lock( buffersMutex );
+			for ( auto* b : buffers ) for ( auto& row : b->sites ) {
+				uint64_t hash = row.hash.load( std::memory_order_relaxed );
+				if ( !hash || !row.samples.load( std::memory_order_relaxed ) ) continue;
+				auto& s = sites[hash]; std::copy( std::begin( row.frames ), std::end( row.frames ), std::begin( s.frames ) ); s.zone = row.zone;
+				s.samples += row.samples.load( std::memory_order_relaxed ); s.bytes += row.bytes.load( std::memory_order_relaxed );
+			}
+		}
+		std::vector<Site> sorted; for ( auto& [hash, s] : sites ) sorted.push_back( s );
+		std::sort( sorted.begin(), sorted.end(), []( auto& a, auto& b ) { return a.samples > b.samples; } );
+		auto name = []( void* address ) -> std::string {
+			Dl_info info;
+			if ( !dladdr( address, &info ) ) return fmt::format( "{}", address );
+			int status = 0; char* demangled = info.dli_sname ? abi::__cxa_demangle( info.dli_sname, nullptr, nullptr, &status ) : nullptr;
+			std::string out = demangled ? demangled : ( info.dli_sname ? info.dli_sname : "(local)" );
+			free( demangled );
+			out = out.size() > 90 ? out.substr( 0, 87 ) + "..." : out;
+			// module and offset for `addr2line -C -i -f -e <module> <offset>`
+			const char* module = info.dli_fname ? strrchr( info.dli_fname, '/' ) : nullptr;
+			return fmt::format( "{} [{}+0x{:x}]", out, module ? module + 1 : "?", (uintptr_t) address - (uintptr_t) info.dli_fbase );
+		};
+		std::string out = fmt::format( "\nbiggest allocation sites{} (1 in {} sampled, counts scaled; the frames are the call stack, innermost first)\n", filter.empty() ? "" : " through '" + filter + "'", Buffer::sampleEvery );
+		size_t shown = 0;
+		for ( size_t i = 0; i < sorted.size() && shown < ( filter.empty() ? 14 : 40 ); ++i ) {
+			std::string text; bool matches = filter.empty() || ( sorted[i].zone && std::string( sorted[i].zone ).find( filter ) != std::string::npos );
+			text = fmt::format( "      in zone '{}'\n", sorted[i].zone ? sorted[i].zone : "(none)" );
+			for ( int f = 0; f < 16 && sorted[i].frames[f]; ++f ) {
+				std::string n = name( sorted[i].frames[f] );
+				if ( !filter.empty() && n.find( filter ) != std::string::npos ) matches = true;
+				if ( f < 6 ) text += fmt::format( "      {}\n", n );
+			}
+			if ( !matches ) continue;
+			++shown;
+			out += fmt::format( "{:>10.1f} allocs/frame {:>10.1f} KiB/frame\n", frames ? (double) sorted[i].samples * Buffer::sampleEvery / frames : 0.0, frames ? sorted[i].bytes * (double) Buffer::sampleEvery / 1024.0 / frames : 0.0 ) + text;
+		}
+		return out;
+	#else
+		return "";
+	#endif
+	}
+
+	std::string behaviorReport() {
+		size_t frames; { std::lock_guard<std::mutex> lock( frameMutex ); frames = framesWhileEnabled; }
+		struct Row { uint64_t calls = 0, ns = 0; };
+		std::map<const void*, Row> rows;
+		{
+			std::lock_guard<std::mutex> lock( buffersMutex );
+			for ( auto* b : buffers ) for ( auto& row : b->behaviors ) {
+				const void* function = row.function.load( std::memory_order_relaxed );
+				if ( !function || !row.calls.load( std::memory_order_relaxed ) ) continue;
+				auto& r = rows[function]; r.calls += row.calls.load( std::memory_order_relaxed ); r.ns += row.ns.load( std::memory_order_relaxed );
+			}
+		}
+		// name of each key (symbol, or where a Lua closure is defined), same names added up
+		struct Named { Row row; size_t instances = 0; };
+		std::map<std::string, Named> byName;
+		for ( auto& [function, r] : rows ) {
+			std::string name = fmt::format( "{}", function );
+			bool named = false; { std::lock_guard<std::mutex> lock( behaviorNamesMutex ); auto it = behaviorNames.find( function ); if ( it != behaviorNames.end() ) { name = it->second; named = true; } }
+		#if defined(__linux__)
+			Dl_info info;
+			if ( !named && dladdr( function, &info ) ) {
+				int status = 0; char* demangled = info.dli_sname ? abi::__cxa_demangle( info.dli_sname, nullptr, nullptr, &status ) : nullptr;
+				if ( demangled || info.dli_sname ) name = demangled ? demangled : info.dli_sname;
+				else { const char* module = info.dli_fname ? strrchr( info.dli_fname, '/' ) : nullptr; name = fmt::format( "(local) {}+0x{:x}", module ? module + 1 : "?", (uintptr_t) function - (uintptr_t) info.dli_fbase ); }
+				free( demangled );
+			}
+		#endif
+			if ( name.size() > 64 ) name = name.substr( 0, 61 ) + "...";
+			auto& n = byName[name]; n.row.calls += r.calls; n.row.ns += r.ns; ++n.instances;
+		}
+		std::vector<std::pair<std::string, Named>> sorted( byName.begin(), byName.end() );
+		std::sort( sorted.begin(), sorted.end(), []( auto& a, auto& b ) { return a.second.row.ns > b.second.row.ns; } );
+		std::string out = fmt::format( "{} behaviors over {} frames (time inside each tick function, summed over the threads that ran it; a behavior that ticks on workers adds up past the wall time)\n", sorted.size(), frames );
+		out += fmt::format( "{:<64} {:>5} {:>9} {:>10} {:>10} {:>10}\n", "behavior", "n", "calls", "total ms", "us/call", "ms/frame" );
+		for ( auto& [name, n] : sorted ) {
+			double ms = n.row.ns / 1e6;
+			out += fmt::format( "{:<64} {:>5} {:>9} {:>10.2f} {:>10.3f} {:>10.4f}\n", name, n.instances, n.row.calls, ms, n.row.calls ? n.row.ns / 1e3 / n.row.calls : 0.0, frames ? ms / frames : 0.0 );
+		}
+		return out;
+	}
+
+	std::string allocationReport( const std::string& filter ) {
+		size_t frames; { std::lock_guard<std::mutex> lock( frameMutex ); frames = framesWhileEnabled; }
+		struct Row { uint64_t count = 0, bytes = 0; };
+		std::map<std::string, Row> rows;
+		{
+			std::lock_guard<std::mutex> lock( buffersMutex );
+			for ( auto* b : buffers ) for ( auto& row : b->allocations ) {
+				const char* name = row.name.load( std::memory_order_relaxed );
+				if ( !name || !row.count.load( std::memory_order_relaxed ) ) continue;
+				auto& r = rows[name]; r.count += row.count.load( std::memory_order_relaxed ); r.bytes += row.bytes.load( std::memory_order_relaxed );
+			}
+		}
+		std::vector<std::pair<std::string, Row>> sorted( rows.begin(), rows.end() );
+		std::sort( sorted.begin(), sorted.end(), []( auto& a, auto& b ) { return a.second.count > b.second.count; } );
+		uint64_t total = 0; for ( auto& [name, r] : sorted ) total += r.count;
+		std::string out = fmt::format( "{} allocations over {} frames, by the innermost zone open when they were made (an allocation inside a nested zone is counted against that zone only)\n{:<36} {:>10} {:>10} {:>12}\n", total, frames, "zone", "allocs", "KiB", "allocs/frame" );
+		for ( auto& [name, r] : sorted ) out += fmt::format( "{:<36} {:>10} {:>10.1f} {:>12.2f}\n", name, r.count, r.bytes / 1024.0, frames ? (double) r.count / frames : 0.0 );
+		// and by thread (the zones of one thread are not open on another: a worker running a task has none)
+		out += fmt::format( "\n{:<36} {:>10} {:>10} {:>12}\n", "thread", "allocs", "KiB", "allocs/frame" );
+		{
+			std::lock_guard<std::mutex> lock( buffersMutex );
+			for ( auto* b : buffers ) {
+				uint64_t count = 0, bytes = 0;
+				for ( auto& row : b->allocations ) { count += row.count.load( std::memory_order_relaxed ); bytes += row.bytes.load( std::memory_order_relaxed ); }
+				if ( count ) out += fmt::format( "{:<36} {:>10} {:>10.1f} {:>12.2f}\n", b->name, count, bytes / 1024.0, frames ? (double) count / frames : 0.0 );
+			}
+		}
+		out += sampledSites( frames, filter );
+		return out;
+	}
+
 	std::string frames() {
 		std::vector<double> v;
 		{ std::lock_guard<std::mutex> lock( frameMutex ); v.assign( frameTimes.begin(), frameTimes.begin() + std::min( frameHead, frameCapacity ) ); }
@@ -175,7 +385,15 @@ namespace {
 	}
 
 	void reset() {
-		{ std::lock_guard<std::mutex> lock( buffersMutex ); for ( auto* b : buffers ) { std::lock_guard<std::mutex> inner( b->mutex ); b->head = 0; } }
+		{
+			std::lock_guard<std::mutex> lock( buffersMutex );
+			for ( auto* b : buffers ) {
+				std::lock_guard<std::mutex> inner( b->mutex ); b->head = 0;
+				for ( auto& row : b->allocations ) { row.count.store( 0, std::memory_order_relaxed ); row.bytes.store( 0, std::memory_order_relaxed ); }
+				for ( auto& row : b->behaviors ) { row.calls.store( 0, std::memory_order_relaxed ); row.ns.store( 0, std::memory_order_relaxed ); }
+				for ( auto& site : b->sites ) { site.hash.store( 0, std::memory_order_relaxed ); site.samples.store( 0, std::memory_order_relaxed ); site.bytes.store( 0, std::memory_order_relaxed ); }
+			}
+		}
 		{ std::lock_guard<std::mutex> lock( counterMutex ); counters.clear(); }
 		std::lock_guard<std::mutex> lock( frameMutex ); framesWhileEnabled = 0;
 	}
@@ -189,7 +407,9 @@ uf::stl::string uf::profile::command( const uf::stl::string& arguments ) {
 	if ( verb == "reset" ) { reset(); return "cleared"; }
 	if ( verb == "summary" ) return summary().c_str();
 	if ( verb == "counters" ) return counterReport().c_str();
+	if ( verb == "allocations" ) return allocationReport( rest ).c_str();
+	if ( verb == "behaviors" ) return behaviorReport().c_str();
 	if ( verb == "frames" ) return frames().c_str();
 	if ( verb == "dump" ) return dump( rest ).c_str();
-	return "usage: profile start | stop | reset | summary | counters | frames | dump [path]";
+	return "usage: profile start | stop | reset | summary | counters | allocations | behaviors | frames | dump [path]";
 }

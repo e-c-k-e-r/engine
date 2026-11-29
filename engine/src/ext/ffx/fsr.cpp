@@ -16,6 +16,7 @@
 	#define FFX_SDK_3 3
 	#define FFX_SDK_3_1 31
 
+	#undef UF_USE_FFX_SDK // (the makefile only says there is an SDK, which one is picked here)
 	#define UF_USE_FFX_SDK FFX_SDK_3_1
 	#define UF_USE_FFX_SDR_FRAME_INTERP 1
 
@@ -253,7 +254,7 @@ namespace {
 			case FFX_ERROR_BACKEND_API_ERROR: return "ERROR_BACKEND_API_ERROR"; break;
 			case FFX_ERROR_INSUFFICIENT_MEMORY: return "ERROR_INSUFFICIENT_MEMORY"; break;
 		}
-		return FMT_FORMAT("{}", (void*) code);
+		return FMT_FORMAT("{}", (void*) (intptr_t) code);
 	}
 
 	#define FFX_ERROR_CHECK(f) { auto error = f; if ( error != FFX_OK) UF_MSG_ERROR("FFX-FSR Error {}: {}", #f, FFX_ERROR_TO_STRING(error)); }

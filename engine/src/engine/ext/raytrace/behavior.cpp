@@ -116,7 +116,7 @@ void ext::RayTraceSceneBehavior::tick( uf::Object& self ) {
 	uf::stl::vector<uf::Graphic*> graphics; graphics.reserve( previousGraphics.size() );
 	uf::stl::vector<uf::renderer::AccelerationStructure> blases; blases.reserve( previousBlases.size() );
 
-	auto/*&*/ graph = scene.getGraph();
+	auto graph = scene.getGraph();
 	for ( auto entity : graph ) {
 		if ( !entity->hasComponent<uf::Graphic>() ) continue;
 		auto& graphic = entity->getComponent<uf::Graphic>();
@@ -295,12 +295,6 @@ void ext::RayTraceSceneBehavior::tick( uf::Object& self ) {
 					shader.textures.front().aliasTexture( image );
 				}
 			}
-		#if 0
-			TIMER(1.0, uf::Window::isKeyPressed("M") ) {
-				UF_MSG_DEBUG("Screenshotting RT scene...");
-				image.screenshot().save("./data/rt.png");
-			}
-		#endif
 		}
 	#endif
 	}

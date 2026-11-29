@@ -15,6 +15,7 @@ namespace uf {
 		~AudioEmitter();
 
 		bool has( const uf::stl::string& key ) const;
+		bool empty() const;
 
 		pod::AudioSource& emit( const uf::stl::string& key, pod::AudioClip* clip, bool unique = false );
 

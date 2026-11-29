@@ -107,6 +107,3 @@ namespace ext {
 		typedef uf::stl::unordered_map<uf::stl::string, Graphic> Graphics;
 	}
 }
-
-
-#include "graphic.inl"

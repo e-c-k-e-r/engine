@@ -286,16 +286,16 @@ for ( auto& p : m.primitives ) {
 }
 
 if ( sanitizer.windingOrder.should && !graph.metadata["renderer"]["invert"].as<bool>(true) ) {
-	UF_MSG_DEBUG("Winding order correction: {:.3f}%", ( (float) sanitizer.windingOrder.corrected / (float) sanitizer.windingOrder.total ) * 100.0f );
+	UF_MSG_DEBUG_IN(Asset, "Winding order correction: {:.3f}%", ( (float) sanitizer.windingOrder.corrected / (float) sanitizer.windingOrder.total ) * 100.0f );
 	if ( sanitizer.windingOrder.corrected * 2 > sanitizer.windingOrder.total ) {
-		UF_MSG_DEBUG("Consider enablind renderer.invert for mesh: {}", m.name);
+		UF_MSG_DEBUG_IN(Asset, "Consider enablind renderer.invert for mesh: {}", m.name);
 	}
 }
 
 
 if ( meshgrid.grid.divisions.x > 1 || meshgrid.grid.divisions.y > 1 || meshgrid.grid.divisions.z > 1 ) {
 	auto partitioned = uf::meshgrid::partition( meshgrid.grid, meshlets, meshgrid.eps, meshgrid.clip, meshgrid.cleanup );
-	if ( meshgrid.print ) UF_MSG_DEBUG( "Draw commands: {}: {} -> {} | Partitions: {} -> {}", m.name, meshlets.size(), partitioned.size(), 
+	if ( meshgrid.print ) UF_MSG_DEBUG_IN(Asset, "Draw commands: {}: {} -> {} | Partitions: {} -> {}", m.name, meshlets.size(), partitioned.size(), 
 		(meshgrid.grid.divisions.x * meshgrid.grid.divisions.y * meshgrid.grid.divisions.z), meshgrid.grid.nodes.size()
 	);
 	for ( auto& meshlet : partitioned ) {

@@ -211,19 +211,6 @@ void ext::opengl::Texture::fromBuffers(
 	this->initialize(device, viewType, texWidth, texHeight, texDepth, layers);
 	this->format = format;
 
-#if 0
-#if UF_ENV_DREAMCAST
-	if ( internalFormat > 0 ) {
-		this->mips = 0;
-	}
-#endif
-
-	if ( this->mips == 0 ) {
-		this->mips = 1;
-	} else if ( this->depth == 1 ) {
-		this->mips = uf::vector::mips( pod::Vector3ui{ texWidth, texHeight, texDepth } );
-	}
-#endif
 	this->mips = 1;
 
 	if ( this->mips > 1 ) {
@@ -239,11 +226,6 @@ void ext::opengl::Texture::fromBuffers(
 	sampler.initialize( device );
 	
 	device.activateContext();
-#if 0
-	device.createTexture(image);
-	this->updateDescriptors();
-	if ( data ) this->update( data, bufferSize, 0 );
-#else
 	GL_MUTEX_LOCK();
 	GL_ERROR_CHECK(glGenTextures(1, &image));
 	GL_ERROR_CHECK(glBindTexture(viewType, image));
@@ -256,7 +238,6 @@ void ext::opengl::Texture::fromBuffers(
 		this->update( data, bufferSize, 0 );
 	}
 	this->updateDescriptors();
-#endif
 }
 
 void ext::opengl::Texture::asRenderTarget( Device& device, uint32_t width, uint32_t height, enums::Format::type_t format ) {

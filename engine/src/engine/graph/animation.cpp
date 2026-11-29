@@ -149,7 +149,7 @@ void uf::graph::override( pod::Graph& graph ) {
 void uf::graph::animate( pod::Graph& graph, const uf::stl::string& _name, float speed, bool immediate ) {
 	auto& storage = uf::graph::getStorage( graph );
 
-	if ( !(graph.metadata["renderer"]["skinned"].as<bool>()) ) return;
+	if ( !uf::graph::skinned( graph ) ) return;
 	uf::stl::string key = graph.metadata["key"].as<uf::stl::string>("");
 	if ( key != "" ) key += ":";
 	uf::stl::string name = key + _name;
@@ -186,7 +186,7 @@ void uf::graph::updateAnimation( pod::Graph& graph, float delta ) {
 	auto& storage = uf::graph::getStorage( graph );
 
 	// no skins
-	if ( !(graph.metadata["renderer"]["skinned"].as<bool>()) ) {
+	if ( !uf::graph::skinned( graph ) ) {
 		return;
 	}
 
@@ -468,45 +468,4 @@ void uf::graph::rigRagdoll( pod::Graph& graph, pod::Node& node ) {
 	}
 
 	// works only pre-init and for no scaling
-#if 0
-	for ( auto i = 0; i < skin.joints.size(); ++i ) {
-		auto nodeID = skin.joints[i];
-		auto& node = graph.nodes[nodeID];
-		if ( node.parent < 0 ) continue;
-		auto& entity = *node.entity;
-
-		auto boneStart = uf::transform::applyInverse( node.transform, pod::Vector3f{0, 0, 0} );
-		auto offset = uf::vector::lerp( boneStart, pod::Vector3f{}, 0.5f );
-		auto orientation = uf::quaternion::identity();
-		// float length = ...
-
-		float mass = 0.0f;
-		auto& body = uf::physics::create( entity, mass, offset, orientation );
-		uf::physics::initialize( body, pod::Sphere{ 0.5f } );
-
-		bodies[nodeID] = &body;
-	}
-
-	// create constraints
-	for ( auto i = 0; i < skin.joints.size(); ++i ) {
-		auto nodeID = skin.joints[i];
-		auto& node = graph.nodes[nodeID];
-		if ( node.parent < 0 ) continue;
-		auto& parent = graph.nodes[node.parent];
-		if ( bodies.count( node.parent ) == 0 ) continue;
-		if ( bodies.count( nodeID ) == 0 ) continue;
-		
-		auto& bodyA = bodies[node.parent];
-		auto& bodyB = bodies[nodeID];
-
-		auto tA = uf::transform::flatten( parent.transform );
-		auto tB = uf::transform::flatten( node.transform );
-
-		auto pivot = tA.position;
-		auto axis = uf::vector::normalize( tB.position - tA.position );
-
-		auto& constraint = uf::physics::constrain( *bodyA, *bodyB );
-		uf::physics::constrainConeTwist( constraint, pivot, axis );
-	}
-#endif
 }

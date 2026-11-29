@@ -907,12 +907,7 @@ bool spec::win32::Window::pollEvents( bool block ) {
 		} while ( block && this->m_events.empty() );
 	}
 
-	while ( !this->m_events.empty() ) {
-		auto& event = this->m_events.front();
-		uf::hooks.call( "window:Event", event.payload );
-		uf::hooks.call( event.name, event.payload );
-		this->m_events.pop();
-	}
+	this->dispatchEvents();
 	return true;
 }
 
@@ -1073,51 +1068,6 @@ void spec::win32::Window::processEvent(UINT message, WPARAM wParam, LPARAM lPara
 		} break;
 		// Text event
 		case WM_CHAR: if ( /*true ||*/ this->m_syncParse ) {
-		#if 0
-			if (this->m_keyRepeatEnabled || ((lParam & (1 << 30)) == 0)) {
-				// Get the code of the typed character
-				uint32_t character = static_cast<uint32_t>(wParam);
-				// Check if it is the first part of a surrogate pair, or a regular character
-				if ((character >= 0xD800) && (character <= 0xDBFF)) {
-					// First part of a surrogate pair: store it and wait for the second one
-					this->m_surrogate = static_cast<uint16_t>(character);
-				}
-				else {
-					// Check if it is the second part of a surrogate pair, or a regular character
-					if ((character >= 0xDC00) && (character <= 0xDFFF)) {
-						// Convert the UTF-16 surrogate pair to a single UTF-32 value
-						uint16_t utf16[] = {this->m_surrogate, static_cast<uint16_t>(character)};
-						uf::Utf16::toUtf32(utf16, utf16 + 2, &character);
-						this->m_surrogate = 0;
-					}
-					std::basic_string<uint32_t> 	utf32; 	utf32+=character;
-					std::basic_string<char> 		utf8; 	utf8.reserve(utf32.length());
-					uf::Utf32::toUtf8(utf32.begin(), utf32.end(), std::back_inserter(utf8));
-
-					pod::payloads::windowTextEntered event{
-						{
-							"window:Text.Entered",
-							"os",
-						},
-						{
-							character,
-							uf::stl::string(utf8.begin(), utf8.end()),
-						}
-					};
-				#if UF_HOOK_USE_USERDATA
-					this->pushEvent(event.type, event);
-				#endif
-				#if UF_HOOK_USE_JSON
-					ext::json::Value json;
-					json["type"] = event.type;
-					json["invoker"] = event.invoker;
-					json["text"]["uint32_t"] = event.text.utf32;
-					json["text"]["unicode"] = event.text.unicode;
-					this->pushEvent(event.type, json);
-				#endif
-				}
-			}
-		#endif
 		} break;
 		case WM_KEYDOWN:
 		case WM_SYSKEYDOWN:

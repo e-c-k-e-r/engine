@@ -35,14 +35,29 @@ bool impl::sphereAabb( const pod::PhysicsBody& a, const pod::PhysicsBody& b, pod
 		std::max(bounds.min.z, std::min(center.z, bounds.max.z)),
 	};
 
-	auto delta = center - closest;
+	auto delta = closest - center;
 	float dist2 = uf::vector::magnitude( delta );
 	if ( dist2 > r * r ) return false;
 	float dist = std::sqrt( dist2 );
 
+	// center inside the box has no closest point, leave through the nearest face
+	if ( dist < EPS ) {
+		float minDist = FLT_MAX;
+		pod::Vector3f out = {};
+		for ( int axis = 0; axis < 3; ++axis ) {
+			float toMax = bounds.max[axis] - center[axis], toMin = center[axis] - bounds.min[axis];
+			if ( toMax < minDist ) { minDist = toMax; out = {}; out[axis] = 1.0f; }
+			if ( toMin < minDist ) { minDist = toMin; out = {}; out[axis] = -1.0f; }
+		}
+		auto normal = -out;
+		float penetration = r + minDist;
+		manifold.points.emplace_back(pod::Contact{ center + normal * ( ( r - minDist ) * 0.5f ), normal, penetration });
+		return true;
+	}
+
 	float penetration = r - dist;
 	auto normal = impl::normalizeDelta( delta, dist );
-	auto contact = center - normal * r;
+	auto contact = center + normal * r;
 	
 	manifold.points.emplace_back(pod::Contact{ contact, normal, penetration });
 	return true;

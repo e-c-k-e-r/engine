@@ -58,7 +58,7 @@ void ext::opengl::RenderMode::createCommandBuffers() {
 
 	uf::stl::vector<ext::opengl::Graphic*> graphics;
 	auto& scene = uf::scene::getCurrentScene(); 
-	auto/*&*/ graph = scene.getGraph();
+	auto graph = scene.getGraph();
 	for ( auto entity : graph ) {
 		if ( entity->hasComponent<ext::opengl::Graphics>() ) {
 			auto& g = entity->getComponent<ext::opengl::Graphics>();
@@ -108,7 +108,7 @@ void ext::opengl::RenderMode::bindPipelines() {
 
 	uf::stl::vector<ext::opengl::Graphic*> graphics;
 	auto& scene = uf::scene::getCurrentScene(); 
-	auto/*&*/ graph = scene.getGraph();
+	auto graph = scene.getGraph();
 	for ( auto entity : graph ) {
 		if ( !entity->hasComponent<uf::Graphic>() ) continue;
 		ext::opengl::Graphic& graphic = entity->getComponent<uf::Graphic>();

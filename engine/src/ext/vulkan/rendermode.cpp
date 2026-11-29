@@ -18,6 +18,7 @@
 #include <uf/ext/openvr/openvr.h>
 
 ext::vulkan::RenderMode::~RenderMode() {
+	++ext::vulkan::renderModeRevision;
 	this->destroy();
 }
 const uf::stl::string ext::vulkan::RenderMode::getType() const {
@@ -266,7 +267,7 @@ void ext::vulkan::RenderMode::createCommandBuffers() {
 	STATIC_THREAD_LOCAL(uf::stl::vector<ext::vulkan::Graphic*>, graphics);
 	
 	auto& scene = uf::scene::getCurrentScene(); 
-	auto/*&*/ graph = scene.getGraph();
+	auto graph = scene.getGraph();
 	for ( auto entity : graph ) {
 		if ( entity->hasComponent<ext::vulkan::Graphics>() ) {
 			auto& g = entity->getComponent<ext::vulkan::Graphics>();
@@ -390,7 +391,7 @@ void ext::vulkan::RenderMode::createCommandBuffers( const uf::stl::vector<ext::v
 void ext::vulkan::RenderMode::bindPipelines() {
 	uf::stl::vector<ext::vulkan::Graphic*> graphics;
 	auto& scene = uf::scene::getCurrentScene(); 
-	auto/*&*/ graph = scene.getGraph();
+	auto graph = scene.getGraph();
 	for ( auto entity : graph ) {
 		if ( !entity->hasComponent<uf::Graphic>() ) continue;
 		ext::vulkan::Graphic& graphic = entity->getComponent<uf::Graphic>();

@@ -86,6 +86,9 @@ namespace uf {
 		void process( std::function<void(uf::Entity*, int)>, int depth = 0 );
 		// globals
 		static uf::Entity* globalFindByUid( size_t id );
+		// uid -> live entity, nullptr if none; uids are never reused so a stale uid is safe
+		static uf::Entity* find( size_t uid );
+		static bool alive( const uf::Entity* pointer, size_t uid );
 		static uf::Entity* globalFindByName( const uf::stl::string& name );
 
 		template<typename T=uf::Entity> static T& resolve( const pod::Resolvable<T>& );

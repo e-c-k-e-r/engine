@@ -43,7 +43,7 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 	sceneMetadata.light.max = metadata.max.shadows;
 	sceneMetadata.shadow.max = metadata.max.shadows;
 	sceneMetadata.shadow.update = metadata.max.shadows;
-	UF_MSG_DEBUG("Temporarily altering shadow limits...");
+	UF_MSG_DEBUG_IN(Scene, "Temporarily altering shadow limits...");
 
 	{
 		metadata.uniforms.lights = MIN(sceneMetadata.light.max, metadata.max.shadows);
@@ -81,7 +81,7 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 		renderMode.height = metadata.size.y;
 		renderMode.blitter.process = false;
 		
-		UF_MSG_DEBUG("Binding...");
+		UF_MSG_DEBUG_IN(Scene, "Binding...");
 
 		uf::stl::vector<uf::renderer::Texture2D> textures2D;
 		uf::stl::vector<uf::renderer::TextureCube> texturesCube;
@@ -113,7 +113,7 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 		renderMode.metadata.name = metadata.renderModeName;
 		if ( uf::renderer::settings::experimental::registerRenderMode ) uf::renderer::addRenderMode( &renderMode, metadata.renderModeName );
 		uf::renderer::states::rebuild = true;
-		UF_MSG_DEBUG("Finished initialiation.");
+		UF_MSG_DEBUG_IN(Scene, "Finished initialiation.");
 	});
 
 	this->queueHook( "entity:PostInitialization.%UID%", 2.0f );
@@ -135,7 +135,7 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 		if ( --::frames == 0 && !accumulated ) {
 			accumulated = true;
 			renderMode.execute = false;
-			UF_MSG_DEBUG("Finished accumulating lightmaps");
+			UF_MSG_DEBUG_IN(Scene, "Finished accumulating lightmaps");
 		}
 		TIMER(1.0, accumulated && (metadata.trigger.mode == "rendered" || (metadata.trigger.mode == "key" && uf::Window::isKeyPressed(metadata.trigger.value))) ) {
 			goto SAVE;
@@ -143,7 +143,7 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 	}
 	return;
 PREPARE: {
-	UF_MSG_DEBUG("Preparing graphics to bake...");
+	UF_MSG_DEBUG_IN(Scene, "Preparing graphics to bake...");
 
 	uf::renderer::settings::defaultCommandBufferImmediate = true;
 	metadata.initialized.renderMode = true;
@@ -151,12 +151,12 @@ PREPARE: {
 	renderMode.setTarget("");
 	uf::renderer::states::rebuild = true;
 
-	UF_MSG_DEBUG("Graphic configured, ready to bake {} lightmaps", metadata.max.layers);
+	UF_MSG_DEBUG_IN(Scene, "Graphic configured, ready to bake {} lightmaps", metadata.max.layers);
 	return;
 }
 SAVE: {
 	renderMode.execute = false;
-	UF_MSG_DEBUG("Baking...");
+	UF_MSG_DEBUG_IN(Scene, "Baking...");
 
 
 #if UF_BAKER_SAVE_MULTITHREAD
@@ -170,7 +170,7 @@ SAVE: {
 			auto image = metadata.buffers.baked.screenshot(i);
 			uf::stl::string filename = uf::string::replace( metadata.output, "%i", TO_STRING(i) );
 			bool status = image.save(filename);
-			UF_MSG_DEBUG("Writing to {}: {}", filename, status);
+			UF_MSG_DEBUG_IN(Scene, "Writing to {}: {}", filename, status);
 
 		// export DC's .dtex
 		#if UF_USE_DC_TEXCONV
@@ -208,7 +208,7 @@ SAVE: {
 	}
 	uf::thread::execute( tasks );
 	
-	UF_MSG_DEBUG("Baked.");
+	UF_MSG_DEBUG_IN(Scene, "Baked.");
 //	ext::vulkan::states::frameSkip = false;
 	metadata.initialized.map = true;
 
@@ -216,7 +216,7 @@ SAVE: {
 	sceneMetadata.shadow.max = metadata.previous.shadows;
 	sceneMetadata.shadow.update = metadata.previous.update;
 
-	UF_MSG_DEBUG("Reverted shadow limits");
+	UF_MSG_DEBUG_IN(Scene, "Reverted shadow limits");
 
 	ext::json::Value payload;
 	payload["uid"] = this->getUid();
@@ -239,12 +239,6 @@ void ext::BakingBehavior::destroy( uf::Object& self ){
 	//	this->deleteComponent<uf::renderer::RenderTargetRenderMode>();
 	}
 */
-#if 0
-	if ( this->hasComponent<pod::Graph>() ) {
-		auto& graph = this->getComponent<pod::Graph>();
-		uf::graph::destroy( graph );
-	}
-#endif
 }
 void ext::BakingBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {}
 void ext::BakingBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {}

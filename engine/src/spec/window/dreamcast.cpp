@@ -419,7 +419,7 @@ void spec::dreamcast::Window::setSize( const spec::dreamcast::Window::vector_t& 
 
 	::resolution = size;
 	vid_set_mode(e, p);
-	UF_MSG_DEBUG("Changing resolution to {}", uf::vector::toString( size ));
+	UF_MSG_DEBUG_IN(Render, "Changing resolution to {}", uf::vector::toString( size ));
 }
 
 void spec::dreamcast::Window::setTitle( const spec::dreamcast::Window::title_t& title ) {
@@ -624,26 +624,7 @@ bool spec::dreamcast::Window::pollEvents( bool block ) {
 		} while ( block && this->m_events.empty() );
 	}
 
-	while ( !this->m_events.empty() ) {
-		auto& event = this->m_events.front();
-		/*if ( event.payload.is<uf::stl::string>() ) {
-			ext::json::Value payload = uf::Serializer( event.payload.as<uf::stl::string>() );
-			uf::hooks.call( "window:Event", payload );
-			uf::hooks.call( event.name, payload );
-		} else if ( event.payload.is<uf::Serializer>() ) {
-			uf::Serializer& payload = event.payload.as<uf::Serializer>();
-			uf::hooks.call( "window:Event", payload );
-			uf::hooks.call( event.name, payload );
-		} else if ( event.payload.is<ext::json::Value>() ) {
-			ext::json::Value& payload = event.payload.as<ext::json::Value>();
-			uf::hooks.call( "window:Event", payload );
-			uf::hooks.call( event.name, payload );
-		} else */{
-			uf::hooks.call( "window:Event", event.payload );
-			uf::hooks.call( event.name, event.payload );
-		}
-		this->m_events.pop();
-	}
+	this->dispatchEvents();
 	return true;
 }
 

@@ -1020,33 +1020,4 @@ ext::vulkan::Shader::Metadata::Definition ext::vulkan::Shader::getDefinition( co
 }
 
 // JSON shit
-#if 0 && UF_SHADER_PARSE_AS_JSON
-uf::Serializer ext::vulkan::Shader::getUniformJson( const uf::stl::string& name, bool cache ) {
-	if ( !hasUniform(name) ) return ext::json::null();
-	if ( cache && !ext::json::isNull(metadata.json["uniforms"][name]) ) return metadata.json["uniforms"][name];
-	auto& definition = metadata.json["definitions"]["uniforms"][name];
-	if ( cache ) return metadata.json["uniforms"][name] = definitionToJson(definition);
-	return definitionToJson(definition);
-}
-ext::vulkan::userdata_t ext::vulkan::Shader::getUniformUserdata( const uf::stl::string& name, const ext::json::Value& payload ) {
-	if ( !hasUniform(name) ) return {};
-	return jsonToUserdata(payload, metadata.json["definitions"]["uniforms"][name]);
-}
-bool ext::vulkan::Shader::updateUniform( const uf::stl::string& name, const ext::json::Value& payload ) {
-	if ( !hasUniform(name) ) return false;
-	return updateUniform( name, getUniformUserdata( name, payload ) );
-}
-
-uf::Serializer ext::vulkan::Shader::getStorageJson( const uf::stl::string& name, bool cache ) {
-	if ( !hasStorage(name) ) return ext::json::null();
-	if ( cache && !ext::json::isNull(metadata.json["storage"][name]) ) return metadata.json["storage"][name];
-	auto& definition = metadata.json["definitions"]["storage"][name];
-	if ( cache ) return metadata.json["storage"][name] = definitionToJson(definition);
-	return definitionToJson(definition);
-}
-ext::vulkan::userdata_t ext::vulkan::Shader::getStorageUserdata( const uf::stl::string& name, const ext::json::Value& payload ) {
-	if ( !hasStorage(name) ) return false;
-	return jsonToUserdata(payload, metadata.json["definitions"]["storage"][name]);
-}
-#endif
 #endif

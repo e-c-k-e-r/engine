@@ -5,12 +5,14 @@
 #include <uf/utils/audio/audio.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/physics.h>
+#include <uf/utils/math/physics/material.h>
 #include <uf/utils/graphic/graphic.h>
 #include <uf/utils/camera/camera.h>
 #include <uf/utils/mesh/mesh.h>
 #include <uf/utils/renderer/renderer.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/singletons/pre_main.h>
 
 UF_BEHAVIOR_ENTITY_CPP_BEGIN(uf::Object)
 UF_BEHAVIOR_TRAITS_CPP(uf::ObjectBehavior, ticks = true, renders = false, thread = "") // segfaults @  engine/src/ext/lua/lua.cpp:298 `auto result = state.safe_script_file( s.file, s.env, sol::script_pass_on_error );`
@@ -171,14 +173,14 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 
 		body.velocity = uf::vector::decode( metadataJsonPhysics["velocity"], body.velocity );
 		body.angularVelocity = uf::vector::decode( metadataJsonPhysics["angularVelocity"], body.angularVelocity );
-		body.material.staticFriction = metadataJsonPhysics["friction"].as(body.material.staticFriction);
-		body.material.restitution = metadataJsonPhysics["restitution"].as(body.material.restitution);
+		uf::physics::configureMaterial( body, metadataJsonPhysics );
 		if ( metadataJsonPhysics["inertia"].is<bool>() && !metadataJsonPhysics["inertia"].as<bool>() ) {
 			body.inverseInertiaTensor = { 0.0f, 0.0f, 0.0f };
 		}
 
 		body.linearFactor = uf::vector::decode( metadataJsonPhysics["linearFactor"], body.linearFactor );
 		body.angularFactor = uf::vector::decode( metadataJsonPhysics["angularFactor"], body.angularFactor );
+		if ( metadataJsonPhysics["allowSleep"].is<bool>() ) body.activity.allowSleep = metadataJsonPhysics["allowSleep"].as<bool>();
 	}
 
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
@@ -196,6 +198,8 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 		uf::audio::destroy( audio );
 	//	this->deleteComponent<pod::AudioSource>();
 	}
+	// the world mustn't point at a body about to be freed (no-op if queueDeletion() already did)
+	uf::physics::destroy( self );
 	if ( this->hasComponent<uf::AudioEmitter>() ) {
 		auto& audio = this->getComponent<uf::AudioEmitter>();
 		audio.cleanup(true);
@@ -240,9 +244,18 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 	this->unsetUid();
 }
 void uf::ObjectBehavior::tick( uf::Object& self ) {
+	const uint32_t token = this->wakeToken();
+	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
+	// components to look after, asked when the set changes, not every frame
+	if ( metadata.components.revision != this->componentRevision() ) {
+		metadata.components.audioSource = this->hasComponent<pod::AudioSource>();
+		metadata.components.audioEmitter = this->hasComponent<uf::AudioEmitter>();
+		metadata.components.graph = this->hasComponent<pod::Graph>();
+		metadata.components.revision = this->componentRevision();
+	}
 	// flattened transform walks the parents, so only compute it for the few entities that make sound
-	const bool hasSource = this->hasComponent<pod::AudioSource>();
-	const bool hasEmitter = this->hasComponent<uf::AudioEmitter>();
+	const bool hasSource = metadata.components.audioSource;
+	const bool hasEmitter = metadata.components.audioEmitter;
 	if ( hasSource || hasEmitter ) {
 		auto flattened = uf::transform::flatten( this->getComponent<pod::Transform<>>() );
 		if ( hasSource ) {
@@ -255,18 +268,17 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 			audio.cleanup();
 		}
 	}
-	if ( this->hasComponent<pod::Graph>() ) {
+	bool graphBusy = false;
+	if ( metadata.components.graph ) {
 		auto& graph = this->getComponent<pod::Graph>();
 		uf::graph::update( graph );
+		graphBusy = uf::graph::flags( graph ).skinned || graph.settings.stream.enabled || uf::graph::getStorage( graph ).shouldRebind;
 	}
 
-	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
-#if UF_ENTITY_METADATA_USE_JSON
-	metadata.deserialize(self, metadataJson);
-#endif
 	// listen for metadata file changes
 #if !UF_ENV_DREAMCAST
-	if ( metadata.system.hotReload.enabled ) {
+	if ( metadata.system.hotReload.enabled && metadata.system.hotReload.nextCheck <= uf::time::current ) {
+		metadata.system.hotReload.nextCheck = uf::time::current + 0.5 + 0.01 * (double) ( this->getUid() & 15 );
 		size_t mtime = uf::io::mtime( metadata.system.filename );
 		if ( metadata.system.hotReload.mtime < mtime ) {
 			metadata.system.hotReload.mtime = mtime;
@@ -297,15 +309,12 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 		size_t queuedBefore = queue.size(); // callbacks run below and queueHook appends to this same vector
 		for ( auto& q : executeQueue ) {
 			if ( q.hash ) {
-			#if UF_UF_HOOKS_HASH_KEYS
+				// a hook queued by its hashed name, this was behind a misspelled macro so the "unimplemented" branch was the one compiled
 				if ( q.type == 1 ) {
 					this->callHook( q.hash, static_cast<const pod::Hook::userdata_t&>(q.userdata) );
 				}
 				else if ( q.type == -1 ) this->callHook( q.hash, static_cast<const ext::json::Value&>(q.json) );
 				else this->callHook( q.hash );
-			#else
-				UF_EXCEPTION("unimplemented");
-			#endif
 			} else {
 				if ( q.type == 1 ) {
 					this->callHook( q.name, static_cast<const pod::Hook::userdata_t&>(q.userdata) );
@@ -318,9 +327,18 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 		queue = std::move(unprocessed);
 	}
 
-#if UF_ENTITY_METADATA_USE_JSON
-	metadata.serialize(self, metadataJson);
-#endif
+	// nothing to do until something wakes the entity, the behavior that starts a sound wakes it
+	bool idle = !hasSource && !graphBusy && !metadata.transform.trackParent;
+	if ( idle && hasEmitter ) idle = this->getComponent<uf::AudioEmitter>().empty();
+	double wakeAt = 0;
+	if ( idle && metadata.system.hotReload.enabled ) wakeAt = metadata.system.hotReload.nextCheck;
+	if ( idle ) for ( auto& q : queue ) wakeAt = wakeAt > 0 ? MIN( wakeAt, q.timeout ) : q.timeout;
+	if ( idle && wakeAt > 0 && wakeAt <= uf::time::current ) idle = false; // due already: the next tick runs it
+	// nothing to do, not called again until woken (uf::scene::registerSleeper)
+	if ( !idle ) this->stayAwake( uf::scene::SLEEP_OBJECT );
+	else if ( wakeAt > 0 ) this->sleepUntil( uf::scene::SLEEP_OBJECT, token, wakeAt );
+	else this->sleepAt( uf::scene::SLEEP_OBJECT, token );
+
 }
 void uf::ObjectBehavior::render( uf::Object& self ) {}
 #undef this
@@ -331,5 +349,8 @@ void uf::ObjectBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& 
 void uf::ObjectBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
 	if ( !transform.trackParent ) /*this->*/transform.initial = self.getComponent<pod::Transform<>>();
 	/*this->*/transform.trackParent = serializer["system"]["transform"]["track"].as<uf::stl::string>(/*this->*/transform.trackParent ? "parent" : "") == "parent";
+	self.wake();
 }
 UF_BEHAVIOR_ENTITY_CPP_END(Object)
+// the scene skips this tick while it is asleep (uf::scene::registerSleeper)
+static uf::StaticInitialization ObjectBehaviorSleeper( []{ uf::scene::registerSleeper( &uf::ObjectBehavior::tick, uf::scene::SLEEP_OBJECT ); } );

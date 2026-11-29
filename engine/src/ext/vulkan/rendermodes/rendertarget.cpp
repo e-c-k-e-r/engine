@@ -438,7 +438,7 @@ void ext::vulkan::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 							descriptor.bind.depth = 1;
 							descriptor.bind.point = VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR;
 						} else {
-							UF_MSG_DEBUG("Aux pipeline: {}", pipeline);
+							UF_MSG_DEBUG_IN(Render, "Aux pipeline: {}", pipeline);
 						}
 						device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, FMT_FORMAT("graphic[{}]", pipeline) );
 						graphic->record( commandBuffer, descriptor, 0, metadata.type == uf::renderer::settings::pipelines::names::vxgi ? 0 : MIN(subpasses,6), frame );
@@ -476,21 +476,6 @@ void ext::vulkan::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "callback[end]" );
 			} );
 
-		#if 0 && UF_USE_OPENVR
-			if ( ext::vulkan::hasRenderMode("VR") ) {
-			// transition outputs
-				auto& outputAttachment = this->getAttachment("color");
-
-				VkImageSubresourceRange range = {};
-				range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-				range.baseMipLevel = 0;
-				range.levelCount = 1;
-				range.baseArrayLayer = 0;
-				range.layerCount = 1;
-
-				uf::renderer::Texture::setImageLayout( commandBuffer, outputAttachment.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, range );
-			}
-		#endif
 		}
 		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::END, "end" );
 		this->gpuTimestamp( commandBuffer, frame, false );

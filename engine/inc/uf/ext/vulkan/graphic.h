@@ -1,5 +1,6 @@
 #pragma once 	
 
+#include <atomic>
 #include <uf/ext/vulkan/device.h>
 #include <uf/ext/vulkan/swapchain.h>
 #include <uf/ext/vulkan/initializers.h>
@@ -85,6 +86,7 @@ namespace ext {
 			const Shader& getShader( const uf::stl::string& type, const uf::stl::string& pipeline = "" ) const;
 
 			uf::stl::vector<const Shader*> getShaders( const uf::stl::string& = "" ) const;
+			void getShaders( const uf::stl::string&, uf::stl::vector<const Shader*>& out ) const;
 
 			bool validate();
 		};
@@ -92,7 +94,16 @@ namespace ext {
 		struct UF_API Graphic : public Buffers {
 			GraphicDescriptor descriptor = {};
 
-			bool initialized = false;
+			// atomic bool: was a data race between render mode tasks (TSAN)
+			struct AtomicFlag {
+				std::atomic<bool> value{ false };
+				AtomicFlag() = default;
+				AtomicFlag( bool v ) : value( v ) {}
+				AtomicFlag( const AtomicFlag& other ) : value( other.value.load() ) {}
+				AtomicFlag& operator=( const AtomicFlag& other ) { value.store( other.value.load() ); return *this; }
+				AtomicFlag& operator=( bool v ) { value.store( v ); return *this; }
+				operator bool() const { return value.load(); }
+			} initialized;
 			bool process = true;
 			Material material = {};
 			

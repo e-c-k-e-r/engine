@@ -330,6 +330,7 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 	graph.name = filename;
 	graph.metadata = metadata;
 	graph.metadata.import( serializer["metadata"] );
+	uf::graph::metadataChanged( graph );
 
 #if UF_GRAPH_LOAD_MULTITHREAD
 	auto tasks = uf::thread::schedule(true);
@@ -340,15 +341,6 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 	if ( !graph.storage ) graph.storage = new pod::Graph::Storage();
 	auto& storage = uf::graph::getStorage( graph ); // will just fetch the above
 
-#if 0
-	if ( !ext::json::isArray(graph.metadata["decode"]["attributes"]) ) {
-	#if UF_USE_OPENGL
-		graph.metadata["decode"]["attributes"] = uf::stl::vector<uf::stl::string>({ "position", "uv", "st" });
-	#else
-		graph.metadata["decode"]["attributes"] = uf::stl::vector<uf::stl::string>({ "position", "color", "uv", "st", "normal", "tangent", "joints", "weights" });
-	#endif
-	}
-#endif
 
 	// failsafes
 	if ( graph.metadata["stream"]["enabled"].is<uf::stl::string>() && graph.metadata["stream"]["enabled"].as<uf::stl::string>() == "auto" ) {

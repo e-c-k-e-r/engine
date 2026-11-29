@@ -53,6 +53,7 @@ namespace pod {
 			struct {
 				void* freeLists[32];
 				uint8_t* splitBlockBitset;
+				uint8_t* freeBlockBitset;
 				size_t maxLevel;
 				size_t minBlockSize;
 			} buddy;

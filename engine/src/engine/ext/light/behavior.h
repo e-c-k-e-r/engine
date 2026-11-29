@@ -6,8 +6,11 @@
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/math/vector.h>
 
+#include <atomic>
+
 namespace ext {
 	namespace LightBehavior {
+		extern std::atomic<size_t> revision;
 		UF_BEHAVIOR_DEFINE_TYPE();
 		EXT_BEHAVIOR_DEFINE_TRAITS();
 		EXT_BEHAVIOR_DEFINE_FUNCTIONS();

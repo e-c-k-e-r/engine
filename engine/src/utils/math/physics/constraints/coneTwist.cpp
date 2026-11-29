@@ -114,27 +114,29 @@ void impl::solveConeTwistConstraint( pod::Constraint& constraint, float dt ) {
 	// swing fallback: solve 1D
 	if ( swingActive ) {
 		float invMassN = impl::computeAngularMassMatrixLine( ctxA, ctxB, swingAxis, swingAxis );
-		UF_ASSERT( invMassN > EPS );
+		if ( invMassN > EPS ) {
 
-		float bias = (uf::physics::settings.baumgarteCorrectionPercent / dt) * swingError;
-		float j = -(uf::vector::dot(relAngularVel, swingAxis) + bias) / invMassN;
-		auto impulse = swingAxis * impl::accumulateImpulseTo( j, joint.accumulatedAngularImpulse.x, -FLT_MAX, 0.0f );
-		if ( a.inverseMass != 0.0f ) a.angularVelocity -= uf::matrix::multiply( ctxA.invI, impulse );
-		if ( b.inverseMass != 0.0f ) b.angularVelocity += uf::matrix::multiply( ctxB.invI, impulse );
+			float bias = (uf::physics::settings.baumgarteCorrectionPercent / dt) * swingError;
+			float j = -(uf::vector::dot(relAngularVel, swingAxis) + bias) / invMassN;
+			auto impulse = swingAxis * impl::accumulateImpulseTo( j, joint.accumulatedAngularImpulse.x, -FLT_MAX, 0.0f );
+			if ( a.inverseMass != 0.0f ) a.angularVelocity -= uf::matrix::multiply( ctxA.invI, impulse );
+			if ( b.inverseMass != 0.0f ) b.angularVelocity += uf::matrix::multiply( ctxB.invI, impulse );
+		}
 	}
 
 	// twist fallback: solve 1D
 	if ( twistActive ) {
 		float invMassN = impl::computeAngularMassMatrixLine( ctxA, ctxB, twistAxis, twistAxis );
-		UF_ASSERT( invMassN > EPS );
+		if ( invMassN > EPS ) {
 
-		float bias = (uf::physics::settings.baumgarteCorrectionPercent / dt) * twistError;
-		float j = -(uf::vector::dot(relAngularVel, twistAxis) + bias) / invMassN;
-		float min = (twistError > 0.0f) ? -FLT_MAX : 0.0f;
-		float max = (twistError > 0.0f) ? 0.0f : FLT_MAX;
-		auto impulse = twistAxis * impl::accumulateImpulseTo( j, joint.accumulatedAngularImpulse.y, min, max );
-		if ( a.inverseMass != 0.0f ) a.angularVelocity -= uf::matrix::multiply( ctxA.invI, impulse );
-		if ( b.inverseMass != 0.0f ) b.angularVelocity += uf::matrix::multiply( ctxB.invI, impulse );
+			float bias = (uf::physics::settings.baumgarteCorrectionPercent / dt) * twistError;
+			float j = -(uf::vector::dot(relAngularVel, twistAxis) + bias) / invMassN;
+			float min = (twistError > 0.0f) ? -FLT_MAX : 0.0f;
+			float max = (twistError > 0.0f) ? 0.0f : FLT_MAX;
+			auto impulse = twistAxis * impl::accumulateImpulseTo( j, joint.accumulatedAngularImpulse.y, min, max );
+			if ( a.inverseMass != 0.0f ) a.angularVelocity -= uf::matrix::multiply( ctxA.invI, impulse );
+			if ( b.inverseMass != 0.0f ) b.angularVelocity += uf::matrix::multiply( ctxB.invI, impulse );
+		}
 	}
 }
 

@@ -8,6 +8,8 @@
 #include <uf/ext/vulkan/texture.h>
 #include <uf/ext/vulkan/graphic.h>
 
+#include <atomic>
+
 #define VK_COMMAND_BUFFER_CALLBACK( pass, commandBuffer, i, f ) {\
 	auto it = commandBufferCallbacks.find(pass);\
 	if ( it != commandBufferCallbacks.end() ) {\
@@ -19,8 +21,18 @@
 namespace ext {
 	namespace vulkan {
 		struct Graphic;
+
+		// bumped when a RenderMode is made, copied or destroyed; the cached list is good until then
+		extern UF_API std::atomic<size_t> renderModeRevision;
 		
 		struct UF_API RenderMode : public Buffers {
+			struct Lifecycle {
+				Lifecycle() { ++renderModeRevision; }
+				Lifecycle( const Lifecycle& ) { ++renderModeRevision; }
+				Lifecycle& operator=( const Lifecycle& ) { return *this; }
+				~Lifecycle() { ++renderModeRevision; }
+			} lifecycle;
+
 			bool execute = false;
 			bool executed = false;
 			bool rebuild = false;

@@ -32,7 +32,7 @@ template<typename T> typename T::type_t uf::quaternion::dot( const T& left, cons
 	return uf::vector::dot(left, right);
 }
 template<typename T> pod::Angle uf::quaternion::angle( const T& a, const T& b ) {
-	T tmp = b * uf::quaternion::inverse(a);
+	T tmp = uf::quaternion::multiply( b, uf::quaternion::inverse(a) );
 	return acosf(tmp.w) * static_cast<typename T::type_t>(2);
 }
 

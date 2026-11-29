@@ -27,6 +27,8 @@ namespace impl {
 	pod::Matrix3f computeWorldInverseInertia( const pod::PhysicsBody& b );
 	pod::Vector3f normalizeDelta( const pod::Vector3f& delta, float dist, const pod::Vector3f& fallback = pod::Vector3f{0,1,0} );
 	pod::Vector3f computeTangent( const pod::Vector3f& normal );
+	// contact coefficient from the bodies' (higher priority mode wins: AVERAGE < MIN < MULTIPLY < MAX)
+	float combineMaterial( pod::CombineMode a, pod::CombineMode b, float valueA, float valueB );
 	
 	pod::Vector3f closestPointOnSegment( const pod::Vector3f& p, const pod::Vector3f& a, const pod::Vector3f& b );
 	std::pair<pod::Vector3f, pod::Vector3f> closestSegmentSegment( const pod::Vector3f& A, const pod::Vector3f& B, const pod::Vector3f& C, const pod::Vector3f& D );

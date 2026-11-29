@@ -4,13 +4,6 @@
 #include <uf/utils/memory/string.h>
 #include <cstdint>
 
-// In-engine profiler: scoped zones recorded into per-thread ring buffers, frame-time statistics, a Chrome-trace export. Driven over the io socket / stdin with the `profile` command:
-//   profile start | stop | reset      record zones (off by default; a disabled zone costs one relaxed atomic load)
-//   profile summary                   per zone: calls, total (inclusive) ms, mean, max, and mean ms per frame
-//   profile counters                  counters (tasks dispatched, entities ticked, ...): total and per frame since `start`
-//   profile frames                    frame-time percentiles and hitches (recorded whether or not zones are on)
-//   profile dump [path]               Chrome trace JSON (chrome://tracing, ui.perfetto.dev), default profile_<frame>.json
-// Zone names must be string literals (the pointer is stored, not the text).
 namespace uf {
 	namespace profile {
 		extern UF_API bool enabled;
@@ -18,15 +11,21 @@ namespace uf {
 		uint64_t UF_API now(); // ns, steady clock
 		void UF_API record( const char* name, uint64_t start, uint64_t end );
 		const char* UF_API intern( const uf::stl::string& );
+		void UF_API behavior( const void* function, uint64_t ns );
+		void UF_API behaviorName( const void* function, const char* name );
+		const char* UF_API enter( const char* name );
+		void UF_API leave( const char* previous );
+		uint64_t UF_API allocations();
+		void UF_API allocation( size_t bytes );
 		void UF_API gpu( const char* name, double ms );
 		void UF_API count( const char* name, int64_t amount = 1 );
 		void UF_API frame();
 		uf::stl::string UF_API command( const uf::stl::string& arguments );
 
 		struct Zone {
-			const char* name; uint64_t start;
-			explicit Zone( const char* name ) : name( name ), start( enabled ? now() : 0 ) {}
-			~Zone() { if ( start ) record( name, start, now() ); }
+			const char* name; uint64_t start; const char* parent = nullptr;
+			explicit Zone( const char* name ) : name( name ), start( 0 ) { if ( enabled ) { parent = enter( name ); start = now(); } }
+			~Zone() { if ( start ) { record( name, start, now() ); leave( parent ); } }
 			Zone( const Zone& ) = delete; Zone& operator=( const Zone& ) = delete;
 		};
 	}

@@ -23,7 +23,7 @@ bool impl::aabbAabb( const pod::PhysicsBody& a, const pod::PhysicsBody& b, pod::
 		}
 	});
 
-	pod::Vector3f delta = impl::getPosition( b ) - impl::getPosition( a );
+	pod::Vector3f delta = impl::aabbCenter( B ) - impl::aabbCenter( A );
 	pod::Vector3f normal{0,0,0};
 	normal[axis] = (delta[axis] < 0 ? -1.0f : 1.0f);
 
@@ -101,6 +101,8 @@ void impl::drawAabb( const pod::PhysicsBody& body ) {
 pod::PhysicsBody& uf::physics::initialize( pod::PhysicsBody& body, const pod::AABB& aabb ) {
 	body.collider.type = pod::ShapeType::AABB;
 	body.collider.aabb = aabb;
+	// aabb does not turn, rotating would make bounds bigger than the body; use an OBB to tumble
+	body.angularFactor = {};
 	uf::physics::update( body );
 	return body;
 }

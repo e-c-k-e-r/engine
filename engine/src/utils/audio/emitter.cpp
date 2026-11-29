@@ -49,6 +49,10 @@ pod::AudioSource& uf::AudioEmitter::emit( const uf::stl::string& key, pod::Audio
 */
 }
 
+bool uf::AudioEmitter::empty() const {
+	for ( auto& pair : this->m_container ) if ( !pair.second.empty() ) return false;
+	return true;
+}
 void uf::AudioEmitter::update() {
 	for ( auto& pair : this->m_container ) {
 		for ( auto& source : pair.second ) {

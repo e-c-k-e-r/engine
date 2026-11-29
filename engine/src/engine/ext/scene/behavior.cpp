@@ -1,6 +1,8 @@
 #include "behavior.h"
+#include <optional>
 
 #include <uf/utils/time/time.h>
+#include <uf/utils/debug/profile.h>
 #include <uf/utils/io/iostream.h>
 #include <uf/utils/math/vector.h>
 #include <uf/utils/math/transform.h>
@@ -107,11 +109,6 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 		}
 	});
 	/* store viewport size */	
-#if 0
-	this->addHook( "window:Resized", [&](pod::payloads::windowResized& payload){
-		ext::gui::size.current = payload.window.size;
-	});
-#endif
 	/* Spawn an entity */
 	this->addHook( "entity:Spawn", [&](pod::payloads::entitySpawn& payload){
 		if ( payload.parent.uid ) {
@@ -156,11 +153,11 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 					renderMode.scale = 1;
 					UF_MSG_WARNING("Invalid FFX FSR preset enum string specified: {}", mode);
 				}
-				UF_MSG_DEBUG("Using FFX FSR Preset: {} ({:.3f}% render scale)", mode, (100.0f / renderMode.scale));
+				UF_MSG_DEBUG_IN(Render, "Using FFX FSR Preset: {} ({:.3f}% render scale)", mode, (100.0f / renderMode.scale));
 			} else
 		#endif
 			renderMode.scale = 1.0f; // ::json["engine"]["ext"]["vulkan"]["framebuffer"]["size"].as(1.0f);
-			UF_MSG_DEBUG("Geometry render scale: {:.3f}", renderMode.scale);
+			UF_MSG_DEBUG_IN(Render, "Geometry render scale: {:.3f}", renderMode.scale);
 		#if UF_USE_OPENVR
 			if ( ext::openvr::enabled ) {
 				renderMode.metadata.eyes = 2;
@@ -285,41 +282,36 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 	}
 	#endif
 }
-void ext::ExtSceneBehavior::tick( uf::Object& self ) {
-	uf::asset::processQueue();
-	uf::asset::processIO();
-	
-	auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-	uf::hooks.call("game:Frame.Start");
-
-	++metadata.shader.frameAccumulate;
-	if ( !metadata.shader.frameAccumulateReset && metadata.shader.frameAccumulateLimit && metadata.shader.frameAccumulate > metadata.shader.frameAccumulateLimit ) {
-		metadata.shader.frameAccumulateReset = true;
-	}
-	if ( metadata.shader.frameAccumulateReset ) {
-		metadata.shader.frameAccumulate = 0;
-		metadata.shader.frameAccumulateReset = false;
-	}
-
-	static bool lagged = false;
-	/* funi sound */ if ( lagged || uf::time::current - uf::time::previous > 5 ) {
-		lagged = true;
-		auto& controller = this->getController().as<uf::Object>();
-		if ( controller.getUid() != this->getUid() ) {
-			lagged = false;
-			ext::json::Value payload;
-			payload["filename"] = "/ui/pl_drown1.ogg";
-			payload["volume"] = "sfx";
-			payload["spatial"] = true;
-			controller.queueHook("sound:Emit.%UID%", payload);
+namespace {
+	// what tick does, a part at a time
+	void accumulateFrames( ext::ExtSceneBehavior::Metadata& metadata ) {
+		++metadata.shader.frameAccumulate;
+		if ( !metadata.shader.frameAccumulateReset && metadata.shader.frameAccumulateLimit && metadata.shader.frameAccumulate > metadata.shader.frameAccumulateLimit ) {
+			metadata.shader.frameAccumulateReset = true;
+		}
+		if ( metadata.shader.frameAccumulateReset ) {
+			metadata.shader.frameAccumulate = 0;
+			metadata.shader.frameAccumulateReset = false;
 		}
 	}
 
-//	uf::renderer::states::frameAccumulate = metadata.shader.frameAccumulate;
-//	uf::renderer::states::frameAccumulateReset = metadata.shader.frameAccumulateReset;
+	void playLagSound( uf::Object& self ) {
+		static bool lagged = false;
+		/* funi sound */ if ( lagged || uf::time::current - uf::time::previous > 5 ) {
+			lagged = true;
+			auto& controller = this->getController().as<uf::Object>();
+			if ( controller.getUid() != this->getUid() ) {
+				lagged = false;
+				ext::json::Value payload;
+				payload["filename"] = "/ui/pl_drown1.ogg";
+				payload["volume"] = "sfx";
+				payload["spatial"] = true;
+				controller.queueHook("sound:Emit.%UID%", payload);
+			}
+		}
+	}
 
-	/* Print World Tree */ {
+	void printWorldTree() {
 		TIMER(1, uf::inputs::kbm::states::U || uf::scene::printTaskCalls )
 		{
 			/*
@@ -356,8 +348,9 @@ void ext::ExtSceneBehavior::tick( uf::Object& self ) {
 			}
 		}
 	}
+
 #if UF_USE_VULKAN
-	/* Screenshot */ {
+	void takeScreenshot() {
 		TIMER(1, uf::inputs::kbm::states::F11 ) {
 			auto& renderMode = uf::renderer::getRenderMode("Swapchain", true);
 			auto image = renderMode.screenshot(uf::renderer::states::currentBuffer ? 0 : 1);
@@ -365,193 +358,76 @@ void ext::ExtSceneBehavior::tick( uf::Object& self ) {
 			std::time_t t = std::time(nullptr);
 			const uf::stl::string filename = FMT_FORMAT("{}/screenshots/{:%Y-%m-%d_%H-%M-%S}.png", uf::io::root, ::fmt::localtime(t));
 			image.save(filename);
-			UF_MSG_DEBUG("Screenshot saved to {}", filename);
-		}
-	}
-#if 0
-	/* Force Rebuild */ {
-		TIMER(1, uf::inputs::kbm::states::R ) {
-			uf::renderer::states::rebuild = true;
-			UF_MSG_DEBUG("Rebuild requested");
-		}
-	}
-#endif
-#endif
-#if 0
-	/* Mark as ready for multithreading */ {
-		TIMER(1, uf::inputs::kbm::states::M ) {
-			uf::renderer::settings::experimental::dedicatedThread = !uf::renderer::settings::experimental::dedicatedThread;
-			UF_MSG_DEBUG("Toggling multithreaded rendering...");
-		}
-	}
-	/* Print World Tree */ {
-		TIMER(1, uf::inputs::kbm::states::U ) {
-			std::function<void(uf::Entity*, int)> filter = []( uf::Entity* entity, int indent ) {
-				for ( int i = 0; i < indent; ++i ) uf::iostream << "\t";
-				uf::iostream << uf::string::toString(entity->as<uf::Object>()) << " [";
-				for ( auto& behavior : entity->getBehaviors() ) {
-					uf::iostream << uf::instantiator::behaviors->names[behavior.type] << ", ";
-				}
-				uf::iostream << "]\n";
-			};
-			for ( uf::Scene* scene : uf::scene::scenes ) {
-				if ( !scene ) continue;
-				uf::iostream << "Scene: " << scene->getName() << ": " << scene << "\n";
-				scene->process(filter, 1);
-			}
-			uf::Serializer instantiator;
-			{
-				int i = 0;
-				for ( auto& pair : uf::instantiator::objects->names ) {
-					instantiator["objects"][i++] = pair.second;
-				}
-			}
-			{
-				int i = 0;
-				for ( auto& pair : uf::instantiator::behaviors->names ) {
-					instantiator["behaviors"][i++] = pair.second;
-				}
-			}
-			uf::iostream << instantiator << "\n";
+			UF_MSG_DEBUG_IN(Render, "Screenshot saved to {}", filename);
 		}
 	}
 #endif
 
 #if UF_USE_OPENAL
-	/* Updates Sound Listener */ {
-		auto& controller = this->getController();
-		// copy
-		pod::Transform<> transform = controller.getComponent<pod::Transform<>>();
-		if ( controller.hasComponent<uf::Camera>() ) {
-			auto& camera = controller.getComponent<uf::Camera>();
-			transform = camera.getTransform();
-		/*
-			transform.position += camera.getTransform().position;
-			transform = uf::transform::reorient( transform );
-		*/
-		}
-		transform = uf::transform::flatten( transform );		
-		uf::audio::listener( transform );
-	}
-#endif
-#if !UF_ENV_DREAMCAST
-	/* Regain control if nothing requests it */ {
-		// change-driven, like the real window backends broadcast focus/resize:
-		// only announce when the desired visibility actually flips, not every frame
-		pod::payloads::windowMouseCursorVisibility payload;
-		payload.mouse.visible = this->globalFindByName("Gui: Menu");
-		if ( payload.mouse.visible != ::lastCursorVisible ) {
-			::lastCursorVisible = payload.mouse.visible;
-			if ( !payload.mouse.visible ) uf::hooks.call("window:Mouse.Lock");
-			uf::hooks.call("window:Mouse.CursorVisibility", payload);
-		}
-	}
-#endif
-#if UF_ENTITY_METADATA_USE_JSON
-	metadata.deserialize(self, metadataJson);
-#else
-	if ( 0 <= metadata.shader.time && metadata.shader.time < 4 ) {
-		metadata.shader.parameters[metadata.shader.time] = uf::physics::time::current;
-	}
-#endif
-#if UF_USE_OPENGL
-	if ( false && metadata.light.enabled ) {
-		auto/*&*/ graph = this->getGraph();
-		auto& controller = this->getController();
-	//	auto& camera = controller.getComponent<uf::Camera>();
-	//	auto& camera = this->getCamera( controller );
-		auto& controllerMetadata = controller.getComponent<uf::Serializer>();
-		auto& controllerTransform = controller.getComponent<pod::Transform<>>();
-		auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
-		auto& metadataVxgi = this->getComponent<ext::VoxelizerSceneBehavior::Metadata>();
-		auto& metadataJson = this->getComponent<uf::Serializer>();
-
-		struct LightInfo {
-			uf::Entity* entity = NULL;
-			pod::Vector4f position = {0,0,0,1}; // OpenGL requires a W
-			pod::Vector4f color = {0,0,0,1}; // OpenGL requires an alpha
-			float distance = 0;
-			float power = 0;
-			bool global = 0;
-		};
-		uf::stl::vector<LightInfo> entities;
-		for ( auto entity : graph ) {
-			if ( entity == this || entity == &controller || !entity->hasComponent<ext::LightBehavior::Metadata>() ) continue;
-			auto& metadata = entity->getComponent<ext::LightBehavior::Metadata>();
-			if ( metadata.power <= 0 ) continue;
-			auto flatten = uf::transform::flatten( entity->getComponent<pod::Transform<>>() );
-			LightInfo& info = entities.emplace_back(LightInfo{
-				.entity = entity,
-				.position = flatten.position,
-				.color = metadata.color,
-				.distance = uf::vector::magnitude( uf::vector::subtract( flatten.position, controllerTransform.position ) ),
-				.power = metadata.power,
-				.global = metadata.global,
-			});
-			info.position.w = 1;
-			info.color.w = 1;
-		}
-		std::sort( entities.begin(), entities.end(), [&]( LightInfo& l, LightInfo& r ){
-			if ( l.global && !r.global ) return true;
-			if ( !l.global && r.global ) return false;
-			return l.distance < r.distance;
-		});
-
-		static GLint glMaxLights = 0;
-		if ( !glMaxLights ) glGetIntegerv(GL_MAX_LIGHTS, &glMaxLights);
-		metadata.light.max = std::min( (uint32_t) glMaxLights, metadata.light.max );
-
-		// add lighting
-		{
-			uint32_t i = 0;	
-			for ( ; i < entities.size() && i < metadata.light.max; ++i ) {
-				auto& info = entities[i];
-			//	uf::Entity* entity = info.entity;
-				GLenum target = GL_LIGHT0+i;
-				GL_ERROR_CHECK(glEnable(target));
-				GL_ERROR_CHECK(glLightfv(target, GL_AMBIENT, &metadata.light.ambient[0]));
-				GL_ERROR_CHECK(glLightfv(target, GL_SPECULAR, &metadata.light.specular[0]));
-				GL_ERROR_CHECK(glLightfv(target, GL_DIFFUSE, &info.color[0]));
-				GL_ERROR_CHECK(glLightfv(target, GL_POSITION, &info.position[0]));
-				GL_ERROR_CHECK(glLightf(target, GL_CONSTANT_ATTENUATION, 0.0f));
-				GL_ERROR_CHECK(glLightf(target, GL_LINEAR_ATTENUATION, 0));
-				GL_ERROR_CHECK(glLightf(target, GL_QUADRATIC_ATTENUATION, 1.0f / info.power));
+	void updateSoundListener( uf::Object& self ) {
+			auto& controller = this->getController();
+			// copy
+			pod::Transform<> transform = controller.getComponent<pod::Transform<>>();
+			if ( controller.hasComponent<uf::Camera>() ) {
+				auto& camera = controller.getComponent<uf::Camera>();
+				transform = camera.getTransform();
+			/*
+				transform.position += camera.getTransform().position;
+				transform = uf::transform::reorient( transform );
+			*/
 			}
-			for ( ; i < metadata.light.max; ++i ) GL_ERROR_CHECK(glDisable(GL_LIGHT0+i));
-		}
+			transform = uf::transform::flatten( transform );		
+			uf::audio::listener( transform );
 	}
-#elif UF_USE_VULKAN
-	{
-		auto& storage = uf::graph::getStorage( *this );
-		auto/*&*/ graph = this->getGraph();
+#endif
+
+#if !UF_ENV_DREAMCAST
+	void regainControl( uf::Object& self ) {
+			// change-driven, like the real window backends broadcast focus/resize:
+			// only announce when the desired visibility actually flips, not every frame
+			pod::payloads::windowMouseCursorVisibility payload;
+			payload.mouse.visible = this->globalFindByName("Gui: Menu");
+			if ( payload.mouse.visible != ::lastCursorVisible ) {
+				::lastCursorVisible = payload.mouse.visible;
+				if ( !payload.mouse.visible ) uf::hooks.call("window:Mouse.Lock");
+				uf::hooks.call("window:Mouse.CursorVisibility", payload);
+			}
+	}
+#endif
+
+#if UF_USE_VULKAN
+	struct SceneLight {
+		uf::Entity* entity = NULL;
+		pod::Vector3f position = {0,0,0};
+		float range = 0.0f;
+		pod::Vector3f color = {0,0,0};
+		float intensity = 0.0f;
+		float distance = 0;
+		float bias = 0;
+		int32_t type = 0;
+		bool shadows = false;
+		bool global = false;
+	};
+	struct SceneLights {
+		uf::stl::vector<SceneLight> entities;
+		uint32_t texture2dOffset = 0;
+		uint32_t textureCubeOffset = 0;
+	};
+
+	// scene lights in graph order, with what the existing shadow maps leave
+	void gatherSceneLights( uf::Object& self, pod::Graph::Storage& storage, SceneLights& lights ) {
+		auto graph = this->getGraph();
 		auto& controller = this->getController();
-		auto& controllerMetadata = controller.getComponent<uf::Serializer>();
 		auto& controllerTransform = controller.getComponent<pod::Transform<>>();
 		auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
-		auto& metadataVxgi = this->getComponent<ext::VoxelizerSceneBehavior::Metadata>();
-		auto& metadataJson = this->getComponent<uf::Serializer>();
-
-		struct LightInfo {
-			uf::Entity* entity = NULL;
-			pod::Vector3f position = {0,0,0};
-			float range = 0.0f;
-			pod::Vector3f color = {0,0,0};
-			float intensity = 0.0f;
-			float distance = 0;
-			float bias = 0;
-			int32_t type = 0;
-			bool shadows = false;
-			bool global = false;
-		};
-		
-		uf::stl::vector<LightInfo> entities; entities.reserve(graph.size() / 2);
+		auto& entities = lights.entities; entities.reserve(graph.size() / 2);
 
 		storage.lights.clear(); storage.lights.reserve(metadata.light.max);
 		storage.shadow2Ds.clear(); storage.shadow2Ds.reserve(metadata.light.max);
 		storage.shadowCubes.clear(); storage.shadowCubes.reserve(metadata.light.max);
 
-		uint32_t texture2dOffset = 0;
-		uint32_t textureCubeOffset = 0;
+		auto& texture2dOffset = lights.texture2dOffset;
+		auto& textureCubeOffset = lights.textureCubeOffset;
 
 		for ( size_t i = 0; i < storage.images.keys.size(); ++i ) {
 			auto& key = storage.images.keys[i];
@@ -564,8 +440,20 @@ void ext::ExtSceneBehavior::tick( uf::Object& self ) {
 			}
 		}
 
-		// traverse scene graph
-		for ( auto entity : graph ) {
+		// the scene graph's lights in order, so the whole graph isn't walked every frame; remade when the graph snapshot changes or a light is made or destroyed
+		struct LightList {
+			std::optional<decltype(graph)> snapshot;
+			size_t revision = (size_t) -1;
+			uf::stl::vector<uf::Entity*> lights;
+		};
+		static thread_local LightList lightList;
+		if ( !lightList.snapshot || &lightList.snapshot->get() != &graph.get() || lightList.revision != ext::LightBehavior::revision.load() ) {
+			lightList.revision = ext::LightBehavior::revision.load();
+			lightList.snapshot.emplace( graph );
+			lightList.lights.clear();
+			for ( auto entity : graph ) if ( entity->hasComponent<ext::LightBehavior::Metadata>() ) lightList.lights.emplace_back( entity );
+		}
+		for ( auto entity : lightList.lights ) {
 			// ignore this scene, our controller, and anything that isn't actually a light
 			if ( entity == this || entity == &controller || !entity->hasComponent<ext::LightBehavior::Metadata>() ) continue;
 			auto& metadata = entity->getComponent<ext::LightBehavior::Metadata>();
@@ -580,7 +468,7 @@ void ext::ExtSceneBehavior::tick( uf::Object& self ) {
 			}
 			if ( metadata.power <= 0 ) continue;
 			auto flatten = uf::transform::flatten( entity->getComponent<pod::Transform<>>() );
-			LightInfo& info = entities.emplace_back(LightInfo{
+			SceneLight& info = entities.emplace_back(SceneLight{
 				.entity = entity,
 				.position = flatten.position,
 				.range = MAX(metadata.radius.x, metadata.radius.y),
@@ -593,6 +481,12 @@ void ext::ExtSceneBehavior::tick( uf::Object& self ) {
 				.global = metadata.global,
 			});
 		}
+	}
+
+	// closest lights first, only so many keep shadow maps
+	void chooseShadowedLights( uf::Object& self, SceneLights& lights ) {
+		auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
+		auto& entities = lights.entities;
 		uf::stl::vector<size_t> indices(entities.size());
 		std::iota(indices.begin(), indices.end(), 0);
 
@@ -630,6 +524,14 @@ void ext::ExtSceneBehavior::tick( uf::Object& self ) {
 			}
 		}
 
+	}
+
+	// the light buffer: every light, and the shadow maps they ended up with
+	void fillLightBuffer( uf::Object& self, pod::Graph::Storage& storage, SceneLights& lights ) {
+		auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
+		auto& entities = lights.entities;
+		auto& texture2dOffset = lights.texture2dOffset;
+		auto& textureCubeOffset = lights.textureCubeOffset;
 		constexpr uint32_t MODE_SPLIT = 0;
 		constexpr uint32_t MODE_CUBEMAP = 1;
 		constexpr uint32_t MODE_SEPARATE_2DS = 2;
@@ -741,20 +643,103 @@ void ext::ExtSceneBehavior::tick( uf::Object& self ) {
 		
 		storage.buffers.light.update( (const void*) storage.lights.data(), storage.lights.size() * sizeof(pod::Light) );
 	}
+
 #endif
+
+	void updateLights( uf::Object& self ) {
+		auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
+#if UF_USE_OPENGL
+		if ( false && metadata.light.enabled ) {
+			auto graph = this->getGraph();
+			auto& controller = this->getController();
+		//	auto& camera = controller.getComponent<uf::Camera>();
+		//	auto& camera = this->getCamera( controller );
+			auto& controllerMetadata = controller.getComponent<uf::Serializer>();
+			auto& controllerTransform = controller.getComponent<pod::Transform<>>();
+			auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
+			auto& metadataVxgi = this->getComponent<ext::VoxelizerSceneBehavior::Metadata>();
+			auto& metadataJson = this->getComponent<uf::Serializer>();
+
+			struct LightInfo {
+				uf::Entity* entity = NULL;
+				pod::Vector4f position = {0,0,0,1}; // OpenGL requires a W
+				pod::Vector4f color = {0,0,0,1}; // OpenGL requires an alpha
+				float distance = 0;
+				float power = 0;
+				bool global = 0;
+			};
+			uf::stl::vector<LightInfo> entities;
+			for ( auto entity : graph ) {
+				if ( entity == this || entity == &controller || !entity->hasComponent<ext::LightBehavior::Metadata>() ) continue;
+				auto& metadata = entity->getComponent<ext::LightBehavior::Metadata>();
+				if ( metadata.power <= 0 ) continue;
+				auto flatten = uf::transform::flatten( entity->getComponent<pod::Transform<>>() );
+				LightInfo& info = entities.emplace_back(LightInfo{
+					.entity = entity,
+					.position = flatten.position,
+					.color = metadata.color,
+					.distance = uf::vector::magnitude( uf::vector::subtract( flatten.position, controllerTransform.position ) ),
+					.power = metadata.power,
+					.global = metadata.global,
+				});
+				info.position.w = 1;
+				info.color.w = 1;
+			}
+			std::sort( entities.begin(), entities.end(), [&]( LightInfo& l, LightInfo& r ){
+				if ( l.global && !r.global ) return true;
+				if ( !l.global && r.global ) return false;
+				return l.distance < r.distance;
+			});
+
+			static GLint glMaxLights = 0;
+			if ( !glMaxLights ) glGetIntegerv(GL_MAX_LIGHTS, &glMaxLights);
+			metadata.light.max = std::min( (uint32_t) glMaxLights, metadata.light.max );
+
+			// add lighting
+			{
+				uint32_t i = 0;	
+				for ( ; i < entities.size() && i < metadata.light.max; ++i ) {
+					auto& info = entities[i];
+				//	uf::Entity* entity = info.entity;
+					GLenum target = GL_LIGHT0+i;
+					GL_ERROR_CHECK(glEnable(target));
+					GL_ERROR_CHECK(glLightfv(target, GL_AMBIENT, &metadata.light.ambient[0]));
+					GL_ERROR_CHECK(glLightfv(target, GL_SPECULAR, &metadata.light.specular[0]));
+					GL_ERROR_CHECK(glLightfv(target, GL_DIFFUSE, &info.color[0]));
+					GL_ERROR_CHECK(glLightfv(target, GL_POSITION, &info.position[0]));
+					GL_ERROR_CHECK(glLightf(target, GL_CONSTANT_ATTENUATION, 0.0f));
+					GL_ERROR_CHECK(glLightf(target, GL_LINEAR_ATTENUATION, 0));
+					GL_ERROR_CHECK(glLightf(target, GL_QUADRATIC_ATTENUATION, 1.0f / info.power));
+				}
+				for ( ; i < metadata.light.max; ++i ) GL_ERROR_CHECK(glDisable(GL_LIGHT0+i));
+			}
+		}
+#elif UF_USE_VULKAN
+		{
+			auto& storage = uf::graph::getStorage( *this );
+			SceneLights lights;
+			gatherSceneLights( self, storage, lights );
+			chooseShadowedLights( self, lights );
+			fillLightBuffer( self, storage, lights );
+		}
+#endif
+	}
+
 #if UF_USE_VULKAN
-	/* Update lights */ if ( uf::renderer::settings::pipelines::deferred && !uf::renderer::settings::pipelines::vxgi ) {
-		auto& renderMode = this->hasComponent<uf::renderer::DeferredRenderMode>() ? this->getComponent<uf::renderer::DeferredRenderMode>() : uf::renderer::getRenderMode("", true);
-		auto& deferredBlitter = renderMode.getBlitter();
-		if ( deferredBlitter.material.hasShader("compute", "deferred") ) {
-			ext::ExtSceneBehavior::bindBuffers( *this, "", "compute", "deferred" );
-		} else {
-			ext::ExtSceneBehavior::bindBuffers( *this, "", "fragment", "deferred" );
+	void rebindDeferredBuffers( uf::Object& self ) {
+		if ( uf::renderer::settings::pipelines::deferred && !uf::renderer::settings::pipelines::vxgi ) {
+			auto& renderMode = this->hasComponent<uf::renderer::DeferredRenderMode>() ? this->getComponent<uf::renderer::DeferredRenderMode>() : uf::renderer::getRenderMode("", true);
+			auto& deferredBlitter = renderMode.getBlitter();
+			if ( deferredBlitter.material.hasShader("compute", "deferred") ) {
+				ext::ExtSceneBehavior::bindBuffers( *this, "", "compute", "deferred" );
+			} else {
+				ext::ExtSceneBehavior::bindBuffers( *this, "", "fragment", "deferred" );
+			}
 		}
 	}
 #endif
 
-	/* Update post processing */ {
+	void updatePostProcessing( uf::Object& self, ext::ExtSceneBehavior::Metadata& metadata ) {
 		auto& renderMode = this->hasComponent<uf::renderer::DeferredRenderMode>() ? this->getComponent<uf::renderer::DeferredRenderMode>() : uf::renderer::getRenderMode("", true);
 		auto& blitter = renderMode.getBlitter();
 		if ( blitter.material.hasShader("fragment") ) {
@@ -774,6 +759,39 @@ void ext::ExtSceneBehavior::tick( uf::Object& self ) {
 			if ( shader.hasUniform("UBO") ) shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
 		}
 	}
+}
+
+void ext::ExtSceneBehavior::tick( uf::Object& self ) {
+	uf::asset::processQueue();
+	uf::asset::processIO();
+	
+	auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
+	auto& metadataJson = this->getComponent<uf::Serializer>();
+	uf::hooks.call("game:Frame.Start");
+
+	accumulateFrames( metadata );
+	playLagSound( self );
+//	uf::renderer::states::frameAccumulate = metadata.shader.frameAccumulate;
+//	uf::renderer::states::frameAccumulateReset = metadata.shader.frameAccumulateReset;
+	printWorldTree();
+#if UF_USE_VULKAN
+	takeScreenshot();
+#endif
+#if UF_USE_OPENAL
+	updateSoundListener( self );
+#endif
+#if !UF_ENV_DREAMCAST
+	regainControl( self );
+#endif
+	if ( 0 <= metadata.shader.time && metadata.shader.time < 4 ) {
+		metadata.shader.parameters[metadata.shader.time] = uf::physics::time::current;
+	}
+	updateLights( self );
+#if UF_USE_VULKAN
+	rebindDeferredBuffers( self );
+#endif
+
+	updatePostProcessing( self, metadata );
 }
 void ext::ExtSceneBehavior::render( uf::Object& self ) {}
 void ext::ExtSceneBehavior::destroy( uf::Object& self ) {
@@ -954,7 +972,7 @@ void ext::ExtSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 			framebuffer.scale = 1;
 			UF_MSG_WARNING("Invalid FFX FSR preset enum string specified: {}", mode);
 		}
-		UF_MSG_DEBUG("Using FFX FSR Preset: {} ({:.3f}% render scale)", mode, (100.0f / framebuffer.scale));
+		UF_MSG_DEBUG_IN(Render, "Using FFX FSR Preset: {} ({:.3f}% render scale)", mode, (100.0f / framebuffer.scale));
 	}
 #endif
 	renderMode.scale = /*this->*/framebuffer.scale;
@@ -970,7 +988,8 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	bindBuffers( self, graphic, renderMode, shaderType, shaderPipeline );
 }
 void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic& graphic, uf::renderer::RenderMode& renderMode, const uf::stl::string& shaderType, const uf::stl::string& shaderPipeline ) {
-	auto/*&*/ graph = this->getGraph();
+	UF_PROFILE_ZONE("scene: bind buffers");
+	auto graph = this->getGraph();
 	auto& controller = this->getController();
 //	auto& camera = controller.getComponent<uf::Camera>();
 	auto& camera = this->getCamera( controller );
@@ -1141,59 +1160,70 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	// struct that contains our skybox cubemap, noise texture, and VXGI voxels
 	auto& sceneTextures = this->getComponent<pod::SceneTextures>();
 	auto& storage = uf::graph::getStorage( *this );
-	uf::stl::vector<uf::renderer::Texture> textures2D;
-	textures2D.reserve( metadata.max.textures2D );
-
-	uf::stl::vector<uf::renderer::Texture> textures3D;
-	textures3D.reserve( metadata.max.textures3D );
-	
-	uf::stl::vector<uf::renderer::Texture> texturesCube;
-	texturesCube.reserve( metadata.max.texturesCube );
+	// bound: 2D, then cube, then 3D textures, each group padded to its maximum with the empty one
+	// a slot is only written when what it aliases changed (view, sampler, layout)
+	auto& bound = graphic.material.textures;
+	size_t slot = 0;
+	bool changed = false;
+	auto put = [&]( const uf::renderer::Texture& source ) {
+		if ( slot < bound.size() ) {
+			// compare against the source's view, sampler and layout, its own descriptor can be stale
+			auto& current = bound[slot].descriptor;
+			if ( current.imageView != source.view || current.sampler != source.sampler.sampler || current.imageLayout != source.layout ) {
+				bound[slot].aliasTexture( source );
+				changed = true;
+			}
+		} else {
+			bound.emplace_back().aliasTexture( source );
+			changed = true;
+		}
+		++slot;
+	};
 
 	// bind scene textures
 	for ( auto& key : storage.images.keys ) {
 		auto& texture = storage.images.map[key].handle;
 		if ( texture.viewType != uf::renderer::enums::Image::VIEW_TYPE_2D ) continue;
-		textures2D.emplace_back().aliasTexture( texture );
+		put( texture );
 	}
 	
 	size_t indexSkybox = 0;
 	size_t indexNoise = 0;
 
+	// the shadow maps come with the 2D textures
+	if ( shaderPipeline == "deferred" ) for ( auto& texture : storage.shadow2Ds ) put( texture );
+	while ( slot < metadata.max.textures2D ) put( uf::renderer::Texture2D::empty );
+
 	// bind only if this is the deferred rendermode
+	const size_t cubeStart = slot;
 	if ( shaderPipeline == "deferred" ) {
 		// bind cubemaps
 		for ( auto& key : storage.images.keys ) {
 			auto& texture = storage.images.map[key].handle;
 			if ( texture.viewType != uf::renderer::enums::Image::VIEW_TYPE_CUBE ) continue;
-			texturesCube.emplace_back().aliasTexture(texture);
+			put( texture );
 		}
 		// bind shadow maps
-		for ( auto& texture : storage.shadow2Ds ) textures2D.emplace_back().aliasTexture(texture);
-		for ( auto& texture : storage.shadowCubes ) texturesCube.emplace_back().aliasTexture(texture);
+		for ( auto& texture : storage.shadowCubes ) put( texture );
 
 		// bind skybox
-		indexSkybox = texturesCube.size();
-		texturesCube.emplace_back().aliasTexture(sceneTextures.skybox);
-		// bind noise texture
-		indexNoise = textures3D.size();
-		textures3D.emplace_back().aliasTexture(sceneTextures.noise);
+		indexSkybox = slot - cubeStart;
+		put( sceneTextures.skybox );
 	}
+	while ( slot - cubeStart < metadata.max.texturesCube ) put( uf::renderer::TextureCube::empty );
 
+	const size_t volumeStart = slot;
+	if ( shaderPipeline == "deferred" ) {
+		// bind noise texture
+		indexNoise = slot - volumeStart;
+		put( sceneTextures.noise );
+	}
 	// attach VXGI voxels
 	if ( uf::renderer::settings::pipelines::vxgi ) {
-	/*
-		for ( auto& t : sceneTextures.voxels.id ) textures3D.emplace_back().aliasTexture(t);
-		for ( auto& t : sceneTextures.voxels.normal ) textures3D.emplace_back().aliasTexture(t);
-		for ( auto& t : sceneTextures.voxels.radiance ) textures3D.emplace_back().aliasTexture(t);
-	*/
-		for ( auto& t : sceneTextures.voxels.output ) textures3D.emplace_back().aliasTexture(t);
+		for ( auto& t : sceneTextures.voxels.output ) put( t );
 	}
-
-	// bind textures
-	while ( textures2D.size() < metadata.max.textures2D ) textures2D.emplace_back().aliasTexture(uf::renderer::Texture2D::empty);
-	while ( texturesCube.size() < metadata.max.texturesCube ) texturesCube.emplace_back().aliasTexture(uf::renderer::TextureCube::empty);
-	while ( textures3D.size() < metadata.max.textures3D ) textures3D.emplace_back().aliasTexture(uf::renderer::Texture3D::empty);
+	while ( slot - volumeStart < metadata.max.textures3D ) put( uf::renderer::Texture3D::empty );
+	if ( bound.size() > slot ) { bound.erase( bound.begin() + slot, bound.end() ); changed = true; } // fewer than before
 
 	static uf::stl::unordered_map<uf::stl::string, UniformDescriptor> previousUniformsMap;
 	auto& previousUniforms = previousUniformsMap[FMT_FORMAT("{}:{}:{}", shaderType, shaderPipeline, (size_t)&graphic)];
@@ -1278,22 +1308,10 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		};
 	}
 
-	uf::stl::vector<VkImage> previousTextures;
-	for ( auto& texture : graphic.material.textures ) previousTextures.emplace_back(texture.image);
-	graphic.material.textures.clear();
-
-	// attach our textures to the graphic
-	for ( auto& t : textures2D ) graphic.material.textures.emplace_back().aliasTexture(t);
-	for ( auto& t : texturesCube ) graphic.material.textures.emplace_back().aliasTexture(t);
-	for ( auto& t : textures3D ) graphic.material.textures.emplace_back().aliasTexture(t);
-
-	// trigger an update when we have differing bound texture sizes
-	bool shouldUpdate = metadata.shader.invalidated || graphic.material.textures.size() != previousTextures.size();
-/*
-	for ( uint32_t i = 0; !shouldUpdate && i < previousTextures.size() && i < graphic.material.textures.size(); ++i ) {
-		if ( previousTextures[i] != graphic.material.textures[i].image ) shouldUpdate = true;
-	}
-*/
+	// rewrite the descriptor sets only when what they point at changed (a different count, view, sampler or layout in any slot: `changed`, above).
+	// It used to be `metadata.shader.invalidated`, which starts true and is never cleared, so every graphic that comes through here had its sets rewritten every frame
+	// and, because writing a set re-records the render mode (DescriptorSets::update), the swapchain and VXGI render modes re-recorded their whole command buffers every frame
+	bool shouldUpdate = changed;
 /*
 	if ( shouldUpdate ) {
 	//	graphic.updatePipelines();
