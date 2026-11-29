@@ -8,7 +8,7 @@
 void main( uint3 dispatchThreadID : SV_DispatchThreadID ) {
 	globalInvocationID = dispatchThreadID;
 
-	populateSurface();
-	directLighting();
+	resolveSurfaceFragment(); // (every sample of the pixel, as the other MSAA variants do: this was the single sample path with the multisampled attachments, which reads no sample)
+
 	postProcess();
 }

@@ -94,13 +94,13 @@ void ext::RayTraceSceneBehavior::tick( uf::Object& self ) {
 		} else return;
 	}
 
-	uf::stl::vector<pod::Instance> instances; instances.reserve(storage.primitives.map.size());
+	uf::stl::vector<pod::Instance> instances; instances.reserve(storage.flattenedPrimitives.size());
 	uf::stl::vector<pod::Matrix4f> models; models.reserve(storage.objects.map.size());
 	
-	for ( auto& key : storage.primitives.keys ) {
-		for ( auto& primitive : storage.primitives.map[key] ) {
-			instances.emplace_back( primitive.instance );
-		}
+	// (what the BLASes' instance ids index is the instance buffer, one entry for every instance of every primitive: that is what the flattened primitives are, in its order. One per
+	// primitive is fewer than that as soon as a mesh is instanced, and the TLAS build read past it)
+	for ( auto& primitive : storage.flattenedPrimitives ) {
+		instances.emplace_back( primitive.instance );
 	}
 	if ( instances.empty() ) return;
 
@@ -140,7 +140,7 @@ void ext::RayTraceSceneBehavior::tick( uf::Object& self ) {
 		if ( previousModels.size() != models.size() ) update = true;
 		else if ( previousGraphics.size() != graphics.size() ) update = true;
 		else if ( previousBlases.size() != blases.size() ) update = true;
-		else if ( memcmp( previousModels.data(), models.data(), models.size() * sizeof(pod::Instance::Object) ) != 0 ) update = true;
+		else if ( memcmp( previousModels.data(), models.data(), models.size() * sizeof(pod::Matrix4f) ) != 0 ) update = true;
 		else if ( memcmp( previousGraphics.data(), graphics.data(), graphics.size() * sizeof(decltype(graphics)::value_type) ) != 0 ) update = true;
 		else if ( memcmp( previousBlases.data(), blases.data(), blases.size() * sizeof(decltype(blases)::value_type) ) != 0 ) update = true;
 		/*

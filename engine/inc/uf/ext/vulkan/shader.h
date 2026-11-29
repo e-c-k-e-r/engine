@@ -146,6 +146,8 @@ namespace ext {
 			}
 
 			bool hasStorage( const uf::stl::string& name ) const;
+			bool hasBindingAt( uint32_t set, uint32_t binding ) const; // (of any kind: what the shader declares, from its descriptor layout)
+			bool hasStorageAt( uint32_t binding ) const; // (storage buffers are bound in the order of their bindings, so what a shader declares is told by its bindings)
 
 			Buffer& getStorageBuffer( const uf::stl::string& name );
 			const Buffer& getStorageBuffer( const uf::stl::string& name ) const;

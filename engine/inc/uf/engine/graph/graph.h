@@ -136,6 +136,7 @@ namespace pod {
 				uf::renderer::Buffer addresses;
 				uf::renderer::Buffer lodMetadata;
 				uf::renderer::Buffer joint;
+				uf::renderer::Buffer jointPrevious; // (the joints of the tick before: where a skinned model's vertices were, for the motion vectors)
 				uf::renderer::Buffer object;
 				uf::renderer::Buffer material;
 				uf::renderer::Buffer texture;
@@ -164,9 +165,12 @@ namespace pod {
 				// and the tick starts from the objects in the storage again
 				uf::stl::vector<pod::Instance::Object> objects;
 				bool uploadedValid = false;
+				// the same for the joints: what the last tick had, which the previous-joints buffer is given when these change (and these once they stop, `jointsSettled`)
+				uf::stl::vector<pod::Matrix4f> joints;
+				bool jointsSettled = false;
 				TickCache() = default;
 				TickCache( const TickCache& ) {} // (it points into the storage it was made for: a copy starts without)
-				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; objects.clear(); uploadedValid = false; return *this; }
+				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; objects.clear(); uploadedValid = false; joints.clear(); jointsSettled = false; return *this; }
 			} tickCache;
 
 			bool stale = false;

@@ -286,6 +286,8 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 			UF_ASSERT( descriptorSet != VK_NULL_HANDLE );
 
 			for ( auto& layout : bindings ) {
+				// an array with no elements (a graph's textures, when it is bound before the scene has any) has nothing to write and nothing to take from the lists
+				if ( layout.descriptorCount == 0 ) continue;
 				bool shouldWrite = filter.empty() || filter.end() != std::find_if( filter.begin(), filter.end(), [&]( auto d ) {
 					return d.set == setIndex && d.binding == layout.binding;
 				});

@@ -184,6 +184,7 @@ struct Surface {
 	float3x3 tbn;
 	float3 barycentric;
 	float2 motion;
+	float3 previousPosition; // (in the space of the object: where this point of the surface was the frame before, through the joints it had then)
 	float2 dUvDx;
 	float2 dUvDy;
 	float2 dStDx;

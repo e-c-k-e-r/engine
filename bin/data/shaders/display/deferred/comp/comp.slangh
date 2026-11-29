@@ -4,6 +4,7 @@
 #define COMPUTE 1
 #define DEFERRED 1
 #define DEFERRED_SAMPLING 1
+#define SKIN_VERTICES 1 // (the joints' matrices are bound, at the bottom)
 
 #define PBR 1
 #define LAMBERT 0
@@ -87,6 +88,10 @@ struct UBO {
 #if RT
 	[[vk::binding(25, 0)]] RaytracingAccelerationStructure tlas;
 #endif
+// the skinned models' joint matrices, to put the vertices of a triangle where the vertex shader put them
+typealias Joint = column_major float4x4;
+[[vk::binding(26, 0)]] StructuredBuffer<Joint, Std140DataLayout> joints;
+[[vk::binding(27, 0)]] StructuredBuffer<Joint, Std140DataLayout> jointsPrevious; // (the tick before's, for the motion vectors)
 
 // vertex data is read through physical pointers (`buffer_reference` in GLSL), see populateSurface in functions.slangh
 
@@ -141,6 +146,7 @@ void postProcess() {
 			else if ( ubo.settings.mode.type == 0x0007 ) outFragColor = float4(float3(surface.material.metallic), 1);
 			else if ( ubo.settings.mode.type == 0x0008 ) outFragColor = float4(float3(surface.material.roughness * 4), 1);
 			else if ( ubo.settings.mode.type == 0x0009 ) outFragColor = float4(float3(surface.material.occlusion), 1);
+			else if ( ubo.settings.mode.type == UBO_RENDER_MODE_MOTION ) outFragColor = float4(0.5 + surface.motion * float2(renderSize) / 128.0, 0.5, 1); // (grey is still, a pixel is 1/128 of the way to the next colour)
 		}
 	}
 
@@ -265,8 +271,19 @@ void populateSurface() {
 	}
 
 	{
-		float4 pNDC = mul(ubo.eyes[surface.pass].previous, mul(surface.object.previous, float4(surface.position.world, 1)));
-		float4 cNDC = mul(ubo.eyes[surface.pass].model, mul(surface.object.model, float4(surface.position.world, 1)));
+		// where the point was the frame before: where it is in its object's space (the triangle's, through the joints it had) put through the object's previous matrix, and that through the
+		// previous camera; where it is now is where the depth says, which is the world already (the object's matrix is in it)
+		float3 previousLocal = float3(0);
+	#if BARYCENTRIC
+		previousLocal = surface.previousPosition;
+	#else
+		previousLocal = mul(inverse(surface.object.model), float4(surface.position.world, 1)).xyz; // (nothing is known of the triangle here: the object is taken as rigid)
+	#endif
+		float4 previousWorld = float4(previousLocal, 1);
+		if ( ID.x == 0 || ID.y == 0 ) previousWorld = float4(surface.position.world, 1); // (the sky belongs to no object: only the camera moved)
+		else previousWorld = mul(surface.object.previous, previousWorld);
+		float4 pNDC = mul(ubo.eyes[surface.pass].previous, previousWorld);
+		float4 cNDC = mul(ubo.eyes[surface.pass].model, float4(surface.position.world, 1));
 		pNDC /= pNDC.w;
 		cNDC /= cNDC.w;
 
