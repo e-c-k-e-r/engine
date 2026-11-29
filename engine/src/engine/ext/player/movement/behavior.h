@@ -20,7 +20,7 @@ namespace ext {
 				float walk = 1.0f;
 				float friction = 0.8f;
 				float air = 1.0f;
-				float stepHeight = 0.35f;
+				float stepHeight = 0.45f; // (the game's 18 units)
 				bool strafe = true;
 				pod::Vector3f jump = {0, 8, 0};
 			} settings;

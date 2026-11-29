@@ -587,6 +587,38 @@ void uf::graph::rigRagdoll( pod::Graph& graph, pod::Node& node ) {
 
 	UF_MSG_DEBUG_IN( Asset, "Ragdoll: {} joints, {} with a body ({} bodies and {} limits described)", skin.joints.size(), std::count( rig.hasBody.begin(), rig.hasBody.end(), true ), said.size(), limits.size() );
 
+	// the pose it starts in can be a frame of one of the graph's animations (graph.metadata["ragdoll"]["animation"], a sequence of a Source model, at ["time"] seconds into it): the joints are put where
+	// it has them, as the animation would, and what ["pose"] says comes after as a change to that. The bodies take their places from the joints
+	if ( described["animation"].is<uf::stl::string>() ) {
+		uf::stl::string key = graph.metadata["key"].as<uf::stl::string>( "" );
+		if ( key != "" ) key += ":";
+		auto found = storage.animations.map.find( key + described["animation"].as<uf::stl::string>() );
+		if ( found == storage.animations.map.end() ) {
+			UF_MSG_WARNING( "The ragdoll's start animation is not one of the graph's: {}", described["animation"].as<uf::stl::string>() );
+		} else {
+			const float time = described["time"].as<float>( 0.0f );
+			size_t placed = 0;
+			for ( auto& channel : found->second.channels ) {
+				auto& sampler = found->second.samplers[channel.sampler];
+				if ( sampler.inputs.empty() || sampler.inputs.size() != sampler.outputs.size() || channel.node < 0 || channel.node >= (int32_t) graph.nodes.size() ) continue;
+				auto& jointNode = graph.nodes[channel.node];
+				if ( !jointNode.entity ) continue;
+				// (the frames either side of the time: the first or the last when it is outside them)
+				size_t i = 0;
+				while ( i + 1 < sampler.inputs.size() && sampler.inputs[i + 1] < time ) ++i;
+				const size_t j = std::min( i + 1, sampler.inputs.size() - 1 );
+				const float span = sampler.inputs[j] - sampler.inputs[i];
+				const float a = span > 1.0e-6f ? std::clamp( ( time - sampler.inputs[i] ) / span, 0.0f, 1.0f ) : 0.0f;
+				auto& transform = jointNode.entity->getComponent<pod::Transform<>>();
+				if ( channel.path == "translation" ) transform.position = uf::vector::mix( sampler.outputs[i], sampler.outputs[j], a );
+				else if ( channel.path == "rotation" ) transform.orientation = uf::quaternion::normalize( uf::quaternion::slerp( sampler.outputs[i], sampler.outputs[j], a ) );
+				else continue;
+				++placed;
+			}
+			UF_MSG_DEBUG_IN( Asset, "Ragdoll starts in {} at {} s: {} of its tracks applied", found->first, time, placed );
+		}
+	}
+
 	// the pose it starts in, if it is given (graph.metadata["ragdoll"]["pose"]: a joint's name and its three angles in degrees about its own axes, as Source's limits are, from the pose the skin is made in):
 	// the joints are turned before the bodies are made, which take their places from them. The engine's axes are Source's through (x, y, z) -> (-y, z, x), and a right handed turn about one is a turn the other way about the other
 	if ( ext::json::isObject( described["pose"] ) ) ext::json::forEach( described["pose"], [&]( const uf::stl::string& jointName, ext::json::Value& angles ) {

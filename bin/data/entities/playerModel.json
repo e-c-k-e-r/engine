@@ -11,7 +11,7 @@
 		"PlayerModelBehavior"
 	],
 	"transform": {
-		"position": [ 0, -2.0, 0 ],
+		"position": [ 0, -1.0, 0 ],
 	//	"position": [ 12.5715, 3.53811, 7.6238 ],
 	//	"position": [ 1.635, -0.384, -20.409 ], // -0.384
 		"rotation": {

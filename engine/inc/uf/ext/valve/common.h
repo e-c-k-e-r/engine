@@ -5,7 +5,8 @@
 #include <uf/engine/graph/graph.h>
 
 namespace impl {
-	const float sourceToMeters = 0.07f;
+	// a Hammer unit is an inch: the game's 72 unit player is a person 1.83 m tall, and a model's own measures (male_02's pelvis stands 38.57 units up) are those of a person at this scale. A map, its props and its models all use it
+	const float sourceToMeters = 0.0254f;
 	
 	typedef uf::Meshlet_T<uf::graph::mesh::Skinned, uint32_t> Meshlet;
 

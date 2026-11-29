@@ -7,7 +7,7 @@ if not timer:running() then
 	timer:start()
 end
 
-local SOURCE_TO_METERS = 0.07
+local SOURCE_TO_METERS = tonumber(metadataValve["metersPerUnit"]) or 0.0254 -- (the loader says; the default is the one it has)
 
 local transform = ent:getComponent("Transform")
 local physicsBody = ent:getComponent("PhysicsBody")

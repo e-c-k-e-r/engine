@@ -5,7 +5,6 @@
 	],
 	"metadata": {
 		"graph": {
-			"player": "scene://dev/player.json", // (a person's size, see it)
 			"renderer": { "separate": false },
 			"exporter": { "enabled": false, "unwrap": false, "optimize": false },
 			"baking": { "enabled": false },

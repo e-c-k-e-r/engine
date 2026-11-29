@@ -5,7 +5,7 @@
 	],
 	"transform": {
 	//	"track": "parent",
-		"position": [ 0, 1.7, 0 ]
+		"position": [ 0, 0.7, 0 ]
 	},
 	"system": {
 		"hot reload": {

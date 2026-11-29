@@ -17,12 +17,8 @@
 			"exporter": { "enabled": false, "unwrap": false, "optimize": false },
 			"baking": { "enabled": false },
 			"renderer": { "skinned": true },
-			"valve": { "scale": 0.0254 },
-			// the reference pose of a Source model is a T: its arms hang (the reference mesh has them 50 degrees below horizontal already) and its elbows are a little bent (degrees about the bone's own axes, which is what the file's limits are about too)
-			"ragdoll": { "pose": {
-				"ValveBiped.Bip01_R_UpperArm": [ 0, -40, 0 ], "ValveBiped.Bip01_L_UpperArm": [ 0, 40, 0 ],
-				"ValveBiped.Bip01_R_Forearm": [ 0, 0, -25 ], "ValveBiped.Bip01_L_Forearm": [ 0, 0, -25 ]
-			} },
+			// the reference pose of a Source model is a T: the ragdoll starts in a frame of one of the game's own sequences instead (its animations are in the models it includes, and the loader reads the ones asked for)
+			"ragdoll": { "animation": "idle_subtle", "time": 0.5 },
 			"physics": { "ragdoll": true }
 		}
 	}

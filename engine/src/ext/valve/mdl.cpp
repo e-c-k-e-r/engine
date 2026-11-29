@@ -5,6 +5,8 @@
 #include <uf/ext/valve/vpk.h>
 #include <uf/ext/valve/common.h>
 #include <uf/utils/memory/memcpy.h>
+#include <cmath>
+#include <unordered_set>
 
 namespace impl {
 #pragma pack(push, 1)
@@ -660,6 +662,245 @@ namespace impl {
 	}
 }
 
+namespace impl {
+	// A model's animations: its sequences, which Source keeps in the model itself or in the models it includes (HL2's humans keep theirs in models/humans/male_shared.mdl and its neighbours), each as the
+	// frames of an animation (a pose of every bone, local to its parent, in the engine's axes and units). The layout is the same from studio version 44 to 48 (the model of the human, male_02, is 44 and
+	// has one sequence of its own, `ragdoll`, inline; the models it includes are 48, with their frames in the animation blocks of a .ani file and the long ones in sections): the sequences' labels, each
+	// one's first blend's animation, and in each frame a record for every bone that moves: a quaternion (48 or 64 bits) or the three angles of a run length coded track, and a position as three half
+	// floats or run length coded offsets from the bone's own, so a bone with no record keeps its own (the one of the file the sequence is in, not the model's)
+	struct MdlAnimation {
+		uf::stl::string name;
+		float fps = 30.0f;
+		bool loop = false;
+		int32_t frames = 0;
+		uf::stl::vector<int32_t> nodes; // the bone of the model each track moves
+		uf::stl::vector<uf::stl::vector<pod::Vector3f>> positions; // [track][frame]
+		uf::stl::vector<uf::stl::vector<pod::Quaternion<>>> orientations;
+	};
+
+	struct AnimBone {
+		uf::stl::string name;
+		pod::Vector3f pos, rot, posscale, rotscale;
+		pod::Vector4f quat;
+	};
+
+	struct AnimFile {
+		uf::stl::vector<uint8_t> mdl, ani;
+		uf::stl::vector<AnimBone> bones;
+		uf::stl::vector<int32_t> mainBone; // the bone of the model this file's bone is, by name (-1: it has none)
+		int32_t animdescs = 0, animdescIndex = 0, sequences = 0, sequenceIndex = 0, blocks = 0, blockIndex = 0;
+	};
+
+	template<typename T> bool animRead( const uf::stl::vector<uint8_t>& data, int64_t offset, T& out ) {
+		if ( offset < 0 || offset + (int64_t) sizeof(T) > (int64_t) data.size() ) return false;
+		uf::stl::memcpy( &out, data.data() + offset, sizeof(T) );
+		return true;
+	}
+	template<typename T> T animAt( const uf::stl::vector<uint8_t>& data, int64_t offset ) { T v{}; animRead( data, offset, v ); return v; }
+	uf::stl::string animString( const uf::stl::vector<uint8_t>& data, int64_t offset ) {
+		if ( offset < 0 || offset >= (int64_t) data.size() ) return "";
+		size_t end = offset;
+		while ( end < data.size() && data[end] ) ++end;
+		return uf::stl::string( (const char*) data.data() + offset, end - offset );
+	}
+	float halfToFloat( uint16_t h ) {
+		const int sign = ( h >> 15 ) & 1, exponent = ( h >> 10 ) & 0x1F, mantissa = h & 0x3FF;
+		float v;
+		if ( exponent == 0 ) v = std::ldexp( (float) mantissa / 1024.0f, -14 );
+		else if ( exponent == 31 ) v = mantissa ? NAN : INFINITY;
+		else v = std::ldexp( 1.0f + (float) mantissa / 1024.0f, exponent - 15 );
+		return sign ? -v : v;
+	}
+	// the value of a run length coded track at a frame: runs of {valid, total} then `valid` values, the frames after the valid ones holding the last
+	float animTrack( const uf::stl::vector<uint8_t>& data, int64_t offset, int frame, float scale ) {
+		int64_t p = offset;
+		int k = frame;
+		for ( ;; ) {
+			uint8_t valid = 0, total = 0;
+			if ( !animRead( data, p, valid ) || !animRead( data, p + 1, total ) || total == 0 ) return 0.0f;
+			if ( total > k ) break;
+			k -= total;
+			p += ( (int64_t) valid + 1 ) * 2;
+		}
+		const uint8_t valid = data[p];
+		const int16_t value = animAt<int16_t>( data, p + 2 + 2 * ( valid > k ? k : valid - 1 ) );
+		return (float) value * scale;
+	}
+	// Source's AngleQuaternion: angles about x (roll), y (pitch) and z (yaw)
+	pod::Quaternion<> animEuler( const pod::Vector3f& a ) {
+		const float sy = std::sin( a.z * 0.5f ), cy = std::cos( a.z * 0.5f ), sp = std::sin( a.y * 0.5f ), cp = std::cos( a.y * 0.5f ), sr = std::sin( a.x * 0.5f ), cr = std::cos( a.x * 0.5f );
+		return { sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy, cr * cp * cy + sr * sp * sy };
+	}
+
+	// a model file with sequences: the bones it was made with and where its animations are (versions 44 to 48: the structures are the same size in all of them)
+	bool openAnimFile( AnimFile& file, const uf::stl::string& path, const uf::stl::vector<impl::MdlBone>& model ) {
+		if ( !uf::io::readAsBuffer( file.mdl, path ) || file.mdl.size() < 400 ) return false;
+		if ( animAt<int32_t>( file.mdl, 0 ) != 0x54534449 || animAt<int32_t>( file.mdl, 4 ) < 44 || animAt<int32_t>( file.mdl, 4 ) > 48 ) return false;
+		const int32_t bones = animAt<int32_t>( file.mdl, 156 ), boneIndex = animAt<int32_t>( file.mdl, 160 );
+		file.animdescs = animAt<int32_t>( file.mdl, 180 ); file.animdescIndex = animAt<int32_t>( file.mdl, 184 );
+		file.sequences = animAt<int32_t>( file.mdl, 188 ); file.sequenceIndex = animAt<int32_t>( file.mdl, 192 );
+		file.blocks = animAt<int32_t>( file.mdl, 352 ); file.blockIndex = animAt<int32_t>( file.mdl, 356 );
+		if ( file.sequences <= 0 || file.animdescs <= 0 || bones <= 0 || bones > 256 ) return false;
+
+		const int32_t aniName = animAt<int32_t>( file.mdl, 348 );
+		if ( file.blocks > 0 && aniName > 0 ) {
+			uf::stl::string ani = animString( file.mdl, aniName );
+			for ( auto& c : ani ) if ( c == '\\' ) c = '/';
+			ani = uf::string::lowercase( ani );
+			const size_t scheme = path.find( "://" );
+			if ( !uf::io::readAsBuffer( file.ani, ( scheme == uf::stl::string::npos ? uf::stl::string() : path.substr( 0, scheme + 3 ) ) + ani ) ) UF_MSG_DEBUG_IN( Asset, "No animation blocks (.ani) for: {}", path );
+		}
+		file.bones.resize( bones );
+		file.mainBone.assign( bones, -1 );
+		for ( int32_t i = 0; i < bones; ++i ) {
+			const int64_t at = boneIndex + (int64_t) i * sizeof(impl::mstudiobone_t);
+			impl::mstudiobone_t src = animAt<impl::mstudiobone_t>( file.mdl, at );
+			auto& bone = file.bones[i];
+			bone.name = animString( file.mdl, at + src.sznameindex );
+			bone.pos = src.pos; bone.rot = src.rot; bone.posscale = src.posscale; bone.rotscale = src.rotscale; bone.quat = src.quat;
+			for ( size_t m = 0; m < model.size(); ++m ) if ( uf::string::lowercase( model[m].name ) == uf::string::lowercase( bone.name ) ) { file.mainBone[i] = (int32_t) m; break; }
+		}
+		return true;
+	}
+
+	// the pose of the file's bones at a frame of one of its animations, each in Source's axes and units (false: not decodable)
+	bool animPose( const AnimFile& file, int32_t animdesc, int frame, uf::stl::vector<pod::Vector3f>& positions, uf::stl::vector<pod::Quaternion<>>& orientations ) {
+		const int64_t desc = file.animdescIndex + (int64_t) animdesc * 100;
+		const int32_t frames = animAt<int32_t>( file.mdl, desc + 16 ), sectionIndex = animAt<int32_t>( file.mdl, desc + 80 ), sectionFrames = animAt<int32_t>( file.mdl, desc + 84 );
+		int32_t block = animAt<int32_t>( file.mdl, desc + 52 ), index = animAt<int32_t>( file.mdl, desc + 56 );
+		if ( sectionIndex != 0 && sectionFrames != 0 ) { // (a long animation is in sections, the last frame on its own)
+			int32_t section;
+			if ( frames > sectionFrames && frame == frames - 1 ) { frame = 0; section = frames / sectionFrames + 1; }
+			else { section = frame / sectionFrames; frame -= section * sectionFrames; }
+			block = animAt<int32_t>( file.mdl, desc + sectionIndex + (int64_t) section * 8 );
+			index = animAt<int32_t>( file.mdl, desc + sectionIndex + (int64_t) section * 8 + 4 );
+		}
+		for ( size_t i = 0; i < file.bones.size(); ++i ) { // (a bone with no record is where it is made)
+			positions[i] = file.bones[i].pos;
+			orientations[i] = { file.bones[i].quat.x, file.bones[i].quat.y, file.bones[i].quat.z, file.bones[i].quat.w };
+		}
+		if ( block < 0 ) return true; // (-1: no data at all, every bone is where it is made)
+		const uf::stl::vector<uint8_t>* data = &file.mdl;
+		int64_t at = desc + index;
+		if ( block != 0 ) {
+			if ( file.ani.empty() || block >= file.blocks ) return false;
+			data = &file.ani;
+			at = (int64_t) animAt<int32_t>( file.mdl, file.blockIndex + (int64_t) block * 8 ) + index;
+		}
+		for ( int guard = 0; guard < 1024; ++guard ) {
+			const uint8_t boneID = animAt<uint8_t>( *data, at ), flags = animAt<uint8_t>( *data, at + 1 );
+			const int16_t next = animAt<int16_t>( *data, at + 2 );
+			if ( boneID >= file.bones.size() ) return false;
+			const auto& bone = file.bones[boneID];
+			int64_t d = at + 4;
+			if ( flags & 0x02 ) { // (a quaternion in 48 bits)
+				const uint16_t x = animAt<uint16_t>( *data, d ), y = animAt<uint16_t>( *data, d + 2 ), z = animAt<uint16_t>( *data, d + 4 );
+				pod::Quaternion<> q = { ( (int) x - 32768 ) / 32768.0f, ( (int) y - 32768 ) / 32768.0f, ( (int) ( z & 0x7FFF ) - 16384 ) / 16384.0f, 0.0f };
+				q.w = std::sqrt( std::max( 0.0f, 1.0f - q.x * q.x - q.y * q.y - q.z * q.z ) );
+				if ( z & 0x8000 ) q.w = -q.w;
+				orientations[boneID] = q;
+				d += 6;
+			} else if ( flags & 0x20 ) { // (in 64)
+				const uint64_t v = animAt<uint64_t>( *data, d );
+				pod::Quaternion<> q = { ( (int64_t) ( v & 0x1FFFFF ) - 1048576 ) / 1048576.5f, ( (int64_t) ( ( v >> 21 ) & 0x1FFFFF ) - 1048576 ) / 1048576.5f, ( (int64_t) ( ( v >> 42 ) & 0x1FFFFF ) - 1048576 ) / 1048576.5f, 0.0f };
+				q.w = std::sqrt( std::max( 0.0f, 1.0f - q.x * q.x - q.y * q.y - q.z * q.z ) );
+				if ( ( v >> 63 ) & 1 ) q.w = -q.w;
+				orientations[boneID] = q;
+				d += 8;
+			} else if ( flags & 0x08 ) { // (three tracks of angles, from the bone's own)
+				pod::Vector3f angles = bone.rot;
+				for ( int j = 0; j < 3; ++j ) {
+					const int16_t offset = animAt<int16_t>( *data, d + 2 * j );
+					if ( offset > 0 ) angles[j] += animTrack( *data, d + offset, frame, bone.rotscale[j] );
+				}
+				orientations[boneID] = animEuler( angles );
+				d += 6;
+			}
+			if ( flags & 0x01 ) { // (three half floats)
+				positions[boneID] = { halfToFloat( animAt<uint16_t>( *data, d ) ), halfToFloat( animAt<uint16_t>( *data, d + 2 ) ), halfToFloat( animAt<uint16_t>( *data, d + 4 ) ) };
+			} else if ( flags & 0x04 ) { // (offsets from the bone's own)
+				pod::Vector3f position = bone.pos;
+				for ( int j = 0; j < 3; ++j ) {
+					const int16_t offset = animAt<int16_t>( *data, d + 2 * j );
+					if ( offset > 0 ) position[j] += animTrack( *data, d + offset, frame, bone.posscale[j] );
+				}
+				positions[boneID] = position;
+			}
+			if ( next <= 0 ) break;
+			at += next;
+		}
+		return true;
+	}
+
+	// the sequences of a model, and of the models it includes, that are asked for (`all`, or by name), appended to `out`: the first one by a name is the one that is kept
+	void readAnimations( const uf::stl::string& filename, const uf::stl::vector<impl::MdlBone>& model, float scale, bool all, const uf::stl::vector<uf::stl::string>& wanted, uf::stl::vector<impl::MdlAnimation>& out ) {
+		uf::stl::vector<uint8_t> main;
+		if ( !uf::io::readAsBuffer( main, filename ) ) return;
+		const size_t scheme = filename.find( "://" );
+		const uf::stl::string root = scheme == uf::stl::string::npos ? uf::stl::string() : filename.substr( 0, scheme + 3 );
+
+		uf::stl::vector<uf::stl::string> files = { filename };
+		const int32_t includes = animAt<int32_t>( main, 336 ), includeIndex = animAt<int32_t>( main, 340 );
+		for ( int32_t i = 0; i < includes && i < 64; ++i ) {
+			uf::stl::string path = animString( main, includeIndex + (int64_t) i * 8 + animAt<int32_t>( main, includeIndex + (int64_t) i * 8 + 4 ) );
+			for ( auto& c : path ) if ( c == '\\' ) c = '/';
+			if ( !path.empty() ) files.emplace_back( root + uf::string::lowercase( path ) );
+		}
+
+		std::unordered_set<uf::stl::string> wantedLower, found;
+		for ( auto& w : wanted ) wantedLower.insert( uf::string::lowercase( w ) );
+		for ( auto& path : files ) {
+			AnimFile file;
+			if ( !openAnimFile( file, path, model ) ) { UF_MSG_DEBUG_IN( Asset, "No sequences read from: {}", path ); continue; }
+			size_t before = out.size();
+			uf::stl::vector<pod::Vector3f> positions( file.bones.size() );
+			uf::stl::vector<pod::Quaternion<>> orientations( file.bones.size() );
+			for ( int32_t s = 0; s < file.sequences; ++s ) {
+				const int64_t seq = file.sequenceIndex + (int64_t) s * 212;
+				const uf::stl::string label = animString( file.mdl, seq + animAt<int32_t>( file.mdl, seq + 4 ) );
+				const uf::stl::string lower = uf::string::lowercase( label );
+				if ( label.empty() || found.count( lower ) || ( !all && !wantedLower.count( lower ) ) ) continue;
+				const int32_t flags = animAt<int32_t>( file.mdl, seq + 12 );
+				if ( flags & 0x0004 ) continue; // (a delta: what is added to another, not a pose)
+				const int32_t blendIndex = animAt<int32_t>( file.mdl, seq + 60 );
+				const int32_t animdesc = animAt<int16_t>( file.mdl, seq + blendIndex );
+				if ( animdesc < 0 || animdesc >= file.animdescs ) continue;
+				const int64_t desc = file.animdescIndex + (int64_t) animdesc * 100;
+				const int32_t frames = animAt<int32_t>( file.mdl, desc + 16 ), descFlags = animAt<int32_t>( file.mdl, desc + 12 );
+				if ( frames <= 0 || frames > 4096 || ( descFlags & ( 0x0004 | 0x0040 ) ) ) continue; // (not a delta, not frames kept a different way)
+
+				impl::MdlAnimation animation;
+				animation.name = label;
+				animation.fps = animAt<float>( file.mdl, desc + 8 );
+				if ( !( animation.fps > 0.0f ) ) animation.fps = 30.0f;
+				animation.loop = ( descFlags & 0x0001 ) != 0;
+				animation.frames = frames;
+				uf::stl::vector<int32_t> track( file.bones.size(), -1 );
+				for ( size_t b = 0; b < file.bones.size(); ++b ) {
+					if ( file.mainBone[b] < 0 ) continue;
+					track[b] = (int32_t) animation.nodes.size();
+					animation.nodes.emplace_back( file.mainBone[b] );
+				}
+				animation.positions.assign( animation.nodes.size(), uf::stl::vector<pod::Vector3f>( frames ) );
+				animation.orientations.assign( animation.nodes.size(), uf::stl::vector<pod::Quaternion<>>( frames ) );
+				bool good = true;
+				for ( int32_t f = 0; f < frames && good; ++f ) {
+					good = animPose( file, animdesc, f, positions, orientations );
+					for ( size_t b = 0; b < file.bones.size() && good; ++b ) {
+						if ( track[b] < 0 ) continue;
+						animation.positions[track[b]][f] = impl::convertPos( positions[b], scale );
+						animation.orientations[track[b]][f] = uf::quaternion::normalize( pod::Quaternion<>{ orientations[b].y, -orientations[b].z, -orientations[b].x, orientations[b].w } );
+					}
+				}
+				if ( !good ) { UF_MSG_DEBUG_IN( Asset, "Could not decode the animation: {}", label ); continue; }
+				found.insert( lower );
+				out.emplace_back( std::move( animation ) );
+			}
+			UF_MSG_DEBUG_IN( Asset, "{} animations read from {} ({} sequences)", out.size() - before, path, file.sequences );
+		}
+	}
+}
+
 bool ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename ) {
 	return impl::readMdl( graph, filename, impl::sourceToMeters, "", NULL );
 }
@@ -670,7 +911,7 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 
 	uf::stl::string key = graph.metadata["key"].as<uf::stl::string>("");
 	if ( key != "" ) key += ":";
-	float scale = graph.metadata["valve"]["scale"].as<float>( impl::sourceToMeters ); // (a map's units are 0.07 m, a person's inch is 0.0254 m)
+	float scale = graph.metadata["valve"]["scale"].as<float>( impl::sourceToMeters ); // (an inch: the scale of the maps too, and a graph's metadata can ask for another)
 
 	uf::stl::vector<impl::MdlBone> bones;
 	int32_t meshID = (int32_t) graph.meshes.size();
@@ -719,6 +960,45 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 
 	impl::loadMaterialImages( graph, storage );
 	if ( !impl::readPhy( graph, filename, scale ) ) UF_MSG_DEBUG_IN( Asset, "No physics for the model: {}", filename );
+
+	// the animations the graph asks for (`valve.animations`: true for every sequence the model has, or the names of the ones it wants, which is cheaper: a human has some three hundred), and the one
+	// its ragdoll is to start in (`ragdoll.animation`), as animations of the graph like a glTF's, named by their sequence, each a track for the position and the rotation of every bone it moves
+	{
+		auto& ask = graph.metadata["valve"]["animations"];
+		bool all = ask.is<bool>() && ask.as<bool>();
+		uf::stl::vector<uf::stl::string> wanted;
+		if ( ask.is<uf::stl::string>() ) wanted.emplace_back( ask.as<uf::stl::string>() );
+		else if ( ext::json::isArray( ask ) ) ext::json::forEach( ask, [&]( ext::json::Value& name ){ if ( name.is<uf::stl::string>() ) wanted.emplace_back( name.as<uf::stl::string>() ); });
+		if ( graph.metadata["ragdoll"]["animation"].is<uf::stl::string>() ) wanted.emplace_back( graph.metadata["ragdoll"]["animation"].as<uf::stl::string>() );
+		if ( all || !wanted.empty() ) {
+			uf::stl::vector<impl::MdlAnimation> animations;
+			impl::readAnimations( filename, bones, scale, all, wanted, animations );
+			for ( auto& source : animations ) {
+				auto& name = graph.animations.emplace_back( key + source.name );
+				auto& animation = storage.animations[name];
+				animation.name = source.name;
+				animation.start = 0.0f;
+				animation.end = std::max( 0, source.frames - 1 ) / source.fps;
+				for ( size_t t = 0; t < source.nodes.size(); ++t ) {
+					for ( int path = 0; path < 2; ++path ) {
+						auto& sampler = animation.samplers.emplace_back();
+						sampler.interpolator = "LINEAR";
+						sampler.inputs.reserve( source.frames );
+						sampler.outputs.reserve( source.frames );
+						for ( int32_t f = 0; f < source.frames; ++f ) {
+							sampler.inputs.emplace_back( f / source.fps );
+							if ( path == 0 ) sampler.outputs.emplace_back( pod::Vector4f{ source.positions[t][f].x, source.positions[t][f].y, source.positions[t][f].z, 0.0f } );
+							else sampler.outputs.emplace_back( pod::Vector4f{ source.orientations[t][f].x, source.orientations[t][f].y, source.orientations[t][f].z, source.orientations[t][f].w } );
+						}
+						auto& channel = animation.channels.emplace_back();
+						channel.path = path == 0 ? "translation" : "rotation";
+						channel.node = source.nodes[t];
+						channel.sampler = (uint32_t) ( animation.samplers.size() - 1 );
+					}
+				}
+			}
+		}
+	}
 
 	graph.metadata["exporter"]["unwrap"] = false; // (the mesh has its own UVs, and nothing is baked)
 	graph.metadata["baking"]["enabled"] = false;

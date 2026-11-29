@@ -11,9 +11,10 @@ namespace {
 
 	struct Model {
 		pod::Graph graph;
-		Model() {
+		Model( const char* animation = NULL ) {
 			uf::Serializer metadata;
-			metadata["valve"]["scale"] = 0.0254f; // (an inch)
+			if ( animation ) metadata["valve"]["animations"] = ext::json::array();
+			if ( animation ) metadata["valve"]["animations"].emplace_back( animation );
 			metadata["exporter"]["enabled"] = false;
 			ext::valve::loadMdl( graph, citizen, metadata ); // (the loader makes the graph's storage, and hands it over to the shared one when there is one: the data is where getStorage says)
 		}
@@ -156,5 +157,50 @@ TEST(Mdl_TheHullOfASolidIsWhereTheSkinOfItsBoneIs, {
 		++checked;
 	}
 	EXPECT_TRUE( checked == 15 );
+})
+
+// the model's own sequence (male_02 is studio version 44: its frames are in the model, a quaternion for each bone and a position for some; the pelvis stands 38.57 inches up and its turn is a quarter turn about
+// each of Source's three axes at once)
+TEST(Mdl_ASequenceInTheModelItselfIsReadToo, {
+	if ( !available() ) return;
+	Model model( "ragdoll" );
+	auto& graph = model.graph;
+	EXPECT_TRUE( graph.animations.size() == 1 );
+	if ( graph.animations.size() != 1 ) return;
+	auto& animation = model.storage().animations[graph.animations[0]];
+	EXPECT_NEAR( animation.end, 100.0f / 30.0f, 1.0e-3f ); // (101 frames)
+	bool found = false;
+	for ( auto& channel : animation.channels ) {
+		if ( channel.node != 0 || channel.path != "translation" ) continue;
+		found = true;
+		EXPECT_NEAR( animation.samplers[channel.sampler].outputs[0].y, 38.5669f * 0.0254f, 0.005f );
+	}
+	EXPECT_TRUE( found );
+})
+
+// a sequence of the model (they are in the models it includes, and their frames in the .ani file next to those) is an animation of the graph: a track for the position and one for the rotation of each
+// of its 56 bones, a frame each 1/30 s, with the pelvis (the first bone) standing where a person's does
+TEST(Mdl_ASequenceOfTheModelIsAnAnimationOfItsGraph, {
+	if ( !available() || !uf::vfs::exists( "valve://models/humans/male_shared.ani" ) ) return;
+	Model model( "idle_subtle" );
+	auto& graph = model.graph;
+	EXPECT_TRUE( graph.animations.size() == 1 );
+	if ( graph.animations.size() != 1 ) return;
+	auto& animation = model.storage().animations[graph.animations[0]];
+	EXPECT_TRUE( animation.name == "idle_subtle" );
+	EXPECT_TRUE( animation.channels.size() == 112 ); // (a position and a rotation for each of the 56 bones)
+	EXPECT_NEAR( animation.end, 279.0f / 30.0f, 1.0e-3f ); // (280 frames)
+
+	// the first track is the pelvis' position: 38.14 inches up in the first frame (in the file: 38.57 where the skin is made, a person's weight is a little lower in a pose)
+	for ( auto& channel : animation.channels ) {
+		auto& sampler = animation.samplers[channel.sampler];
+		EXPECT_TRUE( sampler.inputs.size() == 280 && sampler.outputs.size() == 280 );
+		if ( channel.path == "rotation" ) {
+			float worst = 0.0f;
+			for ( auto& q : sampler.outputs ) worst = std::max( worst, std::abs( uf::vector::norm( q ) - 1.0f ) );
+			EXPECT_TRUE( worst < 1.0e-3f ); // (turns: unit quaternions)
+		}
+		if ( channel.node == 0 && channel.path == "translation" ) EXPECT_NEAR( sampler.outputs[0].y, 38.14f * 0.0254f, 0.01f );
+	}
 })
 #endif

@@ -336,6 +336,13 @@ void uf::graph::process( pod::Graph& graph ) {
 				texture.aliasTexture(uf::renderer::Texture2D::empty);
 				continue;
 			}
+			// a loader that could not read what it was asked for (a normal map whose file is not there or is in a format it does not know) leaves the image with no pixels: nothing refers to it, and the
+			// driver cannot make an image of no size (it aborted the whole engine)
+			if ( image.getPixels().empty() || image.size.x == 0 || image.size.y == 0 ) {
+				UF_MSG_WARNING("Image has no pixels, using the empty texture: {}", key);
+				texture.aliasTexture(uf::renderer::Texture2D::empty);
+				continue;
+			}
 
 			auto filter = uf::renderer::enums::Filter::LINEAR;
 			auto& tag = (graph.metadata["tags"][key] = ext::json::find( key, graphMetadataJson["tags"] ));

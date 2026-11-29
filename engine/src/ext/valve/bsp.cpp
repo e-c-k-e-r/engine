@@ -1197,6 +1197,7 @@ namespace impl {
 			//UF_MSG_INFO("Entity found: {}", classname);
 			node.name = classname;
 			node.mesh = -1;
+			metadata["metersPerUnit"] = impl::sourceToMeters; // (what a script that moves things by the file's units scales them by)
 			
 			// parse origin
 			auto origin = metadata["origin"].as<uf::stl::string>("");
@@ -1265,7 +1266,9 @@ namespace impl {
 					if (!(stream >> light.intensity)) light.intensity = 200.0f;
 				}
 				// to-do: read range
-				light.intensity *= 0.2f; // scale down
+				// (the 0.2 was found with a unit of 0.07 m: a light falls off with the square of the distance, so a world smaller by a ratio needs lights weaker by its square to look the same, and the range follows from the power)
+				const float found = 0.07f;
+				light.intensity *= 0.2f * ( impl::sourceToMeters / found ) * ( impl::sourceToMeters / found ); // scale down
 			}
 
 			// parse door
