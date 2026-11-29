@@ -61,9 +61,17 @@ void impl::updateActivity( pod::PhysicsBody& body, float dt ) {
 	// still for pod::Activity::sleepThreshold, and never because one body of it was). It used to put the body to sleep here, by itself, after a quarter of the time if it was
 	// grounded, and to keep the timer across movement (0.3 s still, a bump, 0.3 s still = asleep), so two touching bodies woke each other forever out of step and a stack
 	// that was perfectly at rest never went to sleep
+	// (a turn is as still as the farthest point of the body is: a limb a hand long that turns at 1 rad/s moves nothing that anyone can see, where a plank the same turn moves its
+	// end a metre a second. The angular limit is never lower than it was, but it rises as the body gets smaller, until the end of it moves as fast as the linear limit: a ragdoll
+	// lying on a floor keeps its limbs turning at a few tenths of a radian a second against their joints and contacts, and none of it went to sleep)
+	float angularEpsilon = pod::Activity::angularSleepEpsilon;
+	{
+		float radius = uf::vector::norm( ( body.bounds.max - body.bounds.min ) * 0.5f );
+		if ( radius > EPS ) angularEpsilon = std::max( angularEpsilon, pod::Activity::linearSleepEpsilon / radius );
+	}
 	if ( body.activity.allowSleep &&
 		linSpeed2 < pod::Activity::linearSleepEpsilon * pod::Activity::linearSleepEpsilon &&
-		angSpeed2 < pod::Activity::angularSleepEpsilon * pod::Activity::angularSleepEpsilon ) {
+		angSpeed2 < angularEpsilon * angularEpsilon ) {
 		body.activity.sleepTimer += dt;
 	} else {
 		body.activity.sleepTimer = 0.0f;
@@ -80,6 +88,13 @@ pod::Transform<> impl::getTransform( const pod::PhysicsBody& body ) {
 		.reference = body.transform,
 	};
 	return uf::transform::flatten( t );
+}
+void impl::rotateAboutCenter( pod::PhysicsBody& body, const pod::Quaternion<>& dq ) {
+	auto& transform = *body.transform;
+	if ( body.offsetPosition.x == 0.0f && body.offsetPosition.y == 0.0f && body.offsetPosition.z == 0.0f ) { uf::transform::rotate( transform, dq ); return; }
+	auto before = impl::getTransform( body ).position;
+	uf::transform::rotate( transform, dq );
+	transform.position += before - impl::getTransform( body ).position;
 }
 // get position of a body, uses bounds center or transform's position
 pod::Vector3f impl::getPosition( const pod::PhysicsBody& body, bool useTransform ) {

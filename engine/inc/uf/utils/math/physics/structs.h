@@ -60,6 +60,7 @@ namespace pod {
 		BALL_AND_SOCKET,
 		HINGE,
 		CONE_TWIST,
+		RAGDOLL,
 		SLIDER,
 		DISTANCE,
 		WELD,
@@ -101,6 +102,19 @@ namespace pod {
 
 		float swingLimit; // M_PI / 4.0f;
 		float twistLimit; // M_PI / 8.0f;
+	};
+
+	// a ball and socket whose turn is limited about each of three axes of its own, as Source's ragdoll constraints are (the limits of a knee are about one axis only, an arm has all three)
+	struct Ragdoll {
+		pod::Vector3f localAnchorA;
+		pod::Vector3f localAnchorB;
+
+		pod::Vector3f accumulatedImpulse;
+		pod::Vector3f accumulatedAngularImpulse; // about each axis of B
+
+		pod::Quaternion<> restRelative; // where B is, from A, in the pose the joint was made in: the turn is measured from there, about B's axes
+		pod::Vector3f lower; // radians
+		pod::Vector3f upper;
 	};
 
 	struct Slider {
@@ -186,6 +200,7 @@ namespace pod {
 		float accumulatedRollingImpulse2 = 0.0f; // ...and about tangent2
 		float accumulatedSpinImpulse = 0.0f; // angular impulse about the normal (spinning friction)
 		float accumulatedPseudoImpulse = 0.0f;
+		float restitutionVelocity = 0.0f; // the normal velocity the pair is to leave with: set once a step from the velocity it arrived with (see prepareRestitution)
 	
 		uint32_t featureA = (uint32_t)(-1);
 		uint32_t featureB = (uint32_t)(-1);
@@ -207,6 +222,7 @@ namespace pod {
 			pod::BallSocket ballSocket;
 			pod::Hinge hinge;
 			pod::ConeTwist coneTwist;
+			pod::Ragdoll ragdoll;
 			pod::Slider slider;
 			pod::Distance distance;
 			pod::Weld weld;
@@ -290,18 +306,20 @@ namespace pod {
 			CATEGORY_TRIGGER		= 1 << 4,
 			CATEGORY_PROJECTILE		= 1 << 5,
 			CATEGORY_INTERACTABLE	= 1 << 6,
+			CATEGORY_RAGDOLL		= 1 << 7, // the limbs of a ragdoll: they collide with the world, not with each other
 			CATEGORY_CHARACTER		= CATEGORY_PLAYER | CATEGORY_NPC,
 			CATEGORY_ALL			= 0xFFFFFFFF
 		};
 		// what it collides with
 		enum CollisionMask : uint32_t {
 			MASK_NONE 				= 0,
-			MASK_STATIC				= CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC | CATEGORY_PROJECTILE,
-			MASK_DYNAMIC			= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC | CATEGORY_TRIGGER | CATEGORY_INTERACTABLE,
-			MASK_PLAYER				= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_NPC | CATEGORY_PROJECTILE | CATEGORY_TRIGGER | CATEGORY_INTERACTABLE,
-			MASK_NPC				= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_PROJECTILE | CATEGORY_TRIGGER,
+			MASK_STATIC				= CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC | CATEGORY_PROJECTILE | CATEGORY_RAGDOLL,
+			MASK_DYNAMIC			= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC | CATEGORY_TRIGGER | CATEGORY_INTERACTABLE | CATEGORY_RAGDOLL,
+			MASK_RAGDOLL			= MASK_DYNAMIC & ~CATEGORY_RAGDOLL,
+			MASK_PLAYER				= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_NPC | CATEGORY_PROJECTILE | CATEGORY_TRIGGER | CATEGORY_INTERACTABLE | CATEGORY_RAGDOLL,
+			MASK_NPC				= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_PROJECTILE | CATEGORY_TRIGGER | CATEGORY_RAGDOLL,
 			MASK_TRIGGER			= CATEGORY_PLAYER | CATEGORY_NPC,
-			MASK_PROJECTILE			= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC,
+			MASK_PROJECTILE			= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC | CATEGORY_RAGDOLL,
 			MASK_CHARACTER			= MASK_PLAYER | MASK_NPC,
 			MASK_ALL				= 0xFFFFFFFF,
 			
@@ -343,6 +361,7 @@ namespace pod {
 		bool allowSleep = true; // false: never put to sleep (what a body that is driven from outside every frame may want)
 		bool kinematic = false; // a body without mass that is moving (a door, a lift): the broadphase keeps it with the dynamic bodies for as long as it moves, so it does not rebuild the static BVH every step
 		pod::PhysicsBody* referenceFrame = NULL;
+		uint16_t constraints = 0; // how many joints hold the body (constrain / unconstrain keep the count): a body held by joints cannot have its velocity edited behind the solver's back (see integrate)
 		float sleepTimer = 0.0f;
 		int32_t islandID = -1;
 		static constexpr float sleepThreshold = 0.5f; // seconds
@@ -479,6 +498,7 @@ namespace pod {
 		float baumgarteCorrectionPercent = 0.2f;
 		float baumgarteCorrectionSlop = 0.005f;
 		float maxLinearCorrection = 0.2f;
+		float maxAngularCorrection = 0.1f; // radians: the most a joint limit that is exceeded asks to be corrected in one step (the push is proportional to the error, and a limb thrown past its limit was thrown back out of it)
 		
 		float contactCFM = 1e-3f;
 		float jointCFM = 1e-4f;

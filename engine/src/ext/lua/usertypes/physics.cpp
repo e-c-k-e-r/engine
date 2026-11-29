@@ -9,6 +9,8 @@ namespace binds {
 		pod::Collider& getCollider( pod::PhysicsBody& self ) { return self.collider; }
 		pod::Vector3f& getVelocity( pod::PhysicsBody& self ) { return self.velocity; }
 		pod::Vector3f& getAngularVelocity( pod::PhysicsBody& self ) { return self.angularVelocity; }
+		bool isAwake( pod::PhysicsBody& self ) { return self.activity.awake; }
+		float getSleepTimer( pod::PhysicsBody& self ) { return self.activity.sleepTimer; }
 
 		void setVelocity( pod::PhysicsBody& self, const pod::Vector3f& v ) { uf::physics::setVelocity( self, v ); }
 		void setAngularVelocity( pod::PhysicsBody& self, const pod::Quaternion<>& q, float dt = 0 ) { uf::physics::setAngularVelocity( self, q, dt ); }
@@ -292,6 +294,8 @@ UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::PhysicsBody,
 	UF_LUA_REGISTER_USERTYPE_DEFINE( applyVelocity, UF_LUA_C_FUN(::binds::body::applyVelocity) ),
 	
 	UF_LUA_REGISTER_USERTYPE_DEFINE( getAngularVelocity, UF_LUA_C_FUN(::binds::body::getAngularVelocity) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( isAwake, UF_LUA_C_FUN(::binds::body::isAwake) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( getSleepTimer, UF_LUA_C_FUN(::binds::body::getSleepTimer) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( setAngularVelocity, UF_LUA_C_FUN(::binds::body::setAngularVelocity) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( applyAngularVelocity, UF_LUA_C_FUN(::binds::body::applyAngularVelocity) ),
 

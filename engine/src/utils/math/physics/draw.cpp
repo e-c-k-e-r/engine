@@ -102,6 +102,9 @@ void impl::drawConstraint( const pod::Constraint& constraint ) {
 		case pod::ConstraintType::CONE_TWIST:
 			impl::drawConeTwist( constraint );
 		break;
+		case pod::ConstraintType::RAGDOLL:
+			impl::drawRagdoll( constraint );
+		break;
 		case pod::ConstraintType::SLIDER:
 			impl::drawSlider( constraint );
 		break;

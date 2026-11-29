@@ -997,7 +997,8 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		};
 
 		if ( node.skin >= 0 && node.skin < graph.skins.size() ) {
-			storage.joints[objectKeyName] = {};
+			// (it has its room in the joints now: the offset of the next skinned object is where the ones before it end, and `jointID` below is made of that, so a list that is empty until it is first animated puts them all at 0)
+			storage.joints[objectKeyName] = uf::stl::vector<pod::Matrix4f>( storage.skins[graph.skins[node.skin]].joints.size(), uf::matrix::identity() );
 		}
 
 		auto& mesh = storage.meshes.map[graph.meshes[node.mesh]];

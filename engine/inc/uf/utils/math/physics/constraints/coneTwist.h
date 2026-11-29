@@ -4,6 +4,7 @@
 
 namespace impl {
 	void solveConeTwistConstraint( pod::Constraint& constraint, float dt );
+	void solveConeTwistPosition( pod::Constraint& constraint );
 	void drawConeTwist( const pod::Constraint& constraint );
 }
 

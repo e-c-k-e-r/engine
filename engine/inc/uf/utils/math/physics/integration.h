@@ -26,6 +26,10 @@ namespace impl {
 		float minLimit = -std::numeric_limits<float>::max(), float maxLimit = std::numeric_limits<float>::max()
 	);
 	
+	// moves the bodies the way an impulse would change their velocities (a linear one at the arms rA, rB: P to b, -P to a), for position solvers that correct an error directly
+	void applyPositionImpulseTo( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::Vector3f& rA, const pod::Vector3f& rB, const pod::Vector3f& impulse );
+	void applyAngularPositionImpulseTo( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::Vector3f& impulse );
+
 	void applyPseudoImpulseTo( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::Vector3f& rA, const pod::Vector3f& rB, const pod::Vector3f& impulse );
 	void applyPseudoImpulseTo(
 		pod::PhysicsBody& a, pod::PhysicsBody& b,

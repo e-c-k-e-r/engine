@@ -1,7 +1,7 @@
 #include <uf/utils/math/physics/common.h>
 #include <uf/utils/math/physics/constraints.h>
 
-void impl::solveConstraints( uf::stl::vector<pod::Constraint*>& constraints, float dt ) {
+void impl::prepareConstraints( uf::stl::vector<pod::Constraint*>& constraints ) {
 	// accumulated impulses are step-local, reset them before solving
 	// (limit/motor impulses are clamped against the accumulated value, so a stale value saturates them after the first step)
 	for ( auto* constraint : constraints ) {
@@ -16,6 +16,10 @@ void impl::solveConstraints( uf::stl::vector<pod::Constraint*>& constraints, flo
 			case pod::ConstraintType::CONE_TWIST: {
 				constraint->coneTwist.accumulatedImpulse = {};
 				constraint->coneTwist.accumulatedAngularImpulse = {};
+			} break;
+			case pod::ConstraintType::RAGDOLL: {
+				constraint->ragdoll.accumulatedImpulse = {};
+				constraint->ragdoll.accumulatedAngularImpulse = {};
 			} break;
 			case pod::ConstraintType::SLIDER: {
 				constraint->slider.accumulatedLinearImpulse = {};
@@ -35,8 +39,43 @@ void impl::solveConstraints( uf::stl::vector<pod::Constraint*>& constraints, flo
 		}
 		constraint->motor.accumulatedMotorImpulse = 0.0f;
 	}
+}
+void impl::solveConstraints( uf::stl::vector<pod::Constraint*>& constraints, float dt ) {
+	impl::prepareConstraints( constraints );
 	for ( uint32_t i = 0; i < uf::physics::settings.solverIterations; ++i ) {
 		for ( auto* constraint : constraints ) impl::solveConstraint( *constraint, dt );
+	}
+}
+// an island's contacts and constraints are solved together: every iteration satisfies the joints and then the contacts, so each sees what the other did. They used to be solved
+// one after the other (all the contacts' iterations, then all the joints'), which leaves the joints the last word on velocity: a limb held on the floor by its contacts and
+// pulled off it by its joint (a ragdoll lying on its side) never agreed, and kept the velocity of the argument
+void impl::solveIsland( uf::stl::vector<pod::Manifold>& manifolds, uf::stl::vector<pod::Constraint*>& constraints, float dt ) {
+	impl::prepareManifolds( manifolds, dt );
+	impl::prepareConstraints( constraints );
+	for ( uint32_t i = 0; i < uf::physics::settings.solverIterations; ++i ) {
+		for ( auto* constraint : constraints ) impl::solveConstraint( *constraint, dt );
+		for ( auto& manifold : manifolds ) impl::resolveManifold( *manifold.a, *manifold.b, manifold, dt );
+	}
+	// the joints' errors, which their velocity solves leave to this (then the contacts', which come after: a limb is not held inside a floor by its joint)
+	if ( uf::physics::settings.ngsPositionSolver && uf::physics::settings.baumgarteCorrectionPercent > 0.0f ) {
+		for ( uint32_t i = 0; i < 4; ++i ) for ( auto* constraint : constraints ) impl::solveConstraintPosition( *constraint );
+	}
+}
+void impl::solveConstraintPosition( pod::Constraint& constraint ) {
+	switch ( constraint.type ) {
+		case pod::ConstraintType::BALL_AND_SOCKET:
+		case pod::ConstraintType::HINGE:
+		case pod::ConstraintType::WELD: {
+			// (the hinge and the weld hold their anchors together through the ball and socket, and correct the rest in their own way)
+			return impl::solveBallSocketPosition( constraint );
+		} break;
+		case pod::ConstraintType::CONE_TWIST: {
+			return impl::solveConeTwistPosition( constraint );
+		} break;
+		case pod::ConstraintType::RAGDOLL: {
+			return impl::solveRagdollPosition( constraint );
+		} break;
+		default: break;
 	}
 }
 void impl::solveConstraint( pod::Constraint& constraint, float dt ) {
@@ -49,6 +88,9 @@ void impl::solveConstraint( pod::Constraint& constraint, float dt ) {
 		} break;
 		case pod::ConstraintType::CONE_TWIST: {
 			return impl::solveConeTwistConstraint( constraint, dt );
+		} break;
+		case pod::ConstraintType::RAGDOLL: {
+			return impl::solveRagdollConstraint( constraint, dt );
 		} break;
 		case pod::ConstraintType::SLIDER: {
 			return impl::solveSliderConstraint( constraint, dt );
@@ -85,6 +127,8 @@ pod::Constraint& uf::physics::constrain( pod::PhysicsBody& a, pod::PhysicsBody& 
 	auto& constraint = *pointer;
 	constraint.a = &a;
 	constraint.b = &b;
+	++a.activity.constraints;
+	++b.activity.constraints;
 	return constraint;
 }
 
@@ -96,6 +140,8 @@ void uf::physics::unconstrain( pod::PhysicsBody& body ) {
 	for ( auto it = constraints.begin(); it != constraints.end(); ) {
 		auto* constraint = *it;
 		if ( constraint->a == &body || constraint->b == &body ) {
+			if ( constraint->a->activity.constraints ) --constraint->a->activity.constraints;
+			if ( constraint->b->activity.constraints ) --constraint->b->activity.constraints;
 			it = constraints.erase(it);
 			delete constraint;
 		} else {

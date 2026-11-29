@@ -13,10 +13,6 @@ namespace impl {
 		auto pA = impl::getPosition( a, true );
 		auto pB = impl::getPosition( b, true );
 
-		auto gA = uf::physics::getGravity( a );
-		auto gB = uf::physics::getGravity( b );
-		float vSlop = std::sqrt( std::max( uf::vector::magnitude( gA ), uf::vector::magnitude( gB ) ) ) * dt;
-
 		pod::Matrix<T,N> K = {};
 		for ( auto i = 0; i < N; i++ ) {
 			auto& cI = manifold.points[i];
@@ -41,11 +37,7 @@ namespace impl {
 			pod::Vector3f vB = b.velocity + uf::vector::cross( b.angularVelocity, contact.point - pB );
 			float vRel = uf::vector::dot((vB - vA), contact.normal);
 
-			float e = impl::combineMaterial( a.material.restitutionCombine, b.material.restitutionCombine, a.material.restitution, b.material.restitution );
-			if ( a.inverseMass == 0.0f || b.inverseMass == 0.0f) e = 0.0f;
-			float restitutionBias = (vRel < -vSlop) ? -e * vRel : 0.0f;
-
-			rhs[i] = -vRel + restitutionBias;
+			rhs[i] = -vRel + contact.restitutionVelocity;
 			K_lambda[i] = contact.accumulatedNormalImpulse;
 		}
 

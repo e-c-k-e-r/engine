@@ -52,7 +52,7 @@ void impl::solvePositions( uf::stl::vector<pod::Manifold>& manifolds, float dt, 
 					if ( angleA2 > EPS2 ) {
 						float angleA = std::sqrt( angleA2 );
 						pod::Quaternion<> dq = uf::quaternion::axisAngle(deltaAngleA / angleA, angleA);
-						uf::transform::rotate( *a.transform, dq );
+						impl::rotateAboutCenter( a, dq );
 						tA.orientation = uf::quaternion::multiply(dq, tA.orientation);
 					}	
 				}
@@ -67,7 +67,7 @@ void impl::solvePositions( uf::stl::vector<pod::Manifold>& manifolds, float dt, 
 					if ( angleB2 > EPS2 ) {
 						float angleB = std::sqrt( angleB2 );
 						pod::Quaternion<> dq = uf::quaternion::axisAngle(deltaAngleB / angleB, angleB);
-						uf::transform::rotate( *b.transform, dq );
+						impl::rotateAboutCenter( b, dq );
 						tB.orientation = uf::quaternion::multiply(dq, tB.orientation);
 					}
 				}

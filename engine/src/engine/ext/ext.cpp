@@ -307,6 +307,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 			uf::physics::settings.baumgarteCorrectionPercent = configEnginePhysicsCorrectionJson["percent"].as(uf::physics::settings.baumgarteCorrectionPercent);
 			uf::physics::settings.baumgarteCorrectionSlop = configEnginePhysicsCorrectionJson["slop"].as(uf::physics::settings.baumgarteCorrectionSlop);
 			uf::physics::settings.maxLinearCorrection = configEnginePhysicsCorrectionJson["max"].as(uf::physics::settings.maxLinearCorrection);
+			uf::physics::settings.maxAngularCorrection = configEnginePhysicsCorrectionJson["max angular"].as(uf::physics::settings.maxAngularCorrection);
 		}
 		if ( ext::json::isObject( configEnginePhysicsBvhJson ) ) {
 			uf::physics::settings.broadphaseBvhCapacity = configEnginePhysicsBvhJson["bodies"]["capacity"].as(uf::physics::settings.broadphaseBvhCapacity);

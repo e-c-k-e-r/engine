@@ -11,6 +11,8 @@ namespace impl {
 	void updateActivity( pod::PhysicsBody& body, float dt );
 
 	pod::Transform<> getTransform( const pod::PhysicsBody& body );
+		// turns a dynamic body by `dq` (a rotation about a world axis) about the centre of its collider, which is where its mass is (the solvers measure every lever arm from there); a transform turns about its own origin, which is somewhere else for a body whose collider is offset (a limb of a ragdoll hangs off its joint)
+		void UF_API rotateAboutCenter( pod::PhysicsBody&, const pod::Quaternion<>& dq );
 	pod::Vector3f getPosition( const pod::PhysicsBody& body, bool useTransform = false );
 	pod::Vector3f apply( const pod::Transform<>& t, const pod::Vector3f& p );
 	pod::Vector3f applyInverse( const pod::Transform<>& t, const pod::Vector3f& p );

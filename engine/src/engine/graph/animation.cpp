@@ -368,104 +368,170 @@ uf::stl::vector<pod::OBB> uf::graph::obbFromSkin( const pod::Graph& graph, const
 	return bounds;
 }
 
+namespace {
+	// The capsule of a limb, in the space of its joint: the segment its cylinder covers and how thick it is (the two caps come on top of the segment).
+	// (A joint's vertices are the part of the skin beyond it, towards its children: that is the limb it moves, so that is what its body is.)
+	struct LimbShape {
+		pod::Vector3f start = {}, end = {};
+		float radius = 0.0f;
+		bool skinned = false; // some of the mesh follows this joint: one that has none gets a body that collides with nothing
+	};
+	uf::stl::vector<LimbShape> limbShapes( const pod::Graph& graph, const pod::Node& node ) {
+		auto& storage = uf::graph::getStorage( graph );
+		auto& skin = storage.skins[graph.skins[node.skin]];
+		auto& mesh = storage.meshes[graph.meshes[node.mesh]];
+
+		// the vertices of each joint, in the space of that joint (the one that moves a vertex the most, as the skin would say)
+		uf::stl::vector<uf::stl::vector<pod::Vector3f>> vertices( skin.joints.size() );
+		for ( const auto& view : mesh.buffer_views ) {
+			auto posView = view["position"];
+			auto jointsView = view["joints"];
+			auto weightView = view["weights"];
+			for ( auto i = 0; i < view.vertex.count; ++i ) {
+				auto pos = uf::mesh::fetchVertex( view, posView, i );
+				auto joints = uf::mesh::fetchVertexAttribute<pod::Vector4us>( view, jointsView, i );
+				auto weights = uf::mesh::fetchVertexAttribute<pod::Vector4f>( view, weightView, i );
+				int best = -1; float most = 0.0f;
+				for ( auto w = 0; w < 4; ++w ) if ( weights[w] > most ) { most = weights[w]; best = w; }
+				if ( best == -1 || joints[best] >= skin.joints.size() ) continue;
+				vertices[joints[best]].emplace_back( uf::matrix::multiply( skin.inverseBindMatrices[joints[best]], pos ) );
+			}
+		}
+
+		uf::stl::vector<bool> isJoint( graph.nodes.size(), false );
+		for ( auto nodeID : skin.joints ) isJoint[nodeID] = true;
+
+		uf::stl::vector<LimbShape> shapes( skin.joints.size() );
+		for ( size_t i = 0; i < skin.joints.size(); ++i ) {
+			auto& joint = graph.nodes[skin.joints[i]];
+			auto& shape = shapes[i];
+			auto& points = vertices[i];
+			shape.skinned = points.size() >= 4;
+
+			if ( !shape.skinned ) {
+				// nothing follows this joint: a short stub towards its child joints, that collides with nothing
+				pod::Vector3f end = {};
+				size_t children = 0;
+				for ( auto child : joint.children ) {
+					if ( !isJoint[child] ) continue;
+					end += graph.nodes[child].transform.position;
+					++children;
+				}
+				if ( children > 0 ) shape.end = end / (float) children;
+				shape.radius = std::max( uf::vector::norm( shape.end ) * 0.15f, 0.01f );
+				continue;
+			}
+
+			// the limb is the vertices the joint moves: a capsule along the way they stretch the most, as long as they reach and as wide as most of them are
+			pod::Vector3f mean = {};
+			for ( auto& p : points ) mean += p;
+			mean = mean / (float) points.size();
+			float c[3][3] = {};
+			for ( auto& p : points ) {
+				auto d = p - mean;
+				for ( int r = 0; r < 3; ++r ) for ( int k = 0; k < 3; ++k ) c[r][k] += d[r] * d[k];
+			}
+			pod::Vector3f axis = { 1, 0, 0 };
+			// the first of the principal axes of those, by power iteration (a few rounds are plenty: it is the direction that matters, and a round one has none worth the name)
+			pod::Vector3f guess = { 0.577f, 0.577f, 0.577f };
+			for ( int round = 0; round < 24; ++round ) {
+				pod::Vector3f next = { c[0][0] * guess.x + c[0][1] * guess.y + c[0][2] * guess.z, c[1][0] * guess.x + c[1][1] * guess.y + c[1][2] * guess.z, c[2][0] * guess.x + c[2][1] * guess.y + c[2][2] * guess.z };
+				float n = uf::vector::norm( next );
+				if ( n < 1.0e-12f ) break;
+				guess = next / n;
+			}
+			axis = guess;
+			// which way along it: towards the child joints when there are some (the limb runs from its joint outwards)
+			pod::Vector3f towards = {};
+			for ( auto child : joint.children ) if ( isJoint[child] ) towards += graph.nodes[child].transform.position;
+			if ( uf::vector::dot( towards, axis ) < 0.0f || ( uf::vector::norm( towards ) < 1.0e-5f && uf::vector::dot( mean, axis ) < 0.0f ) ) axis = axis * -1.0f;
+
+			float lo = FLT_MAX, hi = -FLT_MAX;
+			uf::stl::vector<float> distances;
+			distances.reserve( points.size() );
+			for ( auto& p : points ) {
+				auto d = p - mean;
+				float t = uf::vector::dot( d, axis );
+				lo = std::min( lo, t ); hi = std::max( hi, t );
+				distances.emplace_back( uf::vector::norm( d - axis * t ) );
+			}
+			std::sort( distances.begin(), distances.end() );
+			shape.radius = std::max( distances[(size_t) ( (float) ( distances.size() - 1 ) * 0.85f )], 0.01f );
+			float mid = ( lo + hi ) * 0.5f, half = std::max( ( hi - lo ) * 0.5f - shape.radius, 0.0f );
+			shape.start = mean + axis * ( mid - half );
+			shape.end = mean + axis * ( mid + half );
+		}
+		return shapes;
+	}
+}
+
 void uf::graph::rigRagdoll( pod::Graph& graph, pod::Node& node ) {
 	auto& storage = uf::graph::getStorage( graph );
 	auto& name = graph.skins[node.skin];
 	auto& skin = storage.skins[name];
 
-	auto bounds = uf::graph::obbFromSkin( graph, node );
-	auto bones = uf::graph::collectBones( graph, node );
-	auto armatureTransform = uf::transform::flatten( graph.root.entity->getComponent<pod::Transform<>>() );
+	auto shapes = ::limbShapes( graph, node );
 
-	// create physics bodies
+	// create physics bodies: one per joint that has a parent, a capsule that is the limb the joint moves
 	uf::stl::vector<pod::PhysicsBody*> bodies( graph.nodes.size(), NULL );
-	uf::stl::vector<bool> isJoint( graph.nodes.size(), false );
-	for ( auto i = 0; i < skin.joints.size(); ++i ) isJoint[skin.joints[i]] = true;
-
-	const float density = 1000.0f;
+	const float density = 1000.0f; // a person is about as dense as water
 	for ( auto i = 0; i < skin.joints.size(); ++i ) {
 		auto nodeID = skin.joints[i];
-		auto& node = graph.nodes[nodeID];
-		if ( node.parent < 0 ) continue; // root node, skip
-		auto& entity = *node.entity;
-		auto transform = uf::transform::flatten( entity.getComponent<pod::Transform<>>() );
-		// copy to modify in-place
-		auto bone = bones[nodeID];
-		auto obb = bounds[i];
-		// invalid bounds
-		bool useBone = obb.extent.x > 0;
+		auto& jointNode = graph.nodes[nodeID];
+		if ( jointNode.parent < 0 ) continue; // root node, skip
+		auto& entity = *jointNode.entity;
+		auto& shape = shapes[i];
 
-		// skip leaf bones if they aren't used in the mesh
-		if ( !useBone && node.children.empty() ) continue;
-		// useBone = false; // disable for now
-		auto shapeType = pod::ShapeType::CAPSULE; // default to capsules
-		// transform bone into world space
-		bone.start = uf::transform::apply( armatureTransform, bone.start );
-		bone.end = uf::transform::apply( armatureTransform, bone.end );
-		float length = uf::vector::distance( bone.start, bone.end ); // bone length in world-space
-		float thickness = useBone ? MAX( obb.extent.x, obb.extent.z ) : length * 0.15f; // limb thickness
-		// transform into node space
-		auto start = uf::transform::applyInverse( transform, bone.start );
-		auto end = uf::transform::applyInverse( transform, bone.end );
-		auto dir = uf::vector::normalize( end - start );
+		float length = uf::vector::distance( shape.start, shape.end );
+		float radius = shape.radius;
+		auto dir = length > 1.0e-5f ? ( shape.end - shape.start ) / length : pod::Vector3f{ 0, 1, 0 };
+		float half = length * 0.5f; // (the shape is the segment the capsule's cylinder covers: a limb no longer than it is thick has none, and is a ball)
+		auto offset = ( shape.start + shape.end ) * 0.5f;
 
-		auto offset = pod::Vector3f{};
-		auto orientation = uf::quaternion::identity();
+		// the limb weighs what its volume does at that density: a cylinder and the two half spheres of its caps. A mass of 0 is a body that never moves
+		float mass = density * ( (float) M_PI * radius * radius * half * 2.0f + (4.0f / 3.0f) * (float) M_PI * radius * radius * radius );
+		mass = std::max( mass, 0.1f );
 
-		float mass = 0.0f;
-		if ( false && useBone ) {
-			shapeType = pod::ShapeType::OBB;
-		//	volume = obb.extent.x * obb.extent.y * obb.extent.z * 8.0f;
-		} else {
-			offset = uf::vector::lerp( start, end, 0.5f );
-		//	auto up = pod::Vector3f{0, 1, 0};
-		//	orientation = uf::quaternion::unitVectors( up, dir );
-		//	dir = up;
-		}
-
-
-		// create body
-		auto& body = uf::physics::create( entity, mass, offset, orientation );
+		auto& body = uf::physics::create( entity, mass, offset, uf::quaternion::identity() );
 		bodies[nodeID] = &body;
-
-		// bone unused, just mark it as non-colliding
-		if ( !useBone ) uf::physics::setColliderCategory( body, pod::Collider::CATEGORY_NONE );
-
-		switch ( shapeType ) {
-			case pod::ShapeType::CAPSULE: {
-				float height = length - (thickness * 2); // subtract end-caps
-				uf::physics::initialize( body, pod::Capsule{ thickness, dir * height * 0.5f } );
-			} break;
-			case pod::ShapeType::AABB:
-			case pod::ShapeType::OBB: {
-				uf::physics::initialize( body, obb );
-			} break;
-			// should probably add a NONE shape
-			default:
-			case pod::ShapeType::SPHERE: {
-				uf::physics::initialize( body, pod::Sphere{ 0.01f } );
-			} break;
+		// a limb does not bounce, rolls to a stop on a floor, and grips it; the damping takes the last of the energy out of a joint (a body that moves for ever never goes to sleep)
+		body.linearDamping = 0.05f;
+		body.angularDamping = 0.15f;
+		body.material.restitution = 0.0f;
+		body.material.staticFriction = 0.8f;
+		body.material.dynamicFriction = 0.6f;
+		body.material.rollingFriction = 0.02f;
+		body.material.spinningFriction = 0.01f;
+		// a joint no vertex follows (a bone that is only there for the others) has nothing to collide with
+		if ( !shape.skinned ) uf::physics::setColliderCategory( body, pod::Collider::CATEGORY_NONE );
+		else {
+			// the limbs collide with the world and not with each other (the ones next to each other are joined, and it is the others, an arm against the chest, that the joints end up fighting)
+			uf::physics::setColliderCategory( body, pod::Collider::CATEGORY_RAGDOLL );
+			uf::physics::setColliderMask( body, pod::Collider::MASK_RAGDOLL );
 		}
+		if ( half < 0.005f ) uf::physics::initialize( body, pod::Sphere{ radius } ); // (a capsule with no length has no axis to work with)
+		else uf::physics::initialize( body, pod::Capsule{ radius, dir * half } );
 	}
 
-	// create constraints
+	// create constraints: a joint holds a limb to the one before it at the joint's own origin, with its limits
+	const float swingLimit = (float) M_PI * 2.0f / 3.0f, twistLimit = (float) M_PI / 4.0f;
 	for ( auto i = 0; i < skin.joints.size(); ++i ) {
 		auto nodeID = skin.joints[i];
-		auto& node = graph.nodes[nodeID];
-		if ( !bodies[node.parent] ) continue; // no parent body, skip constraint
+		auto& jointNode = graph.nodes[nodeID];
+		if ( jointNode.parent < 0 || !bodies[jointNode.parent] ) continue; // no parent body, skip constraint
 		if ( !bodies[nodeID] ) continue; // no node body, skip constraint
-		
-		auto& bodyA = *bodies[node.parent];
+
+		auto& bodyA = *bodies[jointNode.parent];
 		auto& bodyB = *bodies[nodeID];
+		auto tA = uf::transform::flatten( *bodyA.transform );
+		auto tB = uf::transform::flatten( *bodyB.transform );
 
-		auto tA = uf::transform::flatten( *bodyA.transform ); // bone start
-		auto tB = uf::transform::flatten( *bodyB.transform ); // bone end
-
-		auto pivot = tA.position;
-		auto axis = uf::vector::normalize( tB.position - tA.position );
+		auto pivot = tB.position; // the joint
+		auto along = tB.position - tA.position;
+		auto axis = uf::vector::norm( along ) > 1.0e-5f ? uf::vector::normalize( along ) : pod::Vector3f{ 0, 1, 0 };
 
 		auto& constraint = uf::physics::constrain( bodyA, bodyB );
-		uf::physics::constrainConeTwist( constraint, pivot, axis, M_PI, M_PI );
+		uf::physics::constrainConeTwist( constraint, pivot, axis, swingLimit, twistLimit );
 	}
 
 	// works only pre-init and for no scaling

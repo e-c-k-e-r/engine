@@ -257,7 +257,7 @@ void uf::graph::initialize( pod::Graph& graph ) {
 	for ( auto& node : graph.nodes ) {
 		if ( node.skin < 0 || node.mesh < 0 ) continue;
 		auto& tag = node.metadata["tag"];
-		if ( ext::json::isNull( tag ) ) tag["physics"] = graphMetadataJson["physics"];
+		if ( ext::json::isNull( tag["physics"] ) ) tag["physics"] = graphMetadataJson["physics"]; // (the tag of a node is an object by now, with a null physics when nothing matched it)
 		if ( tag["physics"]["ragdoll"].as<bool>(false) ) {
 			uf::graph::rigRagdoll( graph, node );
 		}
