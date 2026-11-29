@@ -190,9 +190,6 @@ void ext::AudioEmitterBehavior::tick( uf::Object& self ) {
 	auto& metadataJson = this->getComponent<uf::Serializer>();
 	auto& emitter = this->getComponent<uf::SoundEmitter>();
 
-#if UF_ENTITY_METADATA_USE_JSON
-	metadata.deserialize(self, metadataJson);
-#endif
 
 	auto& transform = this->getComponent<pod::Transform<>>();
 	float distance = uf::audio::distance( transform.position );

@@ -334,7 +334,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			}
 			computeShaderFilename = uf::io::root+"/shaders/display/deferred/comp/" + computeShaderFilename;
 			blitter.material.attachShader(uf::io::resolveURI(computeShaderFilename), uf::renderer::enums::Shader::COMPUTE, "deferred");
-			UF_MSG_DEBUG("Using deferred shader: {}", computeShaderFilename);
+			UF_MSG_DEBUG_IN(Render, "Using deferred shader: {}", computeShaderFilename);
 
 			auto& shader = blitter.material.getShader("compute", "deferred");
 

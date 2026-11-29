@@ -36,7 +36,7 @@ namespace {
 		auto distance = uf::vector::distance( a, b );
 		auto length = uf::vector::norm( range );
 
-		UF_MSG_DEBUG("{}\t\t||{} - {}|| > ||{}|| // ({} : {})",
+		UF_MSG_DEBUG_IN(Scene, "{}\t\t||{} - {}|| > ||{}|| // ({} : {})",
 			distance > length,
 			uf::vector::toString(a),
 			uf::vector::toString(b),
@@ -68,7 +68,7 @@ namespace {
 		chunkTransform.position = index * metadata.settings.chunkSize;
 		child.initialize();
 
-		UF_MSG_DEBUG("Generated chunk: {} ({})", uf::vector::toString( index ), child.getUid());
+		UF_MSG_DEBUG_IN(Scene, "Generated chunk: {} ({})", uf::vector::toString( index ), child.getUid());
 	}
 	void generateChunks( uf::Object& self ) {
 		auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
@@ -105,7 +105,7 @@ namespace {
 	
 	void degenerateChunk( uf::Object& self, const pod::Vector3i& index ) {
 		auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
-		UF_MSG_DEBUG("Degenerating: {}", uf::vector::toString( index ));
+		UF_MSG_DEBUG_IN(Scene, "Degenerating: {}", uf::vector::toString( index ));
 		if ( metadata.chunks.count( index ) <= 0 ) return;
 
 		auto uid = metadata.chunks[index];
@@ -113,7 +113,7 @@ namespace {
 		auto* child = uf::Entity::find( uid ); // (already gone: only the entry was left)
 		if ( child ) child->queueDeletion();
 		
-		UF_MSG_DEBUG("Degenerated chunk: {} ({})", uf::vector::toString( index ), uid);
+		UF_MSG_DEBUG_IN(Scene, "Degenerated chunk: {} ({})", uf::vector::toString( index ), uid);
 	}
 	void degenerateChunks( uf::Object& self ) {
 		auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
@@ -145,11 +145,11 @@ void ext::RegionBehavior::initialize( uf::Object& self ) {
 
 	// generate chunks
 	this->addHook( "region:GenerateChunks.%UID%", [&](){
-		UF_MSG_DEBUG("GENERATE");
+		UF_MSG_DEBUG_IN(Scene, "GENERATE");
 		generateChunks( self );
 	});
 	this->addHook( "region:DegenerateChunks.%UID%", [&](){
-		UF_MSG_DEBUG("DEGENERATE");
+		UF_MSG_DEBUG_IN(Scene, "DEGENERATE");
 		degenerateChunks( self );
 	});
 	this->addHook( "region:Update.%UID%", [&](){
@@ -159,7 +159,7 @@ void ext::RegionBehavior::initialize( uf::Object& self ) {
 
 	this->addHook( "controller:Ready", [&](ext::json::Value& payload){
 		metadata.ready = true;
-		UF_MSG_DEBUG("READY");
+		UF_MSG_DEBUG_IN(Scene, "READY");
 		this->queueHook( "region:GenerateChunks.%UID%" );
 	});
 }

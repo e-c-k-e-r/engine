@@ -77,12 +77,7 @@
 #else
 	#define GL_ERROR_CHECK(f) {f;}
 #endif
-#if 0
-	#define GL_MUTEX_LOCK() ext::opengl::mutex.lock();
-	#define GL_MUTEX_UNLOCK() ext::opengl::mutex.unlock();
-#else
 	#define GL_MUTEX_LOCK();
 	#define GL_MUTEX_UNLOCK();
-#endif
 
 #define GL_DEFAULT_DEFER_BUFFER_DESTROY ext::opengl::settings::defaultDeferBufferDestroy

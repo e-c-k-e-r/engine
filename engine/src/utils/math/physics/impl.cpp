@@ -66,7 +66,7 @@ namespace {
 	uf::stl::vector<uf::Object*> pendingReleases; // objects queued for deletion: their bodies leave the world in sync() (or in destroy(), if the object is freed first)
 
 	void insertBody( pod::World& world, pod::PhysicsBody& body ) { // worldMutex held
-		if ( std::find( world.bodies.begin(), world.bodies.end(), &body ) == world.bodies.end() ) world.bodies.emplace_back( &body );
+		if ( std::find( world.bodies.begin(), world.bodies.end(), &body ) == world.bodies.end() ) { world.bodies.emplace_back( &body ); ++world.bodiesRevision; }
 		( body.inverseMass == 0.0f ? world.staticBvh : world.dynamicBvh ).dirty = true;
 	}
 
@@ -86,10 +86,14 @@ namespace {
 		// remove from the world (this body, not whichever body of the object comes first: a compound object has a chain of them)
 		auto it = std::find( world.bodies.begin(), world.bodies.end(), &body );
 		if ( it != world.bodies.end() ) world.bodies.erase( it );
+		++world.bodiesRevision;
 		world.staticBvh.dirty = world.dynamicBvh.dirty = true; // both index into world.bodies, so every body after this one just changed index
 
 		// nothing the world keeps may point at it any more
-		for ( auto* other : world.bodies ) if ( other->activity.referenceFrame == &body ) other->activity.referenceFrame = NULL;
+		for ( auto* other : world.bodies ) {
+			if ( other->activity.referenceFrame == &body ) other->activity.referenceFrame = NULL;
+			if ( other->parent == &body ) { other->parent = NULL; other->parentSeen = NULL; } // (a body whose entity was parented under this one is looked up again)
+		}
 		auto references = [&]( const auto& pair ) { return pair.a == &body || pair.b == &body; };
 		world.activeCollisions.erase( std::remove_if( world.activeCollisions.begin(), world.activeCollisions.end(), references ), world.activeCollisions.end() );
 		world.previousCollisions.erase( std::remove_if( world.previousCollisions.begin(), world.previousCollisions.end(), references ), world.previousCollisions.end() );
@@ -135,51 +139,146 @@ namespace {
 		body.activity.sleepTimer = 0.0f;
 	}
 
-	// whether the bodies' transforms are fed by the sim's own poses (see PhysicsBody::Pose) rather than read and written by each step
+	// THE BRIDGE between the engine's transforms and the simulation's. A step works on each body's `sim` transform (world space, `body.transform` points at it) and never reads or writes an
+	// entity's transform, so there is nothing to flatten and unflatten per step and a step may run while the engine uses its entities (async). The entity's transform (local, with its
+	// reference chain) and the pose (also local: what the entity was last given and what it holds) are the other side, and four steps carry things across, always in this order:
+	//   sync()       main thread, before the steps: adopts what the engine wrote to a transform since the pose was last presented (a teleport, a look rotation, an animation), and derives
+	//                the sim transform from the pose for the bodies that have to follow it (importBody)
+	//   latch()      before each fixed step: prev = curr
+	//   capture()    after each fixed step: derives the pose from the sim transform for the bodies the step moved (captureBody)
+	//   present()    main thread, after the steps: gives the entity lerp(prev, curr, alpha), alpha being 1 when not interpolating
+	// The parent of a transform is the sim transform of its body when it is a body, which makes a chain of bodies (a ragdoll: every limb is simulated on its own, in world space, within
+	// its constraints) consistent at one point in time, and the flattened entity chain when it is not. A dynamic body's sim transform is its own: it follows nothing but what the engine
+	// wrote to its transform, where a static or kinematic body parented under something that moves moves with it.
 	bool interpolating() {
-		return uf::physics::settings.interpolate && uf::physics::settings.flattenTransforms;
+		return uf::physics::settings.interpolate;
 	}
 	bool same( const pod::Vector3f& a, const pod::Vector3f& b ) { return a[0] == b[0] && a[1] == b[1] && a[2] == b[2]; }
 	bool same( const pod::Quaternion<>& a, const pod::Quaternion<>& b ) { return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]; }
 
-	// bodies of one object share its transform (compound colliders form a chain through `next`); the last of the chain is the one that owns the pose
-	pod::PhysicsBody& poseOwner( pod::PhysicsBody& body ) {
-		auto* current = &body;
-		while ( current->next ) current = current->next;
-		return *current;
+	// the bodies of one object share its pose and sim transform (compound colliders form a chain through `next`); the first of the chain, the object's component, owns them
+	bool bridged( const pod::PhysicsBody& body ) { return body.entityTransform && body.owner == &body; }
+	uint32_t bridgePass = 0; // (under worldMutex)
+
+	// the body whose entity transform `body`'s is parented under, when there is one
+	pod::PhysicsBody* parentOf( pod::World& world, pod::PhysicsBody& body ) {
+		const pod::Transform<>* reference = body.entityTransform->reference;
+		const bool stale = reference != body.parentSeen || ( !body.parent && reference && body.parentRevision != world.bodiesRevision ); // (a parent that was not a body may have become one)
+		if ( stale ) {
+			body.parent = NULL;
+			body.parentSeen = reference;
+			body.parentRevision = world.bodiesRevision;
+			if ( reference ) {
+				auto& index = world.bodyIndex;
+				if ( index.revision != world.bodiesRevision ) {
+					index.map.clear();
+					for ( auto* other : world.bodies ) if ( bridged( *other ) ) index.map[other->entityTransform] = other;
+					index.revision = world.bodiesRevision;
+				}
+				auto found = index.map.find( reference );
+				if ( found != index.map.end() && found->second != &body ) body.parent = found->second;
+			}
+		}
+		return body.parent;
+	}
+	// a transform given in the space of `parent` (what the engine makes of a transform that has one), and the inverse of it
+	pod::Transform<> toWorld( const pod::Transform<>& parent, const pod::Transform<>& local ) {
+		pod::Transform<> combined = local;
+		combined.reference = NULL;
+		combined.position = parent.position + uf::quaternion::rotate( parent.orientation, local.position * parent.scale );
+		combined.orientation = uf::quaternion::multiply( parent.orientation, local.orientation );
+		combined.scale = local.scale * parent.scale;
+		return combined;
+	}
+	void toLocal( const pod::Transform<>& parent, const pod::Vector3f& worldPosition, const pod::Quaternion<>& worldOrientation, pod::Vector3f& position, pod::Quaternion<>& orientation ) {
+		position = impl::applyInverse( parent, worldPosition );
+		orientation = uf::quaternion::multiply( uf::quaternion::inverse( parent.orientation ), worldOrientation );
 	}
 
+	// sync(): adopt what the engine wrote to the entity's transform, and derive the sim transform from the pose where the sim has to follow it. The parent's body comes first
+	void importBody( pod::World& world, pod::PhysicsBody& body ) {
+		auto& pose = body.pose;
+		if ( pose.pass == bridgePass ) return;
+		pose.pass = bridgePass;
+		auto& transform = *body.entityTransform;
+		pod::PhysicsBody* parent = transform.reference ? parentOf( world, body ) : NULL;
+		if ( parent ) importBody( world, *parent );
+
+		const bool first = !pose.valid;
+		bool adopted = false;
+		if ( first ) {
+			pose.prevPosition = pose.currPosition = pose.presentedPosition = transform.position;
+			pose.prevOrientation = pose.currOrientation = pose.presentedOrientation = transform.orientation;
+			pose.valid = true;
+		} else {
+			// position axis by axis, orientation as a whole: gameplay that only turns a body (look rotation) or only changes one coordinate must not make it lose
+			// the interpolated part of the movement it did not touch
+			for ( int axis = 0; axis < 3; ++axis ) {
+				if ( transform.position[axis] == pose.presentedPosition[axis] ) continue;
+				pose.prevPosition[axis] = pose.currPosition[axis] = pose.presentedPosition[axis] = transform.position[axis];
+				adopted = true;
+			}
+			if ( !same( transform.orientation, pose.presentedOrientation ) ) {
+				pose.prevOrientation = pose.currOrientation = pose.presentedOrientation = transform.orientation;
+				adopted = true;
+			}
+		}
+		if ( adopted ) activate( body ); // something moved it (a teleport, a look rotation): a sleeping body is no longer where it fell asleep
+
+		// the simulation's side was written to between steps (applyRotation, which a door that turns on its hinge calls every tick): that is the newer one, the pose follows it. Without
+		// this a static or kinematic body under a reference, whose `sim` is made from the pose at every sync, would lose every such write
+		const bool touched = body.simTouched && !first && !adopted;
+		body.simTouched = false;
+		if ( touched ) {
+			if ( !transform.reference ) { pose.currPosition = body.sim.position; pose.currOrientation = body.sim.orientation; }
+			else toLocal( parent ? parent->sim : uf::transform::flatten( *transform.reference ), body.sim.position, body.sim.orientation, pose.currPosition, pose.currOrientation );
+		}
+
+		if ( first || adopted || ( !touched && transform.reference && body.inverseMass == 0.0f ) ) {
+			pod::Transform<> local = transform;
+			local.position = pose.currPosition;
+			local.orientation = pose.currOrientation;
+			if ( !transform.reference ) { body.sim = local; body.sim.reference = NULL; }
+			else body.sim = toWorld( parent ? parent->sim : uf::transform::flatten( *transform.reference ), local );
+		}
+	}
 	// the state at the start of a fixed step is what the presented pose interpolates from
 	void latch( pod::World& world ) {
 		if ( !interpolating() ) return;
 		for ( auto* body : world.bodies ) {
+			if ( !bridged( *body ) ) continue;
 			auto& pose = body->pose;
 			pose.prevPosition = pose.currPosition;
 			pose.prevOrientation = pose.currOrientation;
 		}
 	}
-
-	// Without interpolation a body has no pose to adopt what the engine writes to its transform into, but a sleeping one still has to notice it was moved (a teleport): the
-	// transforms are remembered at the end of every advance, and sync() wakes a sleeper whose transform is not the one it was left with
-	void rememberTransforms( pod::World& world ) {
-		if ( interpolating() ) return;
-		for ( auto* body : world.bodies ) {
-			if ( body->inverseMass == 0.0f || !body->transform ) continue;
-			body->pose.presentedPosition = body->transform->position;
-			body->pose.presentedOrientation = body->transform->orientation;
-			body->pose.valid = true;
+	// after a fixed step: the pose of a body that was simulated is what its sim transform is, in the space of the entity's parent. A body that did not move has nothing to hand over,
+	// unless it is a dynamic one under a parent: its sim transform is its own, so when the parent moves what the entity holds has to change for it to stay where it is
+	void capture( pod::World& world ) {
+		for ( auto* pointer : world.bodies ) {
+			auto& body = *pointer;
+			if ( !bridged( body ) || !body.pose.valid ) continue;
+			auto& pose = body.pose;
+			auto& transform = *body.entityTransform;
+			if ( !body.activity.awake && !( transform.reference && body.inverseMass != 0.0f ) ) continue;
+			if ( !transform.reference ) {
+				pose.currPosition = body.sim.position;
+				pose.currOrientation = body.sim.orientation;
+				continue;
+			}
+			pod::PhysicsBody* parent = parentOf( world, body );
+			toLocal( parent ? parent->sim : uf::transform::flatten( *transform.reference ), body.sim.position, body.sim.orientation, pose.currPosition, pose.currOrientation );
 		}
 	}
-	struct RememberTransforms { pod::World& world; ~RememberTransforms() { rememberTransforms( world ); } };
 
-	// the simulation proper: only touches the world and its bodies' own state (poses, velocities, BVHs), never an entity's transform once the bodies have poses
+	// the simulation proper: only touches the world and its bodies' own state (sim transforms, poses, velocities, BVHs), never an entity's transform
 	void advance( pod::World& world, float dt ) {
 		std::lock_guard<std::mutex> lock( worldMutex );
-		RememberTransforms remember{ world };
 		if ( !uf::physics::settings.fixedStep ) {
 			latch( world );
 			if ( uf::physics::settings.substeps > 0 ) uf::physics::substep( world, dt, uf::physics::settings.substeps );
 			else uf::physics::step( world, dt );
+			capture( world );
 			world.timeAccumulator = 0.0f;
 			return;
 		}
@@ -190,6 +289,7 @@ namespace {
 			latch( world );
 			if ( uf::physics::settings.substeps > 0 ) uf::physics::substep( world, timestep, uf::physics::settings.substeps );
 			else uf::physics::step( world, timestep );
+			capture( world );
 			world.timeAccumulator -= timestep;
 		}
 	}
@@ -201,9 +301,9 @@ namespace {
 	} inFlight;
 }
 void uf::physics::sync( pod::World& world ) {
+	std::lock_guard<std::mutex> lock( ::worldMutex );
 	{
 		uf::stl::vector<uf::Object*> releases;
-		std::lock_guard<std::mutex> lock( ::worldMutex );
 		{
 			std::lock_guard<std::mutex> pendingLock( ::pendingMutex );
 			for ( auto it = pendingBodies.begin(); it != pendingBodies.end(); ) {
@@ -215,64 +315,24 @@ void uf::physics::sync( pod::World& world ) {
 		}
 		for ( auto* object : releases ) destroyChain( *object );
 	}
-	if ( !interpolating() ) {
-		for ( auto* pointer : world.bodies ) {
-			auto& body = *pointer;
-			if ( body.activity.awake || body.inverseMass == 0.0f || !body.pose.valid || !body.transform ) continue;
-			if ( !same( body.transform->position, body.pose.presentedPosition ) || !same( body.transform->orientation, body.pose.presentedOrientation ) ) activate( body );
-		}
-		return;
-	}
-	for ( auto* pointer : world.bodies ) {
-		auto& body = *pointer;
-		auto& pose = body.pose;
-		auto& transform = *body.transform;
-		auto& owner = poseOwner( body );
-		if ( &owner != &body ) { // not the owner: follow it
-			if ( owner.pose.valid ) pose = owner.pose;
-			continue;
-		}
-		if ( !pose.valid ) {
-			pose.prevPosition = pose.currPosition = pose.presentedPosition = transform.position;
-			pose.prevOrientation = pose.currOrientation = pose.presentedOrientation = transform.orientation;
-			pose.valid = true;
-			continue;
-		}
-		// position axis by axis, orientation as a whole: gameplay that only turns a body (look rotation) or only changes one coordinate must not make it lose
-		// the interpolated part of the movement it did not touch
-		bool adopted = false;
-		for ( int axis = 0; axis < 3; ++axis ) {
-			if ( transform.position[axis] == pose.presentedPosition[axis] ) continue;
-			pose.prevPosition[axis] = pose.currPosition[axis] = pose.presentedPosition[axis] = transform.position[axis];
-			adopted = true;
-		}
-		if ( !same( transform.orientation, pose.presentedOrientation ) ) {
-			pose.prevOrientation = pose.currOrientation = pose.presentedOrientation = transform.orientation;
-			adopted = true;
-		}
-		if ( adopted ) activate( body ); // something moved it (a teleport, a look rotation): a sleeping body is no longer where it fell asleep
-	}
-	for ( auto* pointer : world.bodies ) { // the followers share the owner's pose, so a change above has to reach them
-		auto& owner = poseOwner( *pointer );
-		if ( &owner != pointer && owner.pose.valid ) pointer->pose = owner.pose;
-	}
+	++::bridgePass;
+	for ( auto* body : world.bodies ) if ( ::bridged( *body ) ) ::importBody( world, *body );
 }
 void uf::physics::present( pod::World& world ) {
-	if ( interpolating() ) {
-		float alpha = uf::physics::settings.fixedStep ? std::clamp( world.timeAccumulator / uf::physics::settings.timestep, 0.0f, 1.0f ) : 1.0f;
-		for ( auto* pointer : world.bodies ) {
-			auto& body = *pointer;
-			if ( body.next ) continue; // only the owner of the shared transform presents
-			auto& pose = body.pose;
-			if ( !pose.valid ) continue;
-			auto position = alpha >= 1.0f ? pose.currPosition : uf::vector::lerp( pose.prevPosition, pose.currPosition, (double) alpha );
-			auto orientation = alpha >= 1.0f ? pose.currOrientation : uf::quaternion::slerp( pose.prevOrientation, pose.currOrientation, alpha );
-			auto& transform = *body.transform;
-			if ( !same( transform.position, position ) ) transform.position = position;
-			if ( !same( transform.orientation, orientation ) ) transform.orientation = orientation;
-			pose.presentedPosition = position;
-			pose.presentedOrientation = orientation;
-		}
+	const float alpha = ::interpolating() && uf::physics::settings.fixedStep ? std::clamp( world.timeAccumulator / uf::physics::settings.timestep, 0.0f, 1.0f ) : 1.0f;
+	for ( auto* pointer : world.bodies ) {
+		auto& body = *pointer;
+		if ( !::bridged( body ) || !body.pose.valid ) continue;
+		auto& pose = body.pose;
+		auto& transform = *body.entityTransform;
+		// (a body that is not moving has nothing to interpolate: prev is curr)
+		const bool lerped = alpha < 1.0f && ( !::same( pose.prevPosition, pose.currPosition ) || !::same( pose.prevOrientation, pose.currOrientation ) );
+		auto position = lerped ? uf::vector::lerp( pose.prevPosition, pose.currPosition, (double) alpha ) : pose.currPosition;
+		auto orientation = lerped ? uf::quaternion::slerp( pose.prevOrientation, pose.currOrientation, alpha ) : pose.currOrientation;
+		if ( !::same( transform.position, position ) ) transform.position = position;
+		if ( !::same( transform.orientation, orientation ) ) transform.orientation = orientation;
+		pose.presentedPosition = position;
+		pose.presentedOrientation = orientation;
 	}
 	if ( uf::physics::settings.fixedStep && uf::physics::settings.debugDraw.mask != pod::Collider::CATEGORY_NONE ) impl::draw( world, uf::physics::time::delta );
 }
@@ -335,6 +395,7 @@ void uf::physics::terminate( pod::World& world ) {
 	objects.erase( std::unique( objects.begin(), objects.end() ), objects.end() );
 	for ( auto* object : objects ) if ( object ) destroyChain( *object );
 	world.bodies.clear(); // (bodies that had no object to go through)
+	++world.bodiesRevision;
 	world.activeCollisions.clear();
 	world.previousCollisions.clear();
 	world.collisionEvents.clear();
@@ -351,7 +412,7 @@ void uf::physics::substep( pod::World& world, float dt, int substeps ) {
 }
 void uf::physics::step( pod::World& world, float dt ) {
 	Stages stage;
-	stage.next("physics: flatten & integrate");
+	stage.next("physics: integrate");
 	auto& bodies = world.bodies;
 	auto& constraints = world.constraints;
 	auto& dynamicBvh = world.dynamicBvh;
@@ -378,46 +439,6 @@ void uf::physics::step( pod::World& world, float dt ) {
 
 	uf::profile::count( "physics: bodies", bodies.size() );
 	uf::profile::count( "physics: steps" );
-
-	// flatten all transforms into a contiguous buffer
-	static thread_local uf::stl::vector<pod::Transform<>*> originalTransforms; // stores the pointer to the original transform
-	static thread_local uf::stl::vector<pod::Transform<>> flattenedTransforms; // stores the flattened transforms
-	// maps the original transform to the index of its flattened one (for querying). It used to be made again every step, one hash insert (and a node) per body; the bodies are the same
-	// from step to step, so it is made again only when they are not
-	static thread_local uf::stl::unordered_map<pod::Transform<>*, size_t> transformsMap;
-
-	const bool interpolating = ::interpolating();
-	if ( uf::physics::settings.flattenTransforms ) {
-		bool mapStale = originalTransforms.size() != bodies.size();
-		originalTransforms.resize( bodies.size() );
-		flattenedTransforms.resize( bodies.size() );
-
-		// copy all transforms, flatten them, and map the original to the reference
-		for ( auto i = 0; i < bodies.size(); ++i ) {
-			auto& body = *bodies[i];
-			//if ( body.inverseMass == 0.0f ) continue; // static bodies don't ever move, so the hierarchy problem doesn't affect it (right?)
-			auto& transform = *body.transform;
-			auto& flattenedTransform = flattenedTransforms[i];
-			auto& originalTransform = originalTransforms[i];
-
-			mapStale |= originalTransform != body.transform;
-			originalTransform = body.transform;
-			if ( interpolating && body.pose.valid ) {
-				// start from the sim's own pose; only the parent chain is read from the entity's transform
-				auto source = transform;
-				source.position = body.pose.currPosition;
-				source.orientation = body.pose.currOrientation;
-				flattenedTransform = uf::transform::flatten( source );
-			} else {
-				flattenedTransform = uf::transform::flatten( transform );
-			}
-			body.transform = &flattenedTransform; // body now points to the flattened transform
-		}
-		if ( mapStale ) {
-			transformsMap.clear();
-			for ( size_t i = 0; i < originalTransforms.size(); ++i ) transformsMap[originalTransforms[i]] = i; // (the last of bodies that share a transform, as before)
-		}
-	}
 
 	for ( auto* body : bodies ) impl::integrateKinematic( *body, dt );
 	for ( auto* body : bodies ) impl::integrate( *body, dt );
@@ -667,58 +688,6 @@ void uf::physics::step( pod::World& world, float dt ) {
 	// snap velocities of bodies
 	for ( auto* b : bodies ) impl::snapVelocity( *b, dt );
 
-	// unflatten all transforms
-	if ( uf::physics::settings.flattenTransforms ) for ( auto i = 0; i < bodies.size(); ++i ) {
-		auto& body = *bodies[i];
-		//if ( body.inverseMass == 0.0f ) continue; // do not bother with static bodies
-		auto& originalTransform = originalTransforms[i];
-		auto& flattenedTransform = flattenedTransforms[i];
-		
-		// now points back to original transform
-		body.transform = originalTransform;
-		auto& transform = *body.transform;
-
-		const bool toPose = interpolating && body.pose.valid;
-		// a body that did not move has nothing to write back (and its parent may have moved, which the local pose must not absorb)
-		if ( toPose && !body.activity.awake ) continue;
-
-		// solo transform: simply update
-		if ( !transform.reference ) {
-			// update position and orientation
-			if ( toPose ) {
-				body.pose.currPosition = flattenedTransform.position;
-				body.pose.currOrientation = flattenedTransform.orientation;
-			} else {
-				transform.position = flattenedTransform.position;
-				transform.orientation = flattenedTransform.orientation;
-			}
-		// referential transform: convert new world space into local space (to original transform)
-		} else {
-			pod::Transform<> parentTransform;
-			auto parent = transformsMap.find( originalTransform->reference );
-			// parent is not within the physics system, use original reference
-			if ( parent == transformsMap.end() ) {
-				parentTransform = uf::transform::flatten( *originalTransform->reference );
-			// parent is within the physics system, use the already-flattened transform
-			} else {
-				parentTransform = flattenedTransforms[parent->second];
-			}
-
-			auto localPosition = impl::applyInverse( parentTransform, flattenedTransform.position );
-			auto localOrientation = uf::quaternion::multiply(
-				uf::quaternion::inverse( parentTransform.orientation ),
-				flattenedTransform.orientation
-			);
-			if ( toPose ) {
-				body.pose.currPosition = localPosition;
-				body.pose.currOrientation = localOrientation;
-			} else {
-				transform.position = localPosition;
-				transform.orientation = localOrientation;
-			}
-		}
-	}
-
 	stage.end();
 }
 
@@ -959,6 +928,7 @@ void uf::physics::applyAngularVelocity( pod::PhysicsBody& body, const pod::Quate
 void uf::physics::applyRotation( pod::PhysicsBody& body, const pod::Quaternion<>& q ) {
 	::activate( body );
 	uf::transform::rotate( *body.transform, q );
+	( body.owner ? body.owner : &body )->simTouched = true; // (the owner is the body that keeps the pose and the sim transform of a compound)
 }
 void uf::physics::applyRotation( pod::PhysicsBody& body, const pod::Vector3f& axis, float angle ) {
 	uf::physics::applyRotation( body, uf::quaternion::axisAngle( axis, angle ) );
@@ -1037,7 +1007,10 @@ pod::PhysicsBody& uf::physics::create( pod::World& world, uf::Object& object, fl
 	// initial initialization
 	body.world = &world;
 	body.object = &object;
-	body.transform = &object.getComponent<pod::Transform<>>();
+	body.entityTransform = &object.getComponent<pod::Transform<>>();
+	body.owner = isRoot ? &body : &root;
+	body.transform = &root.sim; // (the bodies of a compound share the first one's sim transform, as they shared the entity's)
+	if ( isRoot ) { body.sim = uf::transform::flatten( *body.entityTransform ); body.sim.reference = NULL; }
 	body.offsetPosition = positionOffset;
 	body.offsetOrientation = orientationOffset;
 	body.inverseMass = mass == 0.0f ? 0.0f : 1.0f / mass;

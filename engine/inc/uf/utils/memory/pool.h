@@ -53,6 +53,7 @@ namespace pod {
 			struct {
 				void* freeLists[32];
 				uint8_t* splitBlockBitset;
+				uint8_t* freeBlockBitset; // one bit per node of the tree: the block is on its level's free list (what makes "is my buddy free" and taking it off its list O(1))
 				size_t maxLevel;
 				size_t minBlockSize;
 			} buddy;

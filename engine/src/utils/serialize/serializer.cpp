@@ -78,13 +78,6 @@ uf::stl::string uf::Serializer::resolveFilename( const uf::stl::string& filename
 bool uf::Serializer::readFromFile( const uf::stl::string& filename, const uf::stl::string& hash ) {
 #if UF_SERIALIZER_IMPLICIT_LOAD
 	if ( uf::io::extension( filename ) == "json" ) {
-	#if 0 && UF_USE_TOML
-		uf::stl::string toml_filename = uf::string::replace( filename, "/\\.json$/", ".toml" ); // load from toml if newer
-		if ( uf::io::mtime( toml_filename ) > uf::io::mtime( filename ) ) {
-			UF_MSG_DEBUG("Deserialize redirect: {} -> {}", filename, toml_filename);
-			return readFromFile( toml_filename, hash );
-		}
-	#endif
 		uf::stl::string _filename = resolveFilename( filename );
 		if ( _filename != filename ) return readFromFile( _filename, hash );
 	}
@@ -114,28 +107,11 @@ bool uf::Serializer::readFromFile( const uf::stl::string& filename, const uf::st
 	else if ( ext == "bjdata" ) settings.encoding = "bjdata";
 	else if ( ext == "toml" ) settings.encoding = "toml";
 	else if ( ext == "json" ) settings.encoding = "json";
-	else UF_MSG_DEBUG( "invalid encoding filetype requested: {}", filename );
+	else UF_MSG_DEBUG_IN(Asset, "invalid encoding filetype requested: {}", filename );
 
 	this->deserialize( buffer, settings );
 
 #if UF_SERIALIZER_AUTO_CONVERT
-#if 0 && UF_USE_TOML
-	if ( uf::string::matched( filename, "/\\.json$/" ) ) {
-		if ( ext::json::PREFERRED_ENCODING != "toml" ) {
-			uf::stl::string _filename = uf::string::replace( filename, "/\\.json$/", ".toml" );
-
-			ext::json::EncodingSettings _settings{
-				.encoding = "toml",
-				.compression = "",
-			};
-			bool should = !uf::io::exists( _filename ); // auto convert if preferred file doesn't already exist
-			if ( !should ) should = uf::io::mtime( _filename ) < uf::io::mtime( filename ); // auto convert if preferred file is older than source file
-			if ( should ) {
-				writeToFile( _filename, _settings );
-			}
-		}
-	}
-#endif
 	if ( ext == "json" || ext == "toml" ) {
 		// auto convert read file to preferred filetype
 		if ( ext::json::PREFERRED_COMPRESSION != "" || (ext::json::PREFERRED_ENCODING != "" && ext::json::PREFERRED_ENCODING != "json") ) {

@@ -605,121 +605,109 @@ namespace impl {
 		impl::extractLumpString( buffer, lump, str );
 		return str;
 	}
-}
 
-void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, const uf::Serializer& metadata ) {
-	uf::stl::vector<uint8_t> buffer;
-	if ( !uf::io::readAsBuffer(buffer, filename) ) {
-		UF_MSG_ERROR("Failed to read BSP data: {}", filename);
-		return;
-	}
-
-	const impl::BspHeader* header = (const impl::BspHeader*)(buffer.data());
-	if ( header->magic != 0x50534256 ) {
-		UF_MSG_ERROR("Invalid VBSP magic number: {:X}", header->magic);
-		return;
-	}
-
-	uf::graph::preprocess( graph, metadata, filename );
-	auto& storage = uf::graph::getStorage( graph );
-
-	impl::BspContext context;
-	impl::extractLump<impl::BspVertex>(buffer, header->lumps[impl::BspLump::LUMP_VERTICES], context.vertices);
-	impl::extractLump<impl::BspEdge>(buffer, header->lumps[impl::BspLump::LUMP_EDGES], context.edges);
-	impl::extractLump<int32_t>(buffer, header->lumps[impl::BspLump::LUMP_SURFEDGES], context.surfedges);
-	impl::extractLump<impl::BspFace>(buffer, header->lumps[impl::BspLump::LUMP_FACES], context.faces);
-	impl::extractLump<impl::BspPlane>(buffer, header->lumps[impl::BspLump::LUMP_PLANES], context.planes);
-	impl::extractLump<impl::BspNode>(buffer, header->lumps[impl::BspLump::LUMP_NODES], context.nodes);
-	impl::extractLump<impl::BspLeaf>(buffer, header->lumps[impl::BspLump::LUMP_LEAFS], context.leafs);
-	impl::extractLump<uint16_t>(buffer, header->lumps[impl::BspLump::LUMP_LEAFFACES], context.leaffaces);
-	impl::extractLump<impl::BspTexInfo>(buffer, header->lumps[impl::BspLump::LUMP_TEXINFO], context.texinfos);
-	impl::extractLump<impl::BspTexData>(buffer, header->lumps[impl::BspLump::LUMP_TEXDATA], context.texdatas);
-	impl::extractLump<int32_t>(buffer, header->lumps[impl::BspLump::LUMP_TEXDATA_STRING_TABLE], context.stringTable);
-	impl::extractLumpString(buffer, header->lumps[impl::BspLump::LUMP_TEXDATA_STRING_DATA], context.stringData);
-	impl::extractLump<impl::BspModel>(buffer, header->lumps[impl::BspLump::LUMP_MODELS], context.models);
-	impl::extractLump<uint8_t>(buffer, header->lumps[impl::BspLump::LUMP_VISIBILITY], context.visibility);
-	impl::extractLump<int8_t>(buffer, header->lumps[impl::BspLump::LUMP_ENTITIES], context.entities);
-	impl::extractLump<impl::BspGameLump>(buffer, header->lumps[impl::BspLump::LUMP_GAME_LUMP], context.gameLumps);
-	impl::extractLump<impl::BspDispInfo>(buffer, header->lumps[impl::BspLump::LUMP_DISPINFO], context.dispinfos);
-	impl::extractLump<impl::BspDispVert>(buffer, header->lumps[impl::BspLump::LUMP_DISP_VERTS], context.dispverts);
-	impl::extractLump<uint8_t>(buffer, header->lumps[impl::BspLump::LUMP_PAKFILE], context.pakfile);
-	impl::extractLump<impl::BspCubemap>(buffer, header->lumps[impl::BspLump::LUMP_CUBEMAPS], context.cubemaps);
-	impl::extractLump<uint8_t>(buffer, header->lumps[impl::BspLump::LUMP_LIGHTING], context.lighting);
-
-	context.modelToMesh.assign( context.models.size(), -1 );
-	context.texdataToMaterial.assign( context.texdatas.size(), -1 );
-
-	// mount pakfile
-	auto pakfileMount = uf::vfs::mount( ext::zlib::createZipMount(FMT_FORMAT("pakfile://{}", filename), context.pakfile, 1000 ), true );
-
-	// deduce mapname
-	uf::stl::string mapName = filename; {
-		auto slashPos = mapName.find_last_of("/\\");
-		if (slashPos != uf::stl::string::npos) mapName = mapName.substr(slashPos + 1);
-		auto dotPos = mapName.find_last_of('.');
-		if (dotPos != uf::stl::string::npos) mapName = mapName.substr(0, dotPos);
-	}
-
-	// load baked cubemaps
-	for ( const auto& cube : context.cubemaps ) {
-		auto matName = FMT_FORMAT("maps/{}/c{}_{}_{}", mapName, cube.origin.x, cube.origin.y, cube.origin.z);
-		auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
-		graph.metadata["cubemaps"].emplace_back( matName );
-
-		int32_t textureID = -1;
-		impl::addMaterial( graph, matName, textureID );
-
-		auto& image = storage.images[matName].data;
-		auto& texture = storage.images[matName].handle;
-		if ( ext::valve::loadVtf( image, vtfPath ) ) {
-			context.cubemapIDs.emplace_back( storage.materials[matName].indexCubemap = textureID );
-		}
-	}
-
-	// read materials
-	for ( int32_t texDataID = 0; texDataID < context.texdatas.size(); ++texDataID ) {
-		const auto& data = context.texdatas[texDataID];
-		uf::stl::string matName = "missing_texture";
-
-		// lookup material name
-		if ( data.nameStringTableID >= 0 && data.nameStringTableID < context.stringTable.size() ) {
-			int32_t offset = context.stringTable[data.nameStringTableID];
-			if ( offset >= 0 && offset < context.stringData.size() ) {
-				matName = uf::string::lowercase( context.stringData.c_str() + offset );
-			}
-		}
-
-		int32_t textureID = -1;
-		context.texdataToMaterial[texDataID] = impl::addMaterial( graph, matName, textureID );
-		storage.materials[matName].indexAlbedo = textureID;
-	}
-
-	// read lightmaps
+	// loadBsp in stages: each reads one part of the map into the graph (and the context it builds up as it goes)
 	struct Lightmap {
 		uf::Image image;
 		pod::Atlas::hash_t hash;
 	};
-	uf::stl::unordered_map<uint32_t, Lightmap> faceLightmaps;
+	typedef uf::stl::unordered_map<uint32_t, Lightmap> Lightmaps;
 
-	for ( size_t i = 3; i < context.lighting.size(); i += 4 ) {
-		int8_t exp = (int8_t)context.lighting[i];
-		context.lighting[i] = (uint8_t)(exp + 128);
+	void readLumps( const uf::stl::vector<uint8_t>& buffer, const impl::BspHeader* header, impl::BspContext& context ) {
+		impl::extractLump<impl::BspVertex>(buffer, header->lumps[impl::BspLump::LUMP_VERTICES], context.vertices);
+		impl::extractLump<impl::BspEdge>(buffer, header->lumps[impl::BspLump::LUMP_EDGES], context.edges);
+		impl::extractLump<int32_t>(buffer, header->lumps[impl::BspLump::LUMP_SURFEDGES], context.surfedges);
+		impl::extractLump<impl::BspFace>(buffer, header->lumps[impl::BspLump::LUMP_FACES], context.faces);
+		impl::extractLump<impl::BspPlane>(buffer, header->lumps[impl::BspLump::LUMP_PLANES], context.planes);
+		impl::extractLump<impl::BspNode>(buffer, header->lumps[impl::BspLump::LUMP_NODES], context.nodes);
+		impl::extractLump<impl::BspLeaf>(buffer, header->lumps[impl::BspLump::LUMP_LEAFS], context.leafs);
+		impl::extractLump<uint16_t>(buffer, header->lumps[impl::BspLump::LUMP_LEAFFACES], context.leaffaces);
+		impl::extractLump<impl::BspTexInfo>(buffer, header->lumps[impl::BspLump::LUMP_TEXINFO], context.texinfos);
+		impl::extractLump<impl::BspTexData>(buffer, header->lumps[impl::BspLump::LUMP_TEXDATA], context.texdatas);
+		impl::extractLump<int32_t>(buffer, header->lumps[impl::BspLump::LUMP_TEXDATA_STRING_TABLE], context.stringTable);
+		impl::extractLumpString(buffer, header->lumps[impl::BspLump::LUMP_TEXDATA_STRING_DATA], context.stringData);
+		impl::extractLump<impl::BspModel>(buffer, header->lumps[impl::BspLump::LUMP_MODELS], context.models);
+		impl::extractLump<uint8_t>(buffer, header->lumps[impl::BspLump::LUMP_VISIBILITY], context.visibility);
+		impl::extractLump<int8_t>(buffer, header->lumps[impl::BspLump::LUMP_ENTITIES], context.entities);
+		impl::extractLump<impl::BspGameLump>(buffer, header->lumps[impl::BspLump::LUMP_GAME_LUMP], context.gameLumps);
+		impl::extractLump<impl::BspDispInfo>(buffer, header->lumps[impl::BspLump::LUMP_DISPINFO], context.dispinfos);
+		impl::extractLump<impl::BspDispVert>(buffer, header->lumps[impl::BspLump::LUMP_DISP_VERTS], context.dispverts);
+		impl::extractLump<uint8_t>(buffer, header->lumps[impl::BspLump::LUMP_PAKFILE], context.pakfile);
+		impl::extractLump<impl::BspCubemap>(buffer, header->lumps[impl::BspLump::LUMP_CUBEMAPS], context.cubemaps);
+		impl::extractLump<uint8_t>(buffer, header->lumps[impl::BspLump::LUMP_LIGHTING], context.lighting);
+		context.modelToMesh.assign( context.models.size(), -1 );
+		context.texdataToMaterial.assign( context.texdatas.size(), -1 );
 	}
-	for ( auto faceID = 0; faceID < context.faces.size(); ++faceID ) {
-		const auto& face = context.faces[faceID];
-		if ( face.lightofs == -1 || context.lighting.empty() ) continue;
 
-		size_t width  = face.lightmapTextureSize.x + 1;
-		size_t height = face.lightmapTextureSize.y + 1;
-
-		uf::Image image;
-		image.loadFromBuffer( (uint8_t*)(context.lighting.data() + face.lightofs), { width, height }, 8, 4 );
-
-		faceLightmaps[faceID] = { std::move(image), impl::faceHash( faceID ) };
+	uf::stl::string mapNameOf( const uf::stl::string& filename ) {
+		uf::stl::string mapName = filename; {
+			auto slashPos = mapName.find_last_of("/\\");
+			if (slashPos != uf::stl::string::npos) mapName = mapName.substr(slashPos + 1);
+			auto dotPos = mapName.find_last_of('.');
+			if (dotPos != uf::stl::string::npos) mapName = mapName.substr(0, dotPos);
+		}
+		return mapName;
 	}
 
-	// read entities
-	{
+	void loadCubemaps( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, const uf::stl::string& mapName ) {
+		for ( const auto& cube : context.cubemaps ) {
+			auto matName = FMT_FORMAT("maps/{}/c{}_{}_{}", mapName, cube.origin.x, cube.origin.y, cube.origin.z);
+			auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
+			graph.metadata["cubemaps"].emplace_back( matName );
+
+			int32_t textureID = -1;
+			impl::addMaterial( graph, matName, textureID );
+
+			auto& image = storage.images[matName].data;
+			auto& texture = storage.images[matName].handle;
+			if ( ext::valve::loadVtf( image, vtfPath ) ) {
+				context.cubemapIDs.emplace_back( storage.materials[matName].indexCubemap = textureID );
+			}
+		}
+	}
+
+	void readMaterials( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context ) {
+		for ( int32_t texDataID = 0; texDataID < context.texdatas.size(); ++texDataID ) {
+			const auto& data = context.texdatas[texDataID];
+			uf::stl::string matName = "missing_texture";
+
+			// lookup material name
+			if ( data.nameStringTableID >= 0 && data.nameStringTableID < context.stringTable.size() ) {
+				int32_t offset = context.stringTable[data.nameStringTableID];
+				if ( offset >= 0 && offset < context.stringData.size() ) {
+					matName = uf::string::lowercase( context.stringData.c_str() + offset );
+				}
+			}
+
+			int32_t textureID = -1;
+			context.texdataToMaterial[texDataID] = impl::addMaterial( graph, matName, textureID );
+			storage.materials[matName].indexAlbedo = textureID;
+		}
+	}
+
+	impl::Lightmaps readLightmaps( impl::BspContext& context ) {
+		impl::Lightmaps faceLightmaps;
+
+		for ( size_t i = 3; i < context.lighting.size(); i += 4 ) {
+			int8_t exp = (int8_t)context.lighting[i];
+			context.lighting[i] = (uint8_t)(exp + 128);
+		}
+		for ( auto faceID = 0; faceID < context.faces.size(); ++faceID ) {
+			const auto& face = context.faces[faceID];
+			if ( face.lightofs == -1 || context.lighting.empty() ) continue;
+
+			size_t width  = face.lightmapTextureSize.x + 1;
+			size_t height = face.lightmapTextureSize.y + 1;
+
+			uf::Image image;
+			image.loadFromBuffer( (uint8_t*)(context.lighting.data() + face.lightofs), { width, height }, 8, 4 );
+
+			faceLightmaps[faceID] = { std::move(image), impl::faceHash( faceID ) };
+		}
+		return faceLightmaps;
+	}
+
+	void readEntities( pod::Graph& graph, impl::BspContext& context ) {
 		bool parsing = false;
 		uf::stl::unordered_map<uf::stl::string, uf::stl::string> dict;
 		uf::stl::vector<impl::BSP_IO> connections;
@@ -772,8 +760,7 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 		}
 	}
 
-	// prepare for segregating skybox from worldspawn
-	{
+	void findSkybox( pod::Graph& graph, impl::BspContext& context ) {
 		pod::Vector3f skyCameraOrigin = {NAN, NAN, NAN};
 		for ( auto& node : graph.nodes ) {
 			auto& metadataValve = node.metadata["valve"];
@@ -801,12 +788,8 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 		}
 	}
 
-	// read models
-	for ( auto m = 0; m < context.models.size(); ++m ) {
+	void gatherModelFaces( pod::Graph& graph, impl::BspContext& context, int m, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::stl::unordered_map<int32_t, impl::Meshlet>& skyboxMeshlets ) {
 		const auto& model = context.models[m];
-		uf::stl::unordered_map<uint64_t, impl::Meshlet> meshlets;
-		uf::stl::unordered_map<int32_t, impl::Meshlet> skyboxMeshlets; // segregate skybox geometry
-
 		for ( auto i = 0; i < model.numfaces; ++i ) {
 			const auto faceID = model.firstface + i;
 			const auto& face = context.faces[faceID];
@@ -901,288 +884,303 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 				impl::addVertex( context, meshlet, v2, p2, faceNormal, faceID );
 			}
 		}
+	}
 
-		if ( !meshlets.empty() ) {
-			auto meshName = FMT_FORMAT("model_{}", m);
-			context.modelToMesh[m] = graph.meshes.size();
+	void compileWorldModel( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, const impl::Lightmaps& faceLightmaps, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives ) {
+		uf::meshgrid::Grid grid;
+		grid.divisions = {8, 1, 8};
+		auto mlets = uf::stl::values( meshlets );
 
-			graph.meshes.emplace_back(meshName);
-			graph.primitives.emplace_back(meshName);
+		for ( size_t i = 0; i < mlets.size(); ++i ) {
+			auto& mlet = mlets[i];
+			mlet.primitive.drawCommand.indices = mlet.indices.size();
+			mlet.primitive.drawCommand.vertices = mlet.vertices.size();
+			mlet.primitive.instance.primitiveID = (uint32_t)i;
+			mlet.primitive.instance.bounds = uf::mesh::bounds( mlet.vertices );
 
-			auto& mesh = storage.meshes[meshName];
-			auto& primitives = storage.primitives[meshName];
+			uf::mesh::tangents( mlet.vertices, mlet.indices );
+		}
 
-			if ( m == 0 ) {
-				uf::meshgrid::Grid grid;
-				grid.divisions = {8, 1, 8};
-				auto mlets = uf::stl::values( meshlets );
+		auto partitioned = uf::meshgrid::partition( grid, mlets, EPS, true, true );
 
-				for ( size_t i = 0; i < mlets.size(); ++i ) {
-					auto& mlet = mlets[i];
-					mlet.primitive.drawCommand.indices = mlet.indices.size();
-					mlet.primitive.drawCommand.vertices = mlet.vertices.size();
-					mlet.primitive.instance.primitiveID = (uint32_t)i;
-					mlet.primitive.instance.bounds = uf::mesh::bounds( mlet.vertices );
+		uf::stl::unordered_map<size_t, uf::stl::vector<impl::Meshlet>> nodeGroups;
+		for ( auto& slice : partitioned ) {
+			nodeGroups[slice.primitive.instance.auxID].emplace_back(std::move(slice));
+		}
 
-					uf::mesh::tangents( mlet.vertices, mlet.indices );
+		uf::stl::vector<impl::Meshlet> finalPartitioned;
+
+		for ( auto& [nodeID, slices] : nodeGroups ) {
+			uf::stl::unordered_set<uint32_t> uniqueFaces;
+			for ( const auto& slice : slices ) {
+				if ( slice.primitive.instance.lightmapID != -1 ) {
+					uniqueFaces.insert(slice.primitive.instance.lightmapID);
+				}
+			}
+
+			pod::Atlas nodeAtlas;
+			for ( uint32_t faceID : uniqueFaces ) {
+				auto it = faceLightmaps.find(faceID);
+				if ( it != faceLightmaps.end() ) {
+					uf::atlas::add( nodeAtlas, it->second.image, it->second.hash );
+				}
+			}
+
+			int32_t textureID = -1;
+			if ( !nodeAtlas.tiles.empty() ) {
+				auto imageID = graph.images.size();
+				textureID = (int32_t)graph.textures.size();
+
+				auto lightmapKey = FMT_FORMAT("lightmap.node_{}", nodeID);
+
+				uf::atlas::generate(nodeAtlas, 1);
+				auto& imageKey = graph.images.emplace_back(lightmapKey);
+				auto& textureKey = graph.textures.emplace_back(lightmapKey);
+
+				storage.images[imageKey].data = uf::atlas::get( nodeAtlas );
+				storage.textures[textureKey].index = imageID;
+
+				graph.metadata["lightmaps"][lightmapKey] = textureID;
+			}
+
+			uf::stl::unordered_map<uint32_t, impl::Meshlet> mergedMeshlets;
+
+			for ( auto& slice : slices ) {
+				uint32_t matID = slice.primitive.instance.materialID;
+				uint32_t faceID = slice.primitive.instance.lightmapID;
+
+				auto& merged = mergedMeshlets[matID];
+				merged.primitive.instance.materialID = matID;
+				merged.primitive.instance.lightmapID = textureID;
+				merged.primitive.instance.auxID = nodeID;
+
+				uint32_t vertOffset = (uint32_t)merged.vertices.size();
+				for ( auto idx : slice.indices ) {
+					merged.indices.emplace_back(idx + vertOffset);
 				}
 
-				auto partitioned = uf::meshgrid::partition( grid, mlets, EPS, true, true );
-
-				uf::stl::unordered_map<size_t, uf::stl::vector<impl::Meshlet>> nodeGroups;
-				for ( auto& slice : partitioned ) {
-					nodeGroups[slice.primitive.instance.auxID].emplace_back(std::move(slice));
+				for ( auto& vert : slice.vertices ) {
+					auto lmIt = faceLightmaps.find(faceID);
+					if ( lmIt != faceLightmaps.end() ) {
+						vert.st = uf::atlas::mapUv(nodeAtlas, vert.st, lmIt->second.hash);
+					}
+					merged.vertices.emplace_back(std::move(vert));
 				}
+			}
 
-				uf::stl::vector<impl::Meshlet> finalPartitioned;
-
-				for ( auto& [nodeID, slices] : nodeGroups ) {
-					uf::stl::unordered_set<uint32_t> uniqueFaces;
-					for ( const auto& slice : slices ) {
-						if ( slice.primitive.instance.lightmapID != -1 ) {
-							uniqueFaces.insert(slice.primitive.instance.lightmapID);
-						}
-					}
-
-					pod::Atlas nodeAtlas;
-					for ( uint32_t faceID : uniqueFaces ) {
-						auto it = faceLightmaps.find(faceID);
-						if ( it != faceLightmaps.end() ) {
-							uf::atlas::add( nodeAtlas, it->second.image, it->second.hash );
-						}
-					}
-
-					int32_t textureID = -1;
-					if ( !nodeAtlas.tiles.empty() ) {
-						auto imageID = graph.images.size();
-						textureID = (int32_t)graph.textures.size();
-
-						auto lightmapKey = FMT_FORMAT("lightmap.node_{}", nodeID);
-
-						uf::atlas::generate(nodeAtlas, 1);
-						auto& imageKey = graph.images.emplace_back(lightmapKey);
-						auto& textureKey = graph.textures.emplace_back(lightmapKey);
-
-						storage.images[imageKey].data = uf::atlas::get( nodeAtlas );
-						storage.textures[textureKey].index = imageID;
-
-						graph.metadata["lightmaps"][lightmapKey] = textureID;
-					}
-
-					uf::stl::unordered_map<uint32_t, impl::Meshlet> mergedMeshlets;
-
-					for ( auto& slice : slices ) {
-						uint32_t matID = slice.primitive.instance.materialID;
-						uint32_t faceID = slice.primitive.instance.lightmapID;
-
-						auto& merged = mergedMeshlets[matID];
-						merged.primitive.instance.materialID = matID;
-						merged.primitive.instance.lightmapID = textureID;
-						merged.primitive.instance.auxID = nodeID;
-
-						uint32_t vertOffset = (uint32_t)merged.vertices.size();
-						for ( auto idx : slice.indices ) {
-							merged.indices.emplace_back(idx + vertOffset);
-						}
-
-						for ( auto& vert : slice.vertices ) {
-							auto lmIt = faceLightmaps.find(faceID);
-							if ( lmIt != faceLightmaps.end() ) {
-								vert.st = uf::atlas::mapUv(nodeAtlas, vert.st, lmIt->second.hash);
-							}
-							merged.vertices.emplace_back(std::move(vert));
-						}
-					}
-
-					for ( auto& [_, merged] : mergedMeshlets ) {
-						finalPartitioned.emplace_back(std::move(merged));
-					}
-				}
-
-				size_t primitiveID = 0;
-				for ( auto& mlet : finalPartitioned ) {
-					mlet.primitive.drawCommand.indices = mlet.indices.size();
-					mlet.primitive.drawCommand.vertices = mlet.vertices.size();
-					mlet.primitive.instance.primitiveID = primitiveID++;
-					mlet.primitive.instance.bounds = uf::mesh::bounds( mlet.vertices );
-
-					uf::mesh::tangents( mlet.vertices, mlet.indices );
-				}
-
-				mesh.compile( finalPartitioned, primitives );
-			} else {
-				uf::stl::unordered_set<uint32_t> uniqueFaces;
-				for ( const auto& [_, mlet] : meshlets ) {
-					if ( mlet.primitive.instance.lightmapID != -1 ) {
-						uniqueFaces.insert(mlet.primitive.instance.lightmapID);
-					}
-				}
-
-				pod::Atlas modelAtlas;
-				for ( uint32_t faceID : uniqueFaces ) {
-					auto it = faceLightmaps.find(faceID);
-					if ( it != faceLightmaps.end() ) {
-						uf::atlas::add( modelAtlas, it->second.image, it->second.hash );
-					}
-				}
-
-				int32_t textureID = -1;
-				if ( !modelAtlas.tiles.empty() ) {
-					auto imageID = graph.images.size();
-					textureID = (int32_t)graph.textures.size();
-
-					auto lightmapKey = FMT_FORMAT("lightmap.model_{}", m);
-
-					uf::atlas::generate(modelAtlas, 1);
-					auto& imageKey = graph.images.emplace_back(lightmapKey);
-					auto& textureKey = graph.textures.emplace_back(lightmapKey);
-
-					storage.images[imageKey].data = uf::atlas::get( modelAtlas );
-					storage.textures[textureKey].index = imageID;
-
-					graph.metadata["lightmaps"][lightmapKey] = textureID;
-				}
-
-				uf::stl::unordered_map<uint32_t, impl::Meshlet> mergedMeshlets;
-				for ( auto& [_, mlet] : meshlets ) {
-					uint32_t matID = mlet.primitive.instance.materialID;
-					uint32_t faceID = mlet.primitive.instance.lightmapID;
-
-					auto& merged = mergedMeshlets[matID];
-					merged.primitive.instance.materialID = matID;
-					merged.primitive.instance.lightmapID = textureID;
-
-					uint32_t vertOffset = (uint32_t)merged.vertices.size();
-					for ( auto idx : mlet.indices ) {
-						merged.indices.emplace_back(idx + vertOffset);
-					}
-
-					for ( auto& vert : mlet.vertices ) {
-						auto lmIt = faceLightmaps.find(faceID);
-						if ( lmIt != faceLightmaps.end() ) {
-							vert.st = uf::atlas::mapUv(modelAtlas, vert.st, lmIt->second.hash);
-						}
-						merged.vertices.emplace_back(std::move(vert));
-					}
-				}
-
-				size_t primitiveID = 0;
-				for ( auto& [_, merged] : mergedMeshlets ) {
-					merged.primitive.instance.bounds = uf::mesh::bounds( merged.vertices );
-					merged.primitive.instance.bounds.center = ( merged.primitive.instance.bounds.max + merged.primitive.instance.bounds.min ) * 0.5f;
-					merged.primitive.instance.bounds.extent = uf::vector::abs( merged.primitive.instance.bounds.max - merged.primitive.instance.bounds.min ) * 0.5f;
-
-					merged.primitive.instance.primitiveID = primitiveID++;
-					merged.primitive.drawCommand.indices = merged.indices.size();
-					merged.primitive.drawCommand.vertices = merged.vertices.size();
-					uf::mesh::tangents( merged.vertices, merged.indices );
-				}
-
-				mesh.compile( mergedMeshlets, primitives );
+			for ( auto& [_, merged] : mergedMeshlets ) {
+				finalPartitioned.emplace_back(std::move(merged));
 			}
 		}
 
-		if ( !skyboxMeshlets.empty() ) {
-			auto meshName = FMT_FORMAT("model_{}_skybox", m);
-			graph.meshes.emplace_back(meshName);
-			graph.primitives.emplace_back(meshName);
+		size_t primitiveID = 0;
+		for ( auto& mlet : finalPartitioned ) {
+			mlet.primitive.drawCommand.indices = mlet.indices.size();
+			mlet.primitive.drawCommand.vertices = mlet.vertices.size();
+			mlet.primitive.instance.primitiveID = primitiveID++;
+			mlet.primitive.instance.bounds = uf::mesh::bounds( mlet.vertices );
 
-			auto& mesh = storage.meshes[meshName];
-			auto& primitives = storage.primitives[meshName];
+			uf::mesh::tangents( mlet.vertices, mlet.indices );
+		}
 
-			size_t primitiveID = 0;
-			for ( auto& [_, mlet] : skyboxMeshlets ) {
-				mlet.primitive.instance.bounds = uf::mesh::bounds( mlet.vertices );
-				mlet.primitive.instance.bounds.center = ( mlet.primitive.instance.bounds.max + mlet.primitive.instance.bounds.min ) * 0.5f;
-				mlet.primitive.instance.bounds.extent = uf::vector::abs( mlet.primitive.instance.bounds.max - mlet.primitive.instance.bounds.min ) * 0.5f;
+		mesh.compile( finalPartitioned, primitives );
+	}
 
-				mlet.primitive.instance.primitiveID = primitiveID++;
-				mlet.primitive.drawCommand.indices = mlet.indices.size();
-				mlet.primitive.drawCommand.vertices = mlet.vertices.size();
-				uf::mesh::tangents( mlet.vertices, mlet.indices );
+	void compileBrushModel( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, int m, const impl::Lightmaps& faceLightmaps, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives ) {
+		uf::stl::unordered_set<uint32_t> uniqueFaces;
+		for ( const auto& [_, mlet] : meshlets ) {
+			if ( mlet.primitive.instance.lightmapID != -1 ) {
+				uniqueFaces.insert(mlet.primitive.instance.lightmapID);
+			}
+		}
+
+		pod::Atlas modelAtlas;
+		for ( uint32_t faceID : uniqueFaces ) {
+			auto it = faceLightmaps.find(faceID);
+			if ( it != faceLightmaps.end() ) {
+				uf::atlas::add( modelAtlas, it->second.image, it->second.hash );
+			}
+		}
+
+		int32_t textureID = -1;
+		if ( !modelAtlas.tiles.empty() ) {
+			auto imageID = graph.images.size();
+			textureID = (int32_t)graph.textures.size();
+
+			auto lightmapKey = FMT_FORMAT("lightmap.model_{}", m);
+
+			uf::atlas::generate(modelAtlas, 1);
+			auto& imageKey = graph.images.emplace_back(lightmapKey);
+			auto& textureKey = graph.textures.emplace_back(lightmapKey);
+
+			storage.images[imageKey].data = uf::atlas::get( modelAtlas );
+			storage.textures[textureKey].index = imageID;
+
+			graph.metadata["lightmaps"][lightmapKey] = textureID;
+		}
+
+		uf::stl::unordered_map<uint32_t, impl::Meshlet> mergedMeshlets;
+		for ( auto& [_, mlet] : meshlets ) {
+			uint32_t matID = mlet.primitive.instance.materialID;
+			uint32_t faceID = mlet.primitive.instance.lightmapID;
+
+			auto& merged = mergedMeshlets[matID];
+			merged.primitive.instance.materialID = matID;
+			merged.primitive.instance.lightmapID = textureID;
+
+			uint32_t vertOffset = (uint32_t)merged.vertices.size();
+			for ( auto idx : mlet.indices ) {
+				merged.indices.emplace_back(idx + vertOffset);
 			}
 
-			mesh.compile( skyboxMeshlets, primitives );
+			for ( auto& vert : mlet.vertices ) {
+				auto lmIt = faceLightmaps.find(faceID);
+				if ( lmIt != faceLightmaps.end() ) {
+					vert.st = uf::atlas::mapUv(modelAtlas, vert.st, lmIt->second.hash);
+				}
+				merged.vertices.emplace_back(std::move(vert));
+			}
+		}
 
-			// create a skybox node for this
-			auto nodeID = graph.nodes.size();
-			auto& node = graph.nodes.emplace_back();
-			node.name = "skybox";
-			node.mesh = (int32_t)(graph.meshes.size() - 1);
-			graph.root.children.emplace_back(nodeID);
+		size_t primitiveID = 0;
+		for ( auto& [_, merged] : mergedMeshlets ) {
+			merged.primitive.instance.bounds = uf::mesh::bounds( merged.vertices );
+			merged.primitive.instance.bounds.center = ( merged.primitive.instance.bounds.max + merged.primitive.instance.bounds.min ) * 0.5f;
+			merged.primitive.instance.bounds.extent = uf::vector::abs( merged.primitive.instance.bounds.max - merged.primitive.instance.bounds.min ) * 0.5f;
+
+			merged.primitive.instance.primitiveID = primitiveID++;
+			merged.primitive.drawCommand.indices = merged.indices.size();
+			merged.primitive.drawCommand.vertices = merged.vertices.size();
+			uf::mesh::tangents( merged.vertices, merged.indices );
+		}
+
+		mesh.compile( mergedMeshlets, primitives );
+	}
+
+	void compileSkybox( pod::Graph& graph, pod::Graph::Storage& storage, int m, uf::stl::unordered_map<int32_t, impl::Meshlet>& skyboxMeshlets ) {
+		auto meshName = FMT_FORMAT("model_{}_skybox", m);
+		graph.meshes.emplace_back(meshName);
+		graph.primitives.emplace_back(meshName);
+
+		auto& mesh = storage.meshes[meshName];
+		auto& primitives = storage.primitives[meshName];
+
+		size_t primitiveID = 0;
+		for ( auto& [_, mlet] : skyboxMeshlets ) {
+			mlet.primitive.instance.bounds = uf::mesh::bounds( mlet.vertices );
+			mlet.primitive.instance.bounds.center = ( mlet.primitive.instance.bounds.max + mlet.primitive.instance.bounds.min ) * 0.5f;
+			mlet.primitive.instance.bounds.extent = uf::vector::abs( mlet.primitive.instance.bounds.max - mlet.primitive.instance.bounds.min ) * 0.5f;
+
+			mlet.primitive.instance.primitiveID = primitiveID++;
+			mlet.primitive.drawCommand.indices = mlet.indices.size();
+			mlet.primitive.drawCommand.vertices = mlet.vertices.size();
+			uf::mesh::tangents( mlet.vertices, mlet.indices );
+		}
+
+		mesh.compile( skyboxMeshlets, primitives );
+
+		// create a skybox node for this
+		auto nodeID = graph.nodes.size();
+		auto& node = graph.nodes.emplace_back();
+		node.name = "skybox";
+		node.mesh = (int32_t)(graph.meshes.size() - 1);
+		graph.root.children.emplace_back(nodeID);
+	}
+
+	void readModels( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, const impl::Lightmaps& faceLightmaps ) {
+		for ( auto m = 0; m < context.models.size(); ++m ) {
+			uf::stl::unordered_map<uint64_t, impl::Meshlet> meshlets;
+			uf::stl::unordered_map<int32_t, impl::Meshlet> skyboxMeshlets; // segregate skybox geometry
+			impl::gatherModelFaces( graph, context, m, meshlets, skyboxMeshlets );
+
+			if ( !meshlets.empty() ) {
+				auto meshName = FMT_FORMAT("model_{}", m);
+				context.modelToMesh[m] = graph.meshes.size();
+
+				graph.meshes.emplace_back(meshName);
+				graph.primitives.emplace_back(meshName);
+
+				auto& mesh = storage.meshes[meshName];
+				auto& primitives = storage.primitives[meshName];
+
+				if ( m == 0 ) impl::compileWorldModel( graph, storage, context, faceLightmaps, meshlets, mesh, primitives );
+				else impl::compileBrushModel( graph, storage, context, m, faceLightmaps, meshlets, mesh, primitives );
+			}
+
+			if ( !skyboxMeshlets.empty() ) impl::compileSkybox( graph, storage, m, skyboxMeshlets );
 		}
 	}
 
-	// read static props
-	for ( const auto& item : context.gameLumps ) {
-		if ( item.id == 1936749168 ) { // 'sprp' (Static Props)
-			const uint8_t* sprpData = buffer.data() + item.fileofs;
-			int offset = 0;
+	void readStaticProps( pod::Graph& graph, impl::BspContext& context, const uf::stl::vector<uint8_t>& buffer ) {
+		for ( const auto& item : context.gameLumps ) {
+			if ( item.id == 1936749168 ) { // 'sprp' (Static Props)
+				const uint8_t* sprpData = buffer.data() + item.fileofs;
+				int offset = 0;
 
-			int32_t entries = *(const int32_t*)(sprpData + offset); offset += 4;
-			uf::stl::vector<uf::stl::string> dict(entries);
-			for ( int32_t d = 0; d < entries; ++d ) {
-				dict[d] = uf::stl::string((const char*)(sprpData + offset), 128).c_str();
-				offset += 128;
-			}
+				int32_t entries = *(const int32_t*)(sprpData + offset); offset += 4;
+				uf::stl::vector<uf::stl::string> dict(entries);
+				for ( int32_t d = 0; d < entries; ++d ) {
+					dict[d] = uf::stl::string((const char*)(sprpData + offset), 128).c_str();
+					offset += 128;
+				}
 
-			int32_t leafEntries = *(const int32_t*)(sprpData + offset); offset += 4;
-			offset += leafEntries * sizeof(uint16_t);
+				int32_t leafEntries = *(const int32_t*)(sprpData + offset); offset += 4;
+				offset += leafEntries * sizeof(uint16_t);
 
-			int32_t propEntries = *(const int32_t*)(sprpData + offset); offset += 4;
+				int32_t propEntries = *(const int32_t*)(sprpData + offset); offset += 4;
 
-			int propStride = 0;
-			switch ( item.version ) {
-				case 4: propStride = 56; break;
-				case 5: propStride = 60; break;
-				case 6: propStride = 64; break;
-				case 7: propStride = 68; break;
-				case 8: propStride = 68; break;
-				case 9: propStride = 72; break;
-				case 10: propStride = 76; break;
-				case 11: propStride = 80; break;
-				default:
-					UF_MSG_WARNING("Unknown static prop version: {}", item.version);
-					propStride = (item.filelen - offset) / propEntries;
-					break;
-			}
+				int propStride = 0;
+				switch ( item.version ) {
+					case 4: propStride = 56; break;
+					case 5: propStride = 60; break;
+					case 6: propStride = 64; break;
+					case 7: propStride = 68; break;
+					case 8: propStride = 68; break;
+					case 9: propStride = 72; break;
+					case 10: propStride = 76; break;
+					case 11: propStride = 80; break;
+					default:
+						UF_MSG_WARNING("Unknown static prop version: {}", item.version);
+						propStride = (item.filelen - offset) / propEntries;
+						break;
+				}
 
-			for ( int32_t p = 0; p < propEntries; ++p ) {
-				const uint8_t* propData = sprpData + offset + (p * propStride);
+				for ( int32_t p = 0; p < propEntries; ++p ) {
+					const uint8_t* propData = sprpData + offset + (p * propStride);
 
-				pod::Vector3f origin = *(const pod::Vector3f*)(propData + 0);
-				pod::Vector3f angles = *(const pod::Vector3f*)(propData + 12);
-				uint16_t type = *(const uint16_t*)(propData + 24);
+					pod::Vector3f origin = *(const pod::Vector3f*)(propData + 0);
+					pod::Vector3f angles = *(const pod::Vector3f*)(propData + 12);
+					uint16_t type = *(const uint16_t*)(propData + 24);
 
-				if ( type < dict.size() ) {
-					auto nodeID = graph.nodes.size();
-					auto& node = graph.nodes.emplace_back();
-					auto& metadata = node.metadata["valve"];
+					if ( type < dict.size() ) {
+						auto nodeID = graph.nodes.size();
+						auto& node = graph.nodes.emplace_back();
+						auto& metadata = node.metadata["valve"];
 
-					metadata["classname"] = "prop_static";
-					metadata["model"] = dict[type];
-					metadata["origin"] = FMT_FORMAT("{} {} {}", origin.x, origin.y, origin.z);
-					metadata["angles"] = FMT_FORMAT("{} {} {}", angles.x, angles.y, angles.z);
-					
-					if ( context.skyArea != -1 ) {
-						int32_t propLeafIdx = impl::findLeaf(context, origin);
-						if ( propLeafIdx >= 0 && propLeafIdx < context.leafs.size() ) {
-							int16_t propArea = context.leafs[propLeafIdx].area_flags & 0x01FF;
-							if ( propArea == context.skyArea ) {
-								metadata["skyboxed"] = true;
+						metadata["classname"] = "prop_static";
+						metadata["model"] = dict[type];
+						metadata["origin"] = FMT_FORMAT("{} {} {}", origin.x, origin.y, origin.z);
+						metadata["angles"] = FMT_FORMAT("{} {} {}", angles.x, angles.y, angles.z);
+						
+						if ( context.skyArea != -1 ) {
+							int32_t propLeafIdx = impl::findLeaf(context, origin);
+							if ( propLeafIdx >= 0 && propLeafIdx < context.leafs.size() ) {
+								int16_t propArea = context.leafs[propLeafIdx].area_flags & 0x01FF;
+								if ( propArea == context.skyArea ) {
+									metadata["skyboxed"] = true;
+								}
 							}
 						}
-					}
 
-					graph.root.children.emplace_back( nodeID );
+						graph.root.children.emplace_back( nodeID );
+					}
 				}
+				break; // no need to keep searching
 			}
-			break; // no need to keep searching
 		}
 	}
 
-	// process nodes
-	{
+	void processNodes( pod::Graph& graph, impl::BspContext& context ) {
 		size_t lights = 0;
 
 		int32_t spawnID = -1;
@@ -1344,111 +1342,145 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 		graph.root.children = newChildren;
 	}
 
-	// load materials
-	uf::stl::vector<uint8_t> missing_pixels = { 255, 0, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 0, 255, 255 };
-	for ( auto matName : graph.materials ) {
-		uf::Serializer vmt;
-		auto vmtPath = FMT_FORMAT("materials/{}.vmt", matName);
-		auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
-		auto& image = storage.images[matName].data;
-		auto& material = storage.materials[matName];
-
-		if ( !image.getPixels().empty() ) continue;		
-		if ( !ext::valve::loadVmt( vmt, vmtPath ) ) goto PEETAH;
-
-		material.factorMetallic = vmt["$metalness"].as<float>(0.0f);
-		material.factorRoughness = vmt["$roughness"].as<float>(1.0f);
-
-		if ( vmt["$phong"].as<int>(0) == 1 ) {
-			material.factorRoughness = std::min(material.factorRoughness, 0.5f);
-		}
-		if ( vmt["$translucent"].as<int>(0) == 1 ) {
-			material.modeAlpha = pod::Material::AlphaMode::BLEND;
-		}
-		if ( vmt["$alphatest"].as<int>(0) == 1 ) {
-			material.modeAlpha = pod::Material::AlphaMode::MASK;
-			material.factorAlphaCutoff = vmt["$alphatestreference"].as<float>(0.5f);
-		}
-		if ( vmt["$nocull"].as<int>(0) == 1 ) {
-			material.modeCull = pod::Material::CullMode::NONE;
-		}
-
-		if ( vmt["$selfillum"].as<int>(0) == 1 ) {
-			material.colorEmissive = { 1.0f, 1.0f, 1.0f, 1.0f };
-			material.modeAlpha = pod::Material::AlphaMode::EMISSIVE;
-		}
-		// cubemap
-		if ( vmt["$envmap"].as<uf::stl::string>() != "" ) {
-			auto matName = uf::string::lowercase(vmt["$envmap"].as<uf::stl::string>());
+	void loadMaterialImages( pod::Graph& graph, pod::Graph::Storage& storage ) {
+		uf::stl::vector<uint8_t> missing_pixels = { 255, 0, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 0, 255, 255 };
+		for ( auto matName : graph.materials ) {
+			uf::Serializer vmt;
+			auto vmtPath = FMT_FORMAT("materials/{}.vmt", matName);
 			auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
+			auto& image = storage.images[matName].data;
+			auto& material = storage.materials[matName];
 
-			// retrieve
-			if ( matName == "env_cubemap" ) {
-				// is handled on an instance level
-			} else if ( storage.images.map.count(matName) > 0 ) {
-				material.indexCubemap = storage.textures[matName].index;
-			} else {
-				int32_t textureID = -1;
-				impl::addMaterial( graph, matName, textureID );
-				graph.metadata["cubemaps"].emplace_back( matName );
-				
-				auto& image = storage.images[matName].data;
-				auto& texture = storage.images[matName].handle;
-				texture.viewType = uf::renderer::enums::Image::VIEW_TYPE_CUBE;
-				
-				if ( ext::valve::loadVtf( image, vtfPath ) ) {
-					material.indexCubemap = textureID;
+			if ( !image.getPixels().empty() ) continue;		
+			if ( !ext::valve::loadVmt( vmt, vmtPath ) ) goto PEETAH;
+
+			material.factorMetallic = vmt["$metalness"].as<float>(0.0f);
+			material.factorRoughness = vmt["$roughness"].as<float>(1.0f);
+
+			if ( vmt["$phong"].as<int>(0) == 1 ) {
+				material.factorRoughness = std::min(material.factorRoughness, 0.5f);
+			}
+			if ( vmt["$translucent"].as<int>(0) == 1 ) {
+				material.modeAlpha = pod::Material::AlphaMode::BLEND;
+			}
+			if ( vmt["$alphatest"].as<int>(0) == 1 ) {
+				material.modeAlpha = pod::Material::AlphaMode::MASK;
+				material.factorAlphaCutoff = vmt["$alphatestreference"].as<float>(0.5f);
+			}
+			if ( vmt["$nocull"].as<int>(0) == 1 ) {
+				material.modeCull = pod::Material::CullMode::NONE;
+			}
+
+			if ( vmt["$selfillum"].as<int>(0) == 1 ) {
+				material.colorEmissive = { 1.0f, 1.0f, 1.0f, 1.0f };
+				material.modeAlpha = pod::Material::AlphaMode::EMISSIVE;
+			}
+			// cubemap
+			if ( vmt["$envmap"].as<uf::stl::string>() != "" ) {
+				auto matName = uf::string::lowercase(vmt["$envmap"].as<uf::stl::string>());
+				auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
+
+				// retrieve
+				if ( matName == "env_cubemap" ) {
+					// is handled on an instance level
+				} else if ( storage.images.map.count(matName) > 0 ) {
+					material.indexCubemap = storage.textures[matName].index;
+				} else {
+					int32_t textureID = -1;
+					impl::addMaterial( graph, matName, textureID );
+					graph.metadata["cubemaps"].emplace_back( matName );
+					
+					auto& image = storage.images[matName].data;
+					auto& texture = storage.images[matName].handle;
+					texture.viewType = uf::renderer::enums::Image::VIEW_TYPE_CUBE;
+					
+					if ( ext::valve::loadVtf( image, vtfPath ) ) {
+						material.indexCubemap = textureID;
+					}
 				}
 			}
-		}
-		// bumpmap
-		if ( vmt["$ssbump"].as<int>(0) == 1 ) {
-			// to-do: handle bumpmaps
-		// normal map
-		} else if ( vmt["$bumpmap"].is<uf::stl::string>() ) {
-			auto matName = uf::string::lowercase(vmt["$bumpmap"].as<uf::stl::string>());
-			auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
+			// bumpmap
+			if ( vmt["$ssbump"].as<int>(0) == 1 ) {
+				// to-do: handle bumpmaps
+			// normal map
+			} else if ( vmt["$bumpmap"].is<uf::stl::string>() ) {
+				auto matName = uf::string::lowercase(vmt["$bumpmap"].as<uf::stl::string>());
+				auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
 
-			// retrieve
-			if ( storage.images.map.count(matName) > 0 ) {
-				material.indexNormal = storage.textures[matName].index;
-			} else {
-				int32_t textureID = -1;
-				impl::addMaterial( graph, matName, textureID );
-				
-				auto& image = storage.images[matName].data;
-				if ( ext::valve::loadVtf( image, vtfPath ) ) {
-					material.indexNormal = textureID;
+				// retrieve
+				if ( storage.images.map.count(matName) > 0 ) {
+					material.indexNormal = storage.textures[matName].index;
+				} else {
+					int32_t textureID = -1;
+					impl::addMaterial( graph, matName, textureID );
+					
+					auto& image = storage.images[matName].data;
+					if ( ext::valve::loadVtf( image, vtfPath ) ) {
+						material.indexNormal = textureID;
+					}
 				}
 			}
-		}
-		// metallic/roughness/occlusion map
-		if ( vmt["$mrao"].is<uf::stl::string>() ) {
-			auto matName = uf::string::lowercase(vmt["$mrao"].as<uf::stl::string>());
-			auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
+			// metallic/roughness/occlusion map
+			if ( vmt["$mrao"].is<uf::stl::string>() ) {
+				auto matName = uf::string::lowercase(vmt["$mrao"].as<uf::stl::string>());
+				auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
 
-			// retrieve
-			if ( storage.images.map.count(matName) > 0 ) {
-				material.indexMetallicRoughness = storage.textures[matName].index;
-			} else {
-				int32_t textureID = -1;
-				impl::addMaterial( graph, matName, textureID );
-				
-				auto& image = storage.images[matName].data;
-				if ( ext::valve::loadVtf( image, vtfPath ) ) material.indexMetallicRoughness = textureID;
+				// retrieve
+				if ( storage.images.map.count(matName) > 0 ) {
+					material.indexMetallicRoughness = storage.textures[matName].index;
+				} else {
+					int32_t textureID = -1;
+					impl::addMaterial( graph, matName, textureID );
+					
+					auto& image = storage.images[matName].data;
+					if ( ext::valve::loadVtf( image, vtfPath ) ) material.indexMetallicRoughness = textureID;
+				}
 			}
-		}
-		// albedo map
-		if ( vmt["$basetexture"].is<uf::stl::string>() ) {
-			vtfPath = FMT_FORMAT("materials/{}.vtf", vmt["$basetexture"].as<uf::stl::string>());
-			if ( ext::valve::loadVtf( image, vtfPath ) ) {
-				continue;
+			// albedo map
+			if ( vmt["$basetexture"].is<uf::stl::string>() ) {
+				vtfPath = FMT_FORMAT("materials/{}.vtf", vmt["$basetexture"].as<uf::stl::string>());
+				if ( ext::valve::loadVtf( image, vtfPath ) ) {
+					continue;
+				}
 			}
-		}
 
-	PEETAH:
-		image.loadFromBuffer( missing_pixels, { 2, 2 }, 8, 4 );
+		PEETAH:
+			image.loadFromBuffer( missing_pixels, { 2, 2 }, 8, 4 );
+		}
 	}
+}
+
+void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, const uf::Serializer& metadata ) {
+	uf::stl::vector<uint8_t> buffer;
+	if ( !uf::io::readAsBuffer(buffer, filename) ) {
+		UF_MSG_ERROR("Failed to read BSP data: {}", filename);
+		return;
+	}
+
+	const impl::BspHeader* header = (const impl::BspHeader*)(buffer.data());
+	if ( header->magic != 0x50534256 ) {
+		UF_MSG_ERROR("Invalid VBSP magic number: {:X}", header->magic);
+		return;
+	}
+
+	uf::graph::preprocess( graph, metadata, filename );
+	auto& storage = uf::graph::getStorage( graph );
+
+	impl::BspContext context;
+	impl::readLumps( buffer, header, context );
+
+	// mount pakfile
+	auto pakfileMount = uf::vfs::mount( ext::zlib::createZipMount(FMT_FORMAT("pakfile://{}", filename), context.pakfile, 1000 ), true );
+
+	impl::loadCubemaps( graph, storage, context, impl::mapNameOf( filename ) );
+	impl::readMaterials( graph, storage, context );
+	auto faceLightmaps = impl::readLightmaps( context );
+	impl::readEntities( graph, context );
+	impl::findSkybox( graph, context );
+	impl::readModels( graph, storage, context, faceLightmaps );
+	impl::readStaticProps( graph, context, buffer );
+	impl::processNodes( graph, context );
+	impl::loadMaterialImages( graph, storage );
 
 	// disable postprocessing flags
 	if ( filename.starts_with("valve://") ) graph.metadata["exporter"]["enabled"] = false; // disable exporting if loaded from a VPK

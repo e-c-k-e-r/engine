@@ -150,6 +150,32 @@ namespace {
 		return (bitset[index / 8] & (1 << (index % 8))) != 0;
 	}
 
+	// The free blocks of a level are a doubly linked list threaded through the blocks themselves (next, then prev), and every block that is on a list has its bit set in
+	// freeBlockBitset. Freeing a block used to look for its buddy by walking the level's whole list, one block at a time, and a long list made every free as slow as the list
+	// was long: tearing a scene down was minutes of that (a level's 2 million frees walked 1.6 billion blocks).
+	inline size_t buddyNode( const pod::MemoryPool& pool, void* block, size_t level ) {
+		return getTreeNodeIndex( (uintptr_t) block - (uintptr_t) pool.memory, level, pool.state.buddy.maxLevel, pool.state.buddy.minBlockSize );
+	}
+	// (a free block is poisoned for ASAN, and these write and read its links: like the functions of the pool they are not instrumented)
+	UF_POOL_NO_ASAN inline void buddyPush( pod::MemoryPool& pool, void* block, size_t level ) {
+		void** links = reinterpret_cast<void**>( block );
+		void* head = pool.state.buddy.freeLists[level];
+		links[0] = head;
+		links[1] = nullptr;
+		if ( head ) reinterpret_cast<void**>( head )[1] = block;
+		pool.state.buddy.freeLists[level] = block;
+		setBit( pool.state.buddy.freeBlockBitset, buddyNode( pool, block, level ) );
+	}
+	UF_POOL_NO_ASAN inline void buddyRemove( pod::MemoryPool& pool, void* block, size_t level ) {
+		void** links = reinterpret_cast<void**>( block );
+		void* next = links[0];
+		void* prev = links[1];
+		if ( prev ) reinterpret_cast<void**>( prev )[0] = next;
+		else pool.state.buddy.freeLists[level] = next;
+		if ( next ) reinterpret_cast<void**>( next )[1] = prev;
+		clearBit( pool.state.buddy.freeBlockBitset, buddyNode( pool, block, level ) );
+	}
+
 	size_t subpoolSizes = 0;
 }
 
@@ -206,7 +232,7 @@ UF_POOL_NO_ASAN void uf::memoryPool::initialize( pod::MemoryPool& pool, size_t s
 			// to-do: pick a better fallback
 			if ( !chunkSize ) chunkSize = 128;
 
-			UF_ASSERT(chunkSize >= sizeof(void*));
+			UF_ASSERT(chunkSize >= 2 * sizeof(void*)); // a free block holds the two links of its list
 			UF_ASSERT((size & (size - 1)) == 0); // is power of 2
 
 			pool.state.buddy.minBlockSize = chunkSize;
@@ -218,8 +244,6 @@ UF_POOL_NO_ASAN void uf::memoryPool::initialize( pod::MemoryPool& pool, size_t s
 			while ( s > chunkSize ) { s >>= 1; maxLevel++; }
 			pool.state.buddy.maxLevel = maxLevel;
 
-			pool.state.buddy.freeLists[maxLevel] = pool.memory; // set highest level as one free block 
-			*reinterpret_cast<void**>( pool.memory ) = nullptr; // the root block is the whole list: its next pointer must not be whatever malloc handed back
 
 			// allocate a small bitset to track splits
 			// to-do: make it at the end of the allocation instead
@@ -227,6 +251,10 @@ UF_POOL_NO_ASAN void uf::memoryPool::initialize( pod::MemoryPool& pool, size_t s
 			size_t bitsetSize = (totalNodes + 7) / 8; // round up to nearest byte
 			pool.state.buddy.splitBlockBitset = (uint8_t*) uf::allocator::malloc_m(bitsetSize);
 			memset(pool.state.buddy.splitBlockBitset, 0, bitsetSize);
+			pool.state.buddy.freeBlockBitset = (uint8_t*) uf::allocator::malloc_m(bitsetSize);
+			memset(pool.state.buddy.freeBlockBitset, 0, bitsetSize);
+
+			buddyPush( pool, pool.memory, maxLevel ); // the highest level is one free block, the whole pool (its links are set here: they must not be whatever malloc handed back)
 			break;
 		}
 		default: {
@@ -250,6 +278,8 @@ UF_POOL_NO_ASAN void uf::memoryPool::destroy( pod::MemoryPool& pool ) {
 		case pod::MemoryPool::Strategy::BUDDY: {
 			uf::allocator::free_m(pool.state.buddy.splitBlockBitset);
 			pool.state.buddy.splitBlockBitset = NULL;
+			uf::allocator::free_m(pool.state.buddy.freeBlockBitset);
+			pool.state.buddy.freeBlockBitset = NULL;
 			break;
 		}
 	}
@@ -357,7 +387,7 @@ UF_POOL_NO_ASAN pod::Allocation uf::memoryPool::allocate( pod::MemoryPool& pool,
 #if UF_POOL_TRACK
 			trackCheckFreeBlock( pool, block, allocLevel );
 #endif
-			pool.state.buddy.freeLists[allocLevel] = *reinterpret_cast<void**>(block);
+			buddyRemove( pool, block, allocLevel ); // (it is the head of its list)
 
 			// split downwards to the target level
 			while (allocLevel > targetLevel) {
@@ -372,8 +402,7 @@ UF_POOL_NO_ASAN pod::Allocation uf::memoryPool::allocate( pod::MemoryPool& pool,
 				void* buddy = (void*) ((uintptr_t) block + halfSize); // right half
 
 				// push buddy to the free list of this lower level
-				*reinterpret_cast<void**>(buddy) = pool.state.buddy.freeLists[allocLevel];
-				pool.state.buddy.freeLists[allocLevel] = buddy;
+				buddyPush( pool, buddy, allocLevel );
 			}
 
 			// allocate
@@ -449,19 +478,9 @@ UF_POOL_NO_ASAN bool uf::memoryPool::free( pod::MemoryPool& pool, void* pointer,
 			while ( level < pool.state.buddy.maxLevel ) {
 				void* buddy = getBuddy(block, currentSize, pool.memory);
 
-				// search for buddy in the current level's free list
-				void** current = &pool.state.buddy.freeLists[level];
-				bool buddyIsFree = false;
-
-				while ( *current != nullptr ) {
-					// buddy is free, remove from free list
-					if ( *current == buddy ) {
-						*current = *reinterpret_cast<void**>(buddy);
-						buddyIsFree = true;
-						break;
-					}
-					current = reinterpret_cast<void**>(*current);
-				}
+				// is the buddy on this level's free list? (a bit per block, and its list is doubly linked: it comes off in one step)
+				bool buddyIsFree = getBit( pool.state.buddy.freeBlockBitset, buddyNode( pool, buddy, level ) );
+				if ( buddyIsFree ) buddyRemove( pool, buddy, level );
 
 				// buddy is allocated or split, stop merging
 				if ( !buddyIsFree ) break;
@@ -473,8 +492,7 @@ UF_POOL_NO_ASAN bool uf::memoryPool::free( pod::MemoryPool& pool, void* pointer,
 			}
 
 			// push final block onto the appropriate free list
-			*reinterpret_cast<void**>(block) = pool.state.buddy.freeLists[level];
-			pool.state.buddy.freeLists[level] = block;
+			buddyPush( pool, block, level );
 			goto RETURN;
 		}
 		default: {

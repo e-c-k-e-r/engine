@@ -436,17 +436,6 @@ size_t ext::opengl::CommandBuffer::size() const {
 }
 
 pod::Matrix4f ext::opengl::CommandBuffer::bindUniform( const ext::opengl::Buffer::Descriptor& descriptor ) {
-#if 0 && UF_USE_OPENGL_FIXED_FUNCTION
-	pod::Uniform* uniform = (pod::Uniform*) ((uint8_t*) device->getBuffer( descriptor.buffer ) + descriptor.offset);
-
-	GL_ERROR_CHECK(glMatrixMode(GL_MODELVIEW));
-	GL_ERROR_CHECK(glLoadMatrixf( &uniform->modelView[0] ));
-
-	GL_ERROR_CHECK(glMatrixMode(GL_PROJECTION));
-	GL_ERROR_CHECK(glLoadMatrixf( &uniform->projection[0] ));
-
-	return uniform->projection * uniform->modelView;
-#endif
 	return uf::matrix::identity();
 }
 
@@ -465,9 +454,6 @@ void ext::opengl::CommandBuffer::drawIndexed( const ext::opengl::CommandBuffer::
 
 	bool needsBlend = drawInfo.blend.modeAlpha > 0;
 	// this might not be necessary
-#if 0 && UF_ENV_DREAMCAST
-	if ( drawInfo.textures.secondary.image && drawInfo.attributes.st.pointer ) needsBlend = true;
-#endif
 
 	if ( needsBlend ) {
 		if ( drawInfo.blend.modeAlpha > 0 ) {

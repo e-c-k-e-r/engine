@@ -167,7 +167,7 @@ namespace {
 							data->DeleteChars((int)(start - data->Buf), (int)(end - start));
 							data->InsertChars(data->CursorPos, candidates[0].substr(0, matchLen).c_str());
 						} else {
-							UF_MSG_DEBUG("Matches: {}", uf::string::join(candidates, " "));
+							UF_MSG_DEBUG_IN(Engine, "Matches: {}", uf::string::join(candidates, " "));
 						}
 					}
 				} break;

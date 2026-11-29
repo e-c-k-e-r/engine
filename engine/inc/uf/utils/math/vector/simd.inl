@@ -156,15 +156,11 @@ FORCE_INLINE uf::simd::vector<float> uf::simd::div( uf::simd::vector<float> x, u
 }
 /*
 FORCE_INLINE uf::simd::vector<float> uf::simd::hadd( uf::simd::vector<float> x, uf::simd::vector<float> y ) {
-#if 0
-	return _mm_hadd_ps( x, y );
-#else
 	__m128 shuf = _mm_movehdup_ps(v);
 	__m128 sums = _mm_add_ps(v, shuf);
 	shuf = _mm_movehl_ps(shuf, sums);
 	sums = _mm_add_ss(sums, shuf);
 	return _mm_cvtss_f32(sums);
-#endif
 }
 */
 

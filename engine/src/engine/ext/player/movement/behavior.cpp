@@ -82,7 +82,7 @@ void ext::PlayerMovementBehavior::tick(uf::Object& self) {
 				uf::physics::setColliderCategory(physicsBody, "NONE");
 				uf::physics::setColliderMask(physicsBody, "NONE");
 			}
-			UF_MSG_DEBUG("{}abled noclip: {}", (state ? "En" : "Dis"), uf::vector::toString(transform.position));
+			UF_MSG_DEBUG_IN(Scene, "{}abled noclip: {}", (state ? "En" : "Dis"), uf::vector::toString(transform.position));
 		}
 	}
 

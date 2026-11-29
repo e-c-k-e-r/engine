@@ -89,6 +89,18 @@ TEST(ObjectIdle_ADueHookIsNotSleptThrough, {
 	EXPECT_TRUE( o.sleeping( uf::scene::SLEEP_OBJECT ) ); // run, nothing left
 })
 
+// a hook queued by its hashed name (the key resolveHookKey gives) was "unimplemented" for as long as a misspelled macro kept the branch that runs it out
+TEST(ObjectIdle_AHookQueuedByItsHashedNameRuns, {
+	uf::Object o;
+	auto& metadata = o.getComponent<uf::ObjectBehavior::Metadata>();
+	int ran = 0;
+	size_t key = o.formatHookName( "test:ObjectIdle.Hashed.%UID%" );
+	o.addHook( key, [&]{ ++ran; } );
+	o.queueHook( key, -1.0f );
+	uf::ObjectBehavior::tick( o );
+	EXPECT_EQ( ran, 1 );
+})
+
 TEST(ObjectIdle_ChangingItsComponentsWakesIt, {
 	uf::Object o;
 	auto& metadata = o.getComponent<uf::ObjectBehavior::Metadata>();

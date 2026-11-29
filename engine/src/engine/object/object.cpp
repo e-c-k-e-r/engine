@@ -201,11 +201,11 @@ void uf::Object::loadAssets( const uf::Serializer& _json ){
 					if ( ext::json::isObject(metadata["bgm"]) ) {
 						ext::json::Value payload;
 						payload["filename"] = metadata["bgm"]["load"];
-						UF_MSG_DEBUG("{}", payload.dump(1, '\t'));
+						UF_MSG_DEBUG_IN(Scene, "{}", payload.dump(1, '\t'));
 						scene.queueHook("bgm:Load.%UID%", payload, 0.5f);
 					} else if ( metadata["bgm"].is<uf::stl::string>() ) {
 						ext::json::Value payload;
-						UF_MSG_DEBUG("{}", payload.dump(1, '\t'));
+						UF_MSG_DEBUG_IN(Scene, "{}", payload.dump(1, '\t'));
 						scene.queueHook("bgm:Load.%UID%", payload, 0.5f);
 					}
 					*/
@@ -233,41 +233,6 @@ bool uf::Object::load( const uf::Serializer& _json ) {
 		metadata.system.root = json["root"].as<uf::stl::string>();
 	}
 	// import
-#if 0
-	{
-		if ( json["import"].is<uf::stl::string>() || json["include"].is<uf::stl::string>() ) {
-			uf::Serializer chain = json;
-			uf::stl::string root = metadata.system.root;
-			uf::Serializer separated;
-			separated["assets"] = ext::json::isArray( json["assets"] ) ? json["assets"] : ext::json::array();
-			separated["behaviors"] = ext::json::isArray( json["behaviors"] ) ? json["behaviors"] : ext::json::array();
-			do {
-				uf::stl::string filename = chain["import"].is<uf::stl::string>() ? chain["import"].as<uf::stl::string>() : chain["include"].as<uf::stl::string>();
-				filename = uf::io::resolveURI( filename, root );
-				chain.readFromFile( filename );
-				root = uf::io::directory( filename );
-				ext::json::forEach(chain["assets"], [&](ext::json::Value& value){
-					if ( ext::json::isObject( value ) ) {
-						value["filename"] = uf::io::resolveURI( value["filename"].as<uf::stl::string>(), root );
-					} else {
-						value = uf::io::resolveURI( value.as<uf::stl::string>(), root );
-					}
-					separated["assets"].emplace_back( value );
-				});
-				ext::json::forEach(chain["behaviors"], [&](ext::json::Value& value){
-					separated["behaviors"].emplace_back(value);
-				});
-				chain["assets"] = ext::json::null();
-				chain["behaviors"] = ext::json::null();
-				// merge table
-				json.import( chain );
-			} while ( chain["import"].is<uf::stl::string>() || chain["include"].is<uf::stl::string>() );
-			json["import"] = ext::json::null();
-			json["assets"] = separated["assets"];
-			json["behaviors"] = separated["behaviors"];
-		}
-	}
-#else
 	{
 		uf::stl::vector<impl::ImportJob> queue;
 		uf::Serializer separated;
@@ -322,7 +287,6 @@ bool uf::Object::load( const uf::Serializer& _json ) {
 		json["assets"] = separated["assets"];
 		json["behaviors"] = separated["behaviors"];
 	}
-#endif
 	// copy system table to base
 	ext::json::forEach( json["system"], [&](const uf::stl::string& key, const ext::json::Value& value){
 		if ( ext::json::isNull( json[key] ) )

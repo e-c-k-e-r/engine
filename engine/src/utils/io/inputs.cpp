@@ -292,33 +292,35 @@ uf::inputs::analog2_t uf::inputs::analog2( const uf::stl::string& key ) {
 }
 
 void uf::inputs::controller::print() {
+	#define PRINT_STATE(NAME) UF_MSG_DEBUG_IN(Input, #NAME ": {}", uf::inputs::controller::states::NAME)
 	// L/R for index controllers
-	UF_MSG_DEBUG("R_DPAD_UP: {}", uf::inputs::controller::states::R_DPAD_UP);
-	UF_MSG_DEBUG("R_DPAD_DOWN: {}", uf::inputs::controller::states::R_DPAD_DOWN);
-	UF_MSG_DEBUG("R_DPAD_LEFT: {}", uf::inputs::controller::states::R_DPAD_LEFT);
-	UF_MSG_DEBUG("R_DPAD_RIGHT: {}", uf::inputs::controller::states::R_DPAD_RIGHT);
-	UF_MSG_DEBUG("R_A: {}", uf::inputs::controller::states::R_A);
-	UF_MSG_DEBUG("R_B: {}", uf::inputs::controller::states::R_B);
-	UF_MSG_DEBUG("R_X: {}", uf::inputs::controller::states::R_X);
-	UF_MSG_DEBUG("R_Y: {}", uf::inputs::controller::states::R_Y);
+	PRINT_STATE(R_DPAD_UP);
+	PRINT_STATE(R_DPAD_DOWN);
+	PRINT_STATE(R_DPAD_LEFT);
+	PRINT_STATE(R_DPAD_RIGHT);
+	PRINT_STATE(R_A);
+	PRINT_STATE(R_B);
+	PRINT_STATE(R_X);
+	PRINT_STATE(R_Y);
 
-	UF_MSG_DEBUG("L_DPAD_UP: {}", uf::inputs::controller::states::L_DPAD_UP);
-	UF_MSG_DEBUG("L_DPAD_DOWN: {}", uf::inputs::controller::states::L_DPAD_DOWN);
-	UF_MSG_DEBUG("L_DPAD_LEFT: {}", uf::inputs::controller::states::L_DPAD_LEFT);
-	UF_MSG_DEBUG("L_DPAD_RIGHT: {}", uf::inputs::controller::states::L_DPAD_RIGHT);
-	UF_MSG_DEBUG("L_A: {}", uf::inputs::controller::states::L_A);
-	UF_MSG_DEBUG("L_B: {}", uf::inputs::controller::states::L_B);
-	UF_MSG_DEBUG("L_X: {}", uf::inputs::controller::states::L_X);
-	UF_MSG_DEBUG("L_Y: {}", uf::inputs::controller::states::L_Y);
-	
-// analog inputs
-	UF_MSG_DEBUG("L_TRIGGER: {}", uf::inputs::controller::states::L_TRIGGER);
-	UF_MSG_DEBUG("R_TRIGGER: {}", uf::inputs::controller::states::R_TRIGGER);
-	
-	UF_MSG_DEBUG("L_JOYSTICK: {}", uf::vector::toString(uf::inputs::controller::states::L_JOYSTICK));
-	UF_MSG_DEBUG("R_JOYSTICK: {}", uf::vector::toString(uf::inputs::controller::states::R_JOYSTICK));
+	PRINT_STATE(L_DPAD_UP);
+	PRINT_STATE(L_DPAD_DOWN);
+	PRINT_STATE(L_DPAD_LEFT);
+	PRINT_STATE(L_DPAD_RIGHT);
+	PRINT_STATE(L_A);
+	PRINT_STATE(L_B);
+	PRINT_STATE(L_X);
+	PRINT_STATE(L_Y);
 
-	UF_MSG_DEBUG("START: {}", uf::inputs::controller::states::START);
+	// analog inputs
+	PRINT_STATE(L_TRIGGER);
+	PRINT_STATE(R_TRIGGER);
+
+	UF_MSG_DEBUG_IN(Input, "L_JOYSTICK: {}", uf::vector::toString(uf::inputs::controller::states::L_JOYSTICK));
+	UF_MSG_DEBUG_IN(Input, "R_JOYSTICK: {}", uf::vector::toString(uf::inputs::controller::states::R_JOYSTICK));
+
+	PRINT_STATE(START);
+	#undef PRINT_STATE
 }
 
 uf::inputs::key_t uf::inputs::nameToEnum( uf::stl::string key ) {

@@ -391,7 +391,7 @@ namespace pod {
 	struct PhysicsBody {
 		pod::World* world = NULL;
 		uf::Object* object = NULL;
-		pod::Transform<>* transform = NULL;
+		pod::Transform<>* transform = NULL; // what the simulation reads and writes: this body's `sim`, in world space (the bodies of a compound share the first one's). A body made by hand points it at a transform of its own and is not bridged
 		pod::PhysicsBody* next = NULL;
 
 		float inverseMass = 0.0f;
@@ -422,15 +422,25 @@ namespace pod {
 		pod::PhysicsMaterial material;
 		pod::Activity activity;
 
-		// The simulation's own copy of the body's pose, in the entity transform's local space, so a step never has to read or write the entity's transform
-		// while the rest of the engine may be using it (settings.interpolate): sync() adopts the entity's transform, step() advances `curr`,
-		// present() writes lerp(prev, curr, alpha) back into the entity transform on the main thread and remembers it as `presented`.
-		// A transform component that no longer matches `presented` was written by somebody else (teleport, look rotation, animation): sync() adopts that component.
+		// What the entity was last given and what it holds, in the entity transform's local space (the bridge at the top of impl.cpp). sync() adopts what the engine wrote to the transform
+		// since (a teleport, a look rotation, an animation: a transform that no longer matches `presented`), the fixed step latches `prev` and then derives `curr` from the sim state, and
+		// present() writes lerp(prev, curr, alpha) back into the entity transform on the main thread and remembers it as `presented`. alpha is 1 when not interpolating.
 		struct Pose {
 			bool valid = false;
+			uint32_t pass = 0; // the bridge pass that last did this body (a body is done after the body of its parent)
 			pod::Vector3f prevPosition = {}, currPosition = {}, presentedPosition = {};
 			pod::Quaternion<> prevOrientation = { 0, 0, 0, 1 }, currOrientation = { 0, 0, 0, 1 }, presentedOrientation = { 0, 0, 0, 1 };
 		} pose;
+
+		// The simulation's own transform of the body, in world space (`transform` points at it): a step reads and writes it and nothing of the entity's, so it needs no flattening
+		// per step and may run while the engine uses the entity. The entity's transform (local, with its reference chain) is the other side of the bridge: sync() reads it, present() writes it
+		pod::Transform<> sim;
+		bool simTouched = false; // `sim` was written outside a step (applyRotation): sync() takes it as newer than the pose, which it would otherwise re-derive `sim` from (a static or kinematic body under a reference)
+		pod::Transform<>* entityTransform = NULL; // the object's transform component (none for a body made by hand)
+		pod::PhysicsBody* owner = NULL; // the first body of the object: it keeps the pose and the `sim` of all the bodies of a compound, which share them
+		pod::PhysicsBody* parent = NULL; // the body of the entity that `entityTransform->reference` belongs to, when that is a body: what a transform parented under a body is relative to
+		const pod::Transform<>* parentSeen = NULL; // the reference `parent` was looked up for (looked up again when it changes, or when the bodies did and none was found)
+		uint32_t parentRevision = 0; // World::bodiesRevision at that lookup
 	};
 }
 
@@ -443,7 +453,7 @@ namespace pod {
 		bool useGjk = false; // currently don't have a way to broadphase mesh => narrowphase tri via GJK
 		
 		bool async = false; // dedicated thread for physics sim: runs the steps (uf::physics::dispatch()) while the renderer ticks, and presents the result in join(), so nothing reads or writes the world while it steps
-		bool interpolate = true; // render the fixed-step sim interpolated between its last two steps (needs fixedStep and flattenTransforms; false writes each step's result straight into the transform)
+		bool interpolate = true; // render the fixed-step sim interpolated between its last two steps (needs fixedStep; false gives the entity the newest state every tick)
 		float timestep = 1.0f / 60.0f; // timestep for fixed step ticks
 		bool fixedStep = true; // run physics simulation with a fixed delta time (with accumulation), rather than rely on actual engine deltatime
 		uint32_t substeps = 4; // number of substeps per frame tick
@@ -452,7 +462,6 @@ namespace pod {
 		uint32_t broadphaseBvhCapacity = 1; // number of bodies per leaf node
 		uint32_t meshBvhCapacity = 1; // number of triangles per leaf node
 
-		bool flattenTransforms = true; // flatten transforms before a step, then unflattens it at end of step (to solve a problem involving hierarchies)
 
 		// additionally flattens a BVH for linear iteration, rather than a recursive / stack-based traversal
 		bool flattenBvhBodies = true;
@@ -526,6 +535,18 @@ namespace pod {
 			EventIndex& operator=( const EventIndex& ) { valid = false; return *this; }
 		};
 		mutable EventIndex eventIndex;
+
+		// the bodies by the entity transform they belong to: what a transform's `reference` is looked up in to find out whether its parent is a body (made again when the bodies
+		// changed, which `bodiesRevision` counts: every insert and removal of a body)
+		struct BodyIndex {
+			uf::stl::unordered_map<const pod::Transform<>*, pod::PhysicsBody*> map;
+			uint32_t revision = (uint32_t) -1;
+			BodyIndex() = default;
+			BodyIndex( const BodyIndex& ) {} // (a world is copied into its component: the copy starts without)
+			BodyIndex& operator=( const BodyIndex& ) { map.clear(); revision = (uint32_t) -1; return *this; }
+		};
+		BodyIndex bodyIndex;
+		uint32_t bodiesRevision = 0;
 	};
 }
 

@@ -1657,7 +1657,6 @@ namespace {
 			settings.fixedStep = true;
 			settings.timestep = 1.0f / 60.0f;
 			settings.substeps = 1;
-			settings.flattenTransforms = true;
 			settings.debugDraw.mask = pod::Collider::CATEGORY_NONE;
 		}
 		~SettingsGuard() { uf::physics::settings = saved; }
@@ -1687,13 +1686,14 @@ TEST(PhysicsInterpolation_MatchesTheSteps, {
 	pod::World world;
 	uf::Object obj;
 	auto& body = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
-	body.transform->position = { 0, 10, 0 };
+	auto& entity = obj.getComponent<pod::Transform<>>(); // (what the rest of the engine sees: the sim works on body.sim, in world space)
+	entity.position = { 0, 10, 0 };
 
 	float previous = 10.0f;
 	bool alwaysMoved = true, matches = true;
 	for ( int k = 1; k <= 40; ++k ) {
 		uf::physics::tick( world, tick );
-		float y = body.transform->position.y;
+		float y = entity.position.y;
 		// (nothing to interpolate between until the first step has run, and a body released from rest does not move in it: bodies move with the velocity the last solve left
 		// them, and gravity only becomes velocity in that step; from the second step on it moves every tick)
 		if ( k * tick >= 2.0f * timestep && !( y < previous ) ) alwaysMoved = false;
@@ -1719,15 +1719,16 @@ TEST(PhysicsInterpolation_OffIsTheLastStep, {
 	pod::World world;
 	uf::Object obj;
 	auto& body = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
-	body.transform->position = { 0, 10, 0 };
+	auto& entity = obj.getComponent<pod::Transform<>>(); // (what the rest of the engine sees: the sim works on body.sim, in world space)
+	entity.position = { 0, 10, 0 };
 
 	for ( int k = 1; k <= 5; ++k ) {
 		uf::physics::tick( world, timestep );
-		EXPECT_NEAR( body.transform->position.y, reference[k], 1.0e-5f );
+		EXPECT_NEAR( entity.position.y, reference[k], 1.0e-5f );
 	}
-	float before = body.transform->position.y;
+	float before = entity.position.y;
 	uf::physics::tick( world, 0.3f * timestep );
-	EXPECT_EQ( body.transform->position.y, before );
+	EXPECT_EQ( entity.position.y, before );
 })
 
 // something else writing the transform (teleport, look rotation) is adopted; a write to one component does not cost the other its interpolated movement
@@ -1738,26 +1739,27 @@ TEST(PhysicsInterpolation_AdoptsExternalWrites, {
 	pod::World world;
 	uf::Object obj;
 	auto& body = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
-	body.transform->position = { 0, 10, 0 };
+	auto& entity = obj.getComponent<pod::Transform<>>(); // (what the rest of the engine sees: the sim works on body.sim, in world space)
+	entity.position = { 0, 10, 0 };
 
 	for ( int k = 0; k < 5; ++k ) uf::physics::tick( world, 0.6f * timestep );
-	float y = body.transform->position.y;
+	float y = entity.position.y;
 	EXPECT_LT( y, 10.0f );
 
 	// teleport sideways: x is taken as written, y carries on
-	body.transform->position.x = 5.0f;
+	entity.position.x = 5.0f;
 	uf::physics::tick( world, 0.3f * timestep );
-	EXPECT_NEAR( body.transform->position.x, 5.0f, 1.0e-6f );
-	EXPECT_LT( body.transform->position.y, y );
-	y = body.transform->position.y;
+	EXPECT_NEAR( entity.position.x, 5.0f, 1.0e-6f );
+	EXPECT_LT( entity.position.y, y );
+	y = entity.position.y;
 
 	// turn it: the position keeps interpolating and the turn is kept
 	auto turned = uf::quaternion::axisAngle( pod::Vector3f{ 0, 1, 0 }, 1.0f );
-	body.transform->orientation = turned;
+	entity.orientation = turned;
 	uf::physics::tick( world, 0.3f * timestep );
-	EXPECT_NEAR( body.transform->orientation.y, turned.y, 1.0e-4f );
-	EXPECT_NEAR( body.transform->position.x, 5.0f, 1.0e-6f );
-	EXPECT_LT( body.transform->position.y, y );
+	EXPECT_NEAR( entity.orientation.y, turned.y, 1.0e-4f );
+	EXPECT_NEAR( entity.position.x, 5.0f, 1.0e-6f );
+	EXPECT_LT( entity.position.y, y );
 })
 
 // the sim never writes the entity's transform on its own (that is what made async physics race): step() only moves the pose, the transform changes in present()
@@ -1768,20 +1770,170 @@ TEST(PhysicsInterpolation_StepLeavesTheTransformAlone, {
 	pod::World world;
 	uf::Object obj;
 	auto& body = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
-	body.transform->position = { 0, 10, 0 };
+	auto& entity = obj.getComponent<pod::Transform<>>();
+	entity.position = { 0, 10, 0 };
 
 	uf::physics::sync( world );
 	for ( int k = 0; k < 4; ++k ) uf::physics::step( world, timestep );
-	EXPECT_EQ( body.transform->position.y, 10.0f );
-	EXPECT_LT( body.pose.currPosition.y, 10.0f );
+	EXPECT_EQ( entity.position.y, 10.0f ); // the step moved the body's own transform...
+	EXPECT_LT( body.sim.position.y, 10.0f );
+	EXPECT_TRUE( body.transform == &body.sim );
 
-	uf::physics::present( world ); // nothing accumulated: alpha 0 is the state before the last step
-	EXPECT_NEAR( body.transform->position.y, body.pose.prevPosition.y, 1.0e-6f );
-	world.timeAccumulator = timestep * 0.5f;
-	uf::physics::present( world );
-	EXPECT_NEAR( body.transform->position.y, 0.5f * ( body.pose.prevPosition.y + body.pose.currPosition.y ), 1.0e-5f );
+	// ...and the entity gets what the fixed steps made of it in present(), lerped by how far into the next one the time is
+	uf::physics::tick( world, 1.5f * timestep ); // one fixed step, half of the next
+	EXPECT_NEAR( entity.position.y, 0.5f * ( body.pose.prevPosition.y + body.pose.currPosition.y ), 1.0e-5f );
+	EXPECT_LT( entity.position.y, 10.0f );
 })
 
+
+// ---- the bridge between the engine's transforms and the sim's: a body simulates in world space, its entity's transform may be parented ----
+
+// the bodies of a compound share the first one's sim transform (they shared the entity's before), and it is the first that is bridged
+TEST(PhysicsBridge_ACompoundSharesOneSimTransform, {
+	pod::World world;
+	uf::Object obj;
+	auto& a = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
+	auto& b = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
+	EXPECT_TRUE( a.transform == &a.sim );
+	EXPECT_TRUE( b.transform == &a.sim );
+	EXPECT_TRUE( a.owner == &a );
+	EXPECT_TRUE( b.owner == &a );
+	EXPECT_TRUE( a.entityTransform == b.entityTransform );
+	uf::physics::destroy( obj );
+})
+
+// a static body whose transform is parented under something that moves (and is not a body) moves with it; its own local transform is not touched
+TEST(PhysicsBridge_AStaticBodyFollowsItsParent, {
+	SettingsGuard guard( false );
+	pod::World world;
+	uf::Object parentObj, childObj;
+	auto& parent = parentObj.getComponent<pod::Transform<>>();
+	auto& child = childObj.getComponent<pod::Transform<>>();
+	auto& body = uf::physics::create( world, childObj, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f );
+	child.reference = &parent;
+	parent.position = { 10, 0, 0 };
+	child.position = { 1, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_NEAR( body.sim.position.x, 11.0f, 1.0e-5f );
+	parent.position = { 15, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_NEAR( body.sim.position.x, 16.0f, 1.0e-5f );
+	EXPECT_NEAR( child.position.x, 1.0f, 1.0e-6f );
+	uf::physics::destroy( childObj );
+})
+
+// a door that turns on its hinge calls applyRotation every tick; the sim transform of a static or kinematic body under a reference is made from the pose at every sync, which
+// used to throw every one of those rotations away (the door never turned)
+TEST(PhysicsBridge_ApplyRotationReachesTheEntityOfAKinematicBodyUnderAParent, {
+	SettingsGuard guard( false );
+	pod::World world;
+	uf::Object parentObj, childObj;
+	auto& parent = parentObj.getComponent<pod::Transform<>>();
+	auto& child = childObj.getComponent<pod::Transform<>>();
+	auto& body = uf::physics::create( world, childObj, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f );
+	child.reference = &parent;
+	parent.position = { 10, 0, 0 };
+	child.position = { 1, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	const pod::Quaternion<> step = uf::quaternion::axisAngle( pod::Vector3f{ 0, 1, 0 }, 0.05f );
+	for ( int i = 0; i < 10; ++i ) {
+		uf::physics::applyRotation( body, step );
+		uf::physics::tick( world, 1.0f / 60.0f );
+	}
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_NEAR( child.orientation.y, std::sin( 0.25f ), 1.0e-3f ); // 10 * 0.05 rad about y
+	EXPECT_NEAR( child.orientation.w, std::cos( 0.25f ), 1.0e-3f );
+	EXPECT_NEAR( body.sim.orientation.y, std::sin( 0.25f ), 1.0e-3f ); // and the simulation agrees
+	EXPECT_NEAR( child.position.x, 1.0f, 1.0e-5f ); // turning did not move it
+	uf::physics::destroy( childObj );
+})
+TEST(PhysicsBridge_ApplyRotationReachesTheEntityOfABodyWithNoParent, {
+	SettingsGuard guard( false );
+	pod::World world;
+	uf::Object obj;
+	auto& transform = obj.getComponent<pod::Transform<>>();
+	auto& body = uf::physics::create( world, obj, pod::AABB{{-1,-1,-1},{1,1,1}}, 0.0f );
+	transform.position = { 3, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	const pod::Quaternion<> step = uf::quaternion::axisAngle( pod::Vector3f{ 0, 1, 0 }, 0.05f );
+	for ( int i = 0; i < 10; ++i ) {
+		uf::physics::applyRotation( body, step );
+		uf::physics::tick( world, 1.0f / 60.0f );
+	}
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_NEAR( transform.orientation.y, std::sin( 0.25f ), 1.0e-3f );
+	EXPECT_NEAR( transform.position.x, 3.0f, 1.0e-5f );
+	uf::physics::destroy( obj );
+})
+
+// a dynamic body's world pose is its own: the parent moving does not carry it, and what the entity holds is what puts it at that world pose under the parent as it is now
+TEST(PhysicsBridge_ADynamicBodyKeepsItsWorldPoseWhenItsParentMoves, {
+	SettingsGuard guard( false );
+	pod::World world;
+	world.gravity = {};
+	uf::Object parentObj, childObj;
+	auto& parent = parentObj.getComponent<pod::Transform<>>();
+	auto& child = childObj.getComponent<pod::Transform<>>();
+	auto& body = uf::physics::create( world, childObj, pod::Sphere{1.0f}, 1.0f );
+	child.reference = &parent;
+	parent.position = { 10, 0, 0 };
+	child.position = { 1, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_NEAR( body.sim.position.x, 11.0f, 1.0e-4f );
+	parent.position = { 15, 0, 0 };
+	for ( int i = 0; i < 4; ++i ) uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_NEAR( body.sim.position.x, 11.0f, 1.0e-3f ); // not carried
+	EXPECT_NEAR( uf::transform::flatten( child ).position.x, body.sim.position.x, 1.0e-3f ); // and the entity says where it is
+	uf::physics::destroy( childObj );
+})
+
+// a chain of bodies (a ragdoll's limbs): the parent moves, the child is simulated on its own, and the child's transform is relative to where the parent's body is, not to
+// where its entity was left
+TEST(PhysicsBridge_AChainOfBodiesIsConsistentAtOnePointInTime, {
+	SettingsGuard guard( false );
+	pod::World world;
+	world.gravity = {};
+	uf::Object parentObj, childObj;
+	auto& parentBody = uf::physics::create( world, parentObj, pod::Sphere{1.0f}, 1.0f );
+	auto& childBody = uf::physics::create( world, childObj, pod::Sphere{1.0f}, 1.0f );
+	auto& parent = parentObj.getComponent<pod::Transform<>>();
+	auto& child = childObj.getComponent<pod::Transform<>>();
+	child.reference = &parent;
+	parent.position = { 0, 0, 0 };
+	child.position = { 5, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_TRUE( childBody.parent == &parentBody );
+	uf::physics::setVelocity( parentBody, { 1, 0, 0 } );
+	for ( int i = 0; i < 60; ++i ) {
+		uf::physics::tick( world, 1.0f / 60.0f );
+		EXPECT_NEAR( uf::transform::flatten( child ).position.x, childBody.sim.position.x, 1.0e-3f ); // the same point in time, every tick
+	}
+	EXPECT_GT( parentBody.sim.position.x, 0.5f );
+	EXPECT_NEAR( childBody.sim.position.x, 5.0f, 1.0e-3f ); // the limb was not dragged by the one it hangs from
+	uf::physics::destroy( childObj );
+	uf::physics::destroy( parentObj );
+})
+
+// the parent's body is destroyed: nothing is left pointing at it, and the child's transform is parented under the entity chain again
+TEST(PhysicsBridge_ADestroyedParentBodyIsForgotten, {
+	SettingsGuard guard( false );
+	pod::World world;
+	world.gravity = {};
+	uf::Object parentObj, childObj;
+	auto& parentBody = uf::physics::create( world, parentObj, pod::Sphere{1.0f}, 1.0f );
+	auto& childBody = uf::physics::create( world, childObj, pod::Sphere{1.0f}, 1.0f );
+	auto& parent = parentObj.getComponent<pod::Transform<>>();
+	auto& child = childObj.getComponent<pod::Transform<>>();
+	child.reference = &parent;
+	child.position = { 5, 0, 0 };
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_TRUE( childBody.parent == &parentBody );
+	uf::physics::destroy( parentObj );
+	EXPECT_TRUE( childBody.parent == NULL );
+	uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_TRUE( childBody.parent == NULL );
+	uf::physics::destroy( childObj );
+})
 
 // ---- activity and islands ----
 
@@ -2658,10 +2810,11 @@ TEST(Sleep_WakesWhenMovedFromOutside, {
 	Rest rig;
 	uf::Object obj;
 	auto& body = uf::physics::create( rig.world, obj, pod::Sphere{ 0.5f }, 1.0f );
-	body.transform->position = { 0, 0.52f, 0 };
+	auto& entity = obj.getComponent<pod::Transform<>>(); // (a script writes the entity's transform; body.transform is the sim's)
+	entity.position = { 0, 0.52f, 0 };
 	for ( int i = 0; i < 240; ++i ) uf::physics::tick( rig.world, 1.0f / 60.0f );
 	EXPECT_FALSE( body.activity.awake );
-	body.transform->position = { 3, 4, 0 }; // what a script does
+	entity.position = { 3, 4, 0 }; // what a script does
 	uf::physics::tick( rig.world, 1.0f / 60.0f );
 	EXPECT_TRUE( body.activity.awake );
 	rig.run( 0.3f );

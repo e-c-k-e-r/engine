@@ -390,6 +390,13 @@ namespace {
 			return FMT_FORMAT( "limiter={:.6f} ({} fps target)", uf::frameLimiter, multiplier > 0 ? (double)refreshRate * multiplier : 0.0 );
 		});
 
+		uf::console::registerCommand( "log", "Debug log categories: log (list them) | log <category|all> on|off", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+			auto words = uf::string::split( trimmed( arguments ), " " );
+			if ( words.empty() || words[0].empty() ) return uf::io::describeCategories();
+			if ( words.size() != 2 || ( words[1] != "on" && words[1] != "off" ) || !uf::io::setCategory( words[0], words[1] == "on" ) ) return "invalid invocation: log <category|all> on|off";
+			return uf::io::describeCategories();
+		});
+
 		uf::console::registerCommand( "entities", "Lists entities (name + location); entities [max], default 100", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
 			size_t cap = 100;
 			uf::stl::string arg = trimmed( arguments );

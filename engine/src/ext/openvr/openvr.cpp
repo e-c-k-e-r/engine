@@ -129,7 +129,7 @@ bool ext::openvr::initialize() {
 		uf::stl::string typeName = getTrackedDeviceClassString(trackedClass);
 		g_vr.driver.types[i] = typeName;
 
-		UF_MSG_DEBUG("Tracking device {} connected ({}): {}", i, typeName, getTrackedDeviceString(g_vr.system, i, vr::Prop_TrackingSystemName_String));
+		UF_MSG_DEBUG_IN(Render, "Tracking device {} connected ({}): {}", i, typeName, getTrackedDeviceString(g_vr.system, i, vr::Prop_TrackingSystemName_String));
 
 		if ( trackedClass == vr::ETrackedDeviceClass::TrackedDeviceClass_TrackingReference ) {
 			++baseStations;
@@ -145,7 +145,7 @@ bool ext::openvr::initialize() {
 		}
 	}
 
-	UF_MSG_DEBUG("HMD name={}, serial={}", g_vr.driver.name, g_vr.driver.serial);
+	UF_MSG_DEBUG_IN(Render, "HMD name={}, serial={}", g_vr.driver.name, g_vr.driver.serial);
 
 	// load manifest and action handles
 	{

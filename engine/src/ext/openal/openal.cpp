@@ -47,7 +47,7 @@ void ext::al::initialize() {
 		UF_MSG_WARNING("AL_EXT_EFX not supported! Spatial audio will lack occlusion.");
 	}
 
-	UF_MSG_DEBUG("AL initialized.");
+	UF_MSG_DEBUG_IN(Audio, "AL initialized.");
 }
 void ext::al::destroy() {
 #if UF_USE_ALUT

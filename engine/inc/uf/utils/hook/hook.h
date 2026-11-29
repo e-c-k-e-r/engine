@@ -19,15 +19,10 @@
 
 #include "payloads.h"
 
-#define UF_HOOK_POINTERED_USERDATA 1
 
 namespace pod {
 	struct UF_API Hook {
-	#if UF_HOOK_POINTERED_USERDATA
 		typedef uf::PointeredUserdata userdata_t;
-	#else
-		typedef uf::Userdata userdata_t;
-	#endif
 		typedef std::function<pod::Hook::userdata_t(const pod::Hook::userdata_t&)> function_t;
 
 		size_t uid;
@@ -39,16 +34,11 @@ namespace pod {
 	};
 }
 
-#define UF_HOOKS_HASH_KEYS 1
 
 namespace uf {
 	class UF_API Hooks {
 	public:
-	#if UF_HOOKS_HASH_KEYS
 		typedef uf::hashed_string name_t;
-	#else
-		typedef uf::stl::string name_t;
-	#endif
 		// a hook can be removed while a dispatch that already holds it is running: `removed` makes that dispatch skip it (see hook.cpp)
 		struct Entry {
 			pod::Hook hook;

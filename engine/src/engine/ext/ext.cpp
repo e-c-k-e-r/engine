@@ -121,10 +121,10 @@ namespace {
 namespace {
 	void printPool( const uf::MemoryPool& pool, const uf::stl::string& name ) {
 		if ( pool.size() <= 0 ) return;
-		UF_MSG_DEBUG("{} pool:", name);
+		UF_MSG_DEBUG_IN(Memory, "{} pool:", name);
 		uf::Serializer json(pool.stats( true ));
 		ext::json::forEach( json, [&]( const uf::stl::string& key, ext::json::Value& value ){
-			UF_MSG_DEBUG("   {}: {}", key, value.as<uf::stl::string>() );
+			UF_MSG_DEBUG_IN(Memory, "   {}: {}", key, value.as<uf::stl::string>() );
 		});
 	}
 }
@@ -198,6 +198,12 @@ void UF_API uf::load( ext::json::Value& json ) {
 		::config.engine.fps.print = configEngineDebugJson["framerate"]["print"].as(::config.engine.fps.print);
 		::config.engine.fps.every = configEngineDebugJson["framerate"]["every"].as(::config.engine.fps.every);
 		
+		// which categories of UF_MSG_DEBUG_IN print: all of them, unless the config says "log": { "asset": false }
+		for ( size_t i = 0; i < uf::io::categoryCount(); ++i ) {
+			uf::stl::string name = uf::io::categoryName( i );
+			uf::io::setCategory( name, configEngineDebugJson["log"][name].as( true ) );
+		}
+
 		uf::Entity::deleteChildrenOnDestroy = configEngineDebugJson["entity"]["delete children on destroy"].as( uf::Entity::deleteChildrenOnDestroy );
 		uf::Entity::deleteComponentsOnDestroy = configEngineDebugJson["entity"]["delete components on destroy"].as( uf::Entity::deleteComponentsOnDestroy );
 
@@ -235,14 +241,14 @@ void UF_API uf::load( ext::json::Value& json ) {
 			float scale = 1.0;
 			size_t refreshRate = configWindowJson["refresh rate"].as<size_t>();
 			configEngineLimitersJson["framerate"] = refreshRate * scale;
-			UF_MSG_DEBUG("Setting framerate cap to {}", (int) refreshRate * scale);
+			UF_MSG_DEBUG_IN(Engine, "Setting framerate cap to {}", (int) refreshRate * scale);
 		}
 
 		/* Frame limiter */ {
 			size_t limit = configEngineLimitersJson["framerate"].as<size_t>();
 			::times.limiter = limit != 0 ? 1.0 / limit : 0;
 			uf::frameLimiter = ::times.limiter;
-			UF_MSG_DEBUG("Limiter set to {} ms", ::times.limiter);
+			UF_MSG_DEBUG_IN(Engine, "Limiter set to {} ms", ::times.limiter);
 		}
 		/* Max delta time */{
 			size_t limit = configEngineLimitersJson["deltaTime"].as<size_t>();
@@ -256,7 +262,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 			float scale = 2.0;
 			size_t refreshRate = configWindowJson["refresh rate"].as<size_t>();
 			configEngineThreadJson["frame limiter"] = refreshRate * scale;
-			UF_MSG_DEBUG("Setting thread frame limiter to {}", (int) refreshRate * scale);
+			UF_MSG_DEBUG_IN(Engine, "Setting thread frame limiter to {}", (int) refreshRate * scale);
 		}
 
 		/* Thread frame limiter */ {
@@ -273,11 +279,11 @@ void UF_API uf::load( ext::json::Value& json ) {
 		#endif
 			configEngineThreadJson["workers"] = threads;
 			uf::thread::workers = configEngineThreadJson["workers"].as<size_t>();
-			UF_MSG_DEBUG("Using {} worker threads", threads);
+			UF_MSG_DEBUG_IN(Thread, "Using {} worker threads", threads);
 		} else if ( configEngineThreadJson["workers"].is<size_t>() ) {
 			auto threads = configEngineThreadJson["workers"].as<size_t>();
 			uf::thread::workers = threads;
-			UF_MSG_DEBUG("Using {} worker threads", threads);
+			UF_MSG_DEBUG_IN(Thread, "Using {} worker threads", threads);
 		}
 	}
 
@@ -288,7 +294,6 @@ void UF_API uf::load( ext::json::Value& json ) {
 		uf::physics::settings.timestep = configEnginePhysicsJson["timestep"].as(uf::physics::settings.timestep);
 		uf::physics::settings.fixedStep = configEnginePhysicsJson["fixed step"].as(uf::physics::settings.fixedStep);
 		uf::physics::settings.substeps = configEnginePhysicsJson["substeps"].as(uf::physics::settings.substeps);
-		uf::physics::settings.flattenTransforms = configEnginePhysicsJson["flatten transforms"].as(uf::physics::settings.flattenTransforms);
 
 		if ( ext::json::isObject( configEnginePhysicsSolverJson ) ) {
 			uf::physics::settings.useGjk = configEnginePhysicsSolverJson["gjk"].as(uf::physics::settings.useGjk);
@@ -394,12 +399,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 	#if UF_USE_VULKAN
 		uf::renderer::settings::defaultStageBuffers = configRenderInvariantJson["default stage buffers"].as( uf::renderer::settings::defaultStageBuffers );
 		uf::renderer::settings::defaultDeferBufferDestroy = configRenderInvariantJson["default defer buffer destroy"].as( uf::renderer::settings::defaultDeferBufferDestroy );
-	#if 0
-		uf::renderer::settings::defaultCommandBufferImmediate = true;
-		::requestDeferredCommandBufferSubmit = !configRenderInvariantJson["default command buffer immediate"].as( uf::renderer::settings::defaultCommandBufferImmediate );
-	#else
 		uf::renderer::settings::defaultCommandBufferImmediate = configRenderInvariantJson["default command buffer immediate"].as( uf::renderer::settings::defaultCommandBufferImmediate );
-	#endif
 		uf::renderer::settings::nBufferedUbos = configRenderInvariantJson["n-buffered uniform"].as( uf::renderer::settings::nBufferedUbos );
 	#endif
 	#if 1
@@ -442,11 +442,11 @@ void UF_API uf::load( ext::json::Value& json ) {
 				UF_MSG_WARNING("Invalid FFX FSR preset enum string specified: {}", mode);
 			}
 			renderMode.scale = 1.0f / factor;
-			UF_MSG_DEBUG("Using FFX FSR Preset: {} ({:.3f}% render scale)", mode, (100.0f / renderMode.scale));
+			UF_MSG_DEBUG_IN(Render, "Using FFX FSR Preset: {} ({:.3f}% render scale)", mode, (100.0f / renderMode.scale));
 		} else
 	#endif
 		renderMode.scale = configRenderJson["framebuffer"]["size"].as(1.0f);
-		UF_MSG_DEBUG("Geometry render scale: {:.3f}", renderMode.scale);
+		UF_MSG_DEBUG_IN(Render, "Geometry render scale: {:.3f}", renderMode.scale);
 	}
 }
 
@@ -461,7 +461,7 @@ void UF_API uf::initialize() {
 		ext::json::PREFERRED_ENCODING = uf::config["engine"]["ext"]["json"]["encoding"].as(ext::json::PREFERRED_ENCODING);
 		ext::json::PREFERRED_COMPRESSION = uf::config["engine"]["ext"]["json"]["compression"].as(ext::json::PREFERRED_COMPRESSION);
 
-		UF_MSG_DEBUG("Setting JSON implicit preference: {}.{}", ext::json::PREFERRED_ENCODING, ext::json::PREFERRED_COMPRESSION);
+		UF_MSG_DEBUG_IN(Engine, "Setting JSON implicit preference: {}.{}", ext::json::PREFERRED_ENCODING, ext::json::PREFERRED_COMPRESSION);
 	}
 
 	/* Arguments */ {
@@ -482,7 +482,7 @@ void UF_API uf::initialize() {
 			}
 		}
 	//	UF_MSG_DEBUG("Arguments: {}", uf::Serializer(arguments));
-		if ( modified ) UF_MSG_DEBUG("New config: {}", uf::config.serialize());
+		if ( modified ) UF_MSG_DEBUG_IN(Engine, "New config: {}", uf::config.serialize());
 	}
 	/* Seed */ {
 		std::srand(std::time(NULL));
@@ -532,24 +532,24 @@ void UF_API uf::initialize() {
 		uf::memoryPool::alignment = configMemoryPoolJson["alignment"].as( uf::memoryPool::alignment );
 		// set memory pool sizes
 		size_t size = deduceSize( configMemoryPoolJson["size"] );
-		UF_MSG_DEBUG("Requesting {} bytes for global memory pool: {}", (size_t) size, (void*) &uf::memoryPool::global);
+		UF_MSG_DEBUG_IN(Memory, "Requesting {} bytes for global memory pool: {}", (size_t) size, (void*) &uf::memoryPool::global);
 		uf::memoryPool::global.initialize( size );
 		uf::memoryPool::subPool = configMemoryPoolJson["subPools"].as( uf::memoryPool::subPool );
 		if ( size <= 0 || uf::memoryPool::subPool ) {
 			{
 				size_t size = deduceSize( configMemoryPoolJson["pools"]["component"] );
 				uf::component::memoryPool.initialize( size );
-				UF_MSG_DEBUG("Requested {} bytes for component memory pool: {}", (int) size, uf::component::memoryPool.data().memory);
+				UF_MSG_DEBUG_IN(Memory, "Requested {} bytes for component memory pool: {}", (int) size, uf::component::memoryPool.data().memory);
 			}
 			{
 				size_t size = deduceSize( configMemoryPoolJson["pools"]["userdata"] );
 				uf::userdata::memoryPool.initialize( size );
-				UF_MSG_DEBUG("Requested {} bytes for userdata memory pool: {}", (int) size, uf::userdata::memoryPool.data().memory);
+				UF_MSG_DEBUG_IN(Memory, "Requested {} bytes for userdata memory pool: {}", (int) size, uf::userdata::memoryPool.data().memory);
 			}
 			{
 				size_t size = deduceSize( configMemoryPoolJson["pools"]["entity"] );
 				uf::Entity::memoryPool.initialize( size, pod::MemoryPool::Strategy::POOL, sizeof(uf::Entity) );
-				UF_MSG_DEBUG("Requested {} bytes for entity memory pool: {}", (int) size, uf::Entity::memoryPool.data().memory);
+				UF_MSG_DEBUG_IN(Memory, "Requested {} bytes for entity memory pool: {}", (int) size, uf::Entity::memoryPool.data().memory);
 			}
 		}
 		uf::allocator::override( configMemoryPoolJson["override"].as<bool>() );
@@ -715,7 +715,7 @@ void UF_API uf::initialize() {
 		ext::openvr::enabled = configVrJson["enable"].as( ext::openvr::enabled );
 		if ( ext::openvr::enabled && (ext::openvr::enabled = ext::openvr::initialize())) {
 			ext::openvr::recommendedResolution( uf::renderer::settings::width, uf::renderer::settings::height );
-			UF_MSG_DEBUG("VR Resolution: {}, {}", uf::renderer::settings::width, uf::renderer::settings::height); 
+			UF_MSG_DEBUG_IN(Render, "VR Resolution: {}, {}", uf::renderer::settings::width, uf::renderer::settings::height); 
 		}
 			
 		// could probably live alongside gui/deferred in the scene
@@ -755,31 +755,6 @@ void UF_API uf::initialize() {
 	//	ext::imgui::initialize();
 	}
 #endif
-#if 0 && UF_USE_VALL_E
-	if ( ::config.engine.ext.vall_e.enabled ) {
-		ext::vall_e::initialize( ::config.engine.ext.vall_e.model_path, ::config.engine.ext.vall_e.encodec_path );
-
-		// bind the hook
-		uf::hooks.addHook( "llm:VALL-E.synthesize", [&](ext::json::Value& json){
-			auto text = json["text"].as<uf::stl::string>();
-			auto prom = json["prom"].as<uf::stl::string>();
-			auto play = json["play"].as<bool>();
-			auto callback = json["callback"].as<uf::stl::string>("");
-
-			uf::thread::queue( uf::thread::asyncThreadName, [=](){
-				auto waveform = ext::vall_e::generate( text, prom );
-				if ( callback != "" ) {
-					uf::hooks.call( callback, waveform );
-				}
-				if ( play ) {
-					uf::Audio audio;
-					audio.load( waveform );
-					audio.play();
-				}
-			});
-		});
-	}
-#endif
 	/* Add hooks */ {
 		uf::hooks.addHook( "game:Scene.Load", [&](ext::json::Value& json){
 			::sceneTransition.payload = json;
@@ -787,7 +762,7 @@ void UF_API uf::initialize() {
 		});
 		uf::hooks.addHook( "system:Quit", [&](ext::json::Value& json){
 			if ( json["message"].is<uf::stl::string>() ) {
-				UF_MSG_DEBUG( "{}", json["message"].as<uf::stl::string>() );
+				UF_MSG_DEBUG_IN(Engine, "{}", json["message"].as<uf::stl::string>() );
 			}
 			uf::ready = false;
 		});
@@ -861,45 +836,13 @@ void UF_API uf::tick() {
 #endif
 	/* Print Memory Pool Information */  {
 		TIMER(1, uf::inputs::kbm::states::P ) {
-			UF_MSG_DEBUG("==== Memory Pool Information ====");
+			UF_MSG_DEBUG_IN(Memory, "==== Memory Pool Information ====");
 			::printPool( uf::memoryPool::global, "Global memory" );
 			::printPool( uf::Entity::memoryPool, "Entity" );
 			::printPool( uf::component::memoryPool, "Component" );
 			::printPool( uf::userdata::memoryPool, "Userdata" );
 		}
 	}
-#if 0
-	/* Attempt to reset VR position */  {
-		TIMER(1, uf::inputs::kbm::states::Z ) {
-			uf::hooks.call("VR:Seat.Reset");
-		}
-	}
-	/* Print controller position */ if ( false ) {
-		TIMER(1, uf::inputs::kbm::states::Z ) {
-			auto& scene = uf::scene::getCurrentScene();
-			auto& controller = scene.getController();
-			auto& camera = controller.getComponent<uf::Camera>();
-			auto& t = camera.getTransform(); //controller->getComponent<pod::Transform<>>();
-			uf::iostream << "Viewport position: (" << t.position.x << ", " << t.position.y << ", " << t.position.z << ") (" << t.orientation.x << ", " << t.orientation.y << ", " << t.orientation.z << ", " << t.orientation.w << ")";
-			uf::iostream << "\n";
-			if ( false ) {
-			//	uf::Entity* light = scene.findByUid(scene.loadChildUid("/light.json", true));
-				uf::Object& light = scene.loadChild("/light.json", true);
-				auto& lTransform = light.getComponent<pod::Transform<>>();
-				auto& lMetadata = light.getComponent<uf::Serializer>();
-				lTransform.position = t.position;
-				lTransform.orientation = t.orientation;
-				if ( !ext::json::isArray( lMetadata["light"] ) ) {
-					lMetadata["light"]["color"][0] = (rand() % 100) / 100.0;
-					lMetadata["light"]["color"][1] = (rand() % 100) / 100.0;
-					lMetadata["light"]["color"][2] = (rand() % 100) / 100.0;
-				}
-				auto& sMetadata = scene.getComponent<uf::Serializer>();
-				sMetadata["light"]["enabled"] = true;
-			}
-		}
-	}
-#endif
 	uf::profile::frame();
 	/* Update physics timer */ {
 		// to-do: add setting to either run in main thread or defer to a background thread
@@ -952,7 +895,7 @@ void UF_API uf::tick() {
 		TIMER( ::config.engine.gc.every ) {
 			size_t collected = uf::instantiator::collect( ::config.engine.gc.mode );
 			if ( collected > 0 ) {
-				if ( ::config.engine.gc.announce ) UF_MSG_DEBUG("GC collected {} unused entities", (int) collected);
+				if ( ::config.engine.gc.announce ) UF_MSG_DEBUG_IN(Memory, "GC collected {} unused entities", (int) collected);
 			}
 		}
 	}
@@ -983,13 +926,13 @@ void UF_API uf::tick() {
 	if ( ::requestDedicatedRenderThread && controller.getName() == "Player" ) {
 		::requestDedicatedRenderThread = false;
 		uf::renderer::settings::experimental::dedicatedThread = true;
-		UF_MSG_DEBUG("Dedicated render requested");
+		UF_MSG_DEBUG_IN(Render, "Dedicated render requested");
 	}
 #if UF_USE_VULKAN
 	if ( ::requestDeferredCommandBufferSubmit && controller.getName() == "Player" ) {
 		::requestDeferredCommandBufferSubmit = false;
 		uf::renderer::settings::defaultCommandBufferImmediate = false;
-		UF_MSG_DEBUG("Defer command buffer submit requested");
+		UF_MSG_DEBUG_IN(Render, "Defer command buffer submit requested");
 	}
 #endif
 #endif
@@ -1010,13 +953,9 @@ void UF_API uf::tick() {
 		++::times.frames;
 		++::times.total.frames;
 		TIMER( ::config.engine.fps.every ) {
-			UF_MSG_DEBUG("System: {:.3f} ms/frame | Time: {:.3f} | Frames: {} | FPS: {:.3f}", (time * 1000.0 / ::times.frames), time, ::times.frames, ::times.frames / time);
+			UF_MSG_DEBUG_IN(Engine, "System: {:.3f} ms/frame | Time: {:.3f} | Frames: {} | FPS: {:.3f}", (time * 1000.0 / ::times.frames), time, ::times.frames, ::times.frames / time);
 		#if UF_ENV_DREAMCAST
 			DC_STATS();
-		#endif
-		#if 0 && UF_THREAD_METRICS
-			auto metrics = uf::thread::collectStats();
-			for ( auto& [ name, stats ] : metrics ) UF_MSG_DEBUG("Thread {}: active={}, idle={}, total={}, tasks={}", name, std::get<0>(stats), std::get<1>(stats), std::get<2>(stats), std::get<3>(stats) );
 		#endif
 
 			::times.frames = 0;
@@ -1094,7 +1033,7 @@ void UF_API uf::terminate() {
 	/* Garbage collection */ if ( ::config.engine.gc.enabled ) {
 		size_t collected = uf::instantiator::collect( ::config.engine.gc.mode );
 		if ( collected > 0 ) {
-			if ( ::config.engine.gc.announce ) UF_MSG_DEBUG("GC collected {} unused entities", (int) collected);
+			if ( ::config.engine.gc.announce ) UF_MSG_DEBUG_IN(Memory, "GC collected {} unused entities", (int) collected);
 		}
 	}
 
@@ -1130,7 +1069,7 @@ void UF_API uf::terminate() {
 
 	/* Print system stats */ {
 		::times.total.time = ::times.sys.elapsed().asDouble();
-		UF_MSG_DEBUG("System: Total Time: {} | Total Frames: {} | Average FPS: {}", ::times.total.time, ::times.total.frames, ::times.total.frames / ::times.total.time);
+		UF_MSG_DEBUG_IN(Engine, "System: Total Time: {} | Total Frames: {} | Average FPS: {}", ::times.total.time, ::times.total.frames, ::times.total.frames / ::times.total.time);
 	}
 
 	/* Flush input buffer */ {

@@ -410,7 +410,7 @@ bool ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename ) {
 	}
 
 	if ( meshlets.empty() ) {
-		UF_MSG_DEBUG("Empty mesh={}", filename);
+		UF_MSG_DEBUG_IN(Asset, "Empty mesh={}", filename);
 		return false;
 	}
 

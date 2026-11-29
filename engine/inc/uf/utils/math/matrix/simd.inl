@@ -176,37 +176,7 @@ namespace uf {
 		uf::simd::matrix_value<float> R;
 		uf::simd::matrix_value<float> Bt = uf::simd::matTranspose(B);
 
-	#if 0 && SSE_INSTR_SET >= 9 // AVX512F 
-		FOR_EACH(4, {
-			__m128 bcol = B.m[i];
-
-			__m512 vx = _mm512_set1_ps(((const float*)&bcol)[0]); // xxxx
-			__m512 vy = _mm512_set1_ps(((const float*)&bcol)[1]); // yyyy
-			__m512 vz = _mm512_set1_ps(((const float*)&bcol)[2]); // zzzz
-			__m512 vw = _mm512_set1_ps(((const float*)&bcol)[3]); // wwww
-
-			__m512 a0 = _mm512_castps128_ps512(A.m[0]);
-			__m512 a1 = _mm512_castps128_ps512(A.m[1]);
-			__m512 a2 = _mm512_castps128_ps512(A.m[2]);
-			__m512 a3 = _mm512_castps128_ps512(A.m[3]);
-
-			__m512 r = 	_mm512_fmadd_ps(a0, vx,
-						_mm512_fmadd_ps(a1, vy,
-						_mm512_fmadd_ps(a2, vz,
-						_mm512_mul_ps(a3, vw))));
-
-			__m128 r128 = _mm_add_ps(
-				_mm_add_ps(
-					_mm512_castps512_ps128(r),		  // low 128
-					_mm512_extractf32x4_ps(r, 1)),	  // next 128
-				_mm_add_ps(
-					_mm512_extractf32x4_ps(r, 2),	   // next 128
-					_mm512_extractf32x4_ps(r, 3))	   // high 128
-			);
-
-			R.m[i] = r128;
-		});
-	#elif 0 && SSE_INSTR_SET >= 8 && __FMA__ // AVX2,FMA
+	#if 0 && SSE_INSTR_SET >= 8 && __FMA__ // AVX2,FMA
 		FOR_EACH_(4, {
 			__m128 bcol = B.m[i];
 

@@ -377,8 +377,7 @@
 			},
 			"async": false,
 			"fixed step": true,
-			"substeps": 4,
-			"flatten transforms": false
+			"substeps": 4
 		},
 		"audio": {
 			"mute": false,

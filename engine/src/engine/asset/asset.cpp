@@ -313,7 +313,7 @@ uf::stl::string uf::asset::cache( uf::asset::Payload& payload ) {
 		return "";
 	}
 #if UF_ENV_DREAMCAST
-	UF_MSG_DEBUG("Preloading {}", filename);
+	UF_MSG_DEBUG_IN(Asset, "Preloading {}", filename);
 //	DC_STATS();
 #endif
 	return payload.filename = filename;
@@ -342,13 +342,13 @@ uf::stl::string uf::asset::load( uf::asset::Payload& payload ) {
 	}
 
 #if UF_ENV_DREAMCAST
-	UF_MSG_DEBUG("Loading {}", filename);
+	UF_MSG_DEBUG_IN(Asset, "Loading {}", filename);
 //	DC_STATS();
 #endif
 
 	// an asset loaded into an entity's component whose entity has been destroyed in the meantime (the load is asynchronous) has nowhere to go
 	if ( payload.asComponent && payload.object.uid && !uf::Entity::find( payload.object.uid ) ) {
-		UF_MSG_DEBUG("Dropping {}: its entity ({}) is gone", filename, payload.object.uid);
+		UF_MSG_DEBUG_IN(Asset, "Dropping {}: its entity ({}) is gone", filename, payload.object.uid);
 		return "";
 	}
 
@@ -373,7 +373,7 @@ uf::stl::string uf::asset::load( uf::asset::Payload& payload ) {
 		#endif
 			bool stale = uf::io::exists( output ) ? uf::io::mtime( filename ) > uf::io::mtime( output ) : true;
 			if ( extension != target && stale ) {
-				UF_MSG_DEBUG("Converting image: {} => {}", filename, output );
+				UF_MSG_DEBUG_IN(Asset, "Converting image: {} => {}", filename, output );
 				pod::Vector2ui size = { 64, 64 };
 				uf::stl::string filter = "linear";
 				uf::stl::string format = "auto";
@@ -406,7 +406,7 @@ uf::stl::string uf::asset::load( uf::asset::Payload& payload ) {
 					encoded = uf::audio::encode( target, pcm );
 				}				
 				if ( !encoded.empty() ) {
-					UF_MSG_DEBUG("Converting audio: {} => {}", filename, output);
+					UF_MSG_DEBUG_IN(Asset, "Converting audio: {} => {}", filename, output);
 					uf::io::write( output, encoded.data(), encoded.size() );
 				}
 			}
@@ -426,16 +426,6 @@ uf::stl::string uf::asset::load( uf::asset::Payload& payload ) {
 			UF_ASSET_REGISTER(pod::Graph)
 
 			// pre-bind root to object
-		#if 0
-			// instance buffer fails to attach for some reason
-			// to-do: fix it?
-			if ( payload.asComponent && payload.object.pointer ) {
-				asset.root.entity = payload.object.pointer;
-				if ( uf::graph::storageMode == pod::Graph::Storage::OBJECT ) {
-					asset.root.entity->addComponent<pod::Graph::Storage>();
-				}
-			}
-		#endif
 
 			uf::graph::load( asset, filename, payload.metadata );
 			uf::graph::process( asset );
@@ -452,7 +442,7 @@ uf::stl::string uf::asset::load( uf::asset::Payload& payload ) {
 	}
 
 #if UF_ENV_DREAMCAST
-	UF_MSG_DEBUG("Loaded {}", filename);
+	UF_MSG_DEBUG_IN(Asset, "Loaded {}", filename);
 //	DC_STATS();
 #endif
 
@@ -468,11 +458,7 @@ bool uf::asset::has( const uf::asset::Payload& payload ) {
 void uf::asset::remove( const uf::stl::string& url ) {
 	if ( !uf::asset::has( url ) ) return;
 	auto userdata = std::move(uf::asset::map[url]);
-#if UF_COMPONENT_POINTERED_USERDATA
 	if ( userdata.data ) uf::pointeredUserdata::destroy( userdata );
-#else
-	if ( userdata ) uf::userdata::destroy( userdata );
-#endif
 	uf::asset::map.erase( url );
 }
 uf::asset::userdata_t& uf::asset::get( const uf::stl::string& url ) {

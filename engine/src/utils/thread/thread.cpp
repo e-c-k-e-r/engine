@@ -14,7 +14,7 @@ namespace {
 	std::mutex mutex;
 }
 
-#define UF_THREAD_ANNOUNCE(...) UF_MSG_DEBUG(__VA_ARGS__)
+#define UF_THREAD_ANNOUNCE(...) UF_MSG_DEBUG_IN(Thread, __VA_ARGS__)
 
 void uf::thread::start( pod::Thread& thread ) { if ( thread.running ) return;
 	// running has to be set before the OS thread exists: tick() is `while ( thread.running )`, so a thread that got to run first read false, exited

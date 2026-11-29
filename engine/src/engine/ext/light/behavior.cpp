@@ -119,74 +119,13 @@ void ext::LightBehavior::tick( uf::Object& self ) {
 		auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
 		renderMode.setTarget("");
 	}
-#if UF_ENTITY_METADATA_USE_JSON
-	metadata.deserialize(self, metadataJson);
-#endif
-#if 0
-	// light fade action
-	if ( ext::json::isObject( metadataJson["light"]["fade"] ) ) {
-		if ( ext::json::isNull( metadataJson["light"]["backup"]["power"] ) ) {
-			metadataJson["light"]["backup"]["power"] = metadataJson["light"]["power"];
-		}
-		if ( ext::json::isNull( metadataJson["light"]["backup"]["color"] ) ) {
-			metadataJson["light"]["backup"]["color"] = metadataJson["light"]["color"];
-		}
-		// fade towards
-		int direction = metadataJson["light"]["fade"]["increment"].as<bool>() ? 1 : -1;
-		metadataJson["light"]["fade"]["timer"] = metadataJson["light"]["fade"]["timer"].as<float>() + metadataJson["light"]["fade"]["rate"].as<float>() * uf::physics::time::delta * direction;
-
-		// 0 .. delta .. 1 .. (1 + timeout * 0.5)
-		if ( direction == 1 && metadataJson["light"]["fade"]["timer"].as<float>() >= 0.5f * metadataJson["light"]["fade"]["timeout"].as<float>() + 1.0f ) {
-			metadataJson["light"]["fade"]["increment"] = false;
-		} else if ( direction == -1 && metadataJson["light"]["fade"]["timer"].as<float>() <= -0.5f * metadataJson["light"]["fade"]["timeout"].as<float>() ) {
-			metadataJson["light"]["fade"]["increment"] = true;
-		}
-		{
-			float delta = metadataJson["light"]["fade"]["timer"].as<float>();
-			delta = std::clamp( delta, 0.f, 1.f );
-			if ( metadataJson["light"]["fade"]["power"].is<double>() ) {
-				metadataJson["light"]["power"] = uf::math::lerp( metadataJson["light"]["backup"]["power"].as<float>(), metadataJson["light"]["fade"]["power"].as<float>(), delta );
-			}
-			if ( ext::json::isArray( metadataJson["light"]["fade"]["color"] ) ) {
-				pod::Vector3f fadeColor; {
-					fadeColor.x = metadataJson["light"]["fade"]["color"][0].as<float>();
-					fadeColor.y = metadataJson["light"]["fade"]["color"][1].as<float>();
-					fadeColor.z = metadataJson["light"]["fade"]["color"][2].as<float>();
-				}
-				pod::Vector3f origColor; {
-					origColor.x = metadataJson["light"]["backup"]["color"][0].as<float>();
-					origColor.y = metadataJson["light"]["backup"]["color"][1].as<float>();
-					origColor.z = metadataJson["light"]["backup"]["color"][2].as<float>();
-				}
-				pod::Vector3f color = uf::vector::lerp( origColor, fadeColor, delta );
-
-				metadataJson["light"]["color"][0] = color[0];
-				metadataJson["light"]["color"][1] = color[1];
-				metadataJson["light"]["color"][2] = color[2];
-			}
-		}
-	}
-	// light flicker action
-	if ( ext::json::isObject( metadataJson["light"]["flicker"] ) ) {
-		float r = (rand() % 100) / 100.0;
-		float rate = metadataJson["light"]["flicker"]["rate"].as<float>();
-		if ( ext::json::isNull( metadataJson["light"]["backup"]["power"] ) ) {
-			metadataJson["light"]["backup"]["power"] = metadataJson["light"]["power"];
-		}
-		metadataJson["light"]["flicker"]["timer"] = metadataJson["light"]["flicker"]["timer"].as<float>() + uf::physics::time::delta;
-		if ( metadataJson["light"]["flicker"]["timer"].as<float>() >= metadataJson["light"]["flicker"]["timeout"].as<float>() ) {
-			metadataJson["light"]["flicker"]["timer"] = 0;
-			metadataJson["light"]["power"] = (r > rate) ? metadataJson["light"]["flicker"]["power"].as<float>() : metadataJson["light"]["backup"]["power"].as<float>();
-		}
-	}
-#endif
 	// limit updating our shadow map
 #if UF_USE_VULKAN
 	if ( this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
 		auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
 		// enable renderer every X seconds
 		if ( metadata.renderer.limiter > 0 ) {
-			UF_MSG_DEBUG("limiter={}, timer={}, execute={}", metadata.renderer.limiter, metadata.renderer.timer, renderMode.execute );
+			UF_MSG_DEBUG_IN(Scene, "limiter={}, timer={}, execute={}", metadata.renderer.limiter, metadata.renderer.timer, renderMode.execute );
 			if ( metadata.renderer.timer > metadata.renderer.limiter ) {
 				metadata.renderer.timer = 0;
 				renderMode.execute = true;
@@ -235,9 +174,6 @@ void ext::LightBehavior::tick( uf::Object& self ) {
 			}
 		}
 	}
-#endif
-#if UF_ENTITY_METADATA_USE_JSON
-	metadata.serialize(self, metadataJson);
 #endif
 	// a light without a shadow map has nothing to do here: asleep until the entity is woken (a render target added is a component change), see uf::scene::registerSleeper
 	if ( !this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) this->sleepAt( uf::scene::SLEEP_LIGHT, token ); else this->stayAwake( uf::scene::SLEEP_LIGHT );

@@ -80,35 +80,16 @@ void uf::IoStream::pushHistory( const uf::stl::string& str ) {
 }
 void uf::IoStream::back() {
 }
+// (reading from the terminal was taken out: input comes through the console channels, so these have nothing to return)
 char uf::IoStream::readChar(const bool& loop) {
-/*
-	auto ch = std::cin.get();
-	
-	addCh(ch);
-//	::info.input.history.push_back( FMT_FORMAT("{}", ch) );
-	return ch;
-*/
+	return '\0';
 }
 uf::stl::string uf::IoStream::readString(const bool& loop) {
-/*
-	uf::stl::string str;
-	std::getline(std::cin, str);
-
-	addStr(str);
-//	::info.input.history.push_back( str );
-	return str;
-*/
+	return {};
 }
 #if UF_USE_DEPRECATED_STRING
 uf::String uf::IoStream::readUString(const bool& loop) {
-/*
-	uf::stl::string str;
-	std::getline(std::cin, str);
-
-	addStr(str);
-//	::info.input.history.push_back( str );
-	return str;
-*/
+	return {};
 }
 #endif
 char uf::IoStream::writeChar( char ch ) {

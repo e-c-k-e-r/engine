@@ -60,37 +60,4 @@ namespace uf {
 	 	atlas_t& getImages();
 		const atlas_t& getImages() const;
 	};
-#if 0
-	class UF_API HashAtlas {
-	public:
-		typedef uf::stl::string hash_t;
-		typedef uf::stl::unordered_map<hash_t, pod::Image> images_t;
-		
-		struct Identifier {
-			hash_t hash;
-		};
-		typedef Identifier identifier_t;
-		typedef BinPack2D::CanvasArray<identifier_t> atlas_t;
-	protected:
-		pod::Image m_image;
-		images_t m_images;
-		atlas_t m_atlas;
-	public:
-		hash_t addImage( const pod::Image&, bool = false );
-		hash_t addImage( pod::Image&&, bool = false );
-		hash_t addImage( const uint8_t*, const pod::Vector2ui&, std::size_t, std::size_t, bool = false, bool = false );
-		
-		void generate(float padding = 1);
-		void generate( const images_t&, float padding = 1);
-		void clear();
-		bool has( const pod::Image& ) const;
-		bool has( const uf::stl::string& ) const;
-		
-		pod::Vector2f mapUv( const pod::Vector2f&, const hash_t& );
-		
-		pod::Image& getAtlas();
-	 	images_t& getImages();
-		const images_t& getImages() const;
-	};
-#endif
 }

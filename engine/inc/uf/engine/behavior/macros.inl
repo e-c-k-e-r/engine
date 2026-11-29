@@ -1,6 +1,5 @@
 #pragma once
 
-#define UF_ENTITY_METADATA_USE_JSON 0
 
 #define UF_BEHAVIOR_DEFINE_TYPE() // static constexpr const char* type = __FILE__;
 #define UF_BEHAVIOR_DEFINE_TRAITS() namespace Traits { extern UF_API bool ticks; extern UF_API bool renders; extern UF_API uf::stl::string thread; }

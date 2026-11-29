@@ -397,7 +397,7 @@ bool ext::lgs::loadBin( pod::Graph& graph, const uf::stl::string& filename ) {
 
 	if ( meshlets.empty() ) {
 		if ( header.num_vhots > 0 || header.num_objs > 0 || header.num_polys == 0 ) {
-			UF_MSG_DEBUG("BIN file acts as a dummy node (no polygons, but has VHOTs/Objs): {}", filename);
+			UF_MSG_DEBUG_IN(Asset, "BIN file acts as a dummy node (no polygons, but has VHOTs/Objs): {}", filename);
 		} else {
 			UF_MSG_WARNING("BIN file contained no valid polygons: {}", filename);
 		}

@@ -276,9 +276,6 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 		graphBusy = uf::graph::flags( graph ).skinned || graph.settings.stream.enabled || uf::graph::getStorage( graph ).shouldRebind;
 	}
 
-#if UF_ENTITY_METADATA_USE_JSON
-	metadata.deserialize(self, metadataJson);
-#endif
 	// listen for metadata file changes
 #if !UF_ENV_DREAMCAST
 	// (a stat() of the file, so a few times a second and not every frame; spread by uid so that the entities of a scene do not all look in the same frame)
@@ -314,15 +311,12 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 		size_t queuedBefore = queue.size(); // callbacks run below and queueHook appends to this same vector
 		for ( auto& q : executeQueue ) {
 			if ( q.hash ) {
-			#if UF_UF_HOOKS_HASH_KEYS
+				// (a hook queued by its hashed name: this used to be behind a macro that was misspelled, so the other branch, which only raised "unimplemented", was the one compiled)
 				if ( q.type == 1 ) {
 					this->callHook( q.hash, static_cast<const pod::Hook::userdata_t&>(q.userdata) );
 				}
 				else if ( q.type == -1 ) this->callHook( q.hash, static_cast<const ext::json::Value&>(q.json) );
 				else this->callHook( q.hash );
-			#else
-				UF_EXCEPTION("unimplemented");
-			#endif
 			} else {
 				if ( q.type == 1 ) {
 					this->callHook( q.name, static_cast<const pod::Hook::userdata_t&>(q.userdata) );
@@ -349,9 +343,6 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 	else if ( wakeAt > 0 ) this->sleepUntil( uf::scene::SLEEP_OBJECT, token, wakeAt );
 	else this->sleepAt( uf::scene::SLEEP_OBJECT, token );
 
-#if UF_ENTITY_METADATA_USE_JSON
-	metadata.serialize(self, metadataJson);
-#endif
 }
 void uf::ObjectBehavior::render( uf::Object& self ) {}
 #undef this

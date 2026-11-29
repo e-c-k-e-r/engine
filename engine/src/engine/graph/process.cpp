@@ -1,0 +1,1051 @@
+#include <uf/engine/graph/graph.h>
+#include <uf/ext/gltf/gltf.h>
+#include <uf/utils/math/physics.h>
+#include <uf/utils/math/physics/material.h>
+#include <uf/utils/math/hash.h>
+#include <uf/utils/debug/profile.h>
+#include <uf/utils/mesh/grid.h>
+#include <uf/utils/thread/thread.h>
+#include <uf/utils/string/base64.h>
+#include <uf/utils/graphic/graphic.h>
+#include <uf/utils/camera/camera.h>
+#include <uf/utils/math/physics.h>
+#include <uf/utils/memory/map.h>
+#include <uf/utils/memory/unordered_set.h>
+#include <uf/utils/memory/memcpy.h>
+#include <uf/ext/xatlas/xatlas.h>
+#include <uf/ext/ffx/fsr.h>
+#include <uf/utils/math/physics/broadphase/bvh.h>
+
+#include <uf/engine/ext.h>
+#include "../ext/voxelizer/behavior.h" // yucky
+
+#if UF_ENV_DREAMCAST
+	#define UF_DEBUG_TIMER_MULTITRACE_START(...) UF_TIMER_MULTITRACE_START(__VA_ARGS__)
+	#define UF_DEBUG_TIMER_MULTITRACE(...) UF_TIMER_MULTITRACE(__VA_ARGS__)
+	#define UF_DEBUG_TIMER_MULTITRACE_END(...) UF_TIMER_MULTITRACE_END(__VA_ARGS__)
+#else
+	#define UF_DEBUG_TIMER_MULTITRACE_START(...)
+	#define UF_DEBUG_TIMER_MULTITRACE(...)
+	#define UF_DEBUG_TIMER_MULTITRACE_END(...)
+#endif
+
+
+// to-do: fix LOD1+ breaking
+
+#include "graph_internal.h"
+
+using namespace graphdetail;
+
+void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives ) {
+	auto& scene = uf::scene::getCurrentScene();
+	auto& sceneTextures = scene.getComponent<pod::SceneTextures>();
+	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
+	auto& storage = uf::graph::getStorage( graph );
+	
+	auto& graphMetadataJson = graph.metadata;
+
+	auto& graphic = entity.getComponent<uf::renderer::Graphic>();
+	graphic.initialize();
+	graphic.initializeMesh( mesh );
+
+	graphic.device = &uf::renderer::device;
+	graphic.material.device = &uf::renderer::device;
+	graphic.descriptor.frontFace = graphMetadataJson["renderer"]["invert"].as<bool>(true) ? uf::renderer::enums::Face::CW : uf::renderer::enums::Face::CCW;
+	graphic.descriptor.cullMode = uf::renderer::enums::CullMode::BACK;
+	
+	auto& entityName = entity.getName();
+	auto& metadataJson = entity.getComponent<uf::Serializer>();
+	auto& metadataValve = metadataJson["valve"];
+	if ( entityName == "skybox" || metadataValve["skyboxed"].as<bool>(false) ) {
+		graphic.descriptor.aux = 1; // to-do: some global enums for this shit
+	}
+
+	auto tag = metadataJson["graph"];
+	if ( !ext::json::isObject( tag ) ) {
+		tag["renderer"] = graphMetadataJson["renderer"];
+	}
+
+	if ( tag["renderer"]["front face"].is<uf::stl::string>() ) {
+		const auto mode = uf::string::lowercase( tag["renderer"]["front face"].as<uf::stl::string>() );
+		if ( mode == "cw" ) graphic.descriptor.frontFace = uf::renderer::enums::Face::CW;
+		else if ( mode == "ccw" ) graphic.descriptor.frontFace = uf::renderer::enums::Face::CCW;
+		else if ( mode == "auto" ) {
+			graphic.descriptor.frontFace = graphMetadataJson["renderer"]["invert"].as<bool>(true) ? uf::renderer::enums::Face::CW : uf::renderer::enums::Face::CCW;
+		}
+		else UF_MSG_WARNING("Invalid Face enum string specified: {}", mode);
+	}
+	
+	// query materials if culling needs to be disabled
+	if ( entityName != "worldspawn" ) {
+		for ( auto& primitive : primitives ) {
+			auto materialID = primitive.instance.materialID;
+			if ( 0 <= materialID && materialID <= graph.materials.size() ) {
+				auto& materialName = graph.materials[materialID];
+				auto& material = storage.materials[materialName];
+				if ( material.modeCull == pod::Material::CullMode::NONE ) {
+					tag["renderer"]["cull mode"] = "none";
+				}
+				if ( material.modeAlpha == pod::Material::AlphaMode::BLEND ) {
+					graphic.descriptor.renderTarget = 1;
+				}
+			}
+		}
+	}
+
+	if ( tag["renderer"]["cull mode"].is<uf::stl::string>() ) {
+		const auto mode = uf::string::lowercase( tag["renderer"]["cull mode"].as<uf::stl::string>() );
+		if ( mode == "back" ) graphic.descriptor.cullMode = uf::renderer::enums::CullMode::BACK;
+		else if ( mode == "front" ) graphic.descriptor.cullMode = uf::renderer::enums::CullMode::FRONT;
+		else if ( mode == "none" ) graphic.descriptor.cullMode = uf::renderer::enums::CullMode::NONE;
+		else if ( mode == "both" ) graphic.descriptor.cullMode = uf::renderer::enums::CullMode::BOTH;
+		else UF_MSG_WARNING("Invalid CullMode enum string specified: {}", mode);
+	}
+
+	bindTextures( graph, graphic );
+	bindShaders( graph, entity, mesh, primitives );
+	bindBuffers( graph, graphic, mesh );
+	bindAddresses( graph, graphic, mesh, primitives );
+
+	graphic.process = true;
+	storage.stale = true;
+}
+
+void uf::graph::process( pod::Graph& graph ) {
+	UF_DEBUG_TIMER_MULTITRACE_START("Processing {}", graph.name);
+
+	// root entity should already be bound, but just in case
+	if ( !graph.root.entity ) {
+		graph.root.entity = new uf::Object;
+	//	UF_MSG_DEBUG("binding root: {}", (void*) graph.root.entity);
+	}
+	
+	// copy lighting settings from graph
+	auto& scene = uf::scene::getCurrentScene();
+	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
+	auto& graphMetadataJson = graph.metadata;
+	auto& graphMetadataValve = graphMetadataJson["valve"];
+	auto& graphMetadataDark = graphMetadataJson["dark"];
+	auto& storage = uf::graph::getStorage( graph );
+
+	// set simple on dreamcast for debugging purposes
+#if UF_ENV_DREAMCAST
+	graphMetadataJson["debug"]["simple"] = true;
+#endif
+	
+	std::lock_guard<std::mutex> lock(*storage.mutex);
+	uf::graph::initialize( storage );
+
+	// merge light settings with global settings
+	{
+		const auto& globalSettings = graphMetadataJson["light"];
+		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
+			if ( !ext::json::isNull( sceneMetadataJson["light"][key] ) ) return;
+			sceneMetadataJson["light"][key] = value;
+		} );
+	}
+	// merge bloom settings with global settings
+	{
+		const auto& globalSettings = graphMetadataJson["light"]["bloom"];
+		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
+			if ( !ext::json::isNull( sceneMetadataJson["light"]["bloom"][key] ) ) return;
+			sceneMetadataJson["light"]["bloom"][key] = value;
+		} );
+	}
+	// merge shadows settings with global settings
+	{
+		const auto& globalSettings = graphMetadataJson["light"]["shadows"];
+		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
+			if ( !ext::json::isNull( sceneMetadataJson["light"]["shadows"][key] ) ) return;
+			sceneMetadataJson["light"]["shadows"][key] = value;
+		} );
+	}
+	// merge fog settings with global settings
+	{
+		const auto& globalSettings = graphMetadataJson["light"]["fog"];
+		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
+			if ( !ext::json::isNull( sceneMetadataJson["light"]["fog"][key] ) ) return;
+			sceneMetadataJson["light"]["fog"][key] = value;
+		} );
+	}
+
+	// stores temporary metadata for textures (that can be deduced at runtime)
+	uf::stl::unordered_map<uf::stl::string, TextureDescriptor> textureDescriptors;
+
+	// process lightmap
+	UF_DEBUG_TIMER_MULTITRACE("Parsing lightmaps");
+	// cringe hack for VBSP loader
+	if ( storage.textures.map.count("lightmap_atlas") > 0 ) {
+		graphMetadataJson["baking"]["enabled"] = false;
+		textureDescriptors["lightmap_atlas"].srgb = false;
+		if ( sceneMetadataJson["light"]["lightmaps"].as<bool>(true) ) {
+		#if UF_USE_OPENGL && !UF_ENV_DREAMCAST
+			convertLightmap( storage.images["lightmap_atlas"].data );
+		#endif
+		} else {
+			for ( auto& name : graph.primitives ) {
+				auto& primitives = storage.primitives[name];
+				for ( auto& primitive : primitives ) {
+					primitive.instance.auxID = -1;
+					primitive.instance.lightmapID = -1;
+				}
+			}
+		}
+	// cringer hack for per-cell lightmaps
+	} else if ( graphMetadataJson["lightmaps"].isObject() ) {
+		graphMetadataJson["baking"]["enabled"] = false;
+		if ( sceneMetadataJson["light"]["lightmaps"].as<bool>(true) ) {
+			ext::json::forEach( graphMetadataJson["lightmaps"], [&]( const uf::stl::string& key, const ext::json::Value& value ) {
+				textureDescriptors[key].srgb = false;
+			#if UF_USE_OPENGL && !UF_ENV_DREAMCAST
+				convertLightmap( storage.images[key].data );
+			#endif
+			});
+		} else {
+			for ( auto& name : graph.primitives ) {
+				auto& primitives = storage.primitives[name];
+				for ( auto& primitive : primitives ) {
+					primitive.instance.auxID = -1;
+					primitive.instance.lightmapID = -1;
+				}
+			}
+		}
+	} else {
+		constexpr const char* UF_GRAPH_DEFAULT_LIGHTMAP = "./lightmap.%i.png";
+		uf::stl::unordered_map<size_t, uf::stl::string> filenames;
+		uf::stl::unordered_map<size_t, size_t> lightmapIDs;
+		uint32_t lightmapCount = 0;
+
+		for ( auto& name : graph.primitives ) {
+			auto& primitives = storage.primitives[name];
+			for ( auto& primitive : primitives ) {
+				filenames[primitive.instance.auxID] = uf::string::replace(UF_GRAPH_DEFAULT_LIGHTMAP, "%i", keyedID(primitive.instance.auxID));
+
+				lightmapCount = std::max( lightmapCount, primitive.instance.auxID + 1 );
+			}
+		}
+
+		if ( graphMetadataJson["lights"]["lightmap"].is<bool>() && !graphMetadataJson["lights"]["lightmap"].as<bool>() ) {
+			graphMetadataJson["baking"]["enabled"] = false;
+		}
+		if ( !sceneMetadataJson["light"]["lightmaps"].as<bool>(true) ) {
+			graphMetadataJson["lights"]["lightmap"] = false;
+			graphMetadataJson["baking"]["enabled"] = false;
+		}
+
+		if ( graphMetadataJson["lights"]["lightmap"].is<uf::stl::string>() && graphMetadataJson["lights"]["lightmap"].as<uf::stl::string>() == "auto" ) {
+			uint32_t mtime = uf::io::mtime( graph.name );
+			// lightmaps are considered stale if they're older than the graph's source
+			bool stale = false;
+			for ( auto& pair : filenames ) {
+				uf::stl::string filename = uf::io::resolveURI( pair.second, uf::io::directory( graph.name ) );
+				auto time = uf::io::mtime(filename);
+				if ( !uf::io::exists( filename ) ) continue;
+				if ( time < mtime ) {
+					UF_MSG_INFO("Stale lightmap detected, disabling use of lightmaps: {}", filename);
+					stale = true;
+					break;
+				}
+			}
+			graphMetadataJson["lights"]["lightmap"] = !stale;
+		}
+
+
+		graphMetadataJson["baking"]["layers"] = lightmapCount;
+		
+		if ( graphMetadataJson["lights"]["lightmap"].as<bool>() ) {
+			for ( auto& pair : filenames ) {
+				auto i = pair.first;
+				auto f = uf::io::resolveURI( pair.second, uf::io::directory( graph.name ) );
+				if ( !uf::io::exists( f ) ) {
+					graphMetadataJson["lights"]["lightmap"] = false;
+					UF_MSG_ERROR( "lightmap does not exist: {} {}, disabling lightmaps", i, f )
+					break;
+				}
+			}
+		}
+		if ( graphMetadataJson["lights"]["lightmap"].as<bool>() ) {
+			for ( auto& pair : filenames ) {
+				auto i = pair.first;
+				auto f = uf::io::resolveURI( pair.second, uf::io::directory( graph.name ) );
+
+				auto textureID = graph.textures.size();
+				auto imageID = graph.images.size();
+
+				auto& texture = storage.textures[graph.textures.emplace_back(f)];
+				auto& image = storage.images[graph.images.emplace_back(f)].data;
+				if ( !graph.settings.stream.textures ) {
+					image.open( f, false );
+				}
+
+				texture.index = imageID;
+
+				lightmapIDs[i] = textureID;
+
+				graphMetadataJson["lights"]["lightmaps"][i] = f;
+				graphMetadataJson["baking"]["enabled"] = false;
+
+				textureDescriptors[f].srgb = false;
+			}
+		}
+				
+		for ( auto& name : graph.primitives ) {
+			auto& primitives = storage.primitives[name];
+			for ( auto& primitive : primitives ) {
+				if ( lightmapIDs.count( primitive.instance.auxID ) == 0 ) continue;
+				primitive.instance.lightmapID = lightmapIDs[primitive.instance.auxID];
+			}
+		}
+	}
+
+	// process cubemaps
+	ext::json::forEach( graph.metadata["cubemaps"], [&]( const ext::json::Value& value ) {
+		auto name = value.as<uf::stl::string>();
+		textureDescriptors[name].layers = 6;
+	});
+
+	// figure out what texture is what exactly
+	UF_DEBUG_TIMER_MULTITRACE("Determining format of textures");
+	for ( auto& key : graph.materials ) {
+		auto& material = storage.materials[key];
+
+		if ( 0 <= material.indexCubemap && material.indexCubemap < graph.textures.size() ) {
+			auto texName = graph.textures[material.indexCubemap];
+			textureDescriptors[texName].layers = 6;
+			textureDescriptors[texName].srgb = true;
+		}
+
+		if ( (0 <= material.indexAlbedo && material.indexAlbedo < graph.textures.size() ) ) {
+			auto texName = graph.textures[material.indexAlbedo];
+			textureDescriptors[texName].srgb = true;
+		}
+
+		if ( (0 <= material.indexNormal && material.indexNormal < graph.textures.size() ) ) {
+			auto texName = graph.textures[material.indexNormal];
+			textureDescriptors[texName].srgb = false;
+		}
+	}
+
+	UF_DEBUG_TIMER_MULTITRACE("Processing images...");
+	for ( auto& key : graph.images ) {
+		auto& image = storage.images[key].data;
+		auto& texture = storage.images[key].handle;
+		if ( !texture.generated() ) {
+			// set as null
+			if ( graph.settings.stream.textures ) {
+				texture.aliasTexture(uf::renderer::Texture2D::empty);
+				continue;
+			}
+
+			auto filter = uf::renderer::enums::Filter::LINEAR;
+			auto& tag = (graph.metadata["tags"][key] = ext::json::find( key, graphMetadataJson["tags"] ));
+			if ( !ext::json::isObject( tag ) ) {
+				tag["renderer"] = graphMetadataJson["renderer"];
+			}
+			if ( tag["renderer"]["filter"].is<uf::stl::string>() ) {
+				const auto mode = uf::string::lowercase( tag["renderer"]["filter"].as<uf::stl::string>("linear") );
+				if ( mode == "linear" ) filter = uf::renderer::enums::Filter::LINEAR;
+				else if ( mode == "nearest" ) filter = uf::renderer::enums::Filter::NEAREST;
+				else UF_MSG_WARNING("Invalid Filter enum string specified: {}", mode);
+			}
+
+			texture.sampler.descriptor.filter.min = filter;
+			texture.sampler.descriptor.filter.mag = filter;
+			texture.layers = textureDescriptors[key].layers;
+			texture.srgb = textureDescriptors[key].srgb;
+
+			image.size.y /= texture.layers;
+
+			texture.loadFromImage( image );
+		#if UF_ENV_DREAMCAST
+			image.clear();
+		#endif
+		}
+	}
+	
+	// process nodes
+	UF_DEBUG_TIMER_MULTITRACE("Processing nodes");
+	for ( auto index : graph.root.children ) {
+		process( graph, index, *graph.root.entity );
+
+		auto& node = graph.nodes[index];
+	//	if ( node.entity ) UF_DEBUG_TIMER_MULTITRACE("Processed node: {}", node.name);
+	}
+
+	// spawn player if not already spawned
+	if ( auto* player = scene.findByName("Player"); !player ) {
+		int32_t spawnID = -1;
+		uf::stl::vector<int32_t> spawns;
+		for ( auto nodeID = 0; nodeID < graph.nodes.size(); ++nodeID ) {
+			auto& node = graph.nodes[nodeID];
+			if ( node.name == "info_player_start" ) {
+				spawnID = nodeID;
+			} else if ( node.name.starts_with("info_player_") ) {
+				spawns.emplace_back(nodeID);
+			}
+		}
+		if ( spawnID == -1 && !spawns.empty() ) spawnID = uf::stl::random( spawns );
+		
+		auto& node = spawnID == -1 ? graph.root : graph.nodes[spawnID];
+		auto& child = /*graph.root.entity->*/node.entity->loadChild( "./player.json", false ); // to-do: do not hardcode this
+		auto& childTransform = child.getComponent<pod::Transform<>>();
+
+		auto flatten = uf::transform::flatten( node.transform );
+		flatten.position.y += 1;
+		childTransform = flatten;
+
+		graph.settings.stream.player = spawnID;
+	}
+
+	// patch materials/textures
+	UF_DEBUG_TIMER_MULTITRACE("Patching textures/materials");
+	for ( auto& name : graph.materials ) {
+		auto& material = storage.materials[name];
+
+		// 
+		if ( ext::json::isObject( graphMetadataValve ) ) {
+			// nodraw
+			if ( name.starts_with("tools/") ) {
+				material.colorBase.w = 0.0f;
+				material.modeAlpha = pod::Material::AlphaMode::MASK;
+				material.factorAlphaCutoff = 1.0f;
+				material.indexAlbedo = -1;
+			}
+		}
+
+		auto& tag = (graph.metadata["tags"][name] = ext::json::find( name, graphMetadataJson["tags"] ));
+		if ( ext::json::isObject( tag ) ) {
+			material.colorBase = uf::vector::decode( tag["material"]["base"], material.colorBase);
+			material.colorEmissive = uf::vector::decode( tag["material"]["emissive"], material.colorEmissive);
+			material.factorMetallic = tag["material"]["fMetallic"].as(material.factorMetallic);
+			material.factorRoughness = tag["material"]["fRoughness"].as(material.factorRoughness);
+			material.factorOcclusion = tag["material"]["fOcclusion"].as(material.factorOcclusion);
+			material.factorAlphaCutoff = tag["material"]["fAlphaCutoff"].as(material.factorAlphaCutoff);
+			if ( tag["material"]["iAlbedo"].is<uf::stl::string>() ) {
+				auto keyName = tag["material"]["iAlbedo"].as<uf::stl::string>();
+				if ( storage.textures.map.count(keyName) > 0 ) {
+					auto& texture = storage.textures[keyName];
+					material.indexAlbedo = tag["material"]["iAlbedo"].as(texture.index);
+				}
+			} else {
+				material.indexAlbedo = tag["material"]["iAlbedo"].as(material.indexAlbedo);
+			}
+			if ( tag["material"]["iNormal"].is<uf::stl::string>() ) {
+				auto keyName = tag["material"]["iNormal"].as<uf::stl::string>();
+				if ( storage.textures.map.count(keyName) > 0 ) {
+					auto& texture = storage.textures[keyName];
+					material.indexNormal = tag["material"]["iNormal"].as(texture.index);
+				}
+			} else {
+				material.indexNormal = tag["material"]["iNormal"].as(material.indexNormal);
+			}
+			if ( tag["material"]["iEmissive"].is<uf::stl::string>() ) {
+				auto keyName = tag["material"]["iEmissive"].as<uf::stl::string>();
+				if ( storage.textures.map.count(keyName) > 0 ) {
+					auto& texture = storage.textures[keyName];
+					material.indexEmissive = tag["material"]["iEmissive"].as(texture.index);
+				}
+			} else {
+				material.indexEmissive = tag["material"]["iEmissive"].as(material.indexEmissive);
+			}
+			if ( tag["material"]["iOcclusion"].is<uf::stl::string>() ) {
+				auto keyName = tag["material"]["iOcclusion"].as<uf::stl::string>();
+				if ( storage.textures.map.count(keyName) > 0 ) {
+					auto& texture = storage.textures[keyName];
+					material.indexOcclusion = tag["material"]["iOcclusion"].as(texture.index);
+				}
+			} else {
+				material.indexOcclusion = tag["material"]["iOcclusion"].as(material.indexOcclusion);
+			}
+			if ( tag["material"]["iMetallicRoughness"].is<uf::stl::string>() ) {
+				auto keyName = tag["material"]["iMetallicRoughness"].as<uf::stl::string>();
+				if ( storage.textures.map.count(keyName) > 0 ) {
+					auto& texture = storage.textures[keyName];
+					material.indexMetallicRoughness = tag["material"]["iMetallicRoughness"].as(texture.index);
+				}
+			} else {
+				material.indexMetallicRoughness = tag["material"]["iMetallicRoughness"].as(material.indexMetallicRoughness);
+			}
+			
+			if ( tag["material"]["modeAlpha"].is<uf::stl::string>() ) {
+				const auto mode = uf::string::lowercase( tag["material"]["modeAlpha"].as<uf::stl::string>() );
+				if ( mode == "opaque" ) material.modeAlpha = pod::Material::AlphaMode::OPAQUE;
+				else if ( mode == "blend" ) material.modeAlpha = pod::Material::AlphaMode::BLEND;
+				else if ( mode == "mask" ) material.modeAlpha = pod::Material::AlphaMode::MASK;
+				else if ( mode == "emissive" ) material.modeAlpha = pod::Material::AlphaMode::EMISSIVE;
+				else UF_MSG_WARNING("Invalid AlphaMode enum string specified: {}", mode);
+			} else {
+				material.modeAlpha = tag["material"]["modeAlpha"].as(material.modeAlpha);
+			}
+		}
+	}
+
+	// remap textures->images IDs
+	UF_DEBUG_TIMER_MULTITRACE("Remapping texture -> image IDs");
+
+	// separate texture2Ds and textureCubes from images
+	uf::stl::vector<int32_t> gpuIndex2D(storage.images.keys.size(), -1);
+	uf::stl::vector<int32_t> gpuIndexCube(storage.images.keys.size(), -1);
+
+	int32_t count2D = 0;
+	int32_t countCube = 0;
+	for ( size_t i = 0; i < storage.images.keys.size(); ++i ) {
+		auto& key = storage.images.keys[i];
+		auto& image = storage.images.map[key].handle;
+
+		if ( image.viewType == uf::renderer::enums::Image::VIEW_TYPE_CUBE ) {
+			gpuIndexCube[i] = countCube++;
+		} else if ( image.viewType == uf::renderer::enums::Image::VIEW_TYPE_2D ) {
+			gpuIndex2D[i] = count2D++;
+		} else {
+			UF_MSG_DEBUG_IN(Graph, "Invalid view type 0x{:x} for: {}", image.viewType, key );
+		}
+	}
+
+	for ( auto& name : graph.textures ) {
+		auto& texture = storage.textures[name];
+		auto& keys = storage.images.keys;
+		auto& indices = storage.images.indices;
+
+		if ( !(0 <= texture.index && texture.index < graph.images.size()) ) continue;
+
+		auto& needle = graph.images[texture.index];
+		int32_t storageImageIndex = indices[needle];
+
+		auto& image = storage.images.map[keys[storageImageIndex]].handle;
+		if ( image.viewType == uf::renderer::enums::Image::VIEW_TYPE_CUBE ) {
+			texture.index = gpuIndexCube[storageImageIndex];
+		} else {
+			texture.index = gpuIndex2D[storageImageIndex];
+		}
+	}
+
+	// a texture whose image was neither 2D nor cube was left with index -1 above; anything still pointing at it has to read as "no texture"
+	// (the shaders guard on the id being >= 0), otherwise the bindless sampler array gets indexed with -1 and the GPU faults
+	auto remapTextureID = [&]( int32_t& ID ) {
+		auto& needle = graph.textures[ID];
+		ID = storage.textures[needle].index < 0 ? -1 : storage.textures.indices[needle];
+	};
+
+	// remap materials->texture IDs
+	UF_DEBUG_TIMER_MULTITRACE("Remapping material -> texture IDs");
+	for ( auto& name : graph.materials ) {
+		auto& material = storage.materials[name];
+		auto& keys = storage.textures.keys;
+		auto& indices = storage.textures.indices;
+		int32_t* IDs[] = { &material.indexAlbedo, &material.indexNormal, &material.indexEmissive, &material.indexOcclusion, &material.indexMetallicRoughness, &material.indexCubemap };
+		for ( auto* pointer : IDs ) {
+			auto& ID = *pointer;
+			if ( !(0 <= ID && ID < graph.textures.size()) ) continue;
+			remapTextureID( ID );
+		}
+	}
+
+	// remap instance variables
+	UF_DEBUG_TIMER_MULTITRACE("Remapping instance -> material IDs");
+	for ( auto& name : graph.primitives ) {
+		for ( auto& primitive : storage.primitives[name] ) {
+			auto& instance = primitive.instance;
+			
+			if ( 0 <= instance.materialID && instance.materialID < graph.materials.size() ) {
+				auto& keys = storage.materials.keys;
+				auto& indices = storage.materials.indices;
+				
+				if ( !(0 <= instance.materialID && instance.materialID < graph.materials.size()) ) continue;
+
+				auto& needle = graph.materials[instance.materialID];
+				instance.materialID = indices[needle];
+			}
+			if ( 0 <= instance.lightmapID && instance.lightmapID < graph.textures.size() ) {
+				auto& keys = storage.textures.keys;
+				auto& indices = storage.textures.indices;
+
+				if ( !(0 <= instance.lightmapID && instance.lightmapID < graph.textures.size()) ) continue;
+
+				remapTextureID( instance.lightmapID );
+			}
+			if ( 0 <= instance.cubemapID && instance.cubemapID < graph.textures.size() ) {
+				auto& keys = storage.textures.keys;
+				auto& indices = storage.textures.indices;
+
+				if ( !(0 <= instance.cubemapID && instance.cubemapID < graph.textures.size()) ) continue;
+
+				remapTextureID( instance.cubemapID );
+			}
+		}
+
+		for ( auto& instance : storage.instances.map[name] ) {
+			if ( 0 <= instance.materialID && instance.materialID < graph.materials.size() ) {
+				auto& keys = storage.materials.keys;
+				auto& indices = storage.materials.indices;
+				auto& needle = graph.materials[instance.materialID];
+				instance.materialID = indices[needle];
+			}
+			if ( 0 <= instance.lightmapID && instance.lightmapID < graph.textures.size() ) {
+				auto& keys = storage.textures.keys;
+				auto& indices = storage.textures.indices;
+				remapTextureID( instance.lightmapID );
+			}
+			if ( 0 <= instance.cubemapID && instance.cubemapID < graph.textures.size() ) {
+				auto& keys = storage.textures.keys;
+				auto& indices = storage.textures.indices;
+				remapTextureID( instance.cubemapID );
+			}
+		}
+	}
+
+	UF_DEBUG_TIMER_MULTITRACE("Updating master graph");
+	uf::graph::reload( graph );
+	uf::graph::reload();
+	
+	UF_DEBUG_TIMER_MULTITRACE_END("Processed graph.");
+}
+void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) {
+
+	auto& scene = uf::scene::getCurrentScene();
+	auto& storage = uf::graph::getStorage( graph );
+
+	auto& graphMetadataJson = graph.metadata;
+	auto& node = graph.nodes[index];
+	node.index = index;
+
+	// 
+	bool ignore = false;
+	// ignore pesky light_Orientation nodes
+	if ( uf::string::split( node.name, "_" ).back() == "Orientation" ) ignore = true;
+
+	auto& tag = (node.metadata["tag"] = ext::json::find( node.name, graphMetadataJson["tags"] ));
+	if ( ext::json::isObject( tag ) ) {
+		if ( graphMetadataJson["baking"]["enabled"].as<bool>(false) && !tag["bake"].as<bool>(true) ) ignore = true;
+		if ( tag["ignore"].as<bool>() ) ignore = true;
+	}
+
+	if ( ignore ) return;
+		
+	// create child
+	uf::Object* pointer = new uf::Object;
+	parent.addChild(*pointer);
+
+	uf::Object& entity = *pointer;
+	node.entity = &entity;
+	
+	auto nameID = FMT_FORMAT( "{}_{}", node.name, index );
+	bool setName = entity.getName() == "Entity";
+	auto& metadata = entity.getComponent<uf::ObjectBehavior::Metadata>();
+	auto& metadataJson = entity.getComponent<uf::Serializer>();
+	metadataJson["system"]["graph"]["name"] = node.name;
+	metadataJson["system"]["graph"]["index"] = index;
+
+	uf::Serializer loadJson;
+	
+	// worldspawn
+	if ( node.name == "worldspawn" ) {
+		graph.settings.stream.world = node.index;
+	} else if ( graphMetadataJson["debug"]["simple"].as<bool>() ) {
+		node.metadata["valve"] = ext::json::null();
+		node.metadata["dark"] = ext::json::null();
+	}
+	
+	// convert metadata["valve"] into internal values:
+	auto& metadataValve = node.metadata["valve"];
+	if ( ext::json::isObject( metadataValve ) ) {
+
+		// bind io connectivity
+		if ( ext::json::isArray( metadataValve["connections"] ) || metadataValve["targetname"].is<uf::stl::string>() ) {
+			node.metadata["connections"] = metadataValve["connections"];
+			loadJson["assets"].emplace_back("ent://scripts/valve/io.lua");
+		}
+
+		// bind ambient
+		if ( node.name.starts_with("ambient_") ) {
+			loadJson["assets"].emplace_back("ent://scripts/valve/ambient_generic.lua");
+			loadJson["behaviors"].emplace_back("AudioEmitterBehavior");
+		// bind door script
+		} else if ( ext::json::isObject( metadataValve["door"] ) ) {
+			node.metadata["door"] = metadataValve["door"];
+			loadJson["imports"].emplace_back("ent://door.json");
+		}
+		// bind prop
+		else if ( ( node.name.starts_with("prop_") || node.name == "func_physbox" ) && ( 0 <= node.mesh && node.mesh < graph.meshes.size() ) ) {
+			auto& meshName = graph.meshes[node.mesh];
+
+			// get flags
+			int spawnflags = metadataValve["spawnflags"].as<int>(0);
+			bool motionDisabled = (spawnflags & 8) != 0;
+			bool preventPickup = (spawnflags & 512) != 0;
+
+			// get mass
+			float baseMass = graph.metadata["valve"]["models"][meshName]["mass"].as<float>(1.0f);
+			float massScale = metadataValve["massScale"].as<float>(1.0f);
+			// flag as static
+			//if ( node.name.starts_with("prop_static") || motionDisabled ) massScale = 0;
+			massScale = 0;
+			float mass = baseMass * massScale;
+
+			node.metadata["physics"]["type"] = massScale ? "obb" : "mesh";
+			node.metadata["physics"]["mass"] = mass;
+			node.metadata["physics"]["category"] = massScale ? "dynamic" : "static";
+
+			node.metadata["holdable"] = (mass <= 35.0f) && !motionDisabled && !preventPickup;
+		}
+		// bind button
+		else if ( node.name == "func_button" ) {
+			loadJson["assets"].emplace_back("ent://scripts/valve/button.lua");
+			// signal to assign a physics body
+			if ( ext::json::isNull( node.metadata["physics"] ) ) {
+				node.metadata["physics"]["type"] = "bounding box";
+			}
+		}
+		// bind train / moving platform
+		else if ( node.name == "func_train" || node.name == "func_track" ) {
+			loadJson["assets"].emplace_back("ent://scripts/valve/train.lua");
+			// signal to assign a physics body
+			if ( ext::json::isNull( node.metadata["physics"] ) ) {
+				node.metadata["physics"]["type"] = "bounding box";
+			}
+		}
+		// bind breakable
+		else if ( node.name == "func_breakable" || node.name.starts_with("breakable_") ) {
+			loadJson["assets"].emplace_back("ent://scripts/valve/breakable.lua");
+			// signal to assign a physics body
+			if ( ext::json::isNull( node.metadata["physics"] ) ) {
+				node.metadata["physics"]["type"] = "mesh";
+				node.metadata["physics"]["category"] = "static";
+			}
+		}
+		// bind ladder
+		else if ( node.name == "func_ladder" ) {
+			loadJson["assets"].emplace_back("ent://scripts/valve/ladder.lua");
+			// signal to assign a physics body
+			if ( ext::json::isNull( node.metadata["physics"] ) ) {
+				node.metadata["physics"]["type"] = "bounding box";
+				node.metadata["physics"]["category"] = "trigger";
+			}
+		}
+		// bind logic entities (pure I/O, no physics body)
+		else if ( node.name.starts_with("logic_") ) {
+			if ( node.name == "logic_timer" ) {
+				loadJson["assets"].emplace_back("ent://scripts/valve/timer.lua");
+			} else if ( node.name == "logic_relay" ) {
+				loadJson["assets"].emplace_back("ent://scripts/valve/relay.lua");
+			} else if ( node.name == "logic_counter" ) {
+				loadJson["assets"].emplace_back("ent://scripts/valve/counter.lua");
+			} else if ( node.name == "logic_case" ) {
+				loadJson["assets"].emplace_back("ent://scripts/valve/case.lua");
+			}
+		}
+		// assume all other funcs are to have a physics body
+		else if ( node.name.starts_with("func_") ) {
+			if ( ext::json::isNull( node.metadata["physics"] ) ) {
+				//node.metadata["physics"]["type"] = "bounding box";
+				node.metadata["physics"]["type"] = "mesh";
+				node.metadata["physics"]["category"] = "trigger";
+			}
+		}
+
+		// check if trigger
+		if ( node.name.starts_with("trigger_") ) {
+			if ( node.name == "trigger_hurt" ) {
+				loadJson["assets"].emplace_back("ent://scripts/valve/hurt.lua");
+			} else {
+				loadJson["assets"].emplace_back("ent://scripts/valve/trigger.lua");
+			}
+			// signal to assign a physics body
+			if ( ext::json::isNull( node.metadata["physics"] ) ) {
+				node.metadata["physics"]["type"] = "bounding box";
+				node.metadata["physics"]["category"] = "trigger";
+			}
+		} else if ( 0 <= node.mesh && node.mesh < graph.meshes.size() ) {
+			auto& primitives = storage.primitives.map[graph.primitives[node.mesh]];
+			for ( auto& primitive : primitives ) {
+				auto materialID = primitive.instance.materialID;
+				if ( 0 <= materialID && materialID <= graph.materials.size() ) {
+					auto& materialName = graph.materials[materialID];
+					// attach trigger script + physics body
+					if ( materialName == "tools/toolstrigger" ) {
+						loadJson["assets"].emplace_back("ent://scripts/valve/trigger.lua");
+						// signal to assign a physics body
+						if ( ext::json::isNull( node.metadata["physics"] ) ) {
+							node.metadata["physics"]["type"] = "bounding box";
+							node.metadata["physics"]["category"] = "trigger";
+						}
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	// convert metadata["dark"] into internal values:
+	auto& metadataDark = node.metadata["dark"];
+	if ( ext::json::isObject( metadataDark ) ) {
+		bool emitsAudio = false;
+	
+		// bind elevator
+		bool isElevator = false; // node.name.find("Elevator") != std::string::npos
+		bool isTrap = false; // node.name.find("Trap") != std::string::npos
+		if ( ext::json::isArray( metadataDark["scripts"] ) ) {
+			ext::json::forEach( metadataDark["scripts"], [&]( ext::json::Value& value ){
+				auto script = value.as<uf::stl::string>();
+				if ( script.ends_with("Elevator") ) isElevator = true;
+				if ( script.starts_with("Trap") ) isTrap = true;
+			});
+		}
+
+		if ( metadataDark["class_tags"].is<uf::stl::string>() ) {
+			emitsAudio = true;
+		} else if ( ext::json::isObject( metadataDark["sound"] ) ) {
+			emitsAudio = true;
+		}
+
+		// bind schema DB
+		if ( ext::json::isArray( metadataDark["schema_db"] ) ) {
+			UF_MSG_DEBUG_IN(Graph, "Binding schema DB: {}", node.name);
+			loadJson["assets"].emplace_back("ent://scripts/dark/schema_db.lua");
+		}
+
+		// bind io connectivity
+		if ( ext::json::isArray( metadataDark["connections"] ) || metadataDark["id"].is<int>() ) {
+			node.metadata["connections"] = metadataDark["connections"];
+			loadJson["assets"].emplace_back("ent://scripts/dark/io.lua");
+			loadJson["assets"].emplace_back("ent://scripts/dark/osm.lua");
+		}
+
+		// bind door
+		if ( ext::json::isObject( metadataDark["door"] ) ) {
+			loadJson["assets"].emplace_back("ent://scripts/dark/door.lua");
+			emitsAudio = true;
+		}
+
+		if ( isElevator ) {
+			loadJson["assets"].emplace_back("ent://scripts/dark/elevator.lua");
+			emitsAudio = true;
+		}
+
+		// bind songs
+		if ( ext::json::isObject( metadataDark["songs"] ) ) {
+			loadJson["assets"].emplace_back("ent://scripts/dark/music.lua");
+			emitsAudio = true;
+		}
+
+		// bind trap
+		if ( isTrap ) {
+			loadJson["assets"].emplace_back("ent://scripts/dark/trap.lua");
+			emitsAudio = true;
+		// bind ambient
+		} else if ( ext::json::isObject( metadataDark["sound"] ) ) {
+			loadJson["assets"].emplace_back("ent://scripts/dark/ambient.lua");
+			emitsAudio = true;
+		}
+
+		// bind trigger
+		auto& physMeta = node.metadata["physics"];
+		if ( ext::json::isObject( physMeta ) && physMeta["category"].as<uf::stl::string>("") == "trigger" ) {
+			loadJson["assets"].emplace_back("ent://scripts/dark/trigger.lua");
+		}
+
+		if ( emitsAudio ) loadJson["behaviors"].emplace_back("AudioEmitterBehavior");
+	}
+
+	if ( ext::json::isObject( tag ) ) {
+		if ( tag["action"].as<uf::stl::string>() == "load" ) {
+			if ( tag["filename"].is<uf::stl::string>() ) {
+				uf::stl::string filename = uf::io::resolveURI( tag["filename"].as<uf::stl::string>(), graphMetadataJson["root"].as<uf::stl::string>() );
+				entity.load(filename);
+			} else if ( ext::json::isObject( tag["payload"] ) ) {
+				uf::Serializer json = tag["payload"];
+				json["root"] = graphMetadataJson["root"];
+				json.import( loadJson );
+				entity.load(json);
+			}
+		} else if ( tag["action"].as<uf::stl::string>() == "attach" ) {
+			uf::stl::string filename = uf::io::resolveURI( tag["filename"].as<uf::stl::string>(), graphMetadataJson["root"].as<uf::stl::string>() );
+			auto& child = entity.loadChild( filename, false );
+			auto& childTransform = child.getComponent<pod::Transform<>>();
+			auto& childMetadataJson = child.getComponent<uf::Serializer>();
+
+			auto flatten = uf::transform::flatten( node.transform );
+			childTransform = flatten;
+		}
+		if ( tag["static"].is<bool>() ) {
+			metadata.system.ignoreGraph = tag["static"].as<bool>();
+		}
+	} else if ( ext::json::isObject( loadJson ) ) {
+		loadJson["root"] = graphMetadataJson["root"];
+		entity.load( loadJson );
+	}
+
+	// import metadata
+	metadataJson.import( node.metadata );
+
+	// create as light
+	{
+		// attempt to resolve a light name
+		auto lightName = node.name;
+		if ( graph.lights.count( nameID ) > 0 ) lightName = nameID;
+		if ( graph.lights.count( lightName ) > 0 ) {
+			auto& l = graph.lights[lightName];
+			
+		#if UF_USE_OPENGL
+			metadata.system.ignoreGraph = true;
+		#else
+			metadata.system.ignoreGraph = graphMetadataJson["debug"]["static"].as<bool>();
+		#endif
+			const float LIGHT_POWER_CUTOFF = 0.005f;
+			float power = l.intensity * graphMetadataJson["lights"]["scale"].as<float>(1);
+			float range = l.range;
+			if ( range <= 0.0f ) {
+				if ( power > LIGHT_POWER_CUTOFF ) {
+					range = std::sqrt( (power / LIGHT_POWER_CUTOFF) - 1.0f );
+				} else {
+					range = 0.001f;
+				}
+			}
+			
+			uf::Serializer metadataLight;
+			metadataLight["radius"][0] = range;
+			metadataLight["radius"][1] = 0.001;
+			metadataLight["power"] = power;
+
+			metadataLight["color"][0] = l.color.x;
+			metadataLight["color"][1] = l.color.y;
+			metadataLight["color"][2] = l.color.z;
+
+			metadataLight["shadows"] = graphMetadataJson["lights"]["shadows"].as<bool>();
+			metadataLight["dynamic"] = false;
+
+		/*
+			if ( uf::string::matched( node.name, R"(/\bspot\b/)" ) ) {
+				metadataLight["type"] = "spot";
+			}
+		*/
+		/*
+			if ( ext::json::isArray( graphMetadataJson["lights"]["radius"] ) ) {
+				metadataLight["radius"] = graphMetadataJson["lights"]["radius"];
+			}
+		*/
+			if ( graphMetadataJson["lights"]["bias"].is<float>() ) {
+				metadataLight["bias"] = graphMetadataJson["lights"]["bias"].as<float>();
+			}
+			// copy from tag information
+			ext::json::forEach( graphMetadataJson["tags"][node.name]["light"], [&]( const uf::stl::string& key, ext::json::Value& value ){
+				if ( key == "transform" ) return;
+				metadataLight[key] = value;
+			});
+
+			auto& metadataJson = entity.getComponent<uf::Serializer>();
+			entity.load("/light.json");
+			// copy
+
+			ext::json::forEach( metadataLight, [&]( const uf::stl::string& key, ext::json::Value& value ) {
+				metadataJson["light"][key] = value;
+			});
+		}
+	}
+
+	// set name
+	if ( setName ) {
+		entity.setName( node.name );
+	}
+
+	// reference transform to parent
+	auto& transform = entity.getComponent<pod::Transform<>>();
+	{
+		transform = node.transform;
+		if ( node.metadata["debug"]["parent node transforms"].as<bool>(true) ) {
+			transform.reference = &parent.getComponent<pod::Transform<>>();
+		}
+		// override transform
+		if ( tag["transform"]["offset"].as<bool>() ) {
+			auto parsed = uf::transform::decode( tag["transform"], pod::Transform<>{} );
+			transform.position += parsed.position;
+			transform.orientation = uf::quaternion::multiply( parsed.orientation, transform.orientation );
+		} else {
+			transform = uf::transform::decode( tag["transform"], transform );
+			if ( tag["transform"]["parent"].is<uf::stl::string>() ) {
+				auto* parentPointer = uf::graph::find( graph, tag["transform"]["parent"].as<uf::stl::string>() );
+				if ( parentPointer ) {
+					auto& parentNode = *parentPointer;
+					// entity already exists, bind to its transform
+					if ( parentNode.entity && parentNode.entity->hasComponent<pod::Transform<>>() ) {
+						auto& parentTransform = parentNode.entity->getComponent<pod::Transform<>>();
+						transform = uf::transform::reference( transform, parentTransform, tag["transform"]["reorient"].as<bool>() );
+						transform.position = -transform.position;
+					// doesnt exist, bind to the node transform
+					} else {
+						transform = uf::transform::reference( transform, parentNode.transform, tag["transform"]["reorient"].as<bool>() );
+					}
+				}
+			}
+		}
+	}
+
+	// temporarily disable models for non-worldspawn
+	if ( graphMetadataJson["debug"]["simple"].as<bool>() && node.name != "worldspawn" ) node.mesh = -1;
+
+	// 
+	if ( 0 <= node.mesh && node.mesh < graph.meshes.size() ) {
+		auto model = uf::transform::model( transform );
+		node.object = allocateObjectID( storage );
+		auto objectKeyName = keyedID( node.object );
+
+		storage.entities[objectKeyName] = &entity;	
+		storage.objects[objectKeyName] = pod::Instance::Object{
+			.model = model,
+			.previous = model,
+			.color = {1, 1, 1, 1},
+		};
+
+		if ( node.skin >= 0 && node.skin < graph.skins.size() ) {
+			storage.joints[objectKeyName] = {};
+		}
+
+		auto& mesh = storage.meshes.map[graph.meshes[node.mesh]];
+		auto primitiveName = graph.primitives[node.mesh];
+		auto& primitives = storage.primitives.map[primitiveName];
+
+		pod::Instance::Bounds bounds = {};
+
+		auto& grouped = storage.instances[primitiveName];
+		for ( auto drawID = 0; drawID < primitives.size(); ++drawID ) {
+			pod::Instance newInstance = primitives[drawID].instance;
+			newInstance.objectID = node.object;
+			if ( node.skin >= 0 && node.skin < graph.skins.size() ) {
+				newInstance.jointID = allocateJointID( storage, keyedID(node.object) );
+			} else {
+				newInstance.jointID = -1;
+			}
+
+			bounds.min = uf::vector::min( bounds.min, newInstance.bounds.min );
+			bounds.max = uf::vector::max( bounds.max, newInstance.bounds.max );
+
+			grouped.emplace_back(newInstance);
+		}
+
+		bounds.center = (bounds.max + bounds.min) * 0.5f;
+		bounds.extent = uf::vector::abs(bounds.max - bounds.min) * 0.5f;
+
+		
+		{
+			auto phyziks = tag["physics"];
+			if ( !ext::json::isObject( phyziks ) ) phyziks = metadataJson["physics"];
+			else metadataJson["physics"] = phyziks;
+			
+			if ( ext::json::isObject( phyziks ) ) {
+				uf::stl::string type = phyziks["type"].as<uf::stl::string>();
+				bool isMesh = type == "mesh" || type == "hull";
+				if ( !isMesh ) {
+					if ( ext::json::isNull( metadataJson["physics"]["center"] ) ) metadataJson["physics"]["center"] = uf::vector::encode( bounds.center );
+					if ( ext::json::isNull( metadataJson["physics"]["extent"] ) ) metadataJson["physics"]["extent"] = uf::vector::encode( bounds.extent );
+					if ( ext::json::isNull( metadataJson["physics"]["min"] ) ) metadataJson["physics"]["min"] = uf::vector::encode( bounds.min );
+					if ( ext::json::isNull( metadataJson["physics"]["max"] ) ) metadataJson["physics"]["max"] = uf::vector::encode( bounds.max );
+				}
+			}
+		}
+	}
+
+	for ( auto childIndex : node.children ) {
+		uf::graph::process( graph, childIndex, entity );
+		graph.nodes[childIndex].parent = index;
+	}
+}

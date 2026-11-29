@@ -185,7 +185,7 @@ uf::Entity* uf::Entity::globalFindByName( const uf::stl::string& name ) {
 */
 	{
 		auto& scene = uf::scene::getCurrentScene();
-		auto/*&*/ graph = scene.getGraph();
+		auto graph = scene.getGraph();
 		for ( uf::Entity* entity : graph ) {
 			if ( entity->getName() == name ) return entity;
 		}

@@ -33,6 +33,7 @@ namespace spec {
 		public:
 			void pushEvent( const uf::Hooks::name_t& name, const pod::Hook::userdata_t& payload );
 			template<typename T> void pushEvent( const uf::Hooks::name_t& name, const T& payload );
+			void dispatchEvents(); // what the backends pushed since the last call, to the hooks: "window:Event" and the event's own name
 			static bool focused;
 
 			UF_API_CALL Window();

@@ -287,7 +287,7 @@ pod::Mount ext::valve::createVpkMount( const uf::stl::string& uri, int priority 
 		UF_MSG_WARNING("Could not resolve VPK path: {}", path);
 		state.path = path;
 	} else {
-		UF_MSG_DEBUG("Mounted VPK: {}", state.path);
+		UF_MSG_DEBUG_IN(Asset, "Mounted VPK: {}", state.path);
 	}
 	state.name = FMT_FORMAT("vpk://{}", path);
 

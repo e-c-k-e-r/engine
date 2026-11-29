@@ -418,16 +418,6 @@ void ext::vulkan::Texture::loadFromImage(
 	VkImageCreateFlags flags
 ) {
 	// for some reason this causes everything to get washed out
-#if 0
-	format = (VkFormat) image.getFormat( srgb );
-	
-	// convert non-vulkan formats
-	switch ( format ) {
-		case enums::Format::R8G8B8A8_RGBE:
-			format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
-		break;
-	}
-#else
 	switch ( image.getChannels() ) {
 		// R
 		case 1:
@@ -469,7 +459,6 @@ void ext::vulkan::Texture::loadFromImage(
 			UF_EXCEPTION("Vulkan error: unsupported channels of {}", image.getChannels() );
 		break;
 	}
-#endif
 
 	this->fromBuffers( 
 		(void*) image.getPixelsPtr(),
@@ -977,7 +966,7 @@ void ext::vulkan::Texture::generateMipmaps( VkCommandBuffer commandBuffer, uint3
 uf::Image ext::vulkan::Texture2D::screenshot( uint32_t layerID ) {
 	uf::Image image;
 	if ( !device ) {
-		UF_MSG_DEBUG("no device attached");
+		UF_MSG_DEBUG_IN(Render, "no device attached");
 		return image;
 	}
 	if ( !this->image || !this->width || !this->height ) return image;
@@ -1039,7 +1028,7 @@ uf::Image ext::vulkan::Texture2D::screenshot( uint32_t layerID ) {
 uf::Image ext::vulkan::Texture3D::screenshot( uint32_t layerID ) {
 	uf::Image image;
 	if ( !device ) {
-		UF_MSG_DEBUG("no device attached");
+		UF_MSG_DEBUG_IN(Render, "no device attached");
 		return image;
 	}
 	if ( !this->image || !this->width || !this->height ) return image;

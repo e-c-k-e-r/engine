@@ -198,7 +198,7 @@ void ext::vulkan::BaseRenderMode::_record() {
 	
 		auto& scene = uf::scene::getCurrentScene(); 
 		auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
-		auto/*&*/ graph = scene.getGraph();
+		auto graph = scene.getGraph();
 		for ( auto entity : graph ) {
 			if ( entity->hasComponent<ext::vulkan::Graphics>() ) {
 				auto& g = entity->getComponent<ext::vulkan::Graphics>();

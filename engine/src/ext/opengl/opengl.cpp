@@ -90,7 +90,7 @@ bool ext::opengl::states::frameAccumulateReset = false;
 namespace {
 	uf::stl::vector<ext::opengl::RenderMode*> fetchRenderModes( bool initGraphics = false ) {
 		auto& scene = uf::scene::getCurrentScene(); 
-		auto/*&*/ graph = scene.getGraph();
+		auto graph = scene.getGraph();
 
 		uf::stl::vector<uf::renderer::RenderMode*> renderModes = ext::opengl::renderModes;
 		for ( auto entity : graph ) {
@@ -293,142 +293,6 @@ void ext::opengl::initialize() {
 	uf::thread::execute( tasks );
 
 	// bind shaders
-#if 0
-/*
-	{
-		ext::opengl::Shader::bind( uf::io::root + "shaders/graph/cull.comp.spv", []( const ext::opengl::Shader& shader, const ext::opengl::Graphic& graphic ) {
-			uf::Mesh::Attribute position = {};
-			uf::Mesh::Attribute index = {};
-			uf::Mesh::Attribute indirect = {};
-		});
-	}
-*/
-	{
-		ext::opengl::Shader::bind( uf::io::root + "shaders/graph/instanced.vert.spv", [](const ext::opengl::Shader& shader, const ext::opengl::Graphic& graphic, void* userdata) {
-			if ( !userdata ) return;
-			uint8_t* verticesSrc = (uint8_t*) userdata;
-
-			uf::renderer::Buffer::Descriptor vertexBuffer = {};
-			uf::renderer::Buffer::Descriptor instancesBuffer = graphic.getStorage(0);
-			uf::renderer::Buffer::Descriptor materialsBuffer = graphic.getStorage(1);
-			uf::renderer::Buffer::Descriptor texturesBuffer  = graphic.getStorage(2);
-
-			for ( auto& buffer : graphic.buffers ) {
-				if ( (buffer.usage & uf::renderer::enums::Buffer::VERTEX) && !vertexBuffer.buffer ) vertexBuffer = buffer.descriptor;
-			}
-
-			if ( !vertexBuffer.buffer || !instancesBuffer.buffer ) return;
-
-			size_t vertexStride = graphic.descriptor.attributes.vertex.size;
-			size_t vertices = vertexBuffer.range / vertexStride;
-			
-			uf::renderer::AttributeDescriptor 	vertexAttributePosition,
-											vertexAttributeUv,
-											vertexAttributeNormal;
-
-			for ( auto& attribute : graphic.descriptor.attributes.vertex.descriptor ) {
-				if ( attribute.name == "position" ) vertexAttributePosition = attribute;
-				else if ( attribute.name == "normal" ) vertexAttributeNormal = attribute;
-				else if ( attribute.name == "uv" ) vertexAttributeUv = attribute;
-			}
-			if ( vertexAttributePosition.name == "" ||  vertexAttributeUv.name == "" ) return;
-			bool hasNormals = vertexAttributeNormal.name != "";
-			// GPU-buffer based command dispatching
-
-			// CPU-buffer based command dispatching
-			pod::Matrix4f* instances 			= (pod::Matrix4f*) ( graphic.device->getBuffer( instancesBuffer.buffer ) + instancesBuffer.offset );
-			pod::Material::Storage* materials 	= (pod::Material::Storage*) ( graphic.device->getBuffer( materialsBuffer.buffer ) + materialsBuffer.offset );
-			pod::Texture::Storage*  textures 	= (pod::Texture::Storage*) ( graphic.device->getBuffer( texturesBuffer.buffer ) + texturesBuffer.offset );
-			size_t instancesCount = instancesBuffer.range / sizeof(pod::Matrix4f);
-			size_t materialsCount = materialsBuffer.range / sizeof(pod::Material::Storage);
-			size_t texturesCount  = texturesBuffer.range / sizeof(pod::Texture::Storage);
-
-			uint8_t* vertexSrcPointer = (uint8_t*) ( verticesSrc );
-			uint8_t* vertexDstPointer = (uint8_t*) ( graphic.device->getBuffer( vertexBuffer.buffer ) + vertexBuffer.offset );
-			vertexSrcPointer += vertexBuffer.offset;
-
-			for ( size_t currentIndex = 0; currentIndex < vertices; ++currentIndex ) {
-				uint8_t* vertexSrc = vertexSrcPointer + (currentIndex * vertexStride);
-				uint8_t* vertexDst = vertexDstPointer + (currentIndex * vertexStride);
-			
-				const pod::Vector3f& position = *((pod::Vector3f*) (vertexSrc + vertexAttributePosition.offset));
-				const pod::Vector2f& uv = *((pod::Vector2f*) (vertexSrc + vertexAttributeUv.offset));
-
-				pod::Vector3f& positionDst 	= *((pod::Vector3f*) (vertexDst + vertexAttributePosition.offset));
-				pod::Vector2f& uvDst 		= *((pod::Vector2f*) (vertexDst + vertexAttributeUv.offset));
-
-				// to-do: update this
-				auto& model = instances[id.x];
-				auto& material = materials[id.y];
-				auto& texture = textures[material.indexAlbedo];
-
-				positionDst = uf::matrix::multiply<float>( model, position, 1.0f );
-				
-				if ( hasNormals ) {
-					const pod::Vector3f& normal = *((pod::Vector3f*) (vertexSrc + vertexAttributeNormal.offset));
-					pod::Vector3f& normalDst 	= *((pod::Vector3f*) (vertexDst + vertexAttributeNormal.offset));
-					normalDst = uf::vector::normalize( uf::matrix::multiply<float>( model, normal, 0.0f ) );
-				}
-			}
-		});
-		ext::opengl::Shader::bind( uf::io::root + "shaders/graph/skinned.vert.spv", [](const ext::opengl::Shader& shader, const ext::opengl::Graphic& graphic, void* userdata) {
-			if ( !userdata ) return;
-			uint8_t* verticesSrc = (uint8_t*) userdata;
-
-			uf::renderer::Buffer::Descriptor vertexBuffer = {};
-			uf::renderer::Buffer::Descriptor jointsBuffer = graphic.getStorage(0);
-
-			for ( auto& buffer : graphic.buffers ) {
-				if ( (buffer.usage & uf::renderer::enums::Buffer::VERTEX) && !vertexBuffer.buffer ) vertexBuffer = buffer.descriptor;
-			}
-			if ( !vertexBuffer.buffer || !jointsBuffer.buffer ) return;
-
-			size_t vertexStride = graphic.descriptor.attributes.vertex.size;
-			size_t vertices = vertexBuffer.range / vertexStride;
-			
-			uf::renderer::AttributeDescriptor 	vertexAttributePosition,
-											vertexAttributeNormal,
-											vertexAttributeJoints,
-											vertexAttributeWeights;
-
-			for ( auto& attribute : graphic.descriptor.attributes.vertex.descriptor ) {
-				if ( attribute.name == "position" ) 		vertexAttributePosition = attribute;
-				else if ( attribute.name == "normal" ) 		vertexAttributeNormal = attribute;
-				else if ( attribute.name == "joints" ) 		vertexAttributeJoints = attribute;
-				else if ( attribute.name == "weights" ) 	vertexAttributeWeights = attribute;
-			}
-			if ( vertexAttributePosition.name == "" || vertexAttributeJoints.name == "" || vertexAttributeWeights.name == "" ) return;
-			bool hasNormals = vertexAttributeNormal.name != "";
-			// GPU-buffer based command dispatching
-
-			// CPU-buffer based command dispatching
-			pod::Matrix4f* jointMatrices = (pod::Matrix4f*) ( graphic.device->getBuffer( jointsBuffer.buffer ) + jointsBuffer.offset );
-			size_t jointsCount = jointsBuffer.range / sizeof(pod::Matrix4f);
-
-			uint8_t* vertexSrcPointer = (uint8_t*) ( verticesSrc );
-			uint8_t* vertexDstPointer = (uint8_t*) ( graphic.device->getBuffer( vertexBuffer.buffer ) + vertexBuffer.offset );
-			vertexSrcPointer += vertexBuffer.offset;
-			for ( size_t currentIndex = 0; currentIndex < vertices; ++currentIndex ) {
-				uint8_t* vertexSrc = vertexSrcPointer + (currentIndex * vertexStride);
-				uint8_t* vertexDst = vertexDstPointer + (currentIndex * vertexStride);
-			
-				const pod::Vector3f& position = *((pod::Vector3f*) (vertexSrc + vertexAttributePosition.offset));
-				const pod::Vector4ui& joints = *((pod::Vector4ui*) (vertexSrc + vertexAttributeJoints.offset));
-				const pod::Vector4f& weights = *((pod::Vector4f*) (vertexSrc + vertexAttributeWeights.offset));
-
-				pod::Vector3f& positionDst 	= *((pod::Vector3f*) (vertexDst + vertexAttributePosition.offset));
-				pod::Matrix4f model = jointMatrices[joints[0]] * weights[0] + jointMatrices[joints[1]] * weights[1] + jointMatrices[joints[2]] * weights[2] + jointMatrices[joints[3]] * weights[3];
-				
-				positionDst = uf::matrix::multiply<float>( model, position, 1.0f );
-				if ( hasNormals ) {
-					const pod::Vector3f& normal = *((pod::Vector3f*) (vertexSrc + vertexAttributeNormal.offset));
-					pod::Vector3f& normalDst 	= *((pod::Vector3f*) (vertexDst + vertexAttributeNormal.offset));
-					normalDst = uf::vector::normalize( uf::matrix::multiply<float>( model, normal, 0.0f ) );
-				}
-			}
-		});
-	}
-#endif
 }
 void ext::opengl::tick(){
 	ext::opengl::mutex.lock();
@@ -454,7 +318,7 @@ void ext::opengl::tick(){
 	}
 
 	auto& scene = uf::scene::getCurrentScene(); 
-	auto/*&*/ graph = scene.getGraph();
+	auto graph = scene.getGraph();
 	for ( auto entity : graph ) {
 		if ( entity->hasComponent<ext::opengl::Graphics>() ) {
 			auto& graphics = entity->getComponent<ext::opengl::Graphics>();
