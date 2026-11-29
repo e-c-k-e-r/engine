@@ -38,6 +38,8 @@ namespace uf {
 		void UF_API setColliderCategory( pod::PhysicsBody&, const uf::stl::string& );
 		void UF_API setColliderMask( pod::PhysicsBody&, uint32_t mask = pod::Collider::MASK_ALL );
 		void UF_API setColliderMask( pod::PhysicsBody&, const uf::stl::string& );
+		// puts the body in a group, as its `index`th (0 to 63), that does not collide with those of the group whose bit is in `ignores` (see pod::Collider)
+		void UF_API setColliderGroup( pod::PhysicsBody&, uint32_t group, uint32_t index, uint64_t ignores = 0 );
 		void UF_API setGravity( pod::PhysicsBody&, const pod::Vector3f& = { NAN, NAN, NAN } );
 		pod::Vector3f UF_API getGravity( pod::PhysicsBody& );
 

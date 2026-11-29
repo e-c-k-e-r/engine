@@ -1,0 +1,29 @@
+{
+	"type": "Object",
+	"name": "Citizen",
+	"import": "/model.json",
+	// HL2's male_02 from the game's VPKs (the engine mounts them at start up): a skeleton of 56 bones and the skin that follows it
+	"assets": [
+		"valve://models/humans/group01/male_02.mdl"
+	],
+	"transform": {
+		"position": [ 3, 3, -6 ],
+		"rotation": { "axis": [ 0, 1, 0 ], "angle": 0 },
+		"scale": [ 1, 1, 1 ]
+	},
+	"metadata": {
+		"graph": {
+			"key": "Citizen",
+			"exporter": { "enabled": false, "unwrap": false, "optimize": false },
+			"baking": { "enabled": false },
+			"renderer": { "skinned": true },
+			"valve": { "scale": 0.0254 },
+			// the reference pose of a Source model is a T: its arms hang (the reference mesh has them 50 degrees below horizontal already) and its elbows are a little bent (degrees about the bone's own axes, which is what the file's limits are about too)
+			"ragdoll": { "pose": {
+				"ValveBiped.Bip01_R_UpperArm": [ 0, -40, 0 ], "ValveBiped.Bip01_L_UpperArm": [ 0, 40, 0 ],
+				"ValveBiped.Bip01_R_Forearm": [ 0, 0, -25 ], "ValveBiped.Bip01_L_Forearm": [ 0, 0, -25 ]
+			} },
+			"physics": { "ragdoll": true }
+		}
+	}
+}

@@ -259,9 +259,9 @@ uf::asset::Payload uf::asset::resolveToPayload( const uf::stl::string& uri, cons
 	#if UF_USE_GLTF
 		{ "glb",  	uf::asset::Type::GRAPH },
 		{ "gltf", 	uf::asset::Type::GRAPH },
-		{ "mdl",  	uf::asset::Type::GRAPH },
 	#endif
 		{ "bsp",  	uf::asset::Type::GRAPH },
+		{ "mdl",  	uf::asset::Type::GRAPH },
 		{ "mis",  	uf::asset::Type::GRAPH },
 	};
 

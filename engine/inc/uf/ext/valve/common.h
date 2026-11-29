@@ -25,6 +25,7 @@ namespace impl {
 	uf::stl::string readString( std::ifstream& file );
 	bool parseKeyValue( const uf::stl::string& line, uf::stl::string& key, uf::stl::string& value );
 	size_t addMaterial( pod::Graph& graph, const uf::stl::string& name, int32_t& textureID );
+	void loadMaterialImages( pod::Graph& graph, pod::Graph::Storage& storage ); // the images of the materials that were added (from their VMT and VTF)
 	inline size_t addMaterial( pod::Graph& graph, const uf::stl::string& name ) {
 		int32_t textureID = -1;
 		return impl::addMaterial( graph, name, textureID );

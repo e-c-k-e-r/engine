@@ -306,7 +306,7 @@ namespace pod {
 			CATEGORY_TRIGGER		= 1 << 4,
 			CATEGORY_PROJECTILE		= 1 << 5,
 			CATEGORY_INTERACTABLE	= 1 << 6,
-			CATEGORY_RAGDOLL		= 1 << 7, // the limbs of a ragdoll: they collide with the world, not with each other
+			CATEGORY_RAGDOLL		= 1 << 7, // the limbs of a ragdoll: they collide with the world and with other ragdolls, and with each other where their group says
 			CATEGORY_CHARACTER		= CATEGORY_PLAYER | CATEGORY_NPC,
 			CATEGORY_ALL			= 0xFFFFFFFF
 		};
@@ -315,7 +315,7 @@ namespace pod {
 			MASK_NONE 				= 0,
 			MASK_STATIC				= CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC | CATEGORY_PROJECTILE | CATEGORY_RAGDOLL,
 			MASK_DYNAMIC			= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC | CATEGORY_TRIGGER | CATEGORY_INTERACTABLE | CATEGORY_RAGDOLL,
-			MASK_RAGDOLL			= MASK_DYNAMIC & ~CATEGORY_RAGDOLL,
+			MASK_RAGDOLL			= MASK_DYNAMIC,
 			MASK_PLAYER				= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_NPC | CATEGORY_PROJECTILE | CATEGORY_TRIGGER | CATEGORY_INTERACTABLE | CATEGORY_RAGDOLL,
 			MASK_NPC				= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_PROJECTILE | CATEGORY_TRIGGER | CATEGORY_RAGDOLL,
 			MASK_TRIGGER			= CATEGORY_PLAYER | CATEGORY_NPC,
@@ -329,6 +329,12 @@ namespace pod {
 		pod::ShapeType type;
 		pod::CollisionMask category = Collider::CATEGORY_ALL;
 		pod::CollisionMask mask = Collider::MASK_ALL;
+
+		// Bodies that share a group (the limbs of one ragdoll: any 0 is no group) collide with each other, by their categories and masks, unless the group says not to: `groupIgnores` has a bit for the
+		// `groupIndex` (0 to 63) of each of the others it does not collide with. Setting it up is uf::physics::setColliderGroup
+		uint32_t group = 0;
+		uint32_t groupIndex = 0;
+		uint64_t groupIgnores = 0;
 
 		union {
 			pod::AABB aabb;

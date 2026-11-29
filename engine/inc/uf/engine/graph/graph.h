@@ -30,6 +30,7 @@ namespace pod {
 			uint32_t revision = (uint32_t) -1;
 			bool skinned = false;      // metadata["renderer"]["skinned"]
 			bool drawArmature = false; // metadata["debug"]["draw"]["armature"]
+			bool ragdolled = false;    // rigRagdoll has given the skin's joints bodies (not from the metadata: it is not recomputed with it)
 		} flags;
 
 		pod::Node root;

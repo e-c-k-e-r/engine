@@ -9,6 +9,7 @@
 #include <uf/utils/camera/camera.h>
 #include <uf/ext/xatlas/xatlas.h>
 #include <uf/ext/valve/bsp.h>
+#include <uf/ext/valve/mdl.h>
 #include <uf/ext/lgs/mis.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/math/physics/broadphase/bvh.h>
@@ -318,6 +319,7 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 #endif
 #if UF_USE_VALVE
 	if ( extension == "bsp" ) return ext::valve::loadBsp( graph, filename, metadata );
+	if ( extension == "mdl" ) return ext::valve::loadMdl( graph, filename, metadata );
 #endif
 #if UF_USE_LGS
 	if ( extension == "mis" ) return ext::lgs::loadMis( graph, filename, metadata );

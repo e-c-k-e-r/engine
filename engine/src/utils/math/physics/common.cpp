@@ -183,7 +183,9 @@ pod::PhysicsBody impl::physicsBodyTriView( const pod::PhysicsBody& body, size_t 
 }
 // checks whether or not two bodies would collide by mask
 bool impl::shouldCollide( const pod::Collider& a, const pod::Collider& b ) {
-	return ( a.category & b.mask ) && ( b.category & a.mask );
+	if ( !( ( a.category & b.mask ) && ( b.category & a.mask ) ) ) return false;
+	if ( a.group != 0 && a.group == b.group ) return !( ( a.groupIgnores >> b.groupIndex ) & 1 ) && !( ( b.groupIgnores >> a.groupIndex ) & 1 );
+	return true;
 }
 bool impl::shouldCollide( const pod::PhysicsBody& a, const pod::PhysicsBody& b ) {
 	if ( a.inverseMass == 0.0f && b.inverseMass == 0.0f ) return false; // this shouldn't ever happen if we're segregating static bodies from dynamic bodies in the broadphase

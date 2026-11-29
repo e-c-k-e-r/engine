@@ -7,7 +7,8 @@
 	"assets": [
 		{ "filename": "./light.json", "delay": 2 },
 		{ "filename": "./ragdoll.json", "delay": 2 },
-		{ "filename": "./animated.json", "delay": 2 }
+		{ "filename": "./animated.json", "delay": 2 },
+		{ "filename": "./citizen.json", "delay": 2 }
 	],
 	"metadata": {
 		"light": {

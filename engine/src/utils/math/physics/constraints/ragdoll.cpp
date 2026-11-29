@@ -90,7 +90,7 @@ void impl::solveRagdollPosition( pod::Constraint& constraint ) {
 	}
 }
 
-pod::Constraint& uf::physics::constrainRagdoll( pod::Constraint& constraint, const pod::Vector3f& p, const pod::Vector3f& lower, const pod::Vector3f& upper ) {
+pod::Constraint& uf::physics::constrainRagdoll( pod::Constraint& constraint, const pod::Vector3f& p, const pod::Vector3f& lower, const pod::Vector3f& upper, const pod::Quaternion<>* rest ) {
 	auto tA = impl::getTransform( *constraint.a );
 	auto tB = impl::getTransform( *constraint.b );
 
@@ -102,7 +102,7 @@ pod::Constraint& uf::physics::constrainRagdoll( pod::Constraint& constraint, con
 	joint.accumulatedImpulse = {};
 	joint.accumulatedAngularImpulse = {};
 
-	joint.restRelative = uf::quaternion::multiply( uf::quaternion::inverse( tA.orientation ), tB.orientation );
+	joint.restRelative = rest ? *rest : uf::quaternion::multiply( uf::quaternion::inverse( tA.orientation ), tB.orientation );
 	joint.lower = lower;
 	joint.upper = upper;
 

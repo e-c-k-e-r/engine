@@ -713,6 +713,11 @@ void uf::physics::setColliderCategory( pod::PhysicsBody& body, const uf::stl::st
 void uf::physics::setColliderMask( pod::PhysicsBody& body, uint32_t mask ) {
 	body.collider.mask = mask;
 }
+void uf::physics::setColliderGroup( pod::PhysicsBody& body, uint32_t group, uint32_t index, uint64_t ignores ) {
+	body.collider.group = group;
+	body.collider.groupIndex = index & 63;
+	body.collider.groupIgnores = ignores;
+}
 void uf::physics::setColliderMask( pod::PhysicsBody& body, const uf::stl::string& mask ) {
 	auto m = uf::string::uppercase( mask );
 	if ( m == "NONE" ) return uf::physics::setColliderMask( body, pod::Collider::MASK_NONE );

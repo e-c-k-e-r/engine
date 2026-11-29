@@ -43,6 +43,27 @@ namespace impl {
 		int32_t modelindex;
 	};
 
+	struct mstudiobone_t {
+		int32_t sznameindex;
+		int32_t parent;
+		int32_t bonecontroller[6];
+		pod::Vector3f pos;
+		pod::Vector4f quat;
+		pod::Vector3f rot;
+		pod::Vector3f posscale;
+		pod::Vector3f rotscale;
+		float poseToBone[12];
+		pod::Vector4f qAlignment;
+		int32_t flags;
+		int32_t proctype;
+		int32_t procindex;
+		int32_t physicsbone;
+		int32_t surfacepropidx;
+		int32_t contents;
+		int32_t unused[8];
+	};
+	static_assert( sizeof(mstudiobone_t) == 216, "mstudiobone_t is 216 bytes in the files" );
+
 	struct vertexFileHeader_t {
 		int32_t magic;
 		int32_t version;
@@ -202,7 +223,17 @@ namespace impl {
 #pragma pack(pop)
 }
 
-bool ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename ) {
+namespace impl {
+	// a bone as the node it becomes: where it sits in its parent, in the engine's axes and units
+	struct MdlBone {
+		uf::stl::string name;
+		int32_t parent = -1;
+		pod::Vector3f position = {};
+		pod::Quaternion<> orientation = { 0, 0, 0, 1 };
+	};
+
+	// Reads the mesh into `graph` (the bones too, when `bones` is given). The prefix is what the mesh's name starts with (the graph's key, when it has one)
+	bool readMdl( pod::Graph& graph, const uf::stl::string& filename, float scale, const uf::stl::string& prefix, uf::stl::vector<impl::MdlBone>* bones ) {
 	auto& storage = uf::graph::getStorage( graph );
 	uf::stl::vector<impl::Meshlet> meshlets;
 
@@ -221,6 +252,20 @@ bool ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename ) {
 
 	// Read metadata
 	graph.metadata["valve"]["models"][filename]["mass"] = mdlHdr->mass;
+
+	// read the skeleton: Source is right handed with z up, x forward and y left, and the engine is left handed with y up, z forward and x right.
+	// A position goes through the same swizzle the vertices do, and since that swap is a reflection a rotation turns into the one about the mirrored axis: (x, y, z, w) -> (y, -z, -x, w)
+	if ( bones ) {
+		bones->resize( mdlHdr->numbones );
+		for ( int i = 0; i < mdlHdr->numbones; ++i ) {
+			const impl::mstudiobone_t& src = *(const impl::mstudiobone_t*)( mdlBuffer.data() + mdlHdr->boneindex + i * sizeof(impl::mstudiobone_t) );
+			auto& bone = (*bones)[i];
+			bone.name = (const char*)( (const uint8_t*)&src + src.sznameindex );
+			bone.parent = src.parent;
+			bone.position = impl::convertPos( src.pos, scale );
+			bone.orientation = uf::quaternion::normalize( pod::Quaternion<>{ src.quat.y, -src.quat.z, -src.quat.x, src.quat.w } );
+		}
+	}
 
 	// Read VVD file
 	uf::stl::string vvdPath = filename.substr(0, filename.find_last_of('.')) + ".vvd";
@@ -348,7 +393,7 @@ bool ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename ) {
 
 								const auto& srcVert = lod0Vertices[mdlMesh.vertexoffset + originalVvdID];
 
-								vert.position = impl::convertPos( srcVert.m_vecPosition );
+								vert.position = impl::convertPos( srcVert.m_vecPosition, scale );
 								vert.normal = uf::vector::normalize( impl::convertPos( srcVert.m_vecNormal, 1.0f ) );
 								vert.tangent = {0.0f, 0.0f, 0.0f, 1.0f};
 
@@ -414,7 +459,7 @@ bool ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename ) {
 		return false;
 	}
 
-	auto meshName = filename;
+	auto meshName = prefix + filename;
 	graph.meshes.emplace_back(meshName);
 	graph.primitives.emplace_back(meshName);
 
@@ -424,5 +469,254 @@ bool ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename ) {
 	mesh.compile( meshlets, primitives );
 
 	return true;
+	}
+}
+
+namespace impl {
+	// The collision data of a solid in a .phy (the file's own, IVP's: a header, then a tree of convex pieces, each a list of triangles that index its own list of points; in metres, in the space of the
+	// bone the solid is on, with IVP's axes) as the points and triangles of its hull, in the engine's units and axes and in the space of that bone (the points go (x, y, z) -> (z, y, x) negated for the
+	// engine's x and y: the solid's axes are Source's through (x, z, -y), and the engine's through (-y, z, x)), the triangles turned to face outwards, and the solid's centre of mass
+	struct PhyHull {
+		uf::stl::vector<pod::Vector3f> points;
+		uf::stl::vector<uint32_t> indices;
+		pod::Vector3f center = {};
+	};
+	bool readHull( const uint8_t* data, size_t size, float scale, impl::PhyHull& hull ) {
+		auto i32 = [&]( size_t at ) { int32_t v = 0; if ( at + 4 <= size ) std::memcpy( &v, data + at, 4 ); return v; };
+		auto f32 = [&]( size_t at ) { float v = 0; if ( at + 4 <= size ) std::memcpy( &v, data + at, 4 ); return v; };
+		if ( size < 28 + 48 || std::memcmp( data, "VPHY", 4 ) != 0 ) return false;
+
+		const float toEngine = scale / 0.0254f; // (the file's metres to the scale of the model)
+		auto convert = [&]( float x, float y, float z ) { return pod::Vector3f{ -z, -y, x } * toEngine; };
+
+		size_t surface = 28; // (the header: "VPHY", version, type, the surface's size, the drag axis areas and the size of the axis map)
+		hull.center = convert( f32( surface + 0 ), f32( surface + 4 ), f32( surface + 8 ) );
+		int32_t root = i32( surface + 32 );
+
+		// the tree: a node is 28 bytes (the offset of its right child, the offset of its ledge, which is 0 unless it is a leaf, and a bound) and the left child follows it. A ledge is 16 bytes and
+		// then its triangles, 16 each (the first of three edges' point indices at +4, 4 bytes an edge), with its points at the offset it gives
+		uf::stl::unordered_map<uint64_t, uint32_t> remap;
+		uf::stl::vector<size_t> pending = { surface + (size_t) root };
+		size_t guard = 0;
+		while ( !pending.empty() && ++guard < 100000 ) {
+			size_t node = pending.back(); pending.pop_back();
+			if ( node + 28 > size ) return false;
+			int32_t right = i32( node ), ledgeOffset = i32( node + 4 );
+			if ( ledgeOffset == 0 ) {
+				pending.emplace_back( node + (size_t) right );
+				pending.emplace_back( node + 28 );
+				continue;
+			}
+			size_t ledge = node + (size_t) ledgeOffset;
+			size_t points = ledge + (size_t) i32( ledge );
+			int16_t triangles = 0;
+			if ( ledge + 16 > size ) return false;
+			std::memcpy( &triangles, data + ledge + 12, 2 );
+			for ( int t = 0; t < triangles; ++t ) {
+				size_t triangle = ledge + 16 + (size_t) t * 16;
+				uint32_t corner[3];
+				for ( int e = 0; e < 3; ++e ) {
+					uint32_t index = (uint32_t) i32( triangle + 4 + e * 4 ) & 0xFFFF;
+					uint64_t key = ( (uint64_t) ledge << 16 ) | index;
+					auto found = remap.find( key );
+					if ( found == remap.end() ) {
+						found = remap.emplace( key, (uint32_t) hull.points.size() ).first;
+						hull.points.emplace_back( convert( f32( points + index * 16 + 0 ), f32( points + index * 16 + 4 ), f32( points + index * 16 + 8 ) ) );
+					}
+					corner[e] = found->second;
+				}
+				if ( corner[0] == corner[1] || corner[1] == corner[2] || corner[0] == corner[2] ) continue;
+				hull.indices.insert( hull.indices.end(), { corner[0], corner[1], corner[2] } );
+			}
+		}
+		if ( hull.points.size() < 4 || hull.indices.size() < 12 ) return false;
+
+		// facing outwards: away from the middle of the points (a convex piece is on one side of each of its faces; the file's winding does not survive a change of handedness)
+		pod::Vector3f middle = {};
+		for ( auto& p : hull.points ) middle += p;
+		middle = middle / (float) hull.points.size();
+		for ( size_t i = 0; i + 2 < hull.indices.size(); i += 3 ) {
+			auto& a = hull.points[hull.indices[i]];
+			auto& b = hull.points[hull.indices[i + 1]];
+			auto& c = hull.points[hull.indices[i + 2]];
+			if ( uf::vector::dot( uf::vector::cross( b - a, c - a ), a - middle ) < 0.0f ) std::swap( hull.indices[i + 1], hull.indices[i + 2] );
+		}
+		return true;
+	}
+
+	// What a model's .phy says about it as a ragdoll, as the description the rigger reads (graph.metadata["ragdoll"]): the solids (a body each, by the name of the bone it is on, with its mass and
+	// damping, and the body it hangs from), the limits of the joints between them (degrees: the minimum and maximum about each of the joint's three axes), the pairs of solids that collide with each other
+	// (the rest of them, the file means, do not: a forearm against the chest, a foot against the other leg) and the total mass.
+	// The file is a header, the collision data of each solid (a convex mesh: not read here) and then text of key-values in blocks.
+	bool readPhy( pod::Graph& graph, const uf::stl::string& filename, float scale ) {
+		uf::stl::string phyPath = filename.substr( 0, filename.find_last_of('.') ) + ".phy";
+		uf::stl::vector<uint8_t> buffer;
+		if ( !uf::io::readAsBuffer( buffer, phyPath ) || buffer.size() < 16 ) return false;
+
+		int32_t headerSize = *(const int32_t*)( buffer.data() + 0 );
+		int32_t solids = *(const int32_t*)( buffer.data() + 8 );
+		size_t offset = headerSize;
+		uf::stl::vector<impl::PhyHull> hulls( solids > 0 ? solids : 0 );
+		uf::stl::vector<bool> hasHull( hulls.size(), false );
+		for ( int32_t i = 0; i < solids; ++i ) {
+			if ( offset + 4 > buffer.size() ) return false;
+			size_t length = (size_t) *(const int32_t*)( buffer.data() + offset );
+			if ( offset + 4 + length > buffer.size() ) return false;
+			hasHull[i] = impl::readHull( buffer.data() + offset + 4, length, scale, hulls[i] );
+			offset += 4 + length;
+		}
+		if ( offset >= buffer.size() ) return false;
+
+		uf::stl::string text( (const char*) buffer.data() + offset, buffer.size() - offset );
+		uf::stl::vector<ext::json::Value> bodies, constraints;
+		uf::stl::vector<std::pair<int32_t, int32_t>> collisions; // the pairs of solids the file lets collide
+		uf::stl::vector<uf::stl::string> names; // the name of solid n
+		float totalMass = 0.0f;
+
+		uf::stl::string block, key, value;
+		ext::json::Value current = ext::json::Value();
+		std::istringstream stream( text );
+		uf::stl::string line;
+		auto flush = [&]() {
+			if ( block == "solid" ) {
+				names.emplace_back( current["name"].as<uf::stl::string>("") );
+				bodies.emplace_back( current );
+			} else if ( block == "ragdollconstraint" ) constraints.emplace_back( current );
+			block = "";
+			current = ext::json::Value();
+		};
+		while ( std::getline( stream, line ) ) {
+			while ( !line.empty() && ( line.back() == '\r' || line.back() == ' ' ) ) line.pop_back();
+			if ( line.empty() ) continue;
+			if ( line == "}" ) { flush(); continue; }
+			if ( line == "{" ) continue;
+			if ( line.front() != '"' ) { // a block is its name and then its brace (on the line or the next)
+				block = line;
+				if ( block.back() == '{' ) block.pop_back();
+				while ( !block.empty() && block.back() == ' ' ) block.pop_back();
+				continue;
+			}
+			if ( !impl::parseKeyValue( line, key, value ) ) continue;
+			if ( block == "editparams" && key == "totalmass" ) totalMass = std::strtof( value.c_str(), NULL );
+			if ( block == "collisionrules" && key == "collisionpair" ) {
+				int a = -1, b = -1;
+				if ( std::sscanf( value.c_str(), "%d,%d", &a, &b ) == 2 ) collisions.emplace_back( a, b );
+				continue;
+			}
+			current[key] = impl::processValue( value );
+		}
+
+		auto& ragdoll = graph.metadata["ragdoll"]; // (what the entity said about it, a pose, stays)
+		ragdoll["mass"] = totalMass;
+		ragdoll["bodies"] = ext::json::array();
+		ragdoll["constraints"] = ext::json::array();
+		for ( size_t solidIndex = 0; solidIndex < bodies.size(); ++solidIndex ) {
+			auto& solid = bodies[solidIndex];
+			ext::json::Value body = ext::json::Value();
+			body["name"] = solid["name"];
+			body["parent"] = solid["parent"]; // (the first solid is its own parent)
+			body["mass"] = solid["mass"].as<float>( 0.0f );
+			body["damping"] = solid["damping"].as<float>( 0.0f );
+			body["rotdamping"] = solid["rotdamping"].as<float>( 0.0f );
+			if ( solidIndex < hulls.size() && hasHull[solidIndex] ) {
+				auto& hull = hulls[solidIndex];
+				body["hull"]["center"] = uf::vector::encode( hull.center );
+				body["hull"]["points"] = ext::json::array();
+				for ( auto& p : hull.points ) { body["hull"]["points"].emplace_back( p.x ); body["hull"]["points"].emplace_back( p.y ); body["hull"]["points"].emplace_back( p.z ); }
+				body["hull"]["indices"] = ext::json::array();
+				for ( auto i : hull.indices ) body["hull"]["indices"].emplace_back( i );
+			}
+			ragdoll["bodies"].emplace_back( body );
+		}
+		for ( auto& src : constraints ) {
+			int32_t parent = src["parent"].as<int32_t>( -1 ), child = src["child"].as<int32_t>( -1 );
+			if ( parent < 0 || child < 0 || parent >= (int32_t) names.size() || child >= (int32_t) names.size() ) continue;
+			ext::json::Value constraint = ext::json::Value();
+			constraint["parent"] = names[parent];
+			constraint["child"] = names[child];
+			constraint["limits"] = ext::json::array();
+			for ( auto axis : { "x", "y", "z" } ) {
+				constraint["limits"].emplace_back( src[uf::stl::string(axis) + "min"].as<float>( 0.0f ) );
+				constraint["limits"].emplace_back( src[uf::stl::string(axis) + "max"].as<float>( 0.0f ) );
+			}
+			ragdoll["constraints"].emplace_back( constraint );
+		}
+		ragdoll["collide"] = ext::json::array();
+		for ( auto& [a, b] : collisions ) {
+			if ( a < 0 || b < 0 || a >= (int32_t) names.size() || b >= (int32_t) names.size() ) continue;
+			ext::json::Value pair = ext::json::array();
+			pair.emplace_back( names[a] );
+			pair.emplace_back( names[b] );
+			ragdoll["collide"].emplace_back( pair );
+		}
+		return !bodies.empty();
+	}
+}
+
+bool ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename ) {
+	return impl::readMdl( graph, filename, impl::sourceToMeters, "", NULL );
+}
+
+void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, const uf::Serializer& metadata ) {
+	uf::graph::preprocess( graph, metadata, filename );
+	auto& storage = uf::graph::getStorage( graph );
+
+	uf::stl::string key = graph.metadata["key"].as<uf::stl::string>("");
+	if ( key != "" ) key += ":";
+	float scale = graph.metadata["valve"]["scale"].as<float>( impl::sourceToMeters ); // (a map's units are 0.07 m, a person's inch is 0.0254 m)
+
+	uf::stl::vector<impl::MdlBone> bones;
+	int32_t meshID = (int32_t) graph.meshes.size();
+	if ( !impl::readMdl( graph, filename, scale, key, &bones ) ) return;
+
+	// the nodes: the bones, each at its own index (that is what the vertices' joints refer to), then the one that is the model
+	const int32_t modelID = (int32_t) bones.size();
+	graph.nodes.resize( bones.size() + 1 );
+	for ( int32_t i = 0; i < (int32_t) bones.size(); ++i ) {
+		auto& node = graph.nodes[i];
+		node.name = bones[i].name;
+		node.index = i;
+		node.parent = bones[i].parent;
+		node.transform.position = bones[i].position;
+		node.transform.orientation = bones[i].orientation;
+		node.transform.scale = { 1, 1, 1 };
+		if ( node.parent < 0 ) graph.root.children.emplace_back( i );
+		else {
+			node.transform.reference = &graph.nodes[node.parent].transform;
+			graph.nodes[node.parent].children.emplace_back( i );
+		}
+	}
+	{
+		auto& node = graph.nodes[modelID];
+		node.name = uf::io::basename( filename );
+		node.index = modelID;
+		node.parent = -1;
+		node.mesh = meshID;
+		node.skin = 0;
+		graph.root.children.emplace_back( modelID );
+	}
+
+	// the skin: every bone is a joint, in the bone's own order. What takes a vertex from the pose the mesh is in to its bone is the inverse of the bone's place in that pose
+	{
+		auto& name = graph.skins.emplace_back( key + filename + ":skin" );
+		auto& skin = storage.skins[name];
+		skin.name = filename;
+		skin.joints.resize( bones.size() );
+		skin.inverseBindMatrices.resize( bones.size() );
+
+		for ( size_t i = 0; i < bones.size(); ++i ) {
+			skin.joints[i] = (int32_t) i;
+			skin.inverseBindMatrices[i] = uf::matrix::inverse( uf::transform::model( graph.nodes[i].transform ) ); // (the model of a transform is its place in the world: it goes up through its references)
+		}
+	}
+
+	impl::loadMaterialImages( graph, storage );
+	if ( !impl::readPhy( graph, filename, scale ) ) UF_MSG_DEBUG_IN( Asset, "No physics for the model: {}", filename );
+
+	graph.metadata["exporter"]["unwrap"] = false; // (the mesh has its own UVs, and nothing is baked)
+	graph.metadata["baking"]["enabled"] = false;
+	if ( filename.starts_with("valve://") ) graph.metadata["exporter"]["enabled"] = false;
+
+	uf::graph::postprocess( graph );
 }
 #endif

@@ -208,3 +208,50 @@ TEST(RagdollJoint_TwistStopsAtItsLimit, {
 	EXPECT_TRUE( uf::vector::norm( arm.b->angularVelocity ) < 0.5f );
 	uf::physics::settings = saved;
 })
+TEST(RagdollJoint_PullsAnArmThatStartsPastItsLimitBackInside, {
+	auto saved = uf::physics::settings;
+	// made at rest, then turned 1.5 radians about z with its limit at 0.5: it has to come back
+	Arm arm( { -0.5f, 0, -0.5f }, { 0.5f, 0, 0.5f }, false );
+	const float start = 1.5f;
+	arm.b->transform->orientation = uf::quaternion::axisAngle( pod::Vector3f{ 0, 0, 1 }, start );
+	arm.b->transform->position = pod::Vector3f{ std::cos( start ), std::sin( start ), 0 } * 0.5f;
+	arm.run( 1.0f );
+	EXPECT_NEAR( arm.turned().z, 0.5f, 0.06f );
+	EXPECT_TRUE( arm.gap() < 2.0e-3f );
+	uf::physics::settings = saved;
+})
+
+namespace {
+	// two spheres a little inside each other, in no gravity: how far apart they are after a second
+	float separation( uint32_t groupA, uint64_t ignoresA, uint32_t groupB, uint64_t ignoresB ) {
+		pod::World world;
+		world.gravity = { 0, 0, 0 };
+		uf::Object objectA, objectB;
+		auto& a = uf::physics::create( world, objectA, 1.0f );
+		auto& b = uf::physics::create( world, objectB, 1.0f );
+		uf::physics::initialize( a, pod::Sphere{ 0.5f } );
+		uf::physics::initialize( b, pod::Sphere{ 0.5f } );
+		a.transform->position = { 0, 0, 0 };
+		b.transform->position = { 0.8f, 0, 0 };
+		uf::physics::setColliderCategory( a, pod::Collider::CATEGORY_RAGDOLL );
+		uf::physics::setColliderCategory( b, pod::Collider::CATEGORY_RAGDOLL );
+		uf::physics::setColliderMask( a, pod::Collider::MASK_RAGDOLL );
+		uf::physics::setColliderMask( b, pod::Collider::MASK_RAGDOLL );
+		uf::physics::setColliderGroup( a, groupA, 0, ignoresA );
+		uf::physics::setColliderGroup( b, groupB, 1, ignoresB );
+		const float dt = 1.0f / 60.0f;
+		for ( int i = 0; i < 60; ++i ) uf::physics::substep( world, dt, uf::physics::settings.substeps );
+		float distance = uf::vector::distance( impl::getTransform( a ).position, impl::getTransform( b ).position );
+		uf::physics::destroy( objectA );
+		uf::physics::destroy( objectB );
+		return distance;
+	}
+}
+TEST(ColliderGroup_BodiesOfOneGroupCollideUnlessTheirGroupSaysNot, {
+	auto saved = uf::physics::settings;
+	EXPECT_TRUE( separation( 1, 0, 1, 0 ) > 0.95f ); // (pushed apart: 0.5 + 0.5)
+	EXPECT_NEAR( separation( 1, 1ull << 1, 1, 1ull << 0 ), 0.8f, 0.01f ); // each ignoring the other: they pass through
+	EXPECT_NEAR( separation( 1, 1ull << 1, 1, 0 ), 0.8f, 0.01f ); // one is enough
+	EXPECT_TRUE( separation( 1, ~0ull, 2, ~0ull ) > 0.95f ); // two groups are strangers: the bits mean nothing between them
+	uf::physics::settings = saved;
+})
