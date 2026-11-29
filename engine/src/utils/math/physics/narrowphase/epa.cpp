@@ -52,7 +52,7 @@ pod::Face impl::makeFace( const pod::SupportPoint& a, const pod::SupportPoint& b
 	return face;
 };
 
-void impl::getSupportFace( const pod::PhysicsBody& body, const pod::Vector3f& dir, pod::Vector3f outPoly[4], int& outCount ) {
+void impl::getSupportFace( const pod::PhysicsBody& body, const pod::Vector3f& dir, pod::Vector3f outPoly[MAX_SUPPORT_FACE], int& outCount ) {
 	outCount = 0;
 	const auto transform = impl::getTransform(body);
 	pod::Vector3f localDir = uf::quaternion::rotate(uf::quaternion::inverse(transform.orientation), dir);
@@ -161,6 +161,7 @@ void impl::getSupportFace( const pod::PhysicsBody& body, const pod::Vector3f& di
 
 			float bestDot = -FLT_MAX;
 			pod::Triangle bestTri;
+			pod::Vector3f bestNormal = {};
 
 			for ( auto viewIdx = 0; viewIdx < mesh.buffer_views.size(); ++viewIdx ) {
 				if ( 0 <= selectedViewIdx && selectedViewIdx != viewIdx ) continue;
@@ -175,13 +176,73 @@ void impl::getSupportFace( const pod::PhysicsBody& body, const pod::Vector3f& di
 					if ( d > bestDot ) {
 						bestDot = d;
 						bestTri = tri;
+						bestNormal = normal;
 					}
 				}
 			}
-			outCount = 3;
-			FOR_EACH(3, {
-				outPoly[i] = impl::apply(transform, bestTri.points[i]);
-			});
+
+			// a face of a hull is a polygon, and the mesh of it has cut it into triangles (a box's face is two, a cylinder's cap is a fan): the support face is that polygon and not the one
+			// triangle of it that happens to be the most against the direction, which has only some of its corners (a box lying flat on a floor touched it with three of its four, and one on its
+			// edge with one of the two ends of the edge: nothing to hold it level, it rolled for ever)
+			const float scale = std::max( { uf::vector::norm( bestTri.points[1] - bestTri.points[0] ), uf::vector::norm( bestTri.points[2] - bestTri.points[1] ), uf::vector::norm( bestTri.points[0] - bestTri.points[2] ) } );
+			const float tolerance = std::max( scale * 1.0e-3f, 1.0e-6f );
+			const float planeOffset = uf::vector::dot( bestNormal, bestTri.points[0] );
+			constexpr int MAX_COPLANAR = 64;
+			pod::Vector3f corners[MAX_COPLANAR];
+			int cornerCount = 0;
+			for ( auto viewIdx = 0; viewIdx < mesh.buffer_views.size(); ++viewIdx ) {
+				if ( 0 <= selectedViewIdx && selectedViewIdx != viewIdx ) continue;
+
+				const auto& view = mesh.buffer_views[viewIdx];
+				auto& indices = view["index"];
+				auto& positions = view["position"];
+				for ( size_t i = 0; i < view.index.count / 3; ++i ) {
+					pod::Triangle tri = uf::mesh::fetchTriangle( view, indices, positions, i );
+					if ( uf::vector::dot( impl::triangleNormal( tri ), bestNormal ) < 0.9995f ) continue;
+					bool coplanar = true;
+					FOR_EACH(3, { coplanar = coplanar && std::fabs( uf::vector::dot( bestNormal, tri.points[i] ) - planeOffset ) <= tolerance; });
+					if ( !coplanar ) continue;
+					FOR_EACH(3, {
+						bool known = false;
+						for ( int k = 0; k < cornerCount && !known; ++k ) known = uf::vector::magnitude( corners[k] - tri.points[i] ) <= tolerance * tolerance;
+						if ( !known && cornerCount < MAX_COPLANAR ) corners[cornerCount++] = tri.points[i];
+					});
+				}
+			}
+
+			if ( cornerCount < 3 ) {
+				outCount = 3;
+				FOR_EACH(3, { outPoly[i] = impl::apply(transform, bestTri.points[i]); });
+				break;
+			}
+
+			// their outline, counter clockwise about the face's normal (a polygon's normal is the cross of its first edges, as the triangle's was): the convex hull of the corners in the plane
+			pod::Vector3f u = uf::vector::normalize( std::fabs( bestNormal.y ) < 0.9f ? uf::vector::cross( bestNormal, pod::Vector3f{ 0, 1, 0 } ) : uf::vector::cross( bestNormal, pod::Vector3f{ 1, 0, 0 } ) );
+			pod::Vector3f v = uf::vector::cross( bestNormal, u );
+			int order[MAX_COPLANAR];
+			float xs[MAX_COPLANAR], ys[MAX_COPLANAR];
+			for ( int i = 0; i < cornerCount; ++i ) { order[i] = i; xs[i] = uf::vector::dot( corners[i], u ); ys[i] = uf::vector::dot( corners[i], v ); }
+			std::sort( order, order + cornerCount, [&]( int a, int b ){ return xs[a] < xs[b] || ( xs[a] == xs[b] && ys[a] < ys[b] ); });
+			int outline[2 * MAX_COPLANAR];
+			int hullCount = 0;
+			auto cross2 = [&]( int o, int a, int b ){ return ( xs[a] - xs[o] ) * ( ys[b] - ys[o] ) - ( ys[a] - ys[o] ) * ( xs[b] - xs[o] ); };
+			for ( int i = 0; i < cornerCount; ++i ) { // (the lower half)
+				while ( hullCount >= 2 && cross2( outline[hullCount - 2], outline[hullCount - 1], order[i] ) <= 0.0f ) --hullCount;
+				outline[hullCount++] = order[i];
+			}
+			for ( int i = cornerCount - 2, lower = hullCount + 1; i >= 0; --i ) { // (the upper)
+				while ( hullCount >= lower && cross2( outline[hullCount - 2], outline[hullCount - 1], order[i] ) <= 0.0f ) --hullCount;
+				outline[hullCount++] = order[i];
+			}
+			--hullCount; // (the last is the first again)
+			if ( hullCount < 3 ) {
+				outCount = 3;
+				FOR_EACH(3, { outPoly[i] = impl::apply(transform, bestTri.points[i]); });
+				break;
+			}
+			// more corners than a manifold wants: every few of them, which is still a convex polygon of about the same shape
+			outCount = std::min( hullCount, MAX_SUPPORT_FACE );
+			for ( int i = 0; i < outCount; ++i ) outPoly[i] = impl::apply( transform, corners[outline[( i * hullCount ) / outCount]] );
 		} break;
 		// unsupported, fallback to single contact point
 		default: {
@@ -195,8 +256,8 @@ bool impl::generateClippingManifold( const pod::PhysicsBody& a, const pod::Physi
 
 	auto normal = contact.normal;
 
-	pod::Vector3f polyA[4];
-	pod::Vector3f polyB[4];
+	pod::Vector3f polyA[MAX_SUPPORT_FACE];
+	pod::Vector3f polyB[MAX_SUPPORT_FACE];
 	int countA = 0;
 	int countB = 0;
 	impl::getSupportFace(a, normal, polyA, countA);
@@ -228,7 +289,7 @@ bool impl::generateClippingManifold( const pod::PhysicsBody& a, const pod::Physi
 		// made a box-on-box contact push the other way whenever B's face was the reference, which is every tie)
 	}
 
-	pod::Vector3f clipBuffer[12]; // incCount (<=4) grows by at most 1 per reference edge (<=4)
+	pod::Vector3f clipBuffer[2 * MAX_SUPPORT_FACE + 4]; // incCount grows by at most 1 per reference edge
 	int clipCount = incCount;
 	for ( auto i = 0; i < incCount; ++i ) clipBuffer[i] = incPoly[i];
 
@@ -247,6 +308,7 @@ bool impl::generateClippingManifold( const pod::PhysicsBody& a, const pod::Physi
 
 	float refOffset = uf::vector::dot(refNormal, refPoly[0]);
 
+	const size_t firstPoint = manifold.points.size();
 	for (int i = 0; i < clipCount; ++i) {
 		float distance = uf::vector::dot(clipBuffer[i], refNormal) - refOffset;
 		// point is penetrating or touching
@@ -259,8 +321,65 @@ bool impl::generateClippingManifold( const pod::PhysicsBody& a, const pod::Physi
 		}
 	}
 
+	impl::reduceContacts( manifold.points, firstPoint );
 	if ( manifold.points.empty() ) manifold.points.emplace_back(contact);
 	return true;
+}
+
+void impl::reduceContacts( uf::stl::vector<pod::Contact>& points, size_t first, size_t maxCount ) {
+	if ( first >= points.size() ) return;
+
+	// the same point more than once (a floor of triangles: each one clipped the hull's face to itself, and where two meet both have the corner they share)
+	for ( size_t i = first; i < points.size(); ++i ) {
+		for ( size_t j = i + 1; j < points.size(); ) {
+			if ( uf::vector::magnitude( points[i].point - points[j].point ) < 1.0e-6f ) {
+				if ( points[j].penetration > points[i].penetration ) points[i] = points[j];
+				points.erase( points.begin() + j );
+			} else ++j;
+		}
+	}
+	const size_t count = points.size() - first;
+	if ( count <= maxCount || maxCount < 3 ) return;
+
+	uf::stl::vector<pod::Contact> candidates( points.begin() + first, points.end() );
+	uf::stl::vector<pod::Contact> kept;
+	std::vector<bool> taken( candidates.size(), false );
+	auto take = [&]( size_t i ){ taken[i] = true; kept.emplace_back( candidates[i] ); };
+
+	size_t a = 0;
+	for ( size_t i = 1; i < candidates.size(); ++i ) if ( candidates[i].penetration > candidates[a].penetration ) a = i;
+	take( a );
+	size_t b = a == 0 ? 1 : 0;
+	for ( size_t i = 0; i < candidates.size(); ++i ) if ( !taken[i] && uf::vector::magnitude( candidates[i].point - candidates[a].point ) > uf::vector::magnitude( candidates[b].point - candidates[a].point ) ) b = i;
+	take( b );
+
+	// one on each side of the line between the two: the farthest from it
+	const auto line = candidates[b].point - candidates[a].point;
+	const auto n = candidates[a].normal;
+	size_t high = candidates.size(), low = candidates.size();
+	float highSide = 0.0f, lowSide = 0.0f;
+	for ( size_t i = 0; i < candidates.size(); ++i ) {
+		if ( taken[i] ) continue;
+		float side = uf::vector::dot( uf::vector::cross( line, candidates[i].point - candidates[a].point ), n );
+		if ( side > highSide ) { highSide = side; high = i; }
+		if ( side < lowSide ) { lowSide = side; low = i; }
+	}
+	if ( high < candidates.size() ) take( high );
+	if ( low < candidates.size() && kept.size() < maxCount ) take( low );
+	// (all on one side: the next farthest from what is kept)
+	while ( kept.size() < maxCount ) {
+		size_t best = candidates.size(); float bestDistance = -1.0f;
+		for ( size_t i = 0; i < candidates.size(); ++i ) {
+			if ( taken[i] ) continue;
+			float nearest = FLT_MAX;
+			for ( auto& k : kept ) nearest = std::min( nearest, uf::vector::magnitude( candidates[i].point - k.point ) );
+			if ( nearest > bestDistance ) { bestDistance = nearest; best = i; }
+		}
+		if ( best >= candidates.size() ) break;
+		take( best );
+	}
+	points.erase( points.begin() + first, points.end() );
+	for ( auto& k : kept ) points.emplace_back( k );
 }
 
 uf::stl::vector<pod::Face> impl::initialPolytope( const pod::Simplex& s, const pod::Vector3f& interior ) {

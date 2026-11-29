@@ -482,6 +482,7 @@ namespace pod {
 		float timestep = 1.0f / 60.0f; // timestep for fixed step ticks
 		bool fixedStep = true; // run physics simulation with a fixed delta time (with accumulation), rather than rely on actual engine deltatime
 		uint32_t substeps = 4; // number of substeps per frame tick
+		float restitutionThreshold = 1.0f; // m/s: a pair that closes slower than this does not bounce, whatever its restitution (what a body settling on a floor does is tap it at a fraction of this, and a bounce for each of those is a body that never lies still). Box2D's velocity threshold
 		uint32_t reserveCount = 32; // amount of elements to reserve for vectors used in this system, to-do: have it tie to a memory pool allocator
 
 		uint32_t broadphaseBvhCapacity = 1; // number of bodies per leaf node

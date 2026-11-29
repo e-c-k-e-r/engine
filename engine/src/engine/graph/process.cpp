@@ -387,7 +387,9 @@ void uf::graph::process( pod::Graph& graph ) {
 		if ( spawnID == -1 && !spawns.empty() ) spawnID = uf::stl::random( spawns );
 		
 		auto& node = spawnID == -1 ? graph.root : graph.nodes[spawnID];
-		auto& child = /*graph.root.entity->*/node.entity->loadChild( "./player.json", false ); // to-do: do not hardcode this
+		// (the graph says which, `player`, when it has one of its own that is not what is found next to it: a scene whose world is not at the scale the stock one is made for)
+		const uf::stl::string playerFilename = graph.metadata["player"].is<uf::stl::string>() ? graph.metadata["player"].as<uf::stl::string>() : uf::stl::string( "./player.json" );
+		auto& child = /*graph.root.entity->*/node.entity->loadChild( playerFilename, false );
 		auto& childTransform = child.getComponent<pod::Transform<>>();
 
 		auto flatten = uf::transform::flatten( node.transform );

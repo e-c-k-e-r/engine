@@ -16,11 +16,16 @@ namespace impl {
 		impl::queryBVH( bvh, bounds, candidates );
 
 		bool hit = false;
-		// do collision per hull
-		for ( auto hullID : candidates ) {
+		const size_t firstPoint = manifold.points.size();
+		// do collision per hull: the candidates are triangles of it, with the id of the view (the convex piece) they are in packed in, and it is the view that is collided
+		uf::stl::vector<pod::BVH::index_t> views;
+		for ( auto candidate : candidates ) {
+			auto viewID = pod::BVH::unpackID( candidate ).first;
+			if ( std::find( views.begin(), views.end(), viewID ) == views.end() ) views.emplace_back( viewID );
+		}
+		for ( auto hullID : views ) {
 			size_t previousCount = manifold.points.size();
 			auto hullView = impl::physicsBodyHullView( hull, hullID );
-
 			pod::Simplex simplex;
 			if ( !impl::gjk( hullView, body, simplex ) ) continue;
 			auto result = impl::epa( hullView, body, simplex );
@@ -28,6 +33,7 @@ namespace impl {
 			hit = true;
 			for ( size_t i = previousCount; i < manifold.points.size(); ++i ) manifold.points[i].featureA = hullID;
 		}
+		if ( hit ) impl::reduceContacts( manifold.points, firstPoint );
 		return hit;
 	}
 }
@@ -69,8 +75,16 @@ bool impl::hullHull( const pod::PhysicsBody& a, const pod::PhysicsBody& b, pod::
 	impl::queryOverlaps( bvhA, bvhB, relTransform, pairs );
 
 	bool hit = false;
+	const size_t firstPoint = manifold.points.size();
 
-	for (auto [ viewIdA, viewIdB ] : pairs ) {
+	// (the BVHs are of triangles, their ids have the view of each packed in: the shapes collided are the views, once for each pair of them)
+	uf::stl::vector<std::pair<pod::BVH::index_t, pod::BVH::index_t>> collided;
+	for (auto [ packedA, packedB ] : pairs ) {
+		const auto viewIdA = pod::BVH::unpackID( packedA ).first;
+		const auto viewIdB = pod::BVH::unpackID( packedB ).first;
+		if ( std::find( collided.begin(), collided.end(), std::make_pair( viewIdA, viewIdB ) ) != collided.end() ) continue;
+		collided.emplace_back( viewIdA, viewIdB );
+
 		size_t previousCount = manifold.points.size();
 		auto viewA = impl::physicsBodyHullView( a, viewIdA );
 		auto viewB = impl::physicsBodyHullView( b, viewIdB );
@@ -86,6 +100,7 @@ bool impl::hullHull( const pod::PhysicsBody& a, const pod::PhysicsBody& b, pod::
 			manifold.points[i].featureB = viewIdB;
 		}
 	}
+	if ( hit ) impl::reduceContacts( manifold.points, firstPoint );
 	return hit;
 }
 

@@ -377,6 +377,7 @@
 			},
 			"async": false,
 			"fixed step": true,
+			"restitution threshold": 1.0, // m/s: a pair that closes slower does not bounce
 			"substeps": 4
 		},
 		"audio": {

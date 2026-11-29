@@ -380,6 +380,17 @@ namespace {
 		bool skinned = false; // some of the mesh follows this joint: one that has none gets a body that collides with nothing
 	};
 
+	// How much of its speed a limb leaves a floor with. VPhysics gives each surface an elasticity (what fraction of its energy a body keeps in an impact: surfaceproperties.txt, flesh has the default 0.25, and the
+	// two bodies' are multiplied), which is a speed of its square root: a ragdoll on concrete (0.2) thuds back at about a fifth of the speed it landed with. The speed is what this engine's restitution is, and the
+	// contact takes the smaller of the two bodies' (the floor has its own), so the limb says its own side of it
+	float restitutionOf( const uf::stl::string& surfaceprop ) {
+		static const uf::stl::unordered_map<uf::stl::string, float> elasticity = {
+			{ "player", 0.001f }, { "wood", 0.1f }, { "solidmetal", 0.1f }, { "ice", 0.1f }, { "concrete", 0.2f }, { "rubber", 0.2f }, { "tile", 0.3f }, { "carpet", 0.01f }, { "dirt", 0.01f }, { "metal", 0.25f },
+		};
+		auto it = elasticity.find( surfaceprop );
+		return std::sqrt( it != elasticity.end() ? it->second : 0.25f ); // (flesh and everything else: the default)
+	}
+
 	// The meshes of the hulls a model's ragdoll is made of (they are what its bodies' colliders point at, so they live as long as the program: one for each joint of each model, however many of it there are)
 	uf::Mesh* hullMesh( const uf::stl::string& key, ext::json::Value& hull, const pod::Vector3f& center ) {
 		static std::deque<uf::Mesh> meshes;
@@ -555,7 +566,7 @@ void uf::graph::rigRagdoll( pod::Graph& graph, pod::Node& node ) {
 	auto shapes = ::limbShapes( graph, node, rig );
 
 	// what the model says about each body and each joint, by the name of the joint they are on (the child's, for a joint between two)
-	struct Said { float mass = 0.0f, damping = -1.0f, rotdamping = -1.0f; ext::json::Value hull; };
+	struct Said { float mass = 0.0f, damping = -1.0f, rotdamping = -1.0f; uf::stl::string surfaceprop; ext::json::Value hull; };
 	uf::stl::unordered_map<uf::stl::string, Said> said;
 	uf::stl::unordered_map<uf::stl::string, pod::Vector<float, 6>> limits;
 	if ( ext::json::isArray( described["bodies"] ) ) ext::json::forEach( described["bodies"], [&]( ext::json::Value& body ){
@@ -563,11 +574,12 @@ void uf::graph::rigRagdoll( pod::Graph& graph, pod::Node& node ) {
 		s.mass = body["mass"].as<float>( 0.0f );
 		s.damping = body["damping"].as<float>( -1.0f );
 		s.rotdamping = body["rotdamping"].as<float>( -1.0f );
+		s.surfaceprop = body["surfaceprop"].as<uf::stl::string>( "" );
 		s.hull = body["hull"];
 	});
 	// (a model that has hulls can have a limb's collider be the solid the file gives it, with `hulls`. They are off unless asked for: a hull's contact with a mesh is one point at a time, and a ragdoll made of them
 	// rocks for seconds on a ramp, a platform or crates where the capsules lie still within three. A limb without one, or with them off, has a capsule fitted to its skin)
-	const bool hulls = described["hulls"].as<bool>( false );
+	const bool hulls = described["hulls"].as<bool>( true ); // (the solids the model describes; `hulls: false` has capsules on the limbs instead)
 	if ( ext::json::isArray( described["constraints"] ) ) ext::json::forEach( described["constraints"], [&]( ext::json::Value& constraint ){
 		auto& l = limits[constraint["child"].as<uf::stl::string>("")];
 		for ( auto k = 0; k < 6; ++k ) l[k] = constraint["limits"][k].as<float>( 0.0f );
@@ -627,7 +639,7 @@ void uf::graph::rigRagdoll( pod::Graph& graph, pod::Node& node ) {
 		// a limb does not bounce, rolls to a stop on a floor, and grips it; the damping takes the last of the energy out of a joint (a body that moves for ever never goes to sleep)
 		body.linearDamping = says.damping >= 0.0f ? says.damping : 0.05f;
 		body.angularDamping = says.rotdamping >= 0.0f ? says.rotdamping : 0.15f;
-		body.material.restitution = 0.0f;
+		body.material.restitution = says.surfaceprop.empty() ? 0.0f : ::restitutionOf( says.surfaceprop ); // (a model that does not say what its limbs are made of, a glTF, does not bounce)
 		body.material.staticFriction = 0.8f;
 		body.material.dynamicFriction = 0.6f;
 		body.material.rollingFriction = 0.02f;
@@ -675,16 +687,20 @@ void uf::graph::rigRagdoll( pod::Graph& graph, pod::Node& node ) {
 		uf::physics::constrainRagdoll( constraint, pivot, lower, upper, &rest );
 	}
 
-	// what collides with what among the limbs. A model that says which pairs of its bodies do (Source's: the forearms against the body, the legs against each other) has those and no others, and not the ones
-	// joined to each other, which cannot help touching. One that does not has none: its limbs only collide with the rest of the world. (A group is 64 bodies at most.)
+	// what collides with what among the limbs. A model that says which pairs of its bodies do (Source's: the forearms against the body, the legs against each other) has those and no others, one that says all of
+	// them do (Source's, a model with no rules) has all of them, and none of them the ones that are joined to each other, which cannot help touching. One that says nothing has none: its limbs only collide with
+	// the rest of the world. (A group is 64 bodies at most.)
 	{
 		static uint32_t groups = 0;
 		uf::stl::vector<int32_t> index( skin.joints.size(), -1 );
 		int32_t count = 0;
 		for ( size_t i = 0; i < skin.joints.size(); ++i ) if ( bodies[i] ) index[i] = count++;
 		const bool grouped = count <= 64;
-		uf::stl::vector<uint64_t> ignores( skin.joints.size(), ~0ull );
-		if ( ext::json::isArray( described["collide"] ) ) ext::json::forEach( described["collide"], [&]( ext::json::Value& pair ){
+		// (VPhysics' rule, which a model from a file brings: with no rules every limb collides with every other but the ones it is joined to, with rules only the pairs they name. A model that says
+		// nothing, one of a glTF, has none: limbs fitted to its skin overlap where it bends)
+		const uf::stl::string collideMode = described["selfCollide"].as<uf::stl::string>( ext::json::isArray( described["collide"] ) && described["collide"].size() > 0 ? "pairs" : "none" );
+		uf::stl::vector<uint64_t> ignores( skin.joints.size(), collideMode == "all" ? 0ull : ~0ull );
+		if ( collideMode == "pairs" && ext::json::isArray( described["collide"] ) ) ext::json::forEach( described["collide"], [&]( ext::json::Value& pair ){
 			int32_t a = -1, b = -1;
 			for ( size_t i = 0; i < skin.joints.size(); ++i ) {
 				auto& jointName = graph.nodes[skin.joints[i]].name;

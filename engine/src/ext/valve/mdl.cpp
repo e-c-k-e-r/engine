@@ -570,6 +570,8 @@ namespace impl {
 		uf::stl::string text( (const char*) buffer.data() + offset, buffer.size() - offset );
 		uf::stl::vector<ext::json::Value> bodies, constraints;
 		uf::stl::vector<std::pair<int32_t, int32_t>> collisions; // the pairs of solids the file lets collide
+		bool hasRules = false; // a `collisionrules` block at all (a model without one has every pair collide but the ones that are joined)
+		int selfCollisions = -1; // its `selfcollisions` key, when it has one (0: none do, whatever pairs follow)
 		uf::stl::vector<uf::stl::string> names; // the name of solid n
 		float totalMass = 0.0f;
 
@@ -594,10 +596,12 @@ namespace impl {
 				block = line;
 				if ( block.back() == '{' ) block.pop_back();
 				while ( !block.empty() && block.back() == ' ' ) block.pop_back();
+				if ( block == "collisionrules" ) hasRules = true;
 				continue;
 			}
 			if ( !impl::parseKeyValue( line, key, value ) ) continue;
 			if ( block == "editparams" && key == "totalmass" ) totalMass = std::strtof( value.c_str(), NULL );
+			if ( block == "collisionrules" && key == "selfcollisions" ) { selfCollisions = std::atoi( value.c_str() ); continue; }
 			if ( block == "collisionrules" && key == "collisionpair" ) {
 				int a = -1, b = -1;
 				if ( std::sscanf( value.c_str(), "%d,%d", &a, &b ) == 2 ) collisions.emplace_back( a, b );
@@ -616,6 +620,7 @@ namespace impl {
 			body["name"] = solid["name"];
 			body["parent"] = solid["parent"]; // (the first solid is its own parent)
 			body["mass"] = solid["mass"].as<float>( 0.0f );
+			body["surfaceprop"] = solid["surfaceprop"];
 			body["damping"] = solid["damping"].as<float>( 0.0f );
 			body["rotdamping"] = solid["rotdamping"].as<float>( 0.0f );
 			if ( solidIndex < hulls.size() && hasHull[solidIndex] ) {
@@ -641,6 +646,8 @@ namespace impl {
 			}
 			ragdoll["constraints"].emplace_back( constraint );
 		}
+		// which of the limbs collide with each other. VPhysics: no rules at all, every pair does but the ones that are joined; rules, only the pairs they list (and `selfcollisions 0` lists none)
+		if ( !ragdoll["selfCollide"].is<uf::stl::string>() ) ragdoll["selfCollide"] = !hasRules ? "all" : ( selfCollisions == 0 ? "none" : "pairs" ); // (the entity can say, to try the others)
 		ragdoll["collide"] = ext::json::array();
 		for ( auto& [a, b] : collisions ) {
 			if ( a < 0 || b < 0 || a >= (int32_t) names.size() || b >= (int32_t) names.size() ) continue;

@@ -511,6 +511,7 @@ TEST(CapsulePlane_SlopeStaticFriction, {
 	bodyA.angularFactor = {0,0,0}; // (see CapsulePlane_Slope_StaticHold)
 	bodyA.material.staticFriction = 2.0f;
 	bodyA.material.dynamicFriction = 1.5f;
+	bodyA.material.restitution = 0.0f; // (it is dropped from 3 m: what it does is stay where it lands, a bounce off the slope is a test of something else)
 	bodyB.material.staticFriction = 2.0f; // sqrt(a * b) mixing and mu_d > tan(45), see CapsulePlane_Slope_StaticHold
 	bodyB.material.dynamicFriction = 1.5f;
 

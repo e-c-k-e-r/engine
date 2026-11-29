@@ -84,6 +84,8 @@ TEST(Mdl_ThePhysicsOfAModelIsTheDescriptionOfItsRagdoll, {
 	EXPECT_TRUE( description["constraints"].size() == 14 );
 	EXPECT_TRUE( description["collide"].size() == 13 ); // (the pairs of solids the file lets collide: a forearm against the chest, a thigh against the other)
 	EXPECT_NEAR( description["mass"].as<float>(), 90.0f, 0.01f );
+	EXPECT_TRUE( description["selfCollide"].as<uf::stl::string>() == "pairs" ); // (it has rules that name the pairs, which are the ones that collide)
+	EXPECT_TRUE( description["bodies"][0]["surfaceprop"].as<uf::stl::string>() == "flesh" );
 
 	float mass = 0.0f;
 	bool pelvis = false;

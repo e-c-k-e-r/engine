@@ -546,7 +546,7 @@ void impl::clipPolygon( pod::Vector3f* poly, int& polyCount, const pod::Plane& p
 	if ( polyCount == 0 ) return;
 
 	int outCount = 0;
-	pod::Vector3f out[12]; // a 3-vertex polygon clipped against 6 planes can yield up to 9 vertices
+	pod::Vector3f out[32]; // a 3-vertex polygon clipped against 6 planes can yield up to 9 vertices, and the face of a hull (up to 12) against the edges of another's (up to 12) 24
 
 	for ( auto i = 0; i < polyCount; i++ ) {
 		auto curr = poly[i];

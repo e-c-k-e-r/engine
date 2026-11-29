@@ -190,21 +190,29 @@ bool impl::meshHull( const pod::PhysicsBody& a, const pod::PhysicsBody& b, pod::
 	impl::queryOverlaps( bvhA, bvhB, relTransform, pairs );
 
 	bool hit = false;
-	// do collision per hull and triangle
+	const size_t firstPoint = manifold.points.size();
+	// do collision per hull and triangle: the BVH of a hull is of its triangles and their ids are packed with the view they are in, but the shape that is collided is the view (a convex piece: its
+	// vertices are what the support function walks), once for each triangle of the mesh. The pairs are sorted, so the ones of a view are one after the other
+	pod::BVH::index_t previousTri = (pod::BVH::index_t) -1, previousView = (pod::BVH::index_t) -1;
 	for (auto [ triID, hullID ] : pairs ) {
+		const auto viewID = pod::BVH::unpackID( hullID ).first;
+		if ( triID == previousTri && viewID == previousView ) continue;
+		previousTri = triID; previousView = viewID;
+
 		size_t previousCount = manifold.points.size();
 		auto triView = impl::physicsBodyTriView( mesh, triID );
-		auto hullView = impl::physicsBodyHullView( hull, hullID );
-
+		auto hullView = impl::physicsBodyHullView( hull, viewID );
 		bool collides = impl::triangleHull( triView, hullView, manifold );
 
 		if ( !collides ) continue;
 		hit = true;
 		for ( size_t i = previousCount; i < manifold.points.size(); ++i ) {
 			manifold.points[i].featureA = triID;
-			manifold.points[i].featureB = hullID;
+			manifold.points[i].featureB = viewID;
 		}
 	}
+	// (a face over several triangles: the contacts of each, which are the same where they meet)
+	if ( hit ) impl::reduceContacts( manifold.points, firstPoint );
 	return hit;
 }
 
