@@ -69,7 +69,8 @@ namespace pod {
 		alignas(4) float cascadeFar = 0.0f;
 		// a sun's spread: the angle, in radians, its disc takes in the sky (Source's `SunSpreadAngle`, 0 for a hard shadow), which softens its shadows
 		alignas(4) float spread = 0.0f;
-		alignas(4) float reserved[3] = {};
+		// a point or spot light's falloff, 1 / (attenuation[0] + attenuation[1] * d + attenuation[2] * d^2) with d in metres (held at a centimetre at the least): all 0 is the engine's own, 1 / (1 + d^2). An importer says what its format's falloff is in these
+		alignas(4) float attenuation[3] = {};
 	};
 	static_assert( sizeof(pod::Light) == 224, "the light buffer is read by the shaders (structs.slangh) and by the graph cache: change both" );
 	//

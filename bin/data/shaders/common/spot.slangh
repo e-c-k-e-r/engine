@@ -13,6 +13,17 @@ float spotFactor( Light light, float3 position ) {
 	return pow( saturate( (cosAngle - light.cosOuter) / (light.cosInner - light.cosOuter) ), light.exponent );
 }
 
+// the falloff of a point or spot light at a squared distance (metres): the light's own, 1 / (c + l * d + q * d^2) with the coefficients it carries (an importer makes them of what its source format says: the power it has is
+// the one at distance 0), or the engine's 1 / (1 + d^2) when it carries none. The distance is held at a centimetre at the least
+bool hasFalloff( Light light ) {
+	return light.attenuation0 + light.attenuation1 + light.attenuation2 > 0.0;
+}
+float lightFalloff( Light light, float distanceSquared ) {
+	if ( !hasFalloff( light ) ) return 1.0 / ( 1.0 + distanceSquared );
+	const float d = max( sqrt( distanceSquared ), 0.01 );
+	return 1.0 / ( light.attenuation0 + light.attenuation1 * d + light.attenuation2 * d * d );
+}
+
 // a directional light (type 4: the sun): its light comes the way `direction` travels, from no place, and does not fall off with distance
 bool isDirectional( Light light ) {
 	return abs(light.type) == 4;

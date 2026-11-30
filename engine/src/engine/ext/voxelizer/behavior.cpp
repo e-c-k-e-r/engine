@@ -416,9 +416,15 @@ void ext::VoxelizerSceneBehavior::tick( uf::Object& self ) {
 
 					pod::Vector3f halfExtents = (metadata.extents.max - metadata.extents.min) * 0.5f * scale;
 
+					// (a region is put on its own grid, a multiple of a voxel: the voxels of the world stay where they are as the camera moves, and a surface is in the same voxels from one frame to the next. Following the camera
+					// exactly put the grid at a different offset each frame, so a floor was on the boundary of two voxels or in the middle of one by chance, and what was voxelized shimmered and left holes)
+					const float voxel = std::max( halfExtents.x * 2.0f / (float) std::max<uint32_t>( metadata.voxelSize.x, 1 ), 1.0e-4f );
+					pod::Vector3f center = controllerTransform.position;
+					for ( size_t k = 0; k < 3; ++k ) center[k] = std::floor( center[k] / voxel + 0.5f ) * voxel;
+
 					pod::Region region;
-					region.minBounds = controllerTransform.position - halfExtents;
-					region.maxBounds = controllerTransform.position + halfExtents;
+					region.minBounds = center - halfExtents;
+					region.maxBounds = center + halfExtents;
 					region.index = i;
 					region.resolution = metadata.voxelSize.x;
 					storage.regions.emplace_back( region );

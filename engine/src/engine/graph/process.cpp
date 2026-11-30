@@ -934,6 +934,9 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			metadataLight["radius"][1] = 0.001;
 			metadataLight["power"] = power;
 
+			// (a Source light's own falloff: the importer has made its power the one at distance 0 and its range where it ends)
+			if ( l.attenuation[0] + l.attenuation[1] + l.attenuation[2] > 0.0f ) for ( size_t i = 0; i < 3; ++i ) metadataLight["attenuation"][i] = l.attenuation[i];
+
 			metadataLight["color"][0] = l.color.x;
 			metadataLight["color"][1] = l.color.y;
 			metadataLight["color"][2] = l.color.z;

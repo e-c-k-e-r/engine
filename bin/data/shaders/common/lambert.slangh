@@ -39,7 +39,7 @@ void lambert() {
 		// "free" normalization, since we need to compute the above values anyways
 		Li = Li / Ldistance;
 		// attenuation factor
-		float Lattenuation = 1.0 / (1 + Lmagnitude);
+		float Lattenuation = lightFalloff( lights[i], Lmagnitude );
 		// (a directional light is not anywhere: its light comes the way it travels, whole)
 		if ( isDirectional( lights[i] ) ) {
 			Li = directionToLight( lights[i] );

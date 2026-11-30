@@ -3,6 +3,7 @@
 #include <uf/ext/valve/mdl.h>
 #include <uf/ext/valve/vtf.h>
 #include <uf/ext/valve/sky.h>
+#include <uf/ext/valve/falloff.h>
 #include <uf/ext/valve/vpk.h>
 #include <uf/ext/valve/common.h>
 #include <uf/ext/valve/keyvalues.h>
@@ -1550,7 +1551,19 @@ namespace impl {
 				// to-do: read range
 				// (the 0.2 was found with a unit of 0.07 m: a light falls off with the square of the distance, so a world smaller by a ratio needs lights weaker by its square to look the same, and the range follows from the power)
 				const float found = 0.07f;
-				light.intensity *= 0.2f * ( impl::sourceToMeters / found ) * ( impl::sourceToMeters / found ); // scale down
+				// (a light that says how it falls off, by its keys or its distances, is the compiler's own: the brightness it names is that at 100 units (or at 0, for the distances) which the factor below makes of that at 0, and the factor
+				// that was found for the default, quadratic only, is the same thing for that: 0.2 * (0.0254 / 0.07)^2 is the 0.0254^2 * 10000 / 255 of it, to 4%)
+				const auto falloff = ext::valve::lightFalloff( metadata["_constant_attn"].as<float>( 0.0f ), metadata["_linear_attn"].as<float>( 0.0f ), metadata["_quadratic_attn"].as<float>( 0.0f ), metadata["_fifty_percent_distance"].as<float>( 0.0f ), metadata["_zero_percent_distance"].as<float>( 0.0f ) );
+				if ( falloff.keyed ) {
+					const float cutoff = 0.005f;
+					// (the shader's is 1 / (c + l d + q d^2) with d in metres, which is the compiler's with d in the map's units: the default's 1 / d^2 has 0.0254^2 of that, so its power is the default's over that, and `scale` over the 10000 the default has)
+					light.intensity *= 0.2f / ( found * found ) * falloff.scale / 10000.0f;
+					// (the shader's is in metres: a unit of the map is `sourceToMeters` of one, so a term of the distance is that many times smaller)
+					light.attenuation[0] = falloff.constant; light.attenuation[1] = falloff.linear / impl::sourceToMeters; light.attenuation[2] = falloff.quadratic / ( impl::sourceToMeters * impl::sourceToMeters );
+					light.range = ext::valve::lightRange( falloff, cutoff / std::max( light.intensity, 1.0e-6f ), 4000.0f ) * impl::sourceToMeters; // (the limit: 4000 Source units)
+				} else {
+					light.intensity *= 0.2f * ( impl::sourceToMeters / found ) * ( impl::sourceToMeters / found ); // scale down
+				}
 			}
 
 			// parse door

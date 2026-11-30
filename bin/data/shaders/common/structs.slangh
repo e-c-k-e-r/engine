@@ -67,9 +67,10 @@ struct Light {
 	float cascadeFar;
 	// a sun's spread (radians): its shadows are softer by it, see shadows.slangh
 	float spread;
-	float reserved0;
-	float reserved1;
-	float reserved2;
+	// a point's or spot's falloff (1 / (c + l * d + q * d^2), d in metres, see spot.slangh), all 0 for the engine's own
+	float attenuation0;
+	float attenuation1;
+	float attenuation2;
 };
 
 struct Material {

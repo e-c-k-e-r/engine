@@ -137,6 +137,9 @@ namespace impl {
 		if ( !header ) return;
 
 		auto& storage = uf::graph::getStorage(graph);
+	#if !UF_ENV_DREAMCAST
+		graph.metadata["ambient"]["follow"] = true; // (what is in the level is lit by the light about it: see the probes made below)
+	#endif
 		uf::stl::string meshName = "worldspawn";
 		graph.meshes.emplace_back(meshName);
 		graph.primitives.emplace_back(meshName);
@@ -381,6 +384,26 @@ namespace impl {
 					meshlet.indices.emplace_back(indices[t]);
 					meshlet.indices.emplace_back(indices[t + 1]);
 				}
+
+			#if !UF_ENV_DREAMCAST
+				// The light of the place is what its lightmaps have: a polygon's (the average of its lightmap, which is what its surface is multiplied by) is the light of a probe half a metre off it, along its normal, which the
+				// objects that are about it are lit by as their ambient (see uf::graph::followAmbient)
+				if ( auto it = faceLightmaps.find( faceID ); it != faceLightmaps.end() && !it->second.empty() ) {
+					const auto& pixels = it->second.front().image.pixels;
+					pod::Vector3f sum = { 0, 0, 0 };
+					const size_t texels = pixels.size() / 4;
+					for ( size_t k = 0; k < texels; ++k ) sum += uf::lightmap::decode( &pixels[k * 4] );
+					if ( texels > 0 ) {
+						sum = sum / (float) texels;
+						pod::Vector3f centre = { 0, 0, 0 };
+						for ( uint8_t v = 0; v < poly.count; ++v ) centre += meshlet.vertices[indices[v]].position;
+						centre = centre / (float) poly.count;
+						const pod::Vector3f normal = uf::vector::normalize( impl::convertPos_NewDark( plane.normal, 1.0f ) );
+						const pod::Vector3f cube[6] = { sum, sum, sum, sum, sum, sum };
+						storage.ambientProbes.add( centre + normal * 0.5f, cube );
+					}
+				}
+			#endif
 
 				unpartitionedMeshlets.emplace_back(std::move(meshlet));
 			}

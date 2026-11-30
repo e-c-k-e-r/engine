@@ -54,7 +54,7 @@ void pbr() {
 			window = window * window; // smoother curve
 		}
 		// attenuation factor
-		float Lattenuation = window / (1.0 + Lmagnitude);
+		float Lattenuation = window * lightFalloff( lights[i], Lmagnitude );
 		// (a directional light is not anywhere: its light comes the way it travels, whole)
 		if ( isDirectional( lights[i] ) ) {
 			Li = directionToLight( lights[i] );

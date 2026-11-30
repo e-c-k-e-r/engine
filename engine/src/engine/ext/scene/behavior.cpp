@@ -413,6 +413,7 @@ namespace {
 		float cosInner = -1.0f;
 		float exponent = 1.0f;
 		float spread = 0.0f; // (a sun's, radians)
+		float attenuation[3] = { 0.0f, 0.0f, 0.0f }; // (Source's falloff of a point or a spot, or none)
 	};
 	struct SceneLights {
 		uf::stl::vector<SceneLight> entities;
@@ -498,6 +499,7 @@ namespace {
 				info.exponent = metadata.coneExponent;
 			}
 			info.spread = std::clamp( metadata.spread, 0.0f, 45.0f ) * 3.14159265358979f / 180.0f;
+			for ( size_t i = 0; i < 3; ++i ) info.attenuation[i] = metadata.attenuation[i];
 			// a sun: its light travels along its forward
 			if ( std::abs(metadata.type) == 4 ) {
 				info.direction = uf::vector::normalize( uf::quaternion::rotate( flatten.orientation, pod::Vector3f{ 0, 0, 1 } ) );
@@ -633,6 +635,7 @@ namespace {
 						.cosOuter = info.cosOuter,
 						.cosInner = info.cosInner,
 						.exponent = info.exponent,
+						.attenuation = { info.attenuation[0], info.attenuation[1], info.attenuation[2] },
 					});
 				} else {
 					// a sun with a shadow map for each of its cascades has an entry for each of them: each one lights the points between its distance and the next one's (the last, all the rest)
@@ -660,6 +663,7 @@ namespace {
 							.cascadeNear = cascadeNear,
 							.cascadeFar = cascadeFar,
 							.spread = info.spread,
+							.attenuation = { info.attenuation[0], info.attenuation[1], info.attenuation[2] },
 						});
 					}
 				}
