@@ -65,6 +65,7 @@ namespace pod {
 		DISTANCE,
 		WELD,
 		SPRING,
+		PIN,
 		//CONTACT
 	};
 
@@ -169,6 +170,18 @@ namespace pod {
 		float damping;
 	};
 
+	// holds a point of a body at a point in the world, softly (a spring of a frequency and a damping ratio, that pulls with `maxForce` at most): what has a limb of a ragdoll go where a hand is wanted. Both ends of the
+	// constraint are the body, so the islands and the sleeping see the body, and the world is the other end
+	struct Pin {
+		pod::Vector3f localAnchor;
+		pod::Vector3f target;
+		pod::Vector3f accumulatedImpulse;
+		float frequency;
+		float damping;
+		float maxForce;
+		float mass; // the mass the spring is made for (what is to be pulled: more than the body's when the body drags others by joints)
+	};
+
 	struct Motor {
 		bool enabled = false;
 		float targetVelocity = 0.0f;
@@ -227,6 +240,7 @@ namespace pod {
 			pod::Distance distance;
 			pod::Weld weld;
 			pod::Spring spring;
+			pod::Pin pin;
 		};
 		pod::Motor motor;
 	};

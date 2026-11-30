@@ -5,6 +5,7 @@
 #include <uf/ext/valve/keyvalues.h>
 #include <uf/ext/valve/vtf.h>
 #include <uf/utils/io/vfs.h>
+#include <uf/utils/math/physics/impl.h>
 #include <cfloat>
 #include <uf/utils/tests/tests.h>
 
@@ -14,12 +15,12 @@ namespace {
 
 	struct Model {
 		pod::Graph graph;
-		Model( const char* animation = NULL ) {
+		Model( const char* animation = NULL, const uf::stl::string& path = citizen ) {
 			uf::Serializer metadata;
 			if ( animation ) metadata["valve"]["animations"] = ext::json::array();
 			if ( animation ) metadata["valve"]["animations"].emplace_back( animation );
 			metadata["exporter"]["enabled"] = false;
-			ext::valve::loadMdl( graph, citizen, metadata ); // (the loader makes the graph's storage, and hands it over to the shared one when there is one: the data is where getStorage says)
+			ext::valve::loadMdl( graph, path, metadata ); // (the loader makes the graph's storage, and hands it over to the shared one when there is one: the data is where getStorage says)
 		}
 		~Model() { if ( graph.storage ) delete graph.storage; }
 		pod::Graph::Storage& storage() { return uf::graph::getStorage( graph ); }
@@ -441,5 +442,175 @@ TEST(Vmt_APatchIsTheMaterialItIncludesWithItsOwnOverIt, {
 	EXPECT_FALSE( vmt["shader"].as<uf::stl::string>("").empty() );
 	EXPECT_TRUE( vmt["$color"].as<uf::stl::string>("") == "[1 0 0]" ); // (its own)
 	EXPECT_NEAR( vmt["$alphatestreference"].as<float>(0.0f), 0.25f, 1.0e-4f );
+})
+
+// What a model says about chains for IK and bones that jiggle (`graph.metadata["ik"]` and `["springs"]`: the stage after the animation reads them): the human's four chains, from the model itself, and the jiggle bones of
+// Episode Two's hive web sacks and Garry's Mod's graduation cap, which are not in Half-Life 2
+TEST(Mdl_AHumansIkChainsAreItsArmsAndLegsWithTheirPolesAndLimits, {
+	if ( !available() ) return;
+	Model model;
+	auto& chains = model.graph.metadata["ik"];
+	EXPECT_TRUE( ext::json::isArray( chains ) && chains.size() == 4 );
+	uf::stl::unordered_map<uf::stl::string, ext::json::Value> byName;
+	ext::json::forEach( chains, [&]( ext::json::Value& chain ){ byName[chain["name"].as<uf::stl::string>( "" )] = chain; });
+	for ( auto name : { "rhand", "lhand", "rfoot", "lfoot" } ) EXPECT_TRUE( byName.count( name ) == 1 );
+	if ( byName.count( "rfoot" ) == 0 ) return;
+	auto& leg = byName["rfoot"];
+	EXPECT_TRUE( leg["joints"].size() == 3 );
+	EXPECT_TRUE( leg["joints"][0].as<uf::stl::string>( "" ) == "ValveBiped.Bip01_R_Thigh" && leg["joints"][1].as<uf::stl::string>( "" ) == "ValveBiped.Bip01_R_Calf" && leg["joints"][2].as<uf::stl::string>( "" ) == "ValveBiped.Bip01_R_Foot" );
+	EXPECT_TRUE( ext::json::isArray( leg["pole"] ) && leg["pole"].size() == 3 );
+	EXPECT_TRUE( ext::json::isObject( leg["limits"]["ValveBiped.Bip01_R_Calf"] ) ); // (the knee has limits, from the .phy)
+	EXPECT_TRUE( leg["limits"]["ValveBiped.Bip01_R_Calf"]["rest"].size() == 4 );
+})
+
+// the leg is raised and the knee goes the way a knee does, in a pose the animation made (the pole is in the thigh's own axes, which turn with it: in the pose the skin is made in the thigh is rolled a quarter turn from
+// where it is in the animations, and the knee would go to the side)
+TEST(Mdl_ALegIsSolvedToATargetWithItsKneeForward, {
+	if ( !available() || !uf::vfs::exists( "valve://models/humans/male_shared.ani" ) ) return;
+	Model model( "idle_subtle" );
+	auto& graph = model.graph;
+	graph.metadata["renderer"]["skinned"] = true; // (what a scene says of a model that is animated)
+	uf::graph::metadataChanged( graph );
+	uf::graph::animate( graph, "idle_subtle" );
+	for ( int i = 0; i < 12; ++i ) uf::graph::updateAnimation( graph, 1.0f / 60.0f ); // (the pose is blended in from the one it was in)
+	auto where = [&]( const char* name ) {
+		for ( auto& node : graph.nodes ) if ( node.name == name ) return uf::transform::flatten( node.transform ).position;
+		return pod::Vector3f{ NAN, NAN, NAN };
+	};
+	const auto hip = where( "ValveBiped.Bip01_R_Thigh" ), foot = where( "ValveBiped.Bip01_R_Foot" );
+	const pod::Vector3f target = { foot.x, foot.y + 0.25f, foot.z + 0.2f }; // (up a quarter of a metre and forward a fifth)
+	EXPECT_TRUE( uf::graph::ikTarget( graph, "rfoot", target ) );
+	uf::graph::updateAnimation( graph, 1.0f / 60.0f );
+	const auto knee = where( "ValveBiped.Bip01_R_Calf" ), reached = where( "ValveBiped.Bip01_R_Foot" );
+	EXPECT_NEAR( uf::vector::norm( reached - target ), 0.0f, 0.01f );
+	const auto line = ( hip + reached ) * 0.5f;
+	EXPECT_GT( knee.z - line.z, 0.05f ); // (the knee is in front of the line from the hip to the foot)
+
+	// and it is let go: the leg is as the animation has it
+	EXPECT_TRUE( uf::graph::ikRelease( graph, "rfoot" ) );
+	uf::graph::updateAnimation( graph, 1.0f / 60.0f );
+	EXPECT_NEAR( uf::vector::norm( where( "ValveBiped.Bip01_R_Foot" ) - foot ), 0.0f, 0.02f ); // (a frame of the idle later: it has hardly moved)
+})
+
+// the citizen's feet on ground of two heights: the foot over the step is put on it, the other stays on the floor, and the body goes where the legs reach from
+TEST(Mdl_ACitizenStandsWithOneFootOnAStep, {
+	if ( !available() || !uf::vfs::exists( "valve://models/humans/male_shared.ani" ) ) return;
+	Model model( "idle_subtle" );
+	auto& graph = model.graph;
+	graph.metadata["renderer"]["skinned"] = true;
+	graph.metadata["rig"]["ground"]["feet"][0] = "rfoot"; graph.metadata["rig"]["ground"]["feet"][1] = "lfoot";
+	graph.metadata["rig"]["ground"]["rate"] = 1000.0f;
+	uf::graph::metadataChanged( graph );
+
+	pod::World world;
+	uf::Object floorObject, stepObject;
+	auto& floor = uf::physics::create( world, floorObject, 0.0f, pod::Vector3f{} );
+	uf::physics::initialize( floor, pod::OBB{ .center = {}, .extent = { 20, 0.5f, 20 } } );
+	floor.transform->position = { 0, -0.5f, 0 }; // (its top is at 0)
+	auto& step = uf::physics::create( world, stepObject, 0.0f, pod::Vector3f{} );
+	uf::physics::initialize( step, pod::OBB{ .center = {}, .extent = { 2.5f, 0.125f, 5 } } );
+	step.transform->position = { 2.5f, 0.125f, 0 }; // (x from 0 to 5, a quarter of a metre up: the character's right foot is at +x)
+	uf::physics::substep( world, 1.0f / 60.0f, 1 );
+	graph.rig.ground.world = &world;
+
+	uf::graph::animate( graph, "idle_subtle" );
+	for ( int i = 0; i < 30; ++i ) uf::graph::updateAnimation( graph, 1.0f / 60.0f );
+	auto where = [&]( const char* name ) {
+		for ( auto& node : graph.nodes ) if ( node.name == name ) return uf::transform::flatten( node.transform ).position;
+		return pod::Vector3f{ NAN, NAN, NAN };
+	};
+	const auto right = where( "ValveBiped.Bip01_R_Foot" ), left = where( "ValveBiped.Bip01_L_Foot" );
+	EXPECT_NEAR( right.y - left.y, 0.25f, 0.02f ); // (one on the step and one on the floor)
+	EXPECT_NEAR( left.y, 0.1087f, 0.03f ); // (the ankle a hand above the floor, as the skin has it)
+	EXPECT_GT( graph.rig.chains.size(), (size_t) 0 );
+
+	uf::physics::destroy( stepObject );
+	uf::physics::destroy( floorObject );
+	graph.rig.ground.world = NULL;
+})
+
+// the animation's rules for its feet (`$ikrule`s: in the animation blocks of its .ani, with the chains of the model that has the sequence): a foot is down from `peak` to `tail` of a cycle
+TEST(Mdl_AWalkingAnimationSaysWhenEachFootIsDown, {
+	if ( !available() || !uf::vfs::exists( "valve://models/humans/male_shared.ani" ) ) return;
+	Model model( "walk_all" );
+	auto& rules = model.graph.metadata["rig"]["rules"]["walk_all"];
+	EXPECT_TRUE( ext::json::isArray( rules ) && rules.size() == 2 ); // (the two feet: the hands' releases are not kept)
+	if ( !ext::json::isArray( rules ) || rules.size() != 2 ) return;
+	for ( size_t i = 0; i < 2; ++i ) {
+		auto& rule = rules[i];
+		const bool left = rule["chain"].as<uf::stl::string>( "" ) == "lfoot";
+		EXPECT_TRUE( left || rule["chain"].as<uf::stl::string>( "" ) == "rfoot" );
+		EXPECT_EQ( rule["type"].as<int>( 0 ), 3 ); // (on the ground)
+		EXPECT_NEAR( rule["start"].as<float>( 0 ), left ? 0.964f : 0.429f, 2.0e-3f );
+		EXPECT_NEAR( rule["peak"].as<float>( 0 ), left ? 1.179f : 0.679f, 2.0e-3f );
+		EXPECT_NEAR( rule["tail"].as<float>( 0 ), left ? 1.75f : 1.214f, 2.0e-3f );
+		EXPECT_NEAR( rule["end"].as<float>( 0 ), left ? 1.964f : 1.429f, 2.0e-3f );
+	}
+})
+
+// the citizen walks (the animation's own pace is a good deal quicker than the entity goes): with the lock a foot that is down does not slide, and without it it does
+TEST(Mdl_ACitizenWalkingWithFootLocksDoesNotSlideItsFeet, {
+	if ( !available() || !uf::vfs::exists( "valve://models/humans/male_shared.ani" ) ) return;
+	auto slide = [&]( bool lock ) {
+		Model model( "walk_all" );
+		auto& graph = model.graph;
+		graph.metadata["renderer"]["skinned"] = true;
+		graph.metadata["rig"]["ground"]["feet"][0] = "rfoot"; graph.metadata["rig"]["ground"]["feet"][1] = "lfoot";
+		graph.metadata["rig"]["ground"]["lock"] = lock;
+		uf::graph::metadataChanged( graph );
+		pod::World world;
+		uf::Object floorObject, entity;
+		auto& floor = uf::physics::create( world, floorObject, 0.0f, pod::Vector3f{} );
+		uf::physics::initialize( floor, pod::OBB{ .center = {}, .extent = { 20, 0.5f, 20 } } );
+		floor.transform->position = { 0, -0.5f, 0 };
+		uf::physics::substep( world, 1.0f / 60.0f, 1 );
+		graph.rig.ground.world = &world;
+		graph.root.entity = &entity;
+		auto& transform = entity.getComponent<pod::Transform<>>();
+		uf::graph::animate( graph, "walk_all" );
+		auto& animation = model.storage().animations[graph.sequence.front()];
+		auto where = [&]( const char* name ) {
+			for ( auto& node : graph.nodes ) if ( node.name == name ) return uf::transform::flatten( node.transform ).position;
+			return pod::Vector3f{ NAN, NAN, NAN };
+		};
+		float worst = 0.0f, first = NAN;
+		for ( int frame = 0; frame < 120; ++frame ) {
+			transform.position.z += 0.3f / 60.0f; // (the entity: 0.3 m a second)
+			uf::graph::updateAnimation( graph, 1.0f / 60.0f );
+			const float phase = animation.cur / animation.end;
+			if ( phase < 0.5f ) first = NAN; // (a step of its own in each cycle)
+			if ( frame > 20 && phase > 0.74f && phase < 0.97f ) { // (the right foot is down from 0.679 to 1.214 of the cycle: this is the middle of it)
+				const float z = transform.position.z + where( "ValveBiped.Bip01_R_Foot" ).z;
+				if ( std::isnan( first ) ) first = z;
+				worst = std::max( worst, std::fabs( z - first ) );
+			}
+		}
+		graph.root.entity = NULL;
+		graph.rig.ground.world = NULL;
+		uf::physics::destroy( floorObject );
+		return worst;
+	};
+	const float locked = slide( true ), free = slide( false );
+	EXPECT_LT( locked, 0.01f ); // (the foot is where it was put down)
+	EXPECT_GT( free, 0.05f ); // (and without it the animation's stride has it sliding along the floor)
+})
+
+TEST(Mdl_AJiggleBoneIsASpringBoneWithTheModelsOwnNumbers, {
+	const uf::stl::string sack = "valve://models/props_hive/websackceiling04.mdl";
+	if ( !uf::vfs::exists( sack ) ) return;
+	Model model( NULL, sack );
+	auto& springs = model.graph.metadata["springs"];
+	EXPECT_TRUE( ext::json::isArray( springs ) && springs.size() >= 1 );
+	if ( !ext::json::isArray( springs ) || springs.empty() ) return;
+	auto& spring = springs[0];
+	bool named = false;
+	for ( auto& node : model.graph.nodes ) named = named || node.name == spring["bone"].as<uf::stl::string>( "" );
+	EXPECT_TRUE( named );
+	EXPECT_TRUE( ( spring["flags"].as<uint32_t>( 0 ) & ( pod::SpringBone::FLEXIBLE | pod::SpringBone::RIGID ) ) != 0 );
+	EXPECT_GT( spring["length"].as<float>( 0.0f ), 0.0f );
+	// (the axes are the bone's own as the engine has them: unit vectors at right angles, and a left handed set because the model's was turned by a reflection)
+	pod::Vector3f left = uf::vector::decode( spring["axes"]["left"], pod::Vector3f{} ), up = uf::vector::decode( spring["axes"]["up"], pod::Vector3f{} ), forward = uf::vector::decode( spring["axes"]["forward"], pod::Vector3f{} );
+	EXPECT_NEAR( uf::vector::dot( left, up ), 0.0f, 1.0e-5f ); EXPECT_NEAR( uf::vector::dot( up, forward ), 0.0f, 1.0e-5f ); EXPECT_NEAR( uf::vector::dot( left, forward ), 0.0f, 1.0e-5f );
+	EXPECT_LT( uf::vector::dot( uf::vector::cross( up, forward ), left ), 0.0f );
 })
 #endif

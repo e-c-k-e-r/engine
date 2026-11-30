@@ -11,6 +11,7 @@
 #include "constraints/distance.h"
 #include "constraints/weld.h"
 #include "constraints/spring.h"
+#include "constraints/pin.h"
 #include "constraints/motor.h"
 
 namespace impl {

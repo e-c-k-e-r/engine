@@ -8,7 +8,9 @@
 		{ "filename": "./light.json", "delay": 2 },
 		{ "filename": "./ragdoll.json", "delay": 2 },
 		{ "filename": "./animated.json", "delay": 2 },
-		{ "filename": "./citizen.json", "delay": 2 }
+		{ "filename": "./citizen.json", "delay": 2 },
+		{ "filename": "./actor.json", "delay": 2 },
+		{ "filename": "./sack.json", "delay": 2 }
 	],
 	"metadata": {
 		"light": {

@@ -333,7 +333,9 @@
 					"Half-Life 2/hl2/hl2_textures_dir.vpk", 
 					"Half-Life 2/hl2/hl2_sound_misc_dir.vpk", 
 					"Half-Life 2/hl2/hl2_misc_dir.vpk", 
-					"Counter-Strike Source/cstrike/cstrike_pak_dir.vpk"
+					"Counter-Strike Source/cstrike/cstrike_pak_dir.vpk",
+					"Half-Life 2/ep2/ep2_pak_dir.vpk",
+					"GarrysModDS/garrysmod/garrysmod_dir.vpk"
 				],
 				"games": [
 					"SS2/"

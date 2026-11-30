@@ -782,7 +782,9 @@ void uf::graph::update( pod::Graph& graph, float delta ) {
 		uf::graph::reload( graph );
 	}
 
-	uf::graph::updateAnimation( graph, delta );
+	{ UF_PROFILE_ZONE("graph: animation");
+		uf::graph::updateAnimation( graph, delta );
+	}
 }
 
 uf::stl::string uf::graph::getMaterialName( pod::Graph& graph, size_t materialID ) {

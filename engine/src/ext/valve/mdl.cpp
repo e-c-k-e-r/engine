@@ -211,6 +211,36 @@ namespace impl {
 		int32_t modelOffset;
 	};
 
+	// a bone that jiggles (src/public/studio.h `mstudiojigglebone_t`: the bone's `proctype` 5 has `procindex` to it from the bone) and a chain for IK, with its links (`mstudioikchain_t`, `mstudioiklink_t`)
+	struct mstudiojigglebone_t {
+		int32_t flags;
+		float length, tipMass;
+		float yawStiffness, yawDamping, pitchStiffness, pitchDamping, alongStiffness, alongDamping;
+		float angleLimit;
+		float minYaw, maxYaw, yawFriction, yawBounce;
+		float minPitch, maxPitch, pitchFriction, pitchBounce;
+		float baseMass, baseStiffness, baseDamping;
+		float baseMinLeft, baseMaxLeft, baseLeftFriction;
+		float baseMinUp, baseMaxUp, baseUpFriction;
+		float baseMinForward, baseMaxForward, baseForwardFriction;
+		float boingImpactSpeed, boingImpactAngle, boingDampingRate, boingFrequency, boingAmplitude;
+	};
+	static_assert( sizeof(mstudiojigglebone_t) == 140, "mstudiojigglebone_t is 140 bytes in the files" );
+
+	struct mstudioikchain_t {
+		int32_t sznameindex;
+		int32_t linktype;
+		int32_t numlinks;
+		int32_t linkindex;
+	};
+
+	struct mstudioiklink_t {
+		int32_t bone;
+		pod::Vector3f kneeDir; // the way the joint ideally bends, in the axes of the chain's first bone
+		pod::Vector3f unused0;
+	};
+	static_assert( sizeof(mstudioiklink_t) == 28, "mstudioiklink_t is 28 bytes in the files" );
+
 	struct vtxHeader_t {
 		int32_t version;
 		int32_t vertCacheSize;
@@ -233,10 +263,19 @@ namespace impl {
 		int32_t parent = -1;
 		pod::Vector3f position = {};
 		pod::Quaternion<> orientation = { 0, 0, 0, 1 };
+		bool hasJiggle = false; // a bone that jiggles has its parameters here, as they are in the file
+		impl::mstudiojigglebone_t jiggle = {};
+	};
+
+	// a chain of bones for IK (an arm, a leg): the bones from the root, and the way the middle one is to bend, in the root bone's axes as Source has them (not turned to ours)
+	struct MdlChain {
+		uf::stl::string name;
+		uf::stl::vector<int32_t> bones;
+		pod::Vector3f kneeDir = {};
 	};
 
 	// Reads the mesh into `graph` (the bones too, when `bones` is given). The prefix is what the mesh's name starts with (the graph's key, when it has one)
-	bool readMdl( pod::Graph& graph, const uf::stl::string& filename, float scale, const uf::stl::string& prefix, uf::stl::vector<impl::MdlBone>* bones ) {
+	bool readMdl( pod::Graph& graph, const uf::stl::string& filename, float scale, const uf::stl::string& prefix, uf::stl::vector<impl::MdlBone>* bones, uf::stl::vector<impl::MdlChain>* chains = NULL ) {
 	auto& storage = uf::graph::getStorage( graph );
 	uf::stl::vector<impl::Meshlet> meshlets;
 
@@ -267,6 +306,31 @@ namespace impl {
 			bone.parent = src.parent;
 			bone.position = impl::convertPos( src.pos, scale );
 			bone.orientation = uf::quaternion::normalize( pod::Quaternion<>{ src.quat.y, -src.quat.z, -src.quat.x, src.quat.w } );
+			// (a bone with a procedural rule of the kind that is a jiggle bone: STUDIO_PROC_JIGGLE)
+			if ( src.proctype == 5 && src.procindex > 0 ) {
+				const size_t at = (size_t) mdlHdr->boneindex + i * sizeof(impl::mstudiobone_t) + src.procindex;
+				if ( at + sizeof(impl::mstudiojigglebone_t) <= mdlBuffer.size() ) {
+					bone.hasJiggle = true;
+					std::memcpy( &bone.jiggle, mdlBuffer.data() + at, sizeof(impl::mstudiojigglebone_t) );
+				}
+			}
+		}
+	}
+
+	// the chains of its `$ikchain`s
+	if ( chains && mdlHdr->numikchains > 0 ) {
+		for ( int c = 0; c < mdlHdr->numikchains; ++c ) {
+			const size_t at = (size_t) mdlHdr->ikchainindex + c * sizeof(impl::mstudioikchain_t);
+			if ( at + sizeof(impl::mstudioikchain_t) > mdlBuffer.size() ) break;
+			const impl::mstudioikchain_t& src = *(const impl::mstudioikchain_t*)( mdlBuffer.data() + at );
+			if ( src.numlinks < 2 || at + src.linkindex + src.numlinks * sizeof(impl::mstudioiklink_t) > mdlBuffer.size() ) continue;
+			auto& chain = chains->emplace_back();
+			chain.name = (const char*)( mdlBuffer.data() + at + src.sznameindex );
+			for ( int l = 0; l < src.numlinks; ++l ) {
+				const impl::mstudioiklink_t& link = *(const impl::mstudioiklink_t*)( mdlBuffer.data() + at + src.linkindex + l * sizeof(impl::mstudioiklink_t) );
+				chain.bones.emplace_back( link.bone );
+				if ( l == 0 ) chain.kneeDir = link.kneeDir;
+			}
 		}
 	}
 
@@ -658,6 +722,96 @@ namespace impl {
 }
 
 namespace impl {
+	// What the model says about chains for IK and bones that jiggle, for the stage that runs after the animation (graph.metadata["ik"] and ["springs"], see engine/src/engine/graph/rig.cpp), in the engine's axes and metres.
+	// A chain has the pole the model gives (its `kneeDir`, the bone's own axes) and the limits of the joints from the `.phy` (the same ones the ragdoll's joints have, degrees about the bone's axes, so an IK pose is
+	// one the ragdoll can be in); a jiggle bone is a spring bone whose axes are the bone's own as the engine has them
+	void describeRig( pod::Graph& graph, const uf::stl::vector<impl::MdlBone>& bones, const uf::stl::vector<impl::MdlChain>& chains, float scale ) {
+		// (a vector in a bone's own axes goes through the same swizzle as a position does: (x, y, z) -> (-y, z, x))
+		auto toEngine = []( const pod::Vector3f& v ) { return pod::Vector3f{ -v.y, v.z, v.x }; };
+		auto vector = []( ext::json::Value& to, const pod::Vector3f& v ) { to = ext::json::array(); to.emplace_back( v.x ); to.emplace_back( v.y ); to.emplace_back( v.z ); };
+
+		uf::stl::unordered_map<uf::stl::string, pod::Vector<float, 6>> limits; // by the joint they are of, in degrees as the file has them
+		if ( ext::json::isArray( graph.metadata["ragdoll"]["constraints"] ) ) ext::json::forEach( graph.metadata["ragdoll"]["constraints"], [&]( ext::json::Value& constraint ){
+			auto& l = limits[constraint["child"].as<uf::stl::string>( "" )];
+			for ( auto k = 0; k < 6; ++k ) l[k] = constraint["limits"][k].as<float>( 0.0f );
+		});
+
+		// where each bone is in the pose the skin is made in (a chain's end is a foot's ankle, and how high it is there is how high it is above the sole: the skin stands on the floor)
+		uf::stl::vector<pod::Vector3f> placed( bones.size(), pod::Vector3f{ 0, 0, 0 } );
+		uf::stl::vector<pod::Quaternion<>> turned( bones.size(), pod::Quaternion<>{ 0, 0, 0, 1 } );
+		for ( size_t i = 0; i < bones.size(); ++i ) {
+			const int32_t parent = bones[i].parent;
+			if ( 0 <= parent && (size_t) parent < i ) {
+				placed[i] = placed[parent] + uf::quaternion::rotate( turned[parent], bones[i].position );
+				turned[i] = uf::quaternion::multiply( turned[parent], bones[i].orientation );
+			} else {
+				placed[i] = bones[i].position;
+				turned[i] = bones[i].orientation;
+			}
+		}
+
+		const float radians = (float) M_PI / 180.0f;
+		for ( auto& chain : chains ) {
+			bool ok = chain.bones.size() >= 2;
+			for ( auto bone : chain.bones ) ok = ok && 0 <= bone && bone < (int32_t) bones.size();
+			if ( !ok ) continue;
+			auto& entry = graph.metadata["ik"].emplace_back();
+			entry["name"] = chain.name;
+			entry["sole"] = placed[chain.bones.back()].y;
+			for ( auto bone : chain.bones ) entry["joints"].emplace_back( bones[bone].name );
+			if ( uf::vector::dot( chain.kneeDir, chain.kneeDir ) > 0.0f ) vector( entry["pole"], toEngine( chain.kneeDir ) );
+			// Only the joints in the middle of the chain that are hinges (a knee, an elbow: two axes locked and one with a range) are limited. The limits are about the pose the skin is made in, and a hip
+			// or a shoulder is rolled a quarter turn from that in the animations (the human's thigh is, about its own bone), so the limits of a joint that turns every way are not ones that a pose can be held to
+			for ( size_t k = 1; k + 1 < chain.bones.size(); ++k ) {
+				const auto bone = chain.bones[k];
+				auto found = limits.find( bones[bone].name );
+				if ( found == limits.end() ) continue;
+				auto& l = found->second;
+				int locked = 0;
+				for ( int axis = 0; axis < 3; ++axis ) locked += l[axis * 2 + 1] - l[axis * 2] < 1.0f; // (degrees)
+				if ( locked < 2 ) continue;
+				// (the same axes and signs as the ragdoll's joints: the swizzle is a reflection, so each turn is the other way about)
+				auto& limit = entry["limits"][bones[bone].name];
+				vector( limit["min"], pod::Vector3f{ l[2] * radians, -l[5] * radians, -l[1] * radians } );
+				vector( limit["max"], pod::Vector3f{ l[3] * radians, -l[4] * radians, -l[0] * radians } );
+				limit["rest"] = ext::json::array();
+				for ( auto c : { bones[bone].orientation.x, bones[bone].orientation.y, bones[bone].orientation.z, bones[bone].orientation.w } ) limit["rest"].emplace_back( c );
+			}
+		}
+
+		for ( auto& bone : bones ) {
+			if ( !bone.hasJiggle ) continue;
+			auto& j = bone.jiggle;
+			const uint32_t flags = (uint32_t) j.flags & 0x7F; // (the bit above them is the squash and stretch of a "boing", which is not a spring)
+			if ( !( flags & ( pod::SpringBone::FLEXIBLE | pod::SpringBone::RIGID | pod::SpringBone::BASE ) ) ) continue;
+			auto& entry = graph.metadata["springs"].emplace_back();
+			entry["bone"] = bone.name;
+			entry["flags"] = flags;
+			// (the jiggle's own axes are the bone's: left is its x, up its y and forward its z)
+			vector( entry["axes"]["left"], toEngine( { 1, 0, 0 } ) ); vector( entry["axes"]["up"], toEngine( { 0, 1, 0 } ) ); vector( entry["axes"]["forward"], toEngine( { 0, 0, 1 } ) );
+			entry["length"] = j.length * scale;
+			entry["gravity"] = j.tipMass * scale; // (the tip falls this many units a second squared)
+			auto pair = []( ext::json::Value& to, float a, float b ) { to = ext::json::array(); to.emplace_back( a ); to.emplace_back( b ); };
+			pair( entry["yaw"], j.yawStiffness, j.yawDamping );
+			pair( entry["pitch"], j.pitchStiffness, j.pitchDamping );
+			pair( entry["along"], j.alongStiffness, j.alongDamping );
+			entry["angle"] = j.angleLimit;
+			pair( entry["yawLimit"], j.minYaw, j.maxYaw );
+			pair( entry["pitchLimit"], j.minPitch, j.maxPitch );
+			if ( flags & pod::SpringBone::BASE ) {
+				auto& base = entry["base"];
+				base["gravity"] = j.baseMass * scale;
+				base["stiffness"] = j.baseStiffness;
+				base["damping"] = j.baseDamping;
+				vector( base["min"], pod::Vector3f{ j.baseMinLeft, j.baseMinUp, j.baseMinForward } * scale );
+				vector( base["max"], pod::Vector3f{ j.baseMaxLeft, j.baseMaxUp, j.baseMaxForward } * scale );
+				vector( base["friction"], pod::Vector3f{ j.baseLeftFriction, j.baseUpFriction, j.baseForwardFriction } );
+			}
+		}
+	}
+}
+
+namespace impl {
 	// A model's animations: its sequences, which Source keeps in the model itself or in the models it includes (HL2's humans keep theirs in models/humans/male_shared.mdl and its neighbours), each as the
 	// frames of an animation (a pose of every bone, local to its parent, in the engine's axes and units). The layout is the same from studio version 44 to 48 (the model of the human, male_02, is 44 and
 	// has one sequence of its own, `ragdoll`, inline; the models it includes are 48, with their frames in the animation blocks of a .ani file and the long ones in sections): the sequences' labels, each
@@ -671,6 +825,9 @@ namespace impl {
 		uf::stl::vector<int32_t> nodes; // the bone of the model each track moves
 		uf::stl::vector<uf::stl::vector<pod::Vector3f>> positions; // [track][frame]
 		uf::stl::vector<uf::stl::vector<pod::Quaternion<>>> orientations;
+		// where the animation has a chain on something (a foot on the ground: `type` 3, in the world: 2): in cycles (0 to 1, past 1 is the next cycle) where its influence starts, is full and ends
+		struct IkRule { uf::stl::string chain; int32_t type = 0; float start = 0, peak = 0, tail = 0, end = 0; };
+		uf::stl::vector<IkRule> rules;
 	};
 
 	struct AnimBone {
@@ -870,6 +1027,28 @@ namespace impl {
 				if ( !( animation.fps > 0.0f ) ) animation.fps = 30.0f;
 				animation.loop = ( descFlags & 0x0001 ) != 0;
 				animation.frames = frames;
+				// (its IK rules: in the model, or in the animation block it is in: `mstudioikrule_t`, 152 bytes; the chain is of the file that has the sequence)
+				{
+					const int32_t count = animAt<int32_t>( file.mdl, desc + 60 ), inModel = animAt<int32_t>( file.mdl, desc + 64 ), inBlock = animAt<int32_t>( file.mdl, desc + 68 ), block = animAt<int32_t>( file.mdl, desc + 52 );
+					const int32_t chains = animAt<int32_t>( file.mdl, 284 ), chainIndex = animAt<int32_t>( file.mdl, 288 );
+					const uf::stl::vector<uint8_t>* data = NULL;
+					int64_t at = -1;
+					if ( count > 0 && count <= 32 && inModel ) { data = &file.mdl; at = desc + inModel; }
+					else if ( count > 0 && count <= 32 && inBlock ) {
+						if ( block == 0 ) { data = &file.mdl; at = desc + inBlock; }
+						else if ( block > 0 && block < file.blocks && !file.ani.empty() ) { data = &file.ani; at = animAt<int32_t>( file.mdl, file.blockIndex + (int64_t) block * 8 ) + inBlock; }
+					}
+					for ( int32_t r = 0; data && r < count; ++r ) {
+						const int64_t rule = at + (int64_t) r * 152;
+						const int32_t type = animAt<int32_t>( *data, rule + 4 ), chain = animAt<int32_t>( *data, rule + 8 );
+						if ( ( type != 2 && type != 3 ) || chain < 0 || chain >= chains ) continue; // (on the ground, or in the world: not the releases)
+						const int64_t chainAt = chainIndex + (int64_t) chain * 16;
+						auto& out = animation.rules.emplace_back();
+						out.chain = animString( file.mdl, chainAt + animAt<int32_t>( file.mdl, chainAt ) );
+						out.type = type;
+						out.start = animAt<float>( *data, rule + 76 ); out.peak = animAt<float>( *data, rule + 80 ); out.tail = animAt<float>( *data, rule + 84 ); out.end = animAt<float>( *data, rule + 88 );
+					}
+				}
 				uf::stl::vector<int32_t> track( file.bones.size(), -1 );
 				for ( size_t b = 0; b < file.bones.size(); ++b ) {
 					if ( file.mainBone[b] < 0 ) continue;
@@ -909,8 +1088,9 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 	float scale = graph.metadata["valve"]["scale"].as<float>( impl::sourceToMeters ); // (an inch: the scale of the maps too, and a graph's metadata can ask for another)
 
 	uf::stl::vector<impl::MdlBone> bones;
+	uf::stl::vector<impl::MdlChain> chains;
 	int32_t meshID = (int32_t) graph.meshes.size();
-	if ( !impl::readMdl( graph, filename, scale, key, &bones ) ) return;
+	if ( !impl::readMdl( graph, filename, scale, key, &bones, &chains ) ) return;
 
 	// the nodes: the bones, each at its own index (that is what the vertices' joints refer to), then the one that is the model
 	const int32_t modelID = (int32_t) bones.size();
@@ -955,6 +1135,7 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 
 	impl::loadMaterialImages( graph, storage );
 	if ( !impl::readPhy( graph, filename, scale ) ) UF_MSG_DEBUG_IN( Asset, "No physics for the model: {}", filename );
+	impl::describeRig( graph, bones, chains, scale ); // (after the physics: the chains' limits are its)
 
 	// the animations the graph asks for (`valve.animations`: true for every sequence the model has, or the names of the ones it wants, which is cheaper: a human has some three hundred), and the one
 	// its ragdoll is to start in (`ragdoll.animation`), as animations of the graph like a glTF's, named by their sequence, each a track for the position and the rotation of every bone it moves
@@ -972,6 +1153,12 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 				auto& name = graph.animations.emplace_back( key + source.name );
 				auto& animation = storage.animations[name];
 				animation.name = source.name;
+				// (where it has a foot on the ground, for the rig's foot locks: by the animation's name, the chain's, and the cycles it holds it in)
+				for ( auto& rule : source.rules ) {
+					auto& entry = graph.metadata["rig"]["rules"][source.name].emplace_back();
+					entry["chain"] = rule.chain; entry["type"] = rule.type;
+					entry["start"] = rule.start; entry["peak"] = rule.peak; entry["tail"] = rule.tail; entry["end"] = rule.end;
+				}
 				animation.start = 0.0f;
 				animation.end = std::max( 0, source.frames - 1 ) / source.fps;
 				for ( size_t t = 0; t < source.nodes.size(); ++t ) {

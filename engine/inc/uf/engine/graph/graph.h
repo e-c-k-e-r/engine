@@ -17,6 +17,7 @@
 #include "pod.inl"
 #include "mesh.inl"
 #include "scene.inl"
+#include "rig.inl"
 
 
 namespace pod {
@@ -61,6 +62,9 @@ namespace pod {
 			bool loop = true;
 		};
 		uf::stl::vector<Player> players;
+
+		// Chains that are turned to a target and bones that spring, after the animation (see pod::Rig). It is made from the metadata, and runs when a graph is skinned
+		pod::Rig rig;
 
 		struct {
 			struct {
@@ -228,6 +232,16 @@ namespace uf {
 		void UF_API update( pod::Graph&, float );
 
 		void UF_API updateAnimation( pod::Graph&, float );
+		// what runs after the animation has put the nodes where it has them: the chains that have a target are solved for it and the spring bones go on (the graph's `ik` and `springs` metadata)
+		void UF_API solveRig( pod::Graph&, float delta );
+		// Asks a chain to put its end at a place in the world (by `weight`, 0 to 1: how much of the way from the animation's pose), turned to a rotation if one is given, until it is released. False if the graph has no chain of the name
+		bool UF_API ikTarget( pod::Graph&, const uf::stl::string& chain, const pod::Vector3f& world, float weight = 1.0f );
+		bool UF_API ikRotation( pod::Graph&, const uf::stl::string& chain, const pod::Quaternion<>& world, float weight = 1.0f );
+		bool UF_API ikRelease( pod::Graph&, const uf::stl::string& chain = "" ); // (no name: all of them)
+		// The same for a ragdoll: the end of the chain (a hand) is pulled to a place in the world by the physics, softly (`frequency` a second, `damping` 1 for none overshoot, at most `maxForce`), and what the rest of the
+		// ragdoll weighs is what it is made to pull, so it drags the ragdoll by it. False if the graph has no such chain, or its joints have no body
+		bool UF_API ragdollPin( pod::Graph&, const uf::stl::string& chain, const pod::Vector3f& world, float frequency = 6.0f, float damping = 1.0f, float maxForce = std::numeric_limits<float>::max() );
+		bool UF_API ragdollRelease( pod::Graph&, const uf::stl::string& chain = "" );
 		void UF_API updateAnimation( pod::Graph&, pod::Node& );
 		void UF_API override( pod::Graph& );
 		void UF_API animate( pod::Graph&, const uf::stl::string&, float = 1, bool = true );

@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/debug/profile.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/constraints.h>
@@ -94,6 +95,69 @@ namespace {
 		}
 		return matrix;
 	}
+}
+
+namespace {
+	// The world matrices of a graph's nodes for one pass over its skins: each node's is made once, from its parent's, where `worldMatrix` walked every joint's whole chain of parents (a human's joints are a dozen
+	// deep, so each matrix was made ten times over), and the armature's inverse, which only a ragdoll's joints want, once. The scratch is the thread's, so a graph that is ticked on a worker has its own
+	struct WorldMatrices {
+		pod::Graph& graph;
+		uf::stl::vector<pod::Matrix4f>& matrices;
+		uf::stl::vector<uint32_t>& made; // the pass a node's matrix was made in
+		uint32_t pass;
+		bool hasArmature = false;
+		pod::Matrix4f invArmature;
+
+		// (kept between passes, not cleared as STATIC_THREAD_LOCAL does: the point is that they are not made again)
+	#if UF_ENV_DREAMCAST
+		#define UF_SCRATCH static
+	#else
+		#define UF_SCRATCH static thread_local
+	#endif
+		static uf::stl::vector<pod::Matrix4f>& scratchMatrices() { UF_SCRATCH uf::stl::vector<pod::Matrix4f> v; return v; }
+		static uf::stl::vector<uint32_t>& scratchMade() { UF_SCRATCH uf::stl::vector<uint32_t> v; return v; }
+		static uf::stl::vector<int32_t>& scratchChain() { UF_SCRATCH uf::stl::vector<int32_t> v; return v; }
+		static uint32_t& passes() { UF_SCRATCH uint32_t v = 0; return v; }
+	#undef UF_SCRATCH
+
+		WorldMatrices( pod::Graph& g ) : graph( g ), matrices( scratchMatrices() ), made( scratchMade() ) {
+			if ( matrices.size() < graph.nodes.size() ) { matrices.resize( graph.nodes.size() ); made.resize( graph.nodes.size(), 0 ); }
+			if ( ++passes() == 0 ) { std::fill( made.begin(), made.end(), 0 ); passes() = 1; } // (the count wrapped: nothing is from this pass)
+			pass = passes();
+		}
+		// the world matrix of a node (what `::worldMatrix` is): its parents' each made once
+		const pod::Matrix4f& of( int32_t index ) {
+			if ( !::validNode( graph, index ) ) { root = ::localMatrix( graph, index ); return root; }
+			if ( made[index] == pass ) return matrices[index];
+			// (up to the nearest parent that is made, or the top: the step limit only guards against a parent cycle in malformed data)
+			auto& chain = scratchChain();
+			chain.clear();
+			int32_t at = index;
+			while ( ::validNode( graph, at ) && made[at] != pass && chain.size() <= graph.nodes.size() ) { chain.emplace_back( at ); at = graph.nodes[at].parent; }
+			while ( !chain.empty() ) {
+				const int32_t node = chain.back();
+				chain.pop_back();
+				const int32_t parent = graph.nodes[node].parent;
+				matrices[node] = ::validNode( graph, parent ) && made[parent] == pass ? matrices[parent] * ::localMatrix( graph, node ) : ::localMatrix( graph, node );
+				made[node] = pass;
+			}
+			return matrices[index];
+		}
+		const pod::Matrix4f& armature() { // the inverse of the entity's matrix that the graph is on
+			if ( !hasArmature ) {
+				hasArmature = true;
+				invArmature = uf::matrix::identity();
+				if ( graph.root.entity && graph.root.entity->hasComponent<pod::Transform<>>() ) {
+					auto armTf = uf::transform::flatten( graph.root.entity->getComponent<pod::Transform<>>() );
+					invArmature = uf::matrix::inverse( uf::transform::model( armTf ) );
+				}
+			}
+			return invArmature;
+		}
+		pod::Matrix4f root;
+	};
+
+	void updateSkin( pod::Graph& graph, pod::Node& node, WorldMatrices& worlds );
 }
 
 namespace {
@@ -230,7 +294,7 @@ void uf::graph::updateAnimation( pod::Graph& graph, float delta ) {
 
 	if ( graph.sequence.empty() ) goto UPDATE;
 	if ( graph.settings.animations.override.a >= 0 ) goto OVERRIDE;
-	{
+	{ UF_PROFILE_ZONE("graph: sample");
 		uf::stl::string name = graph.sequence.front();
 		pod::Animation* animation = &storage.animations.map[name]; // &graph.animations[name];
 		animation->cur += delta * graph.settings.animations.speed; // * graph.settings.animations.override.speed;
@@ -255,22 +319,7 @@ void uf::graph::updateAnimation( pod::Graph& graph, float delta ) {
 		// load animation data
 		// if ( animation->channels.empty() || animation->samplers.empty() ) ::loadAnimation( graph, name );
 
-		for ( auto& channel : animation->channels ) {
-			auto& sampler = animation->samplers[channel.sampler];
-			if ( sampler.interpolator != "LINEAR" ) continue;
-			for ( size_t i = 0; i + 1 < sampler.inputs.size() && i + 1 < sampler.outputs.size(); ++i ) { // was `size() - 1`: an empty sampler wraps the bound to SIZE_MAX and the walk runs off the buffer
-				if ( !(animation->cur >= sampler.inputs[i] && animation->cur <= sampler.inputs[i+1]) ) continue;
-				float a = (animation->cur - sampler.inputs[i]) / (sampler.inputs[i+1] - sampler.inputs[i]);
-				auto& transform = graph.nodes[channel.node].transform;
-				if ( channel.path == "translation" ) {
-					transform.position = uf::vector::mix( sampler.outputs[i], sampler.outputs[i+1], a );
-				} else if ( channel.path == "rotation" ) {
-					transform.orientation = uf::quaternion::normalize( uf::quaternion::slerp(sampler.outputs[i], sampler.outputs[i+1], a) );
-				} else if ( channel.path == "scale" ) {
-					transform.scale = uf::vector::mix( sampler.outputs[i], sampler.outputs[i+1], a );
-				}
-			}
-		}
+		::sample( graph, *animation ); // (it looks for the keys it is between by a search, where this walked every one of every channel)
 		goto UPDATE;
 	}
 OVERRIDE:
@@ -285,46 +334,50 @@ OVERRIDE:
 		graph.settings.animations.override.map.clear();
 	}
 UPDATE:
-	::updatePlayers( graph, delta );
-	for ( auto& node : graph.nodes ) uf::graph::updateAnimation( graph, node );
+	{ UF_PROFILE_ZONE("graph: players");
+		::updatePlayers( graph, delta );
+	}
+	{ UF_PROFILE_ZONE("graph: rig");
+		uf::graph::solveRig( graph, delta );
+	}
+	{ UF_PROFILE_ZONE("graph: joints");
+		WorldMatrices worlds( graph );
+		for ( auto& node : graph.nodes ) ::updateSkin( graph, node, worlds );
+	}
 }
 void uf::graph::updateAnimation( pod::Graph& graph, pod::Node& node ) {
-	auto& storage = uf::graph::getStorage( graph );
+	WorldMatrices worlds( graph );
+	::updateSkin( graph, node, worlds );
+}
 
-	if ( 0 <= node.skin && node.skin < graph.skins.size() ) {
-		{ auto& pose = storage.skins[graph.skins[node.skin]]; if ( pose.posed && pose.settled ) return; } // (a pose does not move)
-		pod::Matrix4f nodeMatrix = ::worldMatrix( graph, node.index );
-		pod::Matrix4f inverseTransform = uf::matrix::inverse( nodeMatrix );
-
-		pod::Matrix4f invArmatureMatrix = uf::matrix::identity();
-		if ( graph.root.entity && graph.root.entity->hasComponent<pod::Transform<>>() ) {
-			auto armTf = uf::transform::flatten( graph.root.entity->getComponent<pod::Transform<>>() );
-			invArmatureMatrix = uf::matrix::inverse( uf::transform::model( armTf ) );
-		}
-
+namespace {
+	// the joints of a node's skin: each is the node's inverse world matrix, the joint's world matrix, and the joint's inverse bind matrix
+	void updateSkin( pod::Graph& graph, pod::Node& node, WorldMatrices& worlds ) {
+		if ( !( 0 <= node.skin && node.skin < graph.skins.size() ) ) return;
+		auto& storage = uf::graph::getStorage( graph );
 		auto& skinName = graph.skins[node.skin];
 		auto& skin = storage.skins[skinName];
+		if ( skin.posed && skin.settled ) return; // (a pose does not move)
+
+		const pod::Matrix4f inverseTransform = uf::matrix::inverse( worlds.of( node.index ) );
 		auto objectKeyName = ::keyedID(node.object);
 		auto& joints = storage.joints[objectKeyName];
 		joints.resize( skin.joints.size() );
+		const bool posed = skin.posed || graph.rig.active || graph.settings.animations.override.a >= 0 || !graph.sequence.empty();
 		for ( size_t i = 0; i < skin.joints.size(); ++i ) {
 			auto nodeID = skin.joints[i];
-			auto& node = graph.nodes[nodeID];
+			auto& joint = graph.nodes[nodeID];
 
-			pod::Matrix4f matrix = uf::matrix::identity();
 			// (a ragdoll's joint that has no body of its own, a finger, goes with the one it hangs from, through its entity)
-			bool ragdolled = node.entity && ( node.entity->hasComponent<pod::PhysicsBody>() || graph.flags.ragdolled );
+			bool ragdolled = joint.entity && ( joint.entity->hasComponent<pod::PhysicsBody>() || graph.flags.ragdolled );
 			if ( ragdolled ) {
-				auto transform = uf::transform::flatten( node.entity->getComponent<pod::Transform<>>() );
-				matrix = invArmatureMatrix * uf::transform::model( transform );
-			} else if ( skin.posed || graph.settings.animations.override.a >= 0 || !graph.sequence.empty() ) {
-				matrix = ::worldMatrix(graph, nodeID);
+				auto transform = uf::transform::flatten( joint.entity->getComponent<pod::Transform<>>() );
+				joints[i] = inverseTransform * ( worlds.armature() * uf::transform::model( transform ) ) * skin.inverseBindMatrices[i];
+			} else if ( posed ) {
+				joints[i] = inverseTransform * worlds.of( nodeID ) * skin.inverseBindMatrices[i];
 			} else {
-				joints[i] = matrix;
-				continue;
+				joints[i] = uf::matrix::identity();
 			}
-			
-			joints[i] = inverseTransform * matrix * skin.inverseBindMatrices[i];
 		}
 		if ( skin.posed ) skin.settled = true;
 	}

@@ -171,3 +171,41 @@ TEST(GraphPlayers_AnAnimationPlaysOnTheNodesOfItsSkinAndLoops, {
 	uf::graph::updateAnimation( c.graph, 5.0f );
 	EXPECT_NEAR( c.graph.nodes[2].transform.orientation.z, std::sqrt( 0.5f ), 1.0e-3f );
 })
+
+// the joints of a skin are made from the world matrices of their nodes, each made once from its parent's: a chain of forty joints, each turned, gives what the transforms' own references give
+TEST(GraphPose_AJointOfADeepChainIsWhereItsParentsPutIt, {
+	GraphHolder holder;
+	auto& graph = holder.graph;
+	graph.metadata["renderer"]["skinned"] = true;
+	const int32_t count = 41;
+	graph.nodes.resize( count );
+	for ( int32_t i = 0; i < count; ++i ) {
+		graph.nodes[i].index = i;
+		graph.nodes[i].parent = i - 1;
+		graph.nodes[i].transform.scale = { 1, 1, 1 };
+		if ( i > 0 ) { graph.nodes[i].transform.reference = &graph.nodes[i - 1].transform; graph.nodes[i].transform.position = { 0, 0.1f, 0.01f * i }; }
+	}
+	graph.nodes[0].skin = 0; graph.nodes[0].object = 0;
+	graph.skins.emplace_back( "skin" );
+	auto& skin = holder.storage.skins["skin"];
+	for ( int32_t i = 1; i < count; ++i ) {
+		skin.joints.emplace_back( i );
+		skin.inverseBindMatrices.emplace_back( uf::matrix::inverse( uf::transform::model( graph.nodes[i].transform ) ) );
+	}
+	// (turned about a different axis each, and the model's node moved: the joints are relative to it)
+	graph.nodes[0].transform.position = { 1, 2, 3 };
+	for ( int32_t i = 1; i < count; ++i ) graph.nodes[i].transform.orientation = uf::quaternion::axisAngle( pod::Vector3f{ std::sin( (float) i ), std::cos( (float) i ), 0.5f }, 0.04f * i );
+	graph.sequence.emplace( "none" ); // (a pose that is played: the joints are made from the nodes)
+	holder.storage.animations["none"].end = 1.0f;
+	uf::graph::updateAnimation( graph, 0.0f );
+	const pod::Matrix4f inverseModel = uf::matrix::inverse( uf::transform::model( graph.nodes[0].transform ) );
+	float worst = 0.0f;
+	for ( int32_t i = 1; i < count; ++i ) {
+		const pod::Matrix4f expected = inverseModel * uf::transform::model( graph.nodes[i].transform ) * skin.inverseBindMatrices[i - 1];
+		const pod::Vector3f point = { 0.3f, -0.2f, 0.7f };
+		const auto a = uf::matrix::multiply<float>( holder.storage.joints["0"][i - 1], point, 1.0f ), b = uf::matrix::multiply<float>( expected, point, 1.0f );
+		worst = std::max( worst, uf::vector::norm( a - b ) );
+	}
+	EXPECT_LT( worst, 1.0e-3f );
+	for ( auto& node : graph.nodes ) node.transform.reference = NULL;
+})

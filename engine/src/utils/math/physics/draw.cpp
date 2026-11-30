@@ -117,6 +117,8 @@ void impl::drawConstraint( const pod::Constraint& constraint ) {
 		case pod::ConstraintType::SPRING:
 			impl::drawSpring( constraint );
 		break;
+		case pod::ConstraintType::PIN: // (a point of a body and a point of the world: nothing between them)
+		break;
 	}
 }
 

@@ -36,6 +36,9 @@ void impl::prepareConstraints( uf::stl::vector<pod::Constraint*>& constraints ) 
 			case pod::ConstraintType::SPRING: {
 				constraint->spring.accumulatedImpulse = 0.0f;
 			} break;
+			case pod::ConstraintType::PIN: {
+				constraint->pin.accumulatedImpulse = {};
+			} break;
 		}
 		constraint->motor.accumulatedMotorImpulse = 0.0f;
 	}
@@ -103,6 +106,9 @@ void impl::solveConstraint( pod::Constraint& constraint, float dt ) {
 		} break;
 		case pod::ConstraintType::SPRING: {
 			return impl::solveSpringConstraint( constraint, dt );
+		} break;
+		case pod::ConstraintType::PIN: {
+			return impl::solvePinConstraint( constraint, dt );
 		} break;
 	}
 }
