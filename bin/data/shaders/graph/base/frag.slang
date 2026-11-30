@@ -77,7 +77,10 @@ FragmentOutput main(
 	const Material material = materials[instance.materialID];
 
 	surface.uv.xy = wrap(input.inUv.xy);
-	surface.uv.z = mipLevel(ddx(input.inUv), ddy(input.inUv));
+	// explicit gradients: unset they are undefined (random alpha texels on Nvidia), take before any discard
+	surface.dUvDx = ddx(input.inUv);
+	surface.dUvDy = ddy(input.inUv);
+	surface.uv.z = mipLevel(surface.dUvDx, surface.dUvDy);
 	
 	surface.st.xy = wrap(input.inSt.xy);
 	surface.st.z = mipLevel(ddx(input.inSt), ddy(input.inSt));

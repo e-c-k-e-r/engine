@@ -71,6 +71,32 @@ void impl::applyImpulseTo( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::
 		b.angularVelocity += uf::matrix::multiply( invIb, uf::vector::cross(rB, impulse) );
 	}
 }
+namespace {
+	// turns a body by a rotation vector about its centre of mass (see rotateAboutCenter)
+	void turn( pod::PhysicsBody& body, const pod::Vector3f& rotation ) {
+		float angle2 = uf::vector::magnitude( rotation );
+		if ( angle2 <= EPS2 ) return;
+		float angle = std::sqrt( angle2 );
+		impl::rotateAboutCenter( body, uf::quaternion::axisAngle( rotation / angle, angle ) );
+	}
+}
+void impl::applyPositionImpulseTo( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::Vector3f& rA, const pod::Vector3f& rB, const pod::Vector3f& impulse ) {
+	if ( a.inverseMass != 0.0f ) {
+		auto ctx = impl::solverBodyContext( a );
+		a.transform->position -= impulse * ctx.invM;
+		turn( a, uf::matrix::multiply( ctx.invI, uf::vector::cross( rA, -impulse ) ) );
+	}
+	if ( b.inverseMass != 0.0f ) {
+		auto ctx = impl::solverBodyContext( b );
+		b.transform->position += impulse * ctx.invM;
+		turn( b, uf::matrix::multiply( ctx.invI, uf::vector::cross( rB, impulse ) ) );
+	}
+}
+void impl::applyAngularPositionImpulseTo( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::Vector3f& impulse ) {
+	if ( a.inverseMass != 0.0f ) turn( a, uf::matrix::multiply( impl::solverBodyContext( a ).invI, -impulse ) );
+	if ( b.inverseMass != 0.0f ) turn( b, uf::matrix::multiply( impl::solverBodyContext( b ).invI, impulse ) );
+}
+
 void impl::applyPseudoImpulseTo( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::Vector3f& rA, const pod::Vector3f& rB, const pod::Vector3f& impulse ) {
 	if ( a.inverseMass != 0.0f ) {
 		a.pseudoVelocity -= impulse * a.inverseMass;
@@ -202,7 +228,7 @@ void impl::integrate( pod::PhysicsBody& body, float dt ) {
 	auto fT = uf::transform::flatten( transform );
 	auto gravity = uf::physics::getGravity( body );
 
-	if ( body.activity.referenceFrame ) {
+	if ( body.activity.referenceFrame && !body.activity.constraints ) {
 		auto ref = body.activity.referenceFrame->velocity;
 		if ( body.velocity.y > ref.y + 1.0f ) {
 			body.activity.referenceFrame = NULL;
@@ -241,7 +267,7 @@ void impl::integrate( pod::PhysicsBody& body, float dt ) {
 	if ( angularSpeed2 > EPS2 ) {
 		float angularSpeed = std::sqrt( angularSpeed2 );
 		pod::Quaternion<> dq = uf::quaternion::axisAngle( previousAngularVelocity / angularSpeed, angularSpeed * dt);
-		uf::transform::rotate( transform, dq );
+		impl::rotateAboutCenter( body, dq );
 	}
 
 	// pseudo-impulse position correction
@@ -255,7 +281,7 @@ void impl::integrate( pod::PhysicsBody& body, float dt ) {
 
 			float clampedSpeed = std::min(pseudoAngularSpeed, (2.0f * M_PI / 180.0f) / dt);
 			pod::Quaternion<> dq = uf::quaternion::axisAngle( axis, clampedSpeed * dt );
-			uf::transform::rotate( transform, dq );
+			impl::rotateAboutCenter( body, dq );
 		}
 		
 		// reset

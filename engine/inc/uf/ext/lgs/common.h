@@ -5,7 +5,9 @@
 #include <uf/engine/graph/graph.h>
 
 namespace impl {	
-	const float darkToMeters = 0.7f;
+	// a dark engine unit is a foot, the art is made big against that
+	const float darkToMeters = 0.3048f;
+	const float darkGravity = 32.0f * darkToMeters / 100.0f;
 	typedef uf::Meshlet_T<uf::graph::mesh::Skinned, uint32_t> Meshlet;
 
 	inline float findWrap( float x ) {
@@ -54,6 +56,18 @@ namespace impl {
 			case 4: return {t, p, v};
 			default: return {v, p, q};
 		}
+	}
+
+	// light colour as the game makes it (portal_convert_hsb_to_rgb, SS2 branch)
+	inline pod::Vector3f hsbToRgb( float hue, float saturation ) {
+		const float h = std::clamp( std::floor( ( hue + 1.0f / 48.0f ) * 24.0f ), 0.0f, 24.0f );
+		float r, g, b;
+		if ( h < 8.0f ) { r = 8.0f - h; g = h; b = 0.0f; }
+		else if ( h < 16.0f ) { g = 16.0f - h; b = h - 8.0f; r = 0.0f; }
+		else { b = 24.0f - h; r = h - 16.0f; g = 0.0f; }
+		const float strongest = 1.0f / std::max( r, std::max( g, b ) );
+		const float white = 1.0f - saturation;
+		return { r * strongest * saturation + white, g * strongest * saturation + white, b * strongest * saturation + white };
 	}
 
 	inline pod::Vector3f convertPos_NewDark( const pod::Vector3f& v, float scale = impl::darkToMeters ) {

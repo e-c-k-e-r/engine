@@ -149,13 +149,14 @@ static uint3 globalInvocationID;
 
 #define DOT( x, y ) max(0.0, dot(x, y))
 
-// easy and accessible in one place
+// one place for it, the renderer reads the same file
+#include <uf/ext/vulkan/rendermodes/deferred_defines.h>
 #ifndef BARYCENTRIC
-	#define BARYCENTRIC 1
+	#define BARYCENTRIC UF_DEFERRED_BARYCENTRIC
 #endif
 #if BARYCENTRIC
 	#ifndef BARYCENTRIC_CALCULATE
-		#define BARYCENTRIC_CALCULATE 1
+		#define BARYCENTRIC_CALCULATE UF_DEFERRED_BARYCENTRIC_CALCULATE
 	#endif
 	#ifndef BUFFER_REFERENCE
 		#define BUFFER_REFERENCE 1
@@ -168,6 +169,9 @@ static uint3 globalInvocationID;
 #endif
 #ifndef AMD
 	#define AMD 0
+#endif
+#ifndef SKIN_VERTICES
+	#define SKIN_VERTICES 0
 #endif
 
 #if RT || BARYCENTRIC
@@ -210,3 +214,4 @@ static const float LIGHTMAP_GAMMA = 1.0;
 #define UBO_RENDER_MODE_ROUGHNESS 0x0008
 #define UBO_RENDER_MODE_OCCLUSION 0x0009
 #define UBO_RENDER_MODE_VXGI 0x000A
+#define UBO_RENDER_MODE_MOTION 0x000B

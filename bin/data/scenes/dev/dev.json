@@ -1,0 +1,25 @@
+{
+	"import": "/model.json",
+	"assets": [
+		{ "filename": "./world.glb" }
+	],
+	"metadata": {
+		"graph": {
+			"renderer": { "separate": false },
+			"exporter": { "enabled": false, "unwrap": false, "optimize": false },
+			"baking": { "enabled": false },
+			"tags": {
+				// world.glb is made by .agents/make_dev_scene.py: static geometry by name...
+				"floor": { "physics": { "type": "mesh", "static": true, "mass": 0 } },
+				// (the matcher is tiny-regex-c: no groups and no alternation, a pattern per name)
+				"/^wall/": { "physics": { "type": "mesh", "static": true, "mass": 0 } },
+				"/^ramp/": { "physics": { "type": "mesh", "static": true, "mass": 0 } },
+				"/^step/": { "physics": { "type": "mesh", "static": true, "mass": 0 } },
+				"/^platform/": { "physics": { "type": "mesh", "static": true, "mass": 0 } },
+				// ...and what moves: a pyramid of 0.8 m crates and a ball
+				"/^crate/": { "physics": { "type": "obb", "mass": 10, "extent": [ 0.4, 0.4, 0.4 ] } },
+				"ball": { "physics": { "type": "sphere", "mass": 5, "radius": 0.4 } }
+			}
+		}
+	}
+}

@@ -5,7 +5,8 @@
 #include <uf/engine/graph/graph.h>
 
 namespace impl {
-	const float sourceToMeters = 0.07f;
+	// a hammer unit is an inch (the 72 unit player is 1.83 m), maps, props and models all use it
+	const float sourceToMeters = 0.0254f;
 	
 	typedef uf::Meshlet_T<uf::graph::mesh::Skinned, uint32_t> Meshlet;
 
@@ -23,8 +24,8 @@ namespace impl {
 
 	ext::json::Value processValue( const uf::stl::string& v );
 	uf::stl::string readString( std::ifstream& file );
-	bool parseKeyValue( const uf::stl::string& line, uf::stl::string& key, uf::stl::string& value );
 	size_t addMaterial( pod::Graph& graph, const uf::stl::string& name, int32_t& textureID );
+	void loadMaterialImages( pod::Graph& graph, pod::Graph::Storage& storage );
 	inline size_t addMaterial( pod::Graph& graph, const uf::stl::string& name ) {
 		int32_t textureID = -1;
 		return impl::addMaterial( graph, name, textureID );

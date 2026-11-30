@@ -4,6 +4,7 @@
 #define COMPUTE 1
 #define DEFERRED 1
 #define DEFERRED_SAMPLING 1
+#define SKIN_VERTICES 1
 
 #define PBR 1
 #define LAMBERT 0
@@ -87,6 +88,10 @@ struct UBO {
 #if RT
 	[[vk::binding(25, 0)]] RaytracingAccelerationStructure tlas;
 #endif
+// skinned joint matrices, to place triangle vertices like the vertex shader
+typealias Joint = column_major float4x4;
+[[vk::binding(26, 0)]] StructuredBuffer<Joint, Std140DataLayout> joints;
+[[vk::binding(27, 0)]] StructuredBuffer<Joint, Std140DataLayout> jointsPrevious;
 
 
 #include "../../../common/functions.slangh"
@@ -140,6 +145,7 @@ void postProcess() {
 			else if ( ubo.settings.mode.type == 0x0007 ) outFragColor = float4(float3(surface.material.metallic), 1);
 			else if ( ubo.settings.mode.type == 0x0008 ) outFragColor = float4(float3(surface.material.roughness * 4), 1);
 			else if ( ubo.settings.mode.type == 0x0009 ) outFragColor = float4(float3(surface.material.occlusion), 1);
+			else if ( ubo.settings.mode.type == UBO_RENDER_MODE_MOTION ) outFragColor = float4(0.5 + surface.motion * float2(renderSize) / 128.0, 0.5, 1);
 		}
 	}
 
@@ -264,8 +270,18 @@ void populateSurface() {
 	}
 
 	{
-		float4 pNDC = mul(ubo.eyes[surface.pass].previous, mul(surface.object.previous, float4(surface.position.world, 1)));
-		float4 cNDC = mul(ubo.eyes[surface.pass].model, mul(surface.object.model, float4(surface.position.world, 1)));
+		// where the point was last frame: local through the previous matrix and camera
+		float3 previousLocal = float3(0);
+	#if BARYCENTRIC
+		previousLocal = surface.previousPosition;
+	#else
+		previousLocal = mul(inverse(surface.object.model), float4(surface.position.world, 1)).xyz;
+	#endif
+		float4 previousWorld = float4(previousLocal, 1);
+		if ( ID.x == 0 || ID.y == 0 ) previousWorld = float4(surface.position.world, 1);
+		else previousWorld = mul(surface.object.previous, previousWorld);
+		float4 pNDC = mul(ubo.eyes[surface.pass].previous, previousWorld);
+		float4 cNDC = mul(ubo.eyes[surface.pass].model, float4(surface.position.world, 1));
 		pNDC /= pNDC.w;
 		cNDC /= cNDC.w;
 

@@ -146,6 +146,8 @@ namespace ext {
 			}
 
 			bool hasStorage( const uf::stl::string& name ) const;
+			bool hasBindingAt( uint32_t set, uint32_t binding ) const;
+			bool hasStorageAt( uint32_t binding ) const;
 
 			Buffer& getStorageBuffer( const uf::stl::string& name );
 			const Buffer& getStorageBuffer( const uf::stl::string& name ) const;

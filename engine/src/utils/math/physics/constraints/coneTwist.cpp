@@ -3,6 +3,70 @@
 #include <uf/utils/math/physics/integration.h>
 #include <uf/utils/math/physics/constraints.h>
 
+namespace {
+	struct Limits {
+		pod::Vector3f swingAxis;
+		pod::Vector3f twistAxis;
+		float swingError = 0.0f;
+		float twistError = 0.0f;
+		bool swingActive = false;
+		bool twistActive = false;
+	};
+	Limits measure( pod::Constraint& constraint ) {
+		auto& joint = constraint.coneTwist;
+		auto& a = *constraint.a;
+		auto& b = *constraint.b;
+
+		Limits limits;
+
+		auto tA = impl::getTransform( a );
+		auto tB = impl::getTransform( b );
+
+		auto taA = uf::quaternion::rotate( tA.orientation, joint.localTwistAxisA );
+		auto taB = uf::quaternion::rotate( tB.orientation, joint.localTwistAxisB );
+
+		auto raA = uf::quaternion::rotate( tA.orientation, joint.localReferenceAxisA );
+		auto raB = uf::quaternion::rotate( tB.orientation, joint.localReferenceAxisB );
+
+		// swing
+		auto swingAxis = uf::vector::cross( taA, taB );
+		float swingLength2 = uf::vector::dot( swingAxis, swingAxis );
+		if ( swingLength2 > EPS2 ) {
+			limits.swingAxis = swingAxis / std::sqrt( swingLength2 );
+			float dot = uf::vector::dot( taA, taB );
+			float swingAngle = std::atan2( std::sqrt(swingLength2), dot );
+
+			if ( swingAngle > joint.swingLimit ) {
+				limits.swingError = std::min( swingAngle - joint.swingLimit, uf::physics::settings.maxAngularCorrection );
+				limits.swingActive = true;
+			}
+		}
+
+		// twist
+		limits.twistAxis = taA;
+		float proj = uf::vector::dot( raB, limits.twistAxis );
+		pod::Vector3f refB_projected = raB - (limits.twistAxis * proj);
+
+		float refBLength2 = uf::vector::dot(refB_projected, refB_projected);
+		if ( refBLength2 > EPS2 ) {
+			refB_projected = refB_projected / std::sqrt(refBLength2);
+			pod::Vector3f crossRef = uf::vector::cross( raA, refB_projected );
+			float sinTheta = uf::vector::dot( crossRef, limits.twistAxis );
+			float cosTheta = uf::vector::dot( raA, refB_projected );
+			float twistAngle = std::atan2( sinTheta, cosTheta );
+
+			if ( twistAngle > joint.twistLimit ) {
+				limits.twistError = std::min( twistAngle - joint.twistLimit, uf::physics::settings.maxAngularCorrection );
+				limits.twistActive = true;
+			} else if ( twistAngle < -joint.twistLimit ) {
+				limits.twistError = std::max( twistAngle + joint.twistLimit, -uf::physics::settings.maxAngularCorrection );
+				limits.twistActive = true;
+			}
+		}
+		return limits;
+	}
+}
+
 void impl::solveConeTwistConstraint( pod::Constraint& constraint, float dt ) {
 	auto& joint = constraint.coneTwist;
 	auto& a = *constraint.a;
@@ -14,63 +78,18 @@ void impl::solveConeTwistConstraint( pod::Constraint& constraint, float dt ) {
 	auto ctxA = impl::solverBodyContext( a );
 	auto ctxB = impl::solverBodyContext( b );
 
-	auto tA = impl::getTransform( a );
-	auto tB = impl::getTransform( b );
-
-	auto taA = uf::quaternion::rotate( tA.orientation, joint.localTwistAxisA );
-	auto taB = uf::quaternion::rotate( tB.orientation, joint.localTwistAxisB );
-
-	auto raA = uf::quaternion::rotate( tA.orientation, joint.localReferenceAxisA );
-	auto raB = uf::quaternion::rotate( tB.orientation, joint.localReferenceAxisB );
-
 	auto relAngularVel = b.angularVelocity - a.angularVelocity;
 
-	// swing
-	auto swingAxis = uf::vector::cross( taA, taB );
-	float swingLength2 = uf::vector::dot( swingAxis, swingAxis );
-	float swingAngle = 0.0f;
-	float swingError = 0.0f;
-	bool swingActive = false;
-
-	if ( swingLength2 > EPS2 ) {
-		swingAxis = swingAxis / std::sqrt( swingLength2 );
-		float dot = uf::vector::dot( taA, taB );
-		swingAngle = std::atan2( std::sqrt(swingLength2), dot );
-
-		if ( swingAngle > joint.swingLimit ) {
-			swingError = swingAngle - joint.swingLimit;
-			swingActive = true;
-		} else {
-			joint.accumulatedAngularImpulse.x = 0.0f;
-		}
-	}
-
-	// twist
-	pod::Vector3f twistAxis = taA;
-	float proj = uf::vector::dot( raB, twistAxis );
-	pod::Vector3f refB_projected = raB - (twistAxis * proj);
-
-	float refBLength2 = uf::vector::dot(refB_projected, refB_projected);
-	float twistError = 0.0f;
-	bool twistActive = false;
-
-	if ( refBLength2 > EPS2 ) {
-		refB_projected = refB_projected / std::sqrt(refBLength2);
-		pod::Vector3f crossRef = uf::vector::cross( raA, refB_projected );
-		float sinTheta = uf::vector::dot( crossRef, twistAxis );
-		float cosTheta = uf::vector::dot( raA, refB_projected );
-		float twistAngle = std::atan2( sinTheta, cosTheta );
-
-		if ( twistAngle > joint.twistLimit ) {
-			twistError = twistAngle - joint.twistLimit;
-			twistActive = true;
-		} else if ( twistAngle < -joint.twistLimit ) {
-			twistError = twistAngle + joint.twistLimit;
-			twistActive = true;
-		} else {
-			joint.accumulatedAngularImpulse.y = 0.0f;
-		}
-	}
+	auto limits = measure( constraint );
+	auto swingAxis = limits.swingAxis;
+	auto twistAxis = limits.twistAxis;
+	bool swingActive = limits.swingActive;
+	bool twistActive = limits.twistActive;
+	float correction = uf::physics::settings.ngsPositionSolver ? 0.0f : uf::physics::settings.baumgarteCorrectionPercent / dt;
+	float swingError = limits.swingError;
+	float twistError = limits.twistError;
+	if ( !swingActive ) joint.accumulatedAngularImpulse.x = 0.0f;
+	if ( !twistActive ) joint.accumulatedAngularImpulse.y = 0.0f;
 
 	// block solve
 	if ( swingActive && twistActive ) {
@@ -85,8 +104,8 @@ void impl::solveConeTwistConstraint( pod::Constraint& constraint, float dt ) {
 
 		pod::Matrix2f Kinv = uf::matrix::inverse( K );
 		pod::Vector2f rhs = {
-			-(uf::vector::dot(relAngularVel, swingAxis) + ((uf::physics::settings.baumgarteCorrectionPercent / dt) * swingError)),
-			-(uf::vector::dot(relAngularVel, twistAxis) + ((uf::physics::settings.baumgarteCorrectionPercent / dt) * twistError)),
+			-(uf::vector::dot(relAngularVel, swingAxis) + (correction * swingError)),
+			-(uf::vector::dot(relAngularVel, twistAxis) + (correction * twistError)),
 		};
 		pod::Vector2f impulse = uf::matrix::multiply( Kinv, rhs );
 
@@ -116,7 +135,7 @@ void impl::solveConeTwistConstraint( pod::Constraint& constraint, float dt ) {
 		float invMassN = impl::computeAngularMassMatrixLine( ctxA, ctxB, swingAxis, swingAxis );
 		if ( invMassN > EPS ) {
 
-			float bias = (uf::physics::settings.baumgarteCorrectionPercent / dt) * swingError;
+			float bias = correction * swingError;
 			float j = -(uf::vector::dot(relAngularVel, swingAxis) + bias) / invMassN;
 			auto impulse = swingAxis * impl::accumulateImpulseTo( j, joint.accumulatedAngularImpulse.x, -FLT_MAX, 0.0f );
 			if ( a.inverseMass != 0.0f ) a.angularVelocity -= uf::matrix::multiply( ctxA.invI, impulse );
@@ -129,7 +148,7 @@ void impl::solveConeTwistConstraint( pod::Constraint& constraint, float dt ) {
 		float invMassN = impl::computeAngularMassMatrixLine( ctxA, ctxB, twistAxis, twistAxis );
 		if ( invMassN > EPS ) {
 
-			float bias = (uf::physics::settings.baumgarteCorrectionPercent / dt) * twistError;
+			float bias = correction * twistError;
 			float j = -(uf::vector::dot(relAngularVel, twistAxis) + bias) / invMassN;
 			float min = (twistError > 0.0f) ? -FLT_MAX : 0.0f;
 			float max = (twistError > 0.0f) ? 0.0f : FLT_MAX;
@@ -137,6 +156,26 @@ void impl::solveConeTwistConstraint( pod::Constraint& constraint, float dt ) {
 			if ( a.inverseMass != 0.0f ) a.angularVelocity -= uf::matrix::multiply( ctxA.invI, impulse );
 			if ( b.inverseMass != 0.0f ) b.angularVelocity += uf::matrix::multiply( ctxB.invI, impulse );
 		}
+	}
+}
+
+// turns the bodies back inside the limits, a fraction each call (the anchors are brought together by solveBallSocketPosition)
+void impl::solveConeTwistPosition( pod::Constraint& constraint ) {
+	auto& a = *constraint.a;
+	auto& b = *constraint.b;
+	if ( a.inverseMass == 0.0f && b.inverseMass == 0.0f ) return;
+
+	impl::solveBallSocketPosition( constraint );
+
+	auto limits = measure( constraint );
+	for ( auto pass = 0; pass < 2; ++pass ) {
+		bool active = pass == 0 ? limits.swingActive : limits.twistActive;
+		if ( !active ) continue;
+		auto axis = pass == 0 ? limits.swingAxis : limits.twistAxis;
+		float error = pass == 0 ? limits.swingError : limits.twistError;
+		float invMassN = impl::computeAngularMassMatrixLine( impl::solverBodyContext( a ), impl::solverBodyContext( b ), axis, axis );
+		if ( invMassN <= EPS ) continue;
+		impl::applyAngularPositionImpulseTo( a, b, axis * ( -error * uf::physics::settings.baumgarteCorrectionPercent / invMassN ) );
 	}
 }
 

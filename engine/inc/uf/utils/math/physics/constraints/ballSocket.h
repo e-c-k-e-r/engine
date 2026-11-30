@@ -4,6 +4,7 @@
 
 namespace impl {
 	void solveBallSocketConstraint( pod::Constraint& constraint, float dt );
+	void solveBallSocketPosition( pod::Constraint& constraint );
 	void drawBallSocket( const pod::Constraint& constraint );
 }
 

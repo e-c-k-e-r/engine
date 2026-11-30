@@ -51,7 +51,7 @@ void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
 	auto& mesh = storage.meshes.map[meshName];
 
 	bool graphicOwner = graphMetadataJson["renderer"]["render"].as<bool>();
-	bool isSkinned = graphMetadataJson["renderer"]["skinned"].as<bool>();
+	bool isSkinned = graphMetadataJson["renderer"]["skinned"].as<bool>() && !graphMetadataJson["renderer"]["shared skins"].as<bool>();
 	if ( graphicOwner ) {
 		if ( isSkinned ) {
 			graphicOwner = true;

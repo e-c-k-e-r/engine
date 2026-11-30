@@ -233,6 +233,9 @@ void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements
 	if ( !storage.buffers.addresses.buffer ) storage.buffers.addresses.initialize( (const void*) nullptr, sizeof(pod::Instance::Addresses) * initialElements, uf::renderer::enums::Buffer::STORAGE );
 	if ( !storage.buffers.lodMetadata.buffer ) storage.buffers.lodMetadata.initialize( (const void*) nullptr, sizeof(pod::LODMetadata) * initialElements, uf::renderer::enums::Buffer::STORAGE );
 	if ( !storage.buffers.joint.buffer ) storage.buffers.joint.initialize( (const void*) nullptr, sizeof(pod::Matrix4f) * initialElements, uf::renderer::enums::Buffer::STORAGE );
+#if UF_USE_VULKAN
+	if ( !storage.buffers.jointPrevious.buffer ) storage.buffers.jointPrevious.initialize( (const void*) nullptr, sizeof(pod::Matrix4f) * initialElements, uf::renderer::enums::Buffer::STORAGE );
+#endif
 	if ( !storage.buffers.object.buffer ) storage.buffers.object.initialize( (const void*) nullptr, sizeof(pod::Instance::Object) * initialElements, uf::renderer::enums::Buffer::STORAGE );
 	if ( !storage.buffers.material.buffer ) storage.buffers.material.initialize( (const void*) nullptr, sizeof(pod::Material) * initialElements, uf::renderer::enums::Buffer::STORAGE );
 	if ( !storage.buffers.texture.buffer ) storage.buffers.texture.initialize( (const void*) nullptr, sizeof(pod::Texture) * initialElements, uf::renderer::enums::Buffer::STORAGE );
@@ -257,7 +260,7 @@ void uf::graph::initialize( pod::Graph& graph ) {
 	for ( auto& node : graph.nodes ) {
 		if ( node.skin < 0 || node.mesh < 0 ) continue;
 		auto& tag = node.metadata["tag"];
-		if ( ext::json::isNull( tag ) ) tag["physics"] = graphMetadataJson["physics"];
+		if ( ext::json::isNull( tag["physics"] ) ) tag["physics"] = graphMetadataJson["physics"];
 		if ( tag["physics"]["ragdoll"].as<bool>(false) ) {
 			uf::graph::rigRagdoll( graph, node );
 		}
@@ -387,7 +390,24 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	}
 
 	{ UF_PROFILE_ZONE("graph tick: upload");
-	if ( !joints.empty() ) rebuild = storage.buffers.joint.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
+	if ( !joints.empty() ) {
+		rebuild = storage.buffers.joint.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
+
+	#if UF_USE_VULKAN
+		// previous ones are the tick before's, given when they differ and once more after they stop
+		auto& last = tickCache.joints;
+		const bool same = last.size() == joints.size() && std::memcmp( last.data(), joints.data(), joints.size() * sizeof(pod::Matrix4f) ) == 0;
+		if ( !same ) {
+			const auto& previous = last.size() == joints.size() ? last : joints;
+			rebuild = storage.buffers.jointPrevious.update( (const void*) previous.data(), previous.size() * sizeof(pod::Matrix4f) ) || rebuild;
+			last = joints;
+			tickCache.jointsSettled = false;
+		} else if ( !tickCache.jointsSettled ) {
+			rebuild = storage.buffers.jointPrevious.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
+			tickCache.jointsSettled = true;
+		}
+	#endif
+	}
 	if ( uploadObjects ) {
 		rebuild = storage.buffers.object.update( (const void*) tickCache.objects.data(), tickCache.objects.size() * sizeof(pod::Instance::Object) ) || rebuild;
 		tickCache.uploadedValid = true;
@@ -491,7 +511,10 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 				shader.aliasBuffer( "material", storage.buffers.material );
 				shader.aliasBuffer( "texture", storage.buffers.texture );
 				shader.aliasBuffer( "light", storage.buffers.light );
-				shader.aliasBuffer( "region", storage.buffers.region );
+				// (buffers are matched to bindings by order: a shader gets the ones it declares, in the order of their bindings: the regions are 24, the joints 26 and the previous joints 27)
+				if ( shader.hasStorageAt( 24 ) ) shader.aliasBuffer( "region", storage.buffers.region );
+				if ( shader.hasStorageAt( 26 ) ) shader.aliasBuffer( "joint", storage.buffers.joint );
+				if ( shader.hasStorageAt( 27 ) ) shader.aliasBuffer( "jointPrevious", storage.buffers.jointPrevious );
 			}
 		}
 	#endif
@@ -578,6 +601,11 @@ void uf::graph::aggregate( uf::Object& object, pod::Graph::Storage& storage ) {
 
 	if ( !joints.empty() ) {
 		rebuild = storage.buffers.joint.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
+	#if UF_USE_VULKAN
+		rebuild = storage.buffers.jointPrevious.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild; // nothing moved yet
+		storage.tickCache.joints = joints;
+		storage.tickCache.jointsSettled = true;
+	#endif
 	}
 
 	if ( rebuild ) {
@@ -692,6 +720,9 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 		storage.buffers.instance.destroy(true);
 		storage.buffers.addresses.destroy(true);
 		storage.buffers.joint.destroy(true);
+	#if UF_USE_VULKAN
+		storage.buffers.jointPrevious.destroy(true);
+	#endif
 		storage.buffers.object.destroy(true);
 		storage.tickCache.uploadedValid = false;
 		storage.buffers.material.destroy(true);
@@ -745,7 +776,9 @@ void uf::graph::update( pod::Graph& graph, float delta ) {
 		uf::graph::reload( graph );
 	}
 
-	uf::graph::updateAnimation( graph, delta );
+	{ UF_PROFILE_ZONE("graph: animation");
+		uf::graph::updateAnimation( graph, delta );
+	}
 }
 
 uf::stl::string uf::graph::getMaterialName( pod::Graph& graph, size_t materialID ) {

@@ -80,7 +80,7 @@ VertexOutput main(
 	const uint instanceID = instanceIndex;
 	const Instance instance = instances[instanceID];
 	const Object object = objects[instance.objectID];
-	const uint jointID = instance.jointID;
+	const int jointID = instance.jointID;
 
 	uint viewportIndex = viewIndex;
 	if ( PushConstant.aux == 1 ) viewportIndex += 2;

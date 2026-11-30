@@ -4,6 +4,22 @@
 #include <uf/utils/memory/reader.h>
 #include <uf/utils/memory/writer.h>
 
+namespace {
+	pod::AABB treeBounds( const pod::PhysicsBody& body ) {
+		auto bounds = body.bounds;
+		if ( body.inverseMass == 0.0f && !body.activity.kinematic ) return bounds;
+		auto extent = bounds.max - bounds.min;
+		float margin = uf::physics::settings.bvhUpdatePolicy.displacementThreshold * std::max( { extent.x, extent.y, extent.z } );
+		bounds.min -= pod::Vector3f{ margin, margin, margin };
+		bounds.max += pod::Vector3f{ margin, margin, margin };
+		return bounds;
+	}
+	bool contains( const pod::AABB& outer, const pod::AABB& inner ) {
+		return outer.min.x <= inner.min.x && outer.min.y <= inner.min.y && outer.min.z <= inner.min.z && outer.max.x >= inner.max.x && outer.max.y >= inner.max.y && outer.max.z >= inner.max.z;
+	}
+}
+
+
 pod::BVH::index_t impl::buildBVHNode( pod::BVH& bvh, const uf::stl::vector<pod::AABB>& bounds, pod::BVH::index_t start, pod::BVH::index_t end, pod::BVH::index_t capacity ) {
 	pod::BVH::Node node{};
 	node.left  = 0;
@@ -194,7 +210,7 @@ void impl::buildBroadphaseBVH( pod::BVH& bvh, const uf::stl::vector<pod::Physics
 	for ( auto i = 0; i < bodies.size(); ++i ) {
 		if ( filters && ( bodies[i]->inverseMass == 0.0f && !bodies[i]->activity.kinematic ) != filterType ) continue;
 
-		bounds[i] = bodies[i]->bounds;
+		bounds[i] = ::treeBounds( *bodies[i] );
 		bvh.indices.emplace_back(i);
 	}
 
@@ -339,14 +355,7 @@ pod::BVH::UpdatePolicy::Decision impl::decideBVHUpdate( pod::BVH& bvh, uf::stl::
 
 			pod::AABB oldBounds = impl::dequantizeAABB( bvh.qBounds[i], bvh.rootBounds, scale );
 
-			pod::Vector3f oldCenter = impl::aabbCenter( oldBounds );
-			pod::Vector3f newCenter = impl::aabbCenter( newLeafBounds );
-			float displacement = uf::vector::distance( newCenter, oldCenter );
-
-			pod::Vector3f extent = oldBounds.max - oldBounds.min;
-			float size = std::max({extent.x, extent.y, extent.z, EPS});
-
-			if ( displacement > policy.displacementThreshold * size ) dirtyCount += node.getCount();
+			if ( !::contains( oldBounds, newLeafBounds ) ) dirtyCount += node.getCount();
 		}
 	} else {
 		for ( auto i = 0; i < bvh.nodes.size(); ++i ) {
@@ -357,23 +366,15 @@ pod::BVH::UpdatePolicy::Decision impl::decideBVHUpdate( pod::BVH& bvh, uf::stl::
 			auto& oldBounds = bvh.bounds[i];
 			auto& newBounds = body.bounds;
 
-			// compute displacement relative to size
-			pod::Vector3f oldCenter = impl::aabbCenter( oldBounds );
-			pod::Vector3f newCenter = impl::aabbCenter( newBounds );
-			float displacement = uf::vector::distance( newCenter, oldCenter );
-
-			pod::Vector3f extent = oldBounds.max - oldBounds.min;
-			float size = std::max({extent.x, extent.y, extent.z, EPS});
-
-			if ( displacement > policy.displacementThreshold * size ) ++dirtyCount;
+			if ( !::contains( oldBounds, newBounds ) ) ++dirtyCount;
 		}
 	}
 
 	float dirtyRatio = (float) dirtyCount / (float) bvh.indices.size();
 
 	// compute new root bounds
-	pod::AABB newRoot = bodies[bvh.indices[0]]->bounds;
-	for ( auto i = 1; i < bvh.indices.size(); ++i ) newRoot = impl::mergeAabb(newRoot, bodies[bvh.indices[i]]->bounds);
+	pod::AABB newRoot = ::treeBounds( *bodies[bvh.indices[0]] );
+	for ( auto i = 1; i < bvh.indices.size(); ++i ) newRoot = impl::mergeAabb(newRoot, ::treeBounds( *bodies[bvh.indices[i]] ));
 
 	float newRootArea = impl::aabbSurfaceArea( newRoot );
 	// BVH is too out of date, rebuild it
@@ -448,9 +449,9 @@ void impl::refitBVH( pod::BVH& bvh, const uf::stl::vector<pod::AABB>& bounds ) {
 void impl::refitBVH( pod::BVH& bvh, const uf::stl::vector<pod::PhysicsBody*>& bodies ) {
 	if ( bvh.nodes.empty() && bvh.flatNodes.empty() ) return;
 
-	pod::AABB newRoot = bodies[bvh.indices[0]]->bounds;
+	pod::AABB newRoot = ::treeBounds( *bodies[bvh.indices[0]] );
 	for ( auto i = 1; i < bvh.indices.size(); ++i ) {
-		newRoot = impl::mergeAabb(newRoot, bodies[bvh.indices[i]]->bounds);
+		newRoot = impl::mergeAabb(newRoot, ::treeBounds( *bodies[bvh.indices[i]] ));
 	}
 	bvh.rootBounds = newRoot;
 
@@ -463,12 +464,12 @@ void impl::refitBVH( pod::BVH& bvh, const uf::stl::vector<pod::PhysicsBody*>& bo
 
 			if ( node.getCount() > 0 ) {
 				auto nodeID = bvh.indices[node.start];
-				pod::AABB floatBound = bodies[nodeID]->bounds;
+				pod::AABB floatBound = ::treeBounds( *bodies[nodeID] );
 				node.setAsleep(!bodies[nodeID]->activity.awake);
 
 				for ( auto j = 1; j < node.getCount(); j++ ) {
 					auto bodyID = bvh.indices[node.start + j];
-					floatBound = impl::mergeAabb( floatBound, bodies[bodyID]->bounds );
+					floatBound = impl::mergeAabb( floatBound, ::treeBounds( *bodies[bodyID] ) );
 					node.setAsleep(node.isAsleep() && !bodies[bodyID]->activity.awake);
 				}
 				qbound = impl::quantizeAABB(floatBound, bvh.rootBounds, invScale);
@@ -486,12 +487,12 @@ void impl::refitBVH( pod::BVH& bvh, const uf::stl::vector<pod::PhysicsBody*>& bo
 
 			auto& bound = bvh.bounds[i];
 			auto nodeID = bvh.indices[node.start];
-			bound = bodies[nodeID]->bounds;
+			bound = ::treeBounds( *bodies[nodeID] );
 			node.setAsleep(!bodies[nodeID]->activity.awake);
 
 			for ( auto j = 1; j < node.getCount(); j++ ) {
 				auto bodyID = bvh.indices[node.start + j];
-				bound = impl::mergeAabb( bound, bodies[bodyID]->bounds );
+				bound = impl::mergeAabb( bound, ::treeBounds( *bodies[bodyID] ) );
 				node.setAsleep(node.isAsleep() && !bodies[bodyID]->activity.awake);
 			}
 		}

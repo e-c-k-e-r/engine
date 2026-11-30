@@ -431,6 +431,7 @@ void ext::vulkan::RenderMode::bindPipelines( const uf::stl::vector<ext::vulkan::
 }
 namespace {
 	constexpr size_t gpuQueryFrames = 16;
+	constexpr size_t gpuQuerySlots = 16; // per frame: the begin, the marks, the end
 	std::mutex gpuQueryMutex;
 }
 void ext::vulkan::RenderMode::gpuTimestamp( VkCommandBuffer commandBuffer, size_t frame, bool begin ) {
@@ -440,18 +441,30 @@ void ext::vulkan::RenderMode::gpuTimestamp( VkCommandBuffer commandBuffer, size_
 		if ( !gpuQueryPool ) {
 			VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
 			info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-			info.queryCount = gpuQueryFrames * 2;
+			info.queryCount = gpuQueryFrames * gpuQuerySlots;
 			VkQueryPool pool = VK_NULL_HANDLE;
 			if ( vkCreateQueryPool( *device, &info, nullptr, &pool ) != VK_SUCCESS ) return;
 			gpuQueryPool = pool;
 		}
 	}
 	if ( begin ) {
-		vkCmdResetQueryPool( commandBuffer, gpuQueryPool, frame * 2, 2 );
-		vkCmdWriteTimestamp( commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, gpuQueryPool, frame * 2 );
+		vkCmdResetQueryPool( commandBuffer, gpuQueryPool, frame * gpuQuerySlots, gpuQuerySlots );
+		vkCmdWriteTimestamp( commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, gpuQueryPool, frame * gpuQuerySlots );
+		gpuMarkLabels[frame][0] = nullptr;
+		gpuMarkCount[frame] = 1;
 	} else {
-		vkCmdWriteTimestamp( commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuQueryPool, frame * 2 + 1 );
+		// the end is a mark with no label (it closes the last section, and the whole)
+		gpuMark( commandBuffer, frame, nullptr );
 	}
+}
+void ext::vulkan::RenderMode::gpuMark( VkCommandBuffer commandBuffer, size_t frame, const char* label ) {
+	if ( frame >= gpuQueryFrames || !gpuQueryPool || gpuMarkCount[frame] == 0 ) return;
+	const size_t slot = gpuMarkCount[frame];
+	// the last slot is kept for the end
+	if ( slot >= gpuQuerySlots || ( label && slot + 1 >= gpuQuerySlots ) ) return;
+	vkCmdWriteTimestamp( commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuQueryPool, frame * gpuQuerySlots + slot );
+	gpuMarkLabels[frame][slot] = label;
+	gpuMarkCount[frame] = slot + 1;
 }
 void ext::vulkan::RenderMode::gpuCollect( size_t frame ) {
 	if ( frame >= gpuQueryFrames || !gpuQueryPool ) return;
@@ -459,10 +472,19 @@ void ext::vulkan::RenderMode::gpuCollect( size_t frame ) {
 	bool pending = gpuQueryPending & bit;
 	gpuQueryPending |= bit;
 	if ( pending && uf::profile::enabled ) {
-		uint64_t ticks[2] = {};
-		// no WAIT flag: a pair that hasn't landed (or was never written, e.g. the buffer wasn't recorded) is simply skipped
-		if ( vkGetQueryPoolResults( *device, gpuQueryPool, frame * 2, 2, sizeof(ticks), ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT ) == VK_SUCCESS && ticks[1] >= ticks[0] ) {
-			uf::profile::gpu( uf::profile::intern( "gpu: " + this->getDisplayName() ), ( ticks[1] - ticks[0] ) * (double) device->properties.limits.timestampPeriod / 1e6 );
+		uint64_t ticks[gpuQuerySlots] = {};
+		const size_t count = gpuMarkCount[frame];
+		// no WAIT flag: a set that hasn't landed is simply skipped
+		if ( count >= 2 && vkGetQueryPoolResults( *device, gpuQueryPool, frame * gpuQuerySlots, count, sizeof(ticks), ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT ) == VK_SUCCESS && ticks[count - 1] >= ticks[0] ) {
+			const double toMs = (double) device->properties.limits.timestampPeriod / 1e6;
+			const uf::stl::string name = this->getDisplayName();
+			uf::profile::gpu( uf::profile::intern( "gpu: " + name ), ( ticks[count - 1] - ticks[0] ) * toMs );
+			// sections the render mode marked, the last is the end's, which is the whole when there are none
+			if ( count > 2 ) for ( size_t i = 1; i < count; ++i ) {
+				const char* label = gpuMarkLabels[frame][i];
+				if ( !label || ticks[i] < ticks[i - 1] ) continue;
+				uf::profile::gpu( uf::profile::intern( "gpu: " + name + ": " + label ), ( ticks[i] - ticks[i - 1] ) * toMs );
+			}
 		}
 	}
 }

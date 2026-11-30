@@ -147,10 +147,20 @@ endif
 # so unused-but-declared resources would vanish from the engine's reflection and shift every descriptor after them
 # Slang is compiled like glslc was: unoptimized (spirv-opt does the rest), and with every declared resource kept so the descriptor layout matches what the engine binds
 # matrices are column major so they line up with what the engine uploads (note that Slang indexes them as [row][column])
+# every shader's `.spv.d` is what Slang says it read (the headers it includes), so a change to a `.slangh` rebuilds what includes it: the dependency lists are made with the shader, with
+# the paths relative to here (Slang writes them absolute, which breaks when the tree moves)
 %.spv: %.slang
-	$(SLANGC) -target spirv -profile spirv_1_3 -O0 -preserve-params -matrix-layout-column-major -warnings-disable 41012 -o $@ $<
+	$(SLANGC) -target spirv -profile spirv_1_3 -O0 -preserve-params -matrix-layout-column-major -warnings-disable 41012 -I engine/inc -depfile $@.d -o $@ $<
+	@-sed -i "s#$(CURDIR)/##g" $@.d
 	@-$(SPV_LINTER) $@
 	@-$(SPV_OPTIMIZER) --preserve-bindings --preserve-spec-constants -O $@ -o $@
+
+# a header that is gone (renamed, deleted) is rebuilt for, not an error about a missing prerequisite
+%.slangh: ;
+# the shaders that have no dependency list yet (built before there were any) depend on every header, once: it is made with the rebuild
+SHADER_HEADERS 		:= $(shell find bin/data/shaders/ -name "*.slangh")
+$(foreach spv,$(TARGET_SHADERS),$(if $(wildcard $(spv).d),,$(eval $(spv): $(SHADER_HEADERS))))
+-include $(addsuffix .d,$(TARGET_SHADERS))
 
 shaders: $(TARGET_SHADERS)
 

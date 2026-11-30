@@ -2,7 +2,7 @@ local ent = ent
 local metadata = ent:getComponent("Metadata")
 local metadataValve = metadata["valve"] or {}
 
-local SOURCE_TO_METERS = 0.07
+local SOURCE_TO_METERS = tonumber(metadataValve["metersPerUnit"]) or 0.0254 -- (the loader says; the default is the one it has)
 
 local transform = ent:getComponent("Transform")
 local physicsBody = ent:getComponent("PhysicsBody")
@@ -15,7 +15,10 @@ local waypoints = {}
 local hasLoop = false
 if type(targetName) == "string" and targetName ~= "" then
 	local cornerByName = {}
-	for i, e in ipairs(entities.all()) do
+	-- (`entities.all()` is a container of userdata that ipairs does not take here: an index loop does)
+	local all = entities.all()
+	for i = 1, #all do
+		local e = all[i]
 		if e:name() == "path_corner" then
 			local meta = e:getComponent("Metadata")
 			local valve = meta["valve"] or {}
@@ -75,7 +78,9 @@ ent:bind( "tick", function(self)
 
 	if physicsBody:initialized() then
 		local box = physicsBody:bounds()
-		for i, e in ipairs(entities.all()) do
+		local all = entities.all()
+		for i = 1, #all do
+			local e = all[i]
 			if e:uid() ~= ent:uid() then
 				local body = e:getComponent("PhysicsBody")
 				if body:initialized() then

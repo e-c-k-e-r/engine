@@ -294,6 +294,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 		uf::physics::settings.timestep = configEnginePhysicsJson["timestep"].as(uf::physics::settings.timestep);
 		uf::physics::settings.fixedStep = configEnginePhysicsJson["fixed step"].as(uf::physics::settings.fixedStep);
 		uf::physics::settings.substeps = configEnginePhysicsJson["substeps"].as(uf::physics::settings.substeps);
+		uf::physics::settings.restitutionThreshold = configEnginePhysicsJson["restitution threshold"].as(uf::physics::settings.restitutionThreshold);
 
 		if ( ext::json::isObject( configEnginePhysicsSolverJson ) ) {
 			uf::physics::settings.useGjk = configEnginePhysicsSolverJson["gjk"].as(uf::physics::settings.useGjk);
@@ -307,6 +308,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 			uf::physics::settings.baumgarteCorrectionPercent = configEnginePhysicsCorrectionJson["percent"].as(uf::physics::settings.baumgarteCorrectionPercent);
 			uf::physics::settings.baumgarteCorrectionSlop = configEnginePhysicsCorrectionJson["slop"].as(uf::physics::settings.baumgarteCorrectionSlop);
 			uf::physics::settings.maxLinearCorrection = configEnginePhysicsCorrectionJson["max"].as(uf::physics::settings.maxLinearCorrection);
+			uf::physics::settings.maxAngularCorrection = configEnginePhysicsCorrectionJson["max angular"].as(uf::physics::settings.maxAngularCorrection);
 		}
 		if ( ext::json::isObject( configEnginePhysicsBvhJson ) ) {
 			uf::physics::settings.broadphaseBvhCapacity = configEnginePhysicsBvhJson["bodies"]["capacity"].as(uf::physics::settings.broadphaseBvhCapacity);

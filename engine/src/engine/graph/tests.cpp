@@ -81,3 +81,127 @@ TEST(GraphIdle_ReallocatedBuffersKeepAGraphAwakeUntilTheyAreBound, {
 	uf::ObjectBehavior::tick( o );
 	EXPECT_TRUE( o.sleeping( uf::scene::SLEEP_OBJECT ) );
 })
+
+// posed skins and animations beside the queue (`test GraphPose`, `GraphPlayers`)
+namespace {
+	struct Creature {
+		GraphHolder holder;
+		pod::Graph& graph = holder.graph;
+		pod::Skin* skin = NULL;
+		Creature() {
+			graph.metadata["renderer"]["skinned"] = true;
+			graph.nodes.resize( 3 );
+			for ( int32_t i = 0; i < 3; ++i ) graph.nodes[i].index = i;
+			graph.nodes[0].skin = 0; graph.nodes[0].object = 0;
+			graph.nodes[1].parent = 0; graph.nodes[2].parent = 1;
+			graph.nodes[2].transform.position = { 0, 1, 0 };
+			graph.skins.emplace_back( "skin" );
+			skin = &holder.storage.skins["skin"];
+			skin->joints = { 1, 2 };
+			pod::Transform<> rest;
+			skin->inverseBindMatrices = { uf::matrix::identity(), {} };
+			rest.position = { 0, 1, 0 };
+			skin->inverseBindMatrices[1] = uf::matrix::inverse( uf::transform::model( rest ) );
+		}
+		// where a point goes through the joint
+		pod::Vector3f through( size_t joint, const pod::Vector3f& point ) { return uf::matrix::multiply<float>( holder.storage.joints["0"][joint], point, 1.0f ); }
+	};
+}
+
+TEST(GraphPose_ASkinThatIsNotPosedIsInItsBindPose, {
+	Creature c;
+	c.graph.nodes[2].transform.orientation = { 0, 0, std::sqrt( 0.5f ), std::sqrt( 0.5f ) };
+	uf::graph::updateAnimation( c.graph, 0.0f );
+	auto point = c.through( 1, { 0, 2, 0 } );
+	EXPECT_NEAR( point.x, 0.0f, 1.0e-4f ); EXPECT_NEAR( point.y, 2.0f, 1.0e-4f );
+})
+
+TEST(GraphPose_APosedSkinMakesItsJointsOnceAndAgainWhenToldItMoved, {
+	Creature c;
+	c.skin->posed = true;
+	c.graph.nodes[2].transform.orientation = { 0, 0, std::sqrt( 0.5f ), std::sqrt( 0.5f ) }; // a quarter turn about z
+	uf::graph::updateAnimation( c.graph, 0.0f );
+	auto point = c.through( 1, { 0, 2, 0 } );
+	EXPECT_NEAR( point.x, -1.0f, 1.0e-4f ); EXPECT_NEAR( point.y, 1.0f, 1.0e-4f );
+	EXPECT_TRUE( c.skin->settled );
+
+	// a pose does not move: the joints are not made again for a node that was turned back
+	c.graph.nodes[2].transform.orientation = { 0, 0, 0, 1 };
+	uf::graph::updateAnimation( c.graph, 0.0f );
+	point = c.through( 1, { 0, 2, 0 } );
+	EXPECT_NEAR( point.x, -1.0f, 1.0e-4f );
+
+	// until it is told
+	c.skin->settled = false;
+	uf::graph::updateAnimation( c.graph, 0.0f );
+	point = c.through( 1, { 0, 2, 0 } );
+	EXPECT_NEAR( point.x, 0.0f, 1.0e-4f ); EXPECT_NEAR( point.y, 2.0f, 1.0e-4f );
+})
+
+TEST(GraphPlayers_AnAnimationPlaysOnTheNodesOfItsSkinAndLoops, {
+	Creature c;
+	c.skin->posed = true;
+	auto& animation = c.holder.storage.animations["clip"];
+	animation.name = "clip";
+	animation.end = 1.0f;
+	auto& sampler = animation.samplers.emplace_back();
+	sampler.interpolator = "LINEAR";
+	sampler.inputs = { 0.0f, 1.0f };
+	sampler.outputs = { pod::Vector4f{ 0, 0, 0, 1 }, pod::Vector4f{ 0, 0, std::sqrt( 0.5f ), std::sqrt( 0.5f ) } }; // a quarter turn about z in a second
+	auto& channel = animation.channels.emplace_back();
+	channel.path = "rotation"; channel.node = 2; channel.sampler = 0;
+	c.graph.animations.emplace_back( "clip" );
+	auto& player = c.graph.players.emplace_back();
+	player.name = "clip"; player.skin = 0; player.loop = true;
+
+	// half way: an eighth of a turn, and the joints follow it
+	uf::graph::updateAnimation( c.graph, 0.5f );
+	EXPECT_NEAR( c.graph.nodes[2].transform.orientation.z, std::sin( 0.125f * 3.14159265f ), 1.0e-3f ); // a turn of 45 degrees: sin of half of it
+	auto point = c.through( 1, { 0, 2, 0 } );
+	EXPECT_NEAR( point.x, -std::sqrt( 0.5f ), 1.0e-3f ); EXPECT_NEAR( point.y, 1.0f + std::sqrt( 0.5f ), 1.0e-3f );
+
+	// a second and a quarter in: it has started again, a quarter of the way along
+	uf::graph::updateAnimation( c.graph, 0.75f );
+	EXPECT_NEAR( c.graph.nodes[2].transform.orientation.z, std::sin( 0.0625f * 3.14159265f ), 1.0e-3f );
+
+	// one that does not loop stays at its end
+	player.loop = false;
+	uf::graph::updateAnimation( c.graph, 5.0f );
+	EXPECT_NEAR( c.graph.nodes[2].transform.orientation.z, std::sqrt( 0.5f ), 1.0e-3f );
+})
+
+TEST(GraphPose_AJointOfADeepChainIsWhereItsParentsPutIt, {
+	GraphHolder holder;
+	auto& graph = holder.graph;
+	graph.metadata["renderer"]["skinned"] = true;
+	const int32_t count = 41;
+	graph.nodes.resize( count );
+	for ( int32_t i = 0; i < count; ++i ) {
+		graph.nodes[i].index = i;
+		graph.nodes[i].parent = i - 1;
+		graph.nodes[i].transform.scale = { 1, 1, 1 };
+		if ( i > 0 ) { graph.nodes[i].transform.reference = &graph.nodes[i - 1].transform; graph.nodes[i].transform.position = { 0, 0.1f, 0.01f * i }; }
+	}
+	graph.nodes[0].skin = 0; graph.nodes[0].object = 0;
+	graph.skins.emplace_back( "skin" );
+	auto& skin = holder.storage.skins["skin"];
+	for ( int32_t i = 1; i < count; ++i ) {
+		skin.joints.emplace_back( i );
+		skin.inverseBindMatrices.emplace_back( uf::matrix::inverse( uf::transform::model( graph.nodes[i].transform ) ) );
+	}
+	graph.nodes[0].transform.position = { 1, 2, 3 };
+	for ( int32_t i = 1; i < count; ++i ) graph.nodes[i].transform.orientation = uf::quaternion::axisAngle( pod::Vector3f{ std::sin( (float) i ), std::cos( (float) i ), 0.5f }, 0.04f * i );
+	graph.sequence.emplace( "none" );
+	holder.storage.animations["none"].end = 1.0f;
+	uf::graph::updateAnimation( graph, 0.0f );
+	const pod::Matrix4f inverseModel = uf::matrix::inverse( uf::transform::model( graph.nodes[0].transform ) );
+	float worst = 0.0f;
+	for ( int32_t i = 1; i < count; ++i ) {
+		const pod::Matrix4f expected = inverseModel * uf::transform::model( graph.nodes[i].transform ) * skin.inverseBindMatrices[i - 1];
+		const pod::Vector3f point = { 0.3f, -0.2f, 0.7f };
+		const auto a = uf::matrix::multiply<float>( holder.storage.joints["0"][i - 1], point, 1.0f ), b = uf::matrix::multiply<float>( expected, point, 1.0f );
+		worst = std::max( worst, uf::vector::norm( a - b ) );
+	}
+	EXPECT_LT( worst, 1.0e-3f );
+	for ( auto& node : graph.nodes ) node.transform.reference = NULL;
+})

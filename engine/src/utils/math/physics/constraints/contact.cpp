@@ -395,9 +395,16 @@ void impl::resolveManifold( pod::PhysicsBody& a, pod::PhysicsBody& b, pod::Manif
 	for ( auto& contact : manifold.points ) impl::iterativeImpulseSolver( a, b, contact, dt );
 }
 
-void impl::solveManifold( uf::stl::vector<pod::Manifold>& manifolds, float dt ) {
-	for ( auto& manifold : manifolds ) for ( auto& contact : manifold.points ) impl::prepareFriction( *manifold.a, *manifold.b, contact );
+void impl::prepareManifolds( uf::stl::vector<pod::Manifold>& manifolds, float dt ) {
+	for ( auto& manifold : manifolds ) for ( auto& contact : manifold.points ) {
+		impl::prepareRestitution( *manifold.a, *manifold.b, contact, dt );
+		impl::prepareFriction( *manifold.a, *manifold.b, contact );
+	}
 	if ( uf::physics::settings.warmupSolver ) for ( auto& manifold : manifolds ) impl::warmupManifold( *manifold.a, *manifold.b, manifold, dt );
+}
+
+void impl::solveManifold( uf::stl::vector<pod::Manifold>& manifolds, float dt ) {
+	impl::prepareManifolds( manifolds, dt );
 	for ( auto i = 0; i < uf::physics::settings.solverIterations; ++i ) for ( auto& manifold : manifolds ) impl::resolveManifold( *manifold.a, *manifold.b, manifold, dt );
 }
 

@@ -7,7 +7,7 @@
 	"assets":  [
 		{ "filename": "./playerModel.json", "delay": 1 },
 	//	"./playerModel.json",
-		"./playerLight.json",
+		// (no playerLight.json here: scripts/player.lua makes the flashlight, and keeps it off and where it should be. One loaded here as well was a second lamp, at its default power, at the world's origin)
 		"./gui/hud/hud.json",
 		"./scripts/player.lua"
 	],
@@ -18,14 +18,15 @@
 	},
 	"metadata": {
 		"movement": {
-			"walk": 6,
-			"move": 12,
-			"run": 18,
+			"walk": 3,
+			"move": 6,
+			"run": 9,
 			"rotate": 6.0,
 			"air": 0.1,
 
 			"crouch": 0.9,
-			"jump": [ 0, 8, 0 ],
+			"jump": [ 0, 5.5, 0 ],
+			"step": 0.45,
 			"look": 1,
 			"floored": {
 				"feet": [ 0, -1, 0 ],
@@ -38,17 +39,17 @@
 			"inertia": false,
 
 			"type": "capsule",
-			"radius": 1,
-			"height": 2,
+			"radius": 0.4,
+			"height": 1.2,
 			"category": "player",
 			"mask": "player",
 		
-			"mass": 100,
+			"mass": 80,
 			"friction": 0.90,
 			"restitution": 0.0
 		},
 		"camera": {
-			"position" :  [ 0, 1.8, 0 ],
+			"position" :  [ 0, 0.75, 0 ],
 			"scale": [ 1, 1, 1 ],
 			"invert": [ false, false, false ],
 			"limit": {
@@ -64,7 +65,7 @@
 			}
 		},
 		"use": {
-			"length": 5
+			"length": 2.5
 		}
 	}
 }

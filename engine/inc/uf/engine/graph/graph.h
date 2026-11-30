@@ -17,6 +17,7 @@
 #include "pod.inl"
 #include "mesh.inl"
 #include "scene.inl"
+#include "rig.inl"
 
 
 namespace pod {
@@ -28,6 +29,7 @@ namespace pod {
 			uint32_t revision = (uint32_t) -1;
 			bool skinned = false; // metadata["renderer"]["skinned"]
 			bool drawArmature = false; // metadata["debug"]["draw"]["armature"]
+			bool ragdolled = false;
 		} flags;
 
 		pod::Node root;
@@ -50,6 +52,17 @@ namespace pod {
 		uf::stl::vector<uf::stl::string> animations;
 		// Animation queue
 		uf::stl::queue<uf::stl::string> sequence;
+		// animations beside the queue, each its own on the nodes of one skin
+		struct Player {
+			uf::stl::string name;
+			int32_t skin = -1;
+			float speed = 1.0f;
+			bool loop = true;
+		};
+		uf::stl::vector<Player> players;
+
+		// ik chains and spring bones after the animation, made from the metadata
+		pod::Rig rig;
 
 		struct {
 			struct {
@@ -133,6 +146,7 @@ namespace pod {
 				uf::renderer::Buffer addresses;
 				uf::renderer::Buffer lodMetadata;
 				uf::renderer::Buffer joint;
+				uf::renderer::Buffer jointPrevious;
 				uf::renderer::Buffer object;
 				uf::renderer::Buffer material;
 				uf::renderer::Buffer texture;
@@ -158,9 +172,12 @@ namespace pod {
 				// last uploaded objects so unmoved ones are not touched; set uploadedValid = false after writing the buffer elsewhere
 				uf::stl::vector<pod::Instance::Object> objects;
 				bool uploadedValid = false;
+				// same for the joints, given to the previous-joints buffer when these change
+				uf::stl::vector<pod::Matrix4f> joints;
+				bool jointsSettled = false;
 				TickCache() = default;
 				TickCache( const TickCache& ) {}
-				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; objects.clear(); uploadedValid = false; return *this; }
+				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; objects.clear(); uploadedValid = false; joints.clear(); jointsSettled = false; return *this; }
 			} tickCache;
 
 			bool stale = false;
@@ -210,6 +227,16 @@ namespace uf {
 		void UF_API update( pod::Graph&, float );
 
 		void UF_API updateAnimation( pod::Graph&, float );
+		// solve ik chains and spring bones after the animation
+		void UF_API solveRig( pod::Graph&, float delta );
+		// asks a chain to put its end at a place in the world until released, `weight` 0-1 from the animation's pose
+		// false if the graph has no chain of that name
+		bool UF_API ikTarget( pod::Graph&, const uf::stl::string& chain, const pod::Vector3f& world, float weight = 1.0f );
+		bool UF_API ikRotation( pod::Graph&, const uf::stl::string& chain, const pod::Quaternion<>& world, float weight = 1.0f );
+		bool UF_API ikRelease( pod::Graph&, const uf::stl::string& chain = "" ); // no name: all of them
+		// same for a ragdoll: the end of the chain is pulled to a world place softly
+		bool UF_API ragdollPin( pod::Graph&, const uf::stl::string& chain, const pod::Vector3f& world, float frequency = 6.0f, float damping = 1.0f, float maxForce = std::numeric_limits<float>::max() );
+		bool UF_API ragdollRelease( pod::Graph&, const uf::stl::string& chain = "" );
 		void UF_API updateAnimation( pod::Graph&, pod::Node& );
 		void UF_API override( pod::Graph& );
 		void UF_API animate( pod::Graph&, const uf::stl::string&, float = 1, bool = true );

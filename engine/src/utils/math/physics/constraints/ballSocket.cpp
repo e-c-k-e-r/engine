@@ -39,11 +39,44 @@ void impl::solveBallSocketConstraint( pod::Constraint& constraint, float dt ) {
 	auto positionError = pB - pA;
 
 	pod::Matrix3f Kinv = uf::matrix::inverse( K );
-	pod::Vector3f bias = positionError * (uf::physics::settings.baumgarteCorrectionPercent / dt);
+	pod::Vector3f bias = uf::physics::settings.ngsPositionSolver ? pod::Vector3f{} : positionError * (uf::physics::settings.baumgarteCorrectionPercent / dt);
 	pod::Vector3f rhs = -(relativeVelocity + bias);
 
 	pod::Vector3f impulse = uf::matrix::multiply( Kinv, rhs );
 	impl::applyImpulseTo( a, b, rA, rB, impulse, joint.accumulatedImpulse );
+}
+
+// moves the bodies so that the two anchors meet, a fraction of the way each time it is called
+void impl::solveBallSocketPosition( pod::Constraint& constraint ) {
+	auto& joint = constraint.ballSocket;
+	auto& a = *constraint.a;
+	auto& b = *constraint.b;
+	if ( a.inverseMass == 0.0f && b.inverseMass == 0.0f ) return;
+
+	auto tA = impl::getTransform( a );
+	auto tB = impl::getTransform( b );
+
+	auto rA = uf::quaternion::rotate( tA.orientation, joint.localAnchorA * tA.scale );
+	auto rB = uf::quaternion::rotate( tB.orientation, joint.localAnchorB * tB.scale );
+
+	auto error = ( tB.position + rB ) - ( tA.position + rA );
+	if ( uf::vector::magnitude( error ) <= EPS2 ) return;
+
+	auto ctxA = impl::solverBodyContext( a );
+	auto ctxB = impl::solverBodyContext( b );
+
+	pod::Matrix3f K = {};
+	pod::Vector3f axes[3] = { {1,0,0}, {0,1,0}, {0,0,1} };
+	for ( auto i = 0; i < 3; ++i ) {
+		auto rowI = pod::JacobianRow{ rA, rB, axes[i] };
+		for ( auto j = 0; j < 3; ++j ) {
+			auto rowJ = pod::JacobianRow{ rA, rB, axes[j] };
+			K(i, j) = impl::computeMassMatrixLine( ctxA, ctxB, rowI, rowJ );
+		}
+		K(i,i) += uf::physics::settings.jointCFM * ( 1.0f + ctxA.invM + ctxB.invM );
+	}
+
+	impl::applyPositionImpulseTo( a, b, rA, rB, uf::matrix::multiply( uf::matrix::inverse( K ), error * -uf::physics::settings.baumgarteCorrectionPercent ) );
 }
 
 pod::Constraint& uf::physics::constrainBallSocket( pod::Constraint& constraint, const pod::Vector3f& p ) {

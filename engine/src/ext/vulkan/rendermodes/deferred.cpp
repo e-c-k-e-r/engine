@@ -18,15 +18,12 @@
 #include <uf/ext/ffx/fsr.h>
 #include <uf/ext/openvr/openvr.h>
 
-#define BARYCENTRIC 1
+#include <uf/ext/vulkan/rendermodes/deferred_defines.h>
+#define BARYCENTRIC UF_DEFERRED_BARYCENTRIC
 #if BARYCENTRIC
-	// 0 keeps a buffer for barycentric coordinates, 1 will reconstruct in the deferred pass
-	#ifndef BARYCENTRIC_CALCULATE
-		// currently has issues with:
-		// * skinned meshes because I'm not applying joint transformations
-		// * this weird texture offsetting from movement despite having fixed this with the original camera buffers
-		#define BARYCENTRIC_CALCULATE 1
-	#endif
+	// 0 keeps a buffer for barycentric coordinates, 1 reconstructs in the deferred pass
+	// currently has issues with weird texture offsetting from movement; skinned meshes are reconstructed against their skinned triangles
+	#define BARYCENTRIC_CALCULATE UF_DEFERRED_BARYCENTRIC_CALCULATE
 #endif
 
 namespace {
@@ -358,6 +355,16 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 				{ "voxelOutput", maxRegions },
 			});
 
+			// the shader is built for the modes in deferred_defines.h as they were then: one built for the other has other attachments at these bindings (1 is the barycentrics or the UVs, 2 the
+			// normals), which is read as garbage with no error from the API
+			{
+				constexpr bool expectsBinding1 = !BARYCENTRIC || !BARYCENTRIC_CALCULATE;
+				constexpr bool expectsBinding2 = !BARYCENTRIC;
+				if ( shader.hasBindingAt( 0, 1 ) != expectsBinding1 || shader.hasBindingAt( 0, 2 ) != expectsBinding2 ) {
+					UF_MSG_ERROR("{} was built for other deferred modes than the renderer (UF_DEFERRED_BARYCENTRIC {}, UF_DEFERRED_BARYCENTRIC_CALCULATE {}, in uf/ext/vulkan/rendermodes/deferred_defines.h): rebuild the shaders (make shaders)", shader.filename, UF_DEFERRED_BARYCENTRIC, UF_DEFERRED_BARYCENTRIC_CALCULATE);
+				}
+			}
+
 			shader.aliasAttachment("id", this);
 		#if BARYCENTRIC
 			#if !BARYCENTRIC_CALCULATE
@@ -555,7 +562,10 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		shader.aliasBuffer( "material", storage.buffers.material );
 		shader.aliasBuffer( "texture", storage.buffers.texture );
 		shader.aliasBuffer( "light", storage.buffers.light );
-		shader.aliasBuffer( "region", storage.buffers.region );
+		// (buffers are matched to bindings by order: a shader gets the ones it declares, in the order of their bindings: the regions are 24, the joints 26 and the previous joints 27)
+		if ( shader.hasStorageAt( 24 ) ) shader.aliasBuffer( "region", storage.buffers.region );
+		if ( shader.hasStorageAt( 26 ) ) shader.aliasBuffer( "joint", storage.buffers.joint );
+		if ( shader.hasStorageAt( 27 ) ) shader.aliasBuffer( "jointPrevious", storage.buffers.jointPrevious );
 	}
 
 	// (re)initialize pipelines

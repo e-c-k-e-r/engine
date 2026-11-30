@@ -56,13 +56,14 @@ void impl::updateActivity( pod::PhysicsBody& body, float dt ) {
 	float linSpeed2 = uf::vector::magnitude( velocity );
 	float angSpeed2 = uf::vector::magnitude( body.angularVelocity );
 
-	// how long it has been still, consecutively: this only keeps the time, the island decides (see buildIslands: an island sleeps as a whole, when every body in it has been
-	// still for pod::Activity::sleepThreshold, and never because one body of it was). It used to put the body to sleep here, by itself, after a quarter of the time if it was
-	// grounded, and to keep the timer across movement (0.3 s still, a bump, 0.3 s still = asleep), so two touching bodies woke each other forever out of step and a stack
-	// that was perfectly at rest never went to sleep
+	float angularEpsilon = pod::Activity::angularSleepEpsilon;
+	{
+		float radius = uf::vector::norm( ( body.bounds.max - body.bounds.min ) * 0.5f );
+		if ( radius > EPS ) angularEpsilon = std::max( angularEpsilon, pod::Activity::linearSleepEpsilon / radius );
+	}
 	if ( body.activity.allowSleep &&
 		linSpeed2 < pod::Activity::linearSleepEpsilon * pod::Activity::linearSleepEpsilon &&
-		angSpeed2 < pod::Activity::angularSleepEpsilon * pod::Activity::angularSleepEpsilon ) {
+		angSpeed2 < angularEpsilon * angularEpsilon ) {
 		body.activity.sleepTimer += dt;
 	} else {
 		body.activity.sleepTimer = 0.0f;
@@ -79,6 +80,13 @@ pod::Transform<> impl::getTransform( const pod::PhysicsBody& body ) {
 		.reference = body.transform,
 	};
 	return uf::transform::flatten( t );
+}
+void impl::rotateAboutCenter( pod::PhysicsBody& body, const pod::Quaternion<>& dq ) {
+	auto& transform = *body.transform;
+	if ( body.offsetPosition.x == 0.0f && body.offsetPosition.y == 0.0f && body.offsetPosition.z == 0.0f ) { uf::transform::rotate( transform, dq ); return; }
+	auto before = impl::getTransform( body ).position;
+	uf::transform::rotate( transform, dq );
+	transform.position += before - impl::getTransform( body ).position;
 }
 // get position of a body, uses bounds center or transform's position
 pod::Vector3f impl::getPosition( const pod::PhysicsBody& body, bool useTransform ) {
@@ -167,7 +175,9 @@ pod::PhysicsBody impl::physicsBodyTriView( const pod::PhysicsBody& body, size_t 
 }
 // checks whether or not two bodies would collide by mask
 bool impl::shouldCollide( const pod::Collider& a, const pod::Collider& b ) {
-	return ( a.category & b.mask ) && ( b.category & a.mask );
+	if ( !( ( a.category & b.mask ) && ( b.category & a.mask ) ) ) return false;
+	if ( a.group != 0 && a.group == b.group ) return !( ( a.groupIgnores >> b.groupIndex ) & 1 ) && !( ( b.groupIgnores >> a.groupIndex ) & 1 );
+	return true;
 }
 bool impl::shouldCollide( const pod::PhysicsBody& a, const pod::PhysicsBody& b ) {
 	if ( a.inverseMass == 0.0f && b.inverseMass == 0.0f ) return false; // this shouldn't ever happen if we're segregating static bodies from dynamic bodies in the broadphase
@@ -525,7 +535,7 @@ void impl::clipPolygon( pod::Vector3f* poly, int& polyCount, const pod::Plane& p
 	if ( polyCount == 0 ) return;
 
 	int outCount = 0;
-	pod::Vector3f out[12]; // a 3-vertex polygon clipped against 6 planes can yield up to 9 vertices
+	pod::Vector3f out[32];
 
 	for ( auto i = 0; i < polyCount; i++ ) {
 		auto curr = poly[i];

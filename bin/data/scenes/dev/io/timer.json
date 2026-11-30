@@ -1,0 +1,36 @@
+{
+	"type": "Object",
+	"name": "t_timer",
+	"assets": [
+		"ent://scripts/valve/io.lua",
+		"ent://scripts/valve/timer.lua"
+	],
+	"metadata": {
+		"valve": {
+			"RefireTime": 0.3,
+			"StartDisabled": 1,
+			"classname": "logic_timer",
+			"targetname": "t_timer",
+			"connections": [
+				{
+					"output": "OnTimer",
+					"target": "t_sink",
+					"input": "Hit",
+					"parameter": "timer",
+					"delay": 0.0,
+					"times": -1
+				}
+			]
+		},
+		"connections": [
+			{
+				"output": "OnTimer",
+				"target": "t_sink",
+				"input": "Hit",
+				"parameter": "timer",
+				"delay": 0.0,
+				"times": -1
+			}
+		]
+	}
+}

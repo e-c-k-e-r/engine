@@ -484,10 +484,41 @@ uint4 uvec2_16x4( uint2 i ) {
 void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 	Triangle tri;
 	Vertex points[3] = {};
+#if SKIN_VERTICES
+	// vertex buffers hold the bind pose, skin each vertex by its joints like the vertex shader did
+	float4x4 skin[3] = {};
+	float4x4 skinPrevious[3] = {};
+	float3 bind[3] = {}; // and the positions before the skin
+	bool skinned = false;
+	if ( surface.instance.jointID >= 0 && joints.getCount() > 0 && isValidAddress(instanceAddresses.joints) && isValidAddress(instanceAddresses.weights) ) {
+		skinned = true;
+		uint* jointBuf = (uint*) instanceAddresses.joints; // 4 16-bit indices a vertex
+		float* weightBuf = (float*) instanceAddresses.weights;
+		[unroll]
+		for ( uint k = 0; k < 3; ++k ) {
+			const uint word0 = jointBuf[indices[k]*2+0];
+			const uint word1 = jointBuf[indices[k]*2+1];
+			const int4 j = int4( word0 & 0xFFFF, word0 >> 16, word1 & 0xFFFF, word1 >> 16 );
+			const float4 w = float4( weightBuf[indices[k]*4+0], weightBuf[indices[k]*4+1], weightBuf[indices[k]*4+2], weightBuf[indices[k]*4+3] );
+			skin[k] = w.x * joints[surface.instance.jointID + j.x] + w.y * joints[surface.instance.jointID + j.y] + w.z * joints[surface.instance.jointID + j.z] + w.w * joints[surface.instance.jointID + j.w];
+			skinPrevious[k] = skin[k];
+			if ( jointsPrevious.getCount() > 0 ) skinPrevious[k] = w.x * jointsPrevious[surface.instance.jointID + j.x] + w.y * jointsPrevious[surface.instance.jointID + j.y] + w.z * jointsPrevious[surface.instance.jointID + j.z] + w.w * jointsPrevious[surface.instance.jointID + j.w];
+		}
+	}
+#endif
 	if ( isValidAddress(instanceAddresses.position) ) {
 		float* buf = (float*) instanceAddresses.position;
 		[unroll]
 		for ( uint k = 0; k < 3; ++k ) points[k].position = float3( buf[indices[k]*3+0], buf[indices[k]*3+1], buf[indices[k]*3+2] );
+	#if SKIN_VERTICES
+		if ( skinned ) {
+			[unroll]
+			for ( uint k = 0; k < 3; ++k ) {
+				bind[k] = points[k].position;
+				points[k].position = mul(skin[k], float4(points[k].position, 1.0)).xyz;
+			}
+		}
+	#endif
 	}
 	if ( isValidAddress(instanceAddresses.uv) ) {
 		float* buf = (float*) instanceAddresses.uv;
@@ -511,6 +542,12 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 		float* buf = (float*) instanceAddresses.normal;
 		[unroll]
 		for ( uint k = 0; k < 3; ++k ) points[k].normal = float3( buf[indices[k]*3+0], buf[indices[k]*3+1], buf[indices[k]*3+2] );
+	#if SKIN_VERTICES
+		if ( skinned ) {
+			[unroll]
+			for ( uint k = 0; k < 3; ++k ) points[k].normal = normalize(mul(skin[k], float4(points[k].normal, 0.0)).xyz);
+		}
+	#endif
 	} else {
 		float3 normal = normalize(cross(e0, e1));
 		[unroll]
@@ -520,6 +557,12 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 		float* buf = (float*) instanceAddresses.tangent;
 		[unroll]
 		for ( uint k = 0; k < 3; ++k ) points[k].tangent = float4( buf[indices[k]*4+0], buf[indices[k]*4+1], buf[indices[k]*4+2], buf[indices[k]*4+3] );
+	#if SKIN_VERTICES
+		if ( skinned ) {
+			[unroll]
+			for ( uint k = 0; k < 3; ++k ) points[k].tangent.xyz = mul(skin[k], float4(points[k].tangent.xyz, 0.0)).xyz;
+		}
+	#endif
 	} else {
 		float3 tangent = (e0 * dUv2.y - e1 * dUv1.y);
 		if ( abs(det) < 0.000001 ) {
@@ -559,6 +602,14 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 	
 	tri.vertex.position = points[0].position * surface.barycentric[0] + points[1].position * surface.barycentric[1] + points[2].position * surface.barycentric[2];
 	tri.vertex.normal = points[0].normal * surface.barycentric[0] + points[1].normal * surface.barycentric[1] + points[2].normal * surface.barycentric[2];
+	surface.previousPosition = tri.vertex.position;
+#if SKIN_VERTICES
+	if ( skinned ) {
+		surface.previousPosition = float3(0);
+		[unroll]
+		for ( uint k = 0; k < 3; ++k ) surface.previousPosition += surface.barycentric[k] * mul(skinPrevious[k], float4(bind[k], 1.0)).xyz;
+	}
+#endif
 	tri.vertex.uv = points[0].uv * surface.barycentric[0] + points[1].uv * surface.barycentric[1] + points[2].uv * surface.barycentric[2];
 	tri.vertex.st = points[0].st * surface.barycentric[0] + points[1].st * surface.barycentric[1] + points[2].st * surface.barycentric[2];
 	tri.vertex.tangent = points[0].tangent * surface.barycentric[0] + points[1].tangent * surface.barycentric[1] + points[2].tangent * surface.barycentric[2];

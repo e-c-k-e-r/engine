@@ -1,0 +1,82 @@
+{
+	"type": "Object",
+	"name": "t_relay",
+	"assets": [
+		"ent://scripts/valve/io.lua",
+		"ent://scripts/valve/relay.lua"
+	],
+	"metadata": {
+		"valve": {
+			"classname": "logic_relay",
+			"targetname": "t_relay",
+			"connections": [
+				{
+					"output": "OnTrigger",
+					"target": "t_sink",
+					"input": "Hit",
+					"parameter": "relay",
+					"delay": 0.0,
+					"times": -1
+				},
+				{
+					"output": "OnTrigger",
+					"target": "t_sink",
+					"input": "Hit",
+					"parameter": "relay_late",
+					"delay": 0.2,
+					"times": -1
+				},
+				{
+					"output": "OnTrigger",
+					"target": "t_sin*",
+					"input": "Hit",
+					"parameter": "wild",
+					"delay": 0.0,
+					"times": -1
+				},
+				{
+					"output": "OnSpawn",
+					"target": "t_sink",
+					"input": "Hit",
+					"parameter": "spawn",
+					"delay": 0.0,
+					"times": -1
+				}
+			]
+		},
+		"connections": [
+			{
+				"output": "OnTrigger",
+				"target": "t_sink",
+				"input": "Hit",
+				"parameter": "relay",
+				"delay": 0.0,
+				"times": -1
+			},
+			{
+				"output": "OnTrigger",
+				"target": "t_sink",
+				"input": "Hit",
+				"parameter": "relay_late",
+				"delay": 0.2,
+				"times": -1
+			},
+			{
+				"output": "OnTrigger",
+				"target": "t_sin*",
+				"input": "Hit",
+				"parameter": "wild",
+				"delay": 0.0,
+				"times": -1
+			},
+			{
+				"output": "OnSpawn",
+				"target": "t_sink",
+				"input": "Hit",
+				"parameter": "spawn",
+				"delay": 0.0,
+				"times": -1
+			}
+		]
+	}
+}

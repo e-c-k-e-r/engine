@@ -39,7 +39,9 @@ void main( FragmentInput input ) {
 	const Material material = materials[instance.materialID];
 
 	surface.uv.xy = wrap(input.inUv.xy);
-	surface.uv.z = mipLevel(ddx(input.inUv), ddy(input.inUv));
+	surface.dUvDx = ddx(input.inUv);
+	surface.dUvDy = ddy(input.inUv);
+	surface.uv.z = mipLevel(surface.dUvDx, surface.dUvDy);
 
 	float4 A = input.inColor * material.colorBase;	
 	// sample albedo

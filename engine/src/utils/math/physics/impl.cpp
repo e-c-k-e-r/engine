@@ -566,11 +566,9 @@ void uf::physics::step( pod::World& world, float dt ) {
 		}
 		}
 		// pass manifolds to solver
-		{ UF_PROFILE_ZONE("physics: velocity solver"); impl::solveManifold( manifolds, dt ); }
+		{ UF_PROFILE_ZONE("physics: velocity solver"); impl::solveIsland( manifolds, constraints, dt ); }
 		// do position correction
 		{ UF_PROFILE_ZONE("physics: position solver"); impl::solvePositions( manifolds, dt ); }
-		// solve constraints
-		{ UF_PROFILE_ZONE("physics: constraints"); impl::solveConstraints( constraints, dt ); }
 		// cache manifold positions
 		{ UF_PROFILE_ZONE("physics: manifold cache"); impl::updateManifoldCache( island, previousCollisions, uf::physics::settings.manifoldsCache ); }
 	});
@@ -688,6 +686,11 @@ void uf::physics::setColliderCategory( pod::PhysicsBody& body, const uf::stl::st
 }
 void uf::physics::setColliderMask( pod::PhysicsBody& body, uint32_t mask ) {
 	body.collider.mask = mask;
+}
+void uf::physics::setColliderGroup( pod::PhysicsBody& body, uint32_t group, uint32_t index, uint64_t ignores ) {
+	body.collider.group = group;
+	body.collider.groupIndex = index & 63;
+	body.collider.groupIgnores = ignores;
 }
 void uf::physics::setColliderMask( pod::PhysicsBody& body, const uf::stl::string& mask ) {
 	auto m = uf::string::uppercase( mask );

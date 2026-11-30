@@ -18,6 +18,7 @@ namespace impl {
 	void warmupManifold( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::Manifold& manifold, float dt );
 	
 	void resolveManifold( pod::PhysicsBody& a, pod::PhysicsBody& b, pod::Manifold& manifold, float dt );
+	void prepareManifolds( uf::stl::vector<pod::Manifold>& manifolds, float dt );
 	void solveManifold( uf::stl::vector<pod::Manifold>& manifolds, float dt );
 
 	void dispatchManifold( pod::Manifold& manifold, pod::CollisionEvent::events_t& events, pod::CollisionEvent::array_t& active, const pod::CollisionEvent::array_t& previous );

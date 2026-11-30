@@ -2,36 +2,64 @@ local ent = ent
 local metadata = ent:getComponent("Metadata")
 local metadataValve = metadata["valve"] or {}
 
-local startCount = tonumber(metadataValve["StartCount"]) or 0
-local tripCount = tonumber(metadataValve["TripCount"]) or 10
-local flags = tonumber(metadataValve["spawnflags"]) or 0
+-- (Source's math_counter: `startvalue`, `min`, `max`; `Add`, `Subtract`, `Multiply`, `Divide`, `SetValue`, `SetValueNoFire`, `SetHitMax`, `SetHitMin`, `GetValue`, `Enable`, `Disable`;
+-- outputs `OutValue` (with the value), `OnHitMin`, `OnHitMax` (when the value gets there), `OnChangedFromMin`, `OnChangedFromMax`, `OnGetValue`. With no min and no max the value is not held to anything)
+local value = tonumber(metadataValve["startvalue"]) or 0
+local minValue = tonumber(metadataValve["min"]) or 0
+local maxValue = tonumber(metadataValve["max"]) or 0
+local enabled = (tonumber(metadataValve["StartDisabled"]) or 0) == 0
 
-local enabled = (math.floor(flags / 1) % 2) == 0
-local count = startCount
+local hitMin, hitMax = false, false
+
+local function output( name, parameter, payload )
+	ent:callHook("io:FireOutput.%UID%", { output = name, parameter = parameter, activator = payload and payload.activator })
+end
+
+local function update( newValue, payload )
+	if minValue ~= 0 or maxValue ~= 0 then
+		if newValue < minValue then newValue = minValue
+		elseif newValue > maxValue then newValue = maxValue end
+	end
+
+	if value == minValue and newValue ~= minValue then output( "OnChangedFromMin", nil, payload ) end
+	if value == maxValue and newValue ~= maxValue then output( "OnChangedFromMax", nil, payload ) end
+
+	value = newValue
+	output( "OutValue", value, payload )
+
+	if minValue ~= 0 or maxValue ~= 0 then
+		if value == minValue then
+			if not hitMin then hitMin = true output( "OnHitMin", nil, payload ) end
+		else
+			hitMin = false
+		end
+		if value == maxValue then
+			if not hitMax then hitMax = true output( "OnHitMax", nil, payload ) end
+		else
+			hitMax = false
+		end
+	end
+end
 
 ent:addHook("io:Input.%UID%", function( payload )
-	if not enabled then return end
-
 	local input = payload.input
 
-	if input == "Increment" then
-		count = count + 1
-		if count >= tripCount then
-			ent:callHook("io:FireOutput.%UID%", { output = "OnHigh" })
-			count = startCount
-		end
-	elseif input == "Decrement" then
-		count = count - 1
-		if count < startCount then
-			ent:callHook("io:FireOutput.%UID%", { output = "OnLow" })
-			count = startCount
-		end
-	elseif input == "Reset" then
-		count = startCount
-	elseif input == "Set" then
-		local value = tonumber(payload.parameter)
-		if value then
-			count = math.floor(value)
-		end
+	if input == "Enable" then enabled = true return end
+	if input == "Disable" then enabled = false return end
+	if not enabled then return end
+
+	local number = tonumber(payload.parameter)
+
+	if input == "Add" and number then update( value + number, payload )
+	elseif input == "Subtract" and number then update( value - number, payload )
+	elseif input == "Multiply" and number then update( value * number, payload )
+	elseif input == "Divide" and number and number ~= 0 then update( value / number, payload )
+	elseif input == "SetValue" and number then update( number, payload )
+	elseif input == "SetValueNoFire" and number then
+		if minValue ~= 0 or maxValue ~= 0 then number = math.max( minValue, math.min( maxValue, number ) ) end
+		value = number
+	elseif input == "SetHitMax" and number then maxValue = number update( value, payload )
+	elseif input == "SetHitMin" and number then minValue = number update( value, payload )
+	elseif input == "GetValue" then output( "OnGetValue", value, payload )
 	end
 end)

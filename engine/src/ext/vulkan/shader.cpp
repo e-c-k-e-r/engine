@@ -958,6 +958,19 @@ bool ext::vulkan::Shader::updateUniform( const uf::stl::string& name, const void
 bool ext::vulkan::Shader::hasStorage( const uf::stl::string& name ) const {
 	return metadata.definitions.storage.count(name) > 0;
 }
+bool ext::vulkan::Shader::hasBindingAt( uint32_t set, uint32_t binding ) const {
+	auto it = descriptorSetLayoutBindings.find( set );
+	if ( it == descriptorSetLayoutBindings.end() ) return false;
+	for ( const auto& layout : it->second ) if ( layout.binding == binding ) return true;
+	return false;
+}
+bool ext::vulkan::Shader::hasStorageAt( uint32_t binding ) const {
+	// (not through the definitions: those are named after the buffer's type, which all structured buffers share, so they are one entry)
+	for ( const auto& [ _, bindings ] : descriptorSetLayoutBindings ) for ( const auto& layout : bindings ) {
+		if ( layout.binding == binding && ( layout.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || layout.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC ) ) return true;
+	}
+	return false;
+}
 ext::vulkan::Buffer& ext::vulkan::Shader::getStorageBuffer( const uf::stl::string& name ) {
 	UF_ASSERT( hasStorage(name) );
 	size_t storageIndex = metadata.definitions.storage[name].index;

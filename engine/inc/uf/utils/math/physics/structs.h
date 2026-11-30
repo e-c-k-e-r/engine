@@ -60,10 +60,12 @@ namespace pod {
 		BALL_AND_SOCKET,
 		HINGE,
 		CONE_TWIST,
+		RAGDOLL,
 		SLIDER,
 		DISTANCE,
 		WELD,
 		SPRING,
+		PIN,
 		//CONTACT
 	};
 
@@ -101,6 +103,19 @@ namespace pod {
 
 		float swingLimit; // M_PI / 4.0f;
 		float twistLimit; // M_PI / 8.0f;
+	};
+
+	// ball and socket limited about three axes of its own, as source ragdoll constraints are
+	struct Ragdoll {
+		pod::Vector3f localAnchorA;
+		pod::Vector3f localAnchorB;
+
+		pod::Vector3f accumulatedImpulse;
+		pod::Vector3f accumulatedAngularImpulse; // about each axis of B
+
+		pod::Quaternion<> restRelative;
+		pod::Vector3f lower; // radians
+		pod::Vector3f upper;
 	};
 
 	struct Slider {
@@ -155,6 +170,17 @@ namespace pod {
 		float damping;
 	};
 
+	// soft spring holding a body point at a world point, for ragdoll limbs to reach a hand
+	struct Pin {
+		pod::Vector3f localAnchor;
+		pod::Vector3f target;
+		pod::Vector3f accumulatedImpulse;
+		float frequency;
+		float damping;
+		float maxForce;
+		float mass;
+	};
+
 	struct Motor {
 		bool enabled = false;
 		float targetVelocity = 0.0f;
@@ -186,6 +212,7 @@ namespace pod {
 		float accumulatedRollingImpulse2 = 0.0f; // ...and about tangent2
 		float accumulatedSpinImpulse = 0.0f;
 		float accumulatedPseudoImpulse = 0.0f;
+		float restitutionVelocity = 0.0f;
 	
 		uint32_t featureA = (uint32_t)(-1);
 		uint32_t featureB = (uint32_t)(-1);
@@ -207,10 +234,12 @@ namespace pod {
 			pod::BallSocket ballSocket;
 			pod::Hinge hinge;
 			pod::ConeTwist coneTwist;
+			pod::Ragdoll ragdoll;
 			pod::Slider slider;
 			pod::Distance distance;
 			pod::Weld weld;
 			pod::Spring spring;
+			pod::Pin pin;
 		};
 		pod::Motor motor;
 	};
@@ -290,18 +319,20 @@ namespace pod {
 			CATEGORY_TRIGGER		= 1 << 4,
 			CATEGORY_PROJECTILE		= 1 << 5,
 			CATEGORY_INTERACTABLE	= 1 << 6,
+			CATEGORY_RAGDOLL		= 1 << 7,
 			CATEGORY_CHARACTER		= CATEGORY_PLAYER | CATEGORY_NPC,
 			CATEGORY_ALL			= 0xFFFFFFFF
 		};
 		// what it collides with
 		enum CollisionMask : uint32_t {
 			MASK_NONE 				= 0,
-			MASK_STATIC				= CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC | CATEGORY_PROJECTILE,
-			MASK_DYNAMIC			= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC | CATEGORY_TRIGGER | CATEGORY_INTERACTABLE,
-			MASK_PLAYER				= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_NPC | CATEGORY_PROJECTILE | CATEGORY_TRIGGER | CATEGORY_INTERACTABLE,
-			MASK_NPC				= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_PROJECTILE | CATEGORY_TRIGGER,
+			MASK_STATIC				= CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC | CATEGORY_PROJECTILE | CATEGORY_RAGDOLL,
+			MASK_DYNAMIC			= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC | CATEGORY_TRIGGER | CATEGORY_INTERACTABLE | CATEGORY_RAGDOLL,
+			MASK_RAGDOLL			= MASK_DYNAMIC,
+			MASK_PLAYER				= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_NPC | CATEGORY_PROJECTILE | CATEGORY_TRIGGER | CATEGORY_INTERACTABLE | CATEGORY_RAGDOLL,
+			MASK_NPC				= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_PROJECTILE | CATEGORY_TRIGGER | CATEGORY_RAGDOLL,
 			MASK_TRIGGER			= CATEGORY_PLAYER | CATEGORY_NPC,
-			MASK_PROJECTILE			= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC,
+			MASK_PROJECTILE			= CATEGORY_STATIC | CATEGORY_DYNAMIC | CATEGORY_PLAYER | CATEGORY_NPC | CATEGORY_RAGDOLL,
 			MASK_CHARACTER			= MASK_PLAYER | MASK_NPC,
 			MASK_ALL				= 0xFFFFFFFF,
 			
@@ -311,6 +342,12 @@ namespace pod {
 		pod::ShapeType type;
 		pod::CollisionMask category = Collider::CATEGORY_ALL;
 		pod::CollisionMask mask = Collider::MASK_ALL;
+
+		// bodies that share a group (0 is none) collide by categories and masks unless `groupIgnores` has the other's `groupIndex` (0 to 63) bit
+		// see uf::physics::setColliderGroup
+		uint32_t group = 0;
+		uint32_t groupIndex = 0;
+		uint64_t groupIgnores = 0;
 
 		union {
 			pod::AABB aabb;
@@ -343,6 +380,7 @@ namespace pod {
 		bool allowSleep = true;
 		bool kinematic = false;
 		pod::PhysicsBody* referenceFrame = NULL;
+		uint16_t constraints = 0;
 		float sleepTimer = 0.0f;
 		int32_t islandID = -1;
 		static constexpr float sleepThreshold = 0.5f; // seconds
@@ -455,6 +493,7 @@ namespace pod {
 		float timestep = 1.0f / 60.0f; // timestep for fixed step ticks
 		bool fixedStep = true; // run physics simulation with a fixed delta time (with accumulation), rather than rely on actual engine deltatime
 		uint32_t substeps = 4; // number of substeps per frame tick
+		float restitutionThreshold = 1.0f;
 		uint32_t reserveCount = 32; // amount of elements to reserve for vectors used in this system, to-do: have it tie to a memory pool allocator
 
 		uint32_t broadphaseBvhCapacity = 1; // number of bodies per leaf node
@@ -477,6 +516,7 @@ namespace pod {
 		float baumgarteCorrectionPercent = 0.2f;
 		float baumgarteCorrectionSlop = 0.005f;
 		float maxLinearCorrection = 0.2f;
+		float maxAngularCorrection = 0.1f;
 		
 		float contactCFM = 1e-3f;
 		float jointCFM = 1e-4f;

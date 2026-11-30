@@ -127,7 +127,267 @@ namespace impl {
 	};
 }
 
-bool ext::lgs::loadBin( pod::Graph& graph, const uf::stl::string& filename ) {
+namespace impl {
+	// the meshes of a model, one for each material, become the graph's mesh of that name
+	bool compileMeshlets( pod::Graph& graph, const uf::stl::string& filename, uf::stl::unordered_map<int32_t, impl::Meshlet>& meshlets ) {
+		auto& storage = uf::graph::getStorage( graph );
+
+		uf::stl::string meshName = filename;
+		graph.meshes.emplace_back(meshName);
+		graph.primitives.emplace_back(meshName);
+
+		auto& mesh = storage.meshes[meshName];
+		auto& primitives = storage.primitives[meshName];
+
+		size_t primitiveID = 0;
+		for ( auto& [matID, meshlet] : meshlets ) {
+			meshlet.primitive.drawCommand.indices = meshlet.indices.size();
+			meshlet.primitive.drawCommand.vertices = meshlet.vertices.size();
+			meshlet.primitive.instance.materialID = matID;
+			meshlet.primitive.instance.primitiveID = primitiveID++;
+			meshlet.primitive.instance.bounds = uf::mesh::bounds( meshlet.vertices );
+
+			uf::mesh::tangents( meshlet.vertices, meshlet.indices );
+		}
+
+		mesh.compile( meshlets, primitives );
+		return true;
+	}
+
+	// "LGMM": creature models, vertices are in joint space, put together at rest with the .cal joints
+#pragma pack(push, 1)
+	struct MmHeader {
+		char id[4];
+		uint32_t version; // 1: materials of 40 bytes, 2: of 56
+		float radius;
+		uint32_t flags;
+		uint32_t app_data;
+		uint8_t layout, segs, smatrs, smatsegs;
+		uint16_t pgons, verts, weights, pad;
+		uint32_t map_off, seg_off, smatr_off, smatseg_off, pgon_off, norm_off, vert_vec_off, vert_uvn_off, weight_off;
+	};
+	struct MmSegment { uint32_t bbox; uint8_t joint, smatsegs, map_start, flags; uint16_t chunk[6]; };
+	struct MmSmatSeg { uint16_t pgons, pgon_start, verts, vert_start, weight_start, pad, smatr, seg; };
+	struct MmPgon { uint16_t v[3]; uint16_t smatr; float d; uint16_t norm; uint16_t pad; };
+	struct MmUVN { float u, v; uint32_t norm; };
+#pragma pack(pop)
+
+	// a vertex's normal in a word: three signed 10 bit fields (libsrc/md/mds.h)
+	inline pod::Vector3f unpackMmNormal( uint32_t n ) {
+		auto field = []( uint32_t v ) { return (float) (int16_t) ( v & 0xFFC0 ) / 16384.0f; };
+		return { field( n >> 16 ), field( n >> 6 ), field( n << 4 ) };
+	}
+
+	template<typename T>
+	bool readAt( const uf::stl::vector<uint8_t>& buffer, size_t offset, size_t count, uf::stl::vector<T>& out ) {
+		if ( offset > buffer.size() || count * sizeof(T) > buffer.size() - offset ) return false;
+		out.resize( count );
+		if ( count ) memcpy( out.data(), buffer.data() + offset, count * sizeof(T) );
+		return true;
+	}
+
+	// joints with all unturned, from the torsos' fixed points and limbs' segments (mpupdate.c)
+	bool readMmJoints( const uf::stl::vector<uint8_t>& cal, uf::stl::vector<pod::Vector3f>& joints, uf::stl::vector<bool>& known, uf::stl::vector<int32_t>& parentOf ) {
+		joints.assign( 256, pod::Vector3f{ 0, 0, 0 } );
+		known.assign( 256, false );
+		parentOf.assign( 256, -1 );
+		if ( cal.size() < 12 ) return false;
+		auto i32 = [&]( size_t o ) { int32_t v = 0; if ( o + 4 <= cal.size() ) memcpy( &v, &cal[o], 4 ); return v; };
+		auto i16 = [&]( size_t o ) { int16_t v = 0; if ( o + 2 <= cal.size() ) memcpy( &v, &cal[o], 2 ); return v; };
+		auto f32 = [&]( size_t o ) { float v = 0; if ( o + 4 <= cal.size() ) memcpy( &v, &cal[o], 4 ); return v; };
+		const int32_t torsos = i32( 4 ), limbs = i32( 8 );
+		const size_t torsoSize = 268, limbSize = 302, first = 12;
+		if ( torsos <= 0 || limbs < 0 || first + torsos * torsoSize + limbs * limbSize > cal.size() ) return false;
+		const size_t limbsAt = first + torsos * torsoSize;
+
+		auto valid = []( int32_t id ) { return 0 <= id && id < 256; };
+		if ( !valid( i32( first ) ) ) return false;
+		known[i32( first )] = true;
+
+		for ( int pass = 0; pass < 8; ++pass ) {
+			bool changed = false;
+			for ( int32_t t = 0; t < torsos; ++t ) {
+				const size_t o = first + t * torsoSize;
+				const int32_t joint = i32( o ), fixed = std::min<int32_t>( i32( o + 8 ), 16 );
+				if ( !valid( joint ) || !known[joint] ) continue;
+				for ( int32_t k = 0; k < fixed; ++k ) {
+					const int32_t id = i32( o + 12 + 4 * k );
+					if ( !valid( id ) || known[id] ) continue;
+					joints[id] = joints[joint] + pod::Vector3f{ f32( o + 76 + 12 * k ), f32( o + 80 + 12 * k ), f32( o + 84 + 12 * k ) };
+					parentOf[id] = joint;
+					known[id] = changed = true;
+				}
+			}
+			for ( int32_t l = 0; l < limbs; ++l ) {
+				const size_t o = limbsAt + l * limbSize;
+				const int32_t segments = std::min<int32_t>( i32( o + 8 ), 16 );
+				for ( int32_t s = 0; s < segments; ++s ) {
+					const int32_t from = i16( o + 12 + 2 * s ), to = i16( o + 14 + 2 * s );
+					if ( !valid( from ) || !valid( to ) || !known[from] || known[to] ) continue;
+					const float length = f32( o + 238 + 4 * s );
+					joints[to] = joints[from] + pod::Vector3f{ f32( o + 46 + 12 * s ), f32( o + 50 + 12 * s ), f32( o + 54 + 12 * s ) } * length;
+					parentOf[to] = from;
+					known[to] = changed = true;
+				}
+			}
+			if ( !changed ) break;
+		}
+		return true;
+	}
+
+	bool loadMm( pod::Graph& graph, const uf::stl::string& filename, const uf::stl::vector<uint8_t>& buffer, ext::lgs::Skeleton* skeleton = NULL ) {
+		impl::MmHeader header;
+		if ( buffer.size() < sizeof(header) ) { UF_MSG_ERROR("Failed to parse LGMM header: {}", filename); return false; }
+		memcpy( &header, buffer.data(), sizeof(header) );
+
+		uf::stl::vector<impl::MmSegment> segments;
+		uf::stl::vector<impl::MmSmatSeg> smatsegs;
+		uf::stl::vector<impl::MmPgon> pgons;
+		uf::stl::vector<pod::Vector3f> positions;
+		uf::stl::vector<impl::MmUVN> uvns;
+		uf::stl::vector<float> stretch;
+		if ( header.smatrs == 0 || header.smatseg_off <= header.smatr_off
+			|| !impl::readAt( buffer, header.seg_off, header.segs, segments )
+			|| !impl::readAt( buffer, header.smatseg_off, header.smatsegs, smatsegs )
+			|| !impl::readAt( buffer, header.pgon_off, header.pgons, pgons )
+			|| !impl::readAt( buffer, header.vert_vec_off, header.verts, positions )
+			|| !impl::readAt( buffer, header.vert_uvn_off, header.verts, uvns )
+			|| !impl::readAt( buffer, header.weight_off, header.weights, stretch ) ) {
+			UF_MSG_ERROR("Invalid LGMM file (a section is out of bounds): {}", filename);
+			return false;
+		}
+
+		// the skeleton, next to it
+		uf::stl::vector<pod::Vector3f> joints( 256, pod::Vector3f{ 0, 0, 0 } );
+		uf::stl::vector<bool> known( 256, false );
+		uf::stl::vector<int32_t> parentOf( 256, -1 );
+		bool skeletal = false;
+		{
+			uf::stl::string calName = filename;
+			size_t dot = calName.find_last_of('.');
+			if ( dot != uf::stl::string::npos ) calName = calName.substr( 0, dot );
+			calName += ".cal";
+			uf::stl::vector<uint8_t> cal;
+			if ( uf::io::exists( calName ) && uf::io::readAsBuffer( cal, calName ) ) skeletal = impl::readMmJoints( cal, joints, known, parentOf );
+		}
+		for ( const auto& segment : segments ) if ( skeletal ) known[segment.joint] = true;
+		ext::lgs::Skeleton bones;
+		uf::stl::vector<int32_t> indexOf( 256, -1 );
+		uf::stl::vector<std::array<int32_t, 2>> knots;
+		if ( skeletal ) {
+			for ( int32_t id = 0; id < 256; ++id ) if ( known[id] ) { indexOf[id] = (int32_t) bones.ids.size(); bones.ids.emplace_back( id ); }
+			for ( int32_t id : bones.ids ) {
+				bones.parents.emplace_back( parentOf[id] >= 0 && known[parentOf[id]] ? indexOf[parentOf[id]] : -1 );
+				bones.positions.emplace_back( joints[id] );
+			}
+			bones.fractions.assign( bones.ids.size(), 1.0f );
+			knots.assign( bones.ids.size(), std::array<int32_t, 2>{ -1, -1 } );
+			for ( const auto& segment : segments ) {
+				const int32_t index = indexOf[segment.joint];
+				if ( !( segment.flags & 1 ) || index < 0 || bones.parents[index] < 0 || knots[index][0] >= 0 ) continue;
+				const int32_t id = bones.ids[index], parent = bones.parents[index];
+				const pod::Vector3f position = bones.positions[index];
+				for ( int k = 0; k < 2; ++k ) {
+					knots[index][k] = (int32_t) bones.ids.size();
+					bones.ids.emplace_back( id ); bones.parents.emplace_back( parent ); bones.positions.emplace_back( position ); bones.fractions.emplace_back( ( k + 1 ) / 3.0f );
+				}
+			}
+		}
+
+		uf::stl::vector<pod::Vector4us> vertexJoints( positions.size(), pod::Vector4us{} );
+		uf::stl::vector<pod::Vector4f> vertexWeights( positions.size(), pod::Vector4f{} );
+		for ( const auto& smatseg : smatsegs ) {
+			if ( smatseg.seg >= segments.size() ) continue;
+			const auto& segment = segments[smatseg.seg];
+			const auto& joint = joints[segment.joint];
+			const int32_t index = indexOf[segment.joint], parent = index >= 0 ? bones.parents[index] : -1;
+			const bool stretchy = ( segment.flags & 1 ) && parent >= 0;
+			for ( uint32_t i = 0; i < smatseg.verts && smatseg.vert_start + i < positions.size(); ++i ) {
+				const size_t v = smatseg.vert_start + i;
+				positions[v] += joint;
+				if ( index < 0 ) continue;
+				if ( stretchy && smatseg.weight_start + i < stretch.size() ) {
+					const float along = std::clamp( stretch[smatseg.weight_start + i], 0.0f, 1.0f ) * 3.0f;
+					const int32_t between = std::min( (int32_t) along, 2 ), chain[4] = { parent, knots[index][0], knots[index][1], index };
+					const float u = along - (float) between;
+					vertexJoints[v] = { (uint16_t) chain[between], (uint16_t) chain[between + 1], 0, 0 };
+					vertexWeights[v] = { 1.0f - u, u, 0.0f, 0.0f };
+				} else {
+					vertexJoints[v] = { (uint16_t) index, 0, 0, 0 };
+					vertexWeights[v] = { 1.0f, 0.0f, 0.0f, 0.0f };
+				}
+			}
+		}
+
+		auto& storage = uf::graph::getStorage( graph );
+		const size_t smatrSize = ( header.smatseg_off - header.smatr_off ) / header.smatrs;
+		uf::stl::vector<int32_t> textureToMaterialId( header.smatrs, -1 );
+		for ( uint32_t i = 0; i < header.smatrs; ++i ) {
+			const size_t at = header.smatr_off + smatrSize * i;
+			if ( smatrSize < 16 || at + 16 > buffer.size() ) break;
+			uf::stl::string matName( (const char*) &buffer[at], strnlen( (const char*) &buffer[at], 16 ) );
+			if ( matName.empty() ) {
+				matName = "missing_texture";
+			} else {
+				std::transform( matName.begin(), matName.end(), matName.begin(), ::tolower );
+				std::replace( matName.begin(), matName.end(), '\\', '/' );
+			}
+			// version 2 says how see-through a material is and how much it lights itself, if its flags say so
+			// such a name is `name@a0.39e1.00` since a model can have two of one name, made from the file before the @
+			if ( header.version == 2 && smatrSize >= 28 && at + 28 <= buffer.size() ) {
+				uint32_t caps; float alpha, illumination;
+				memcpy( &caps, &buffer[at + 16], 4 ); memcpy( &alpha, &buffer[at + 20], 4 ); memcpy( &illumination, &buffer[at + 24], 4 );
+				const float usedAlpha = ( caps & 0x1 ) ? alpha : 1.0f, usedGlow = ( caps & 0x2 ) ? illumination : 0.0f;
+				if ( usedAlpha < 1.0f || usedGlow > 0.0f ) {
+					matName += FMT_FORMAT( "@a{:.2f}e{:.2f}", usedAlpha, usedGlow );
+					auto& settings = graph.metadata["dark"]["materials"][matName];
+					settings["alpha"] = usedAlpha;
+					settings["emissive"] = usedGlow;
+				}
+			}
+			auto it = std::find( graph.materials.begin(), graph.materials.end(), matName );
+			if ( it != graph.materials.end() ) {
+				textureToMaterialId[i] = (int32_t) std::distance( graph.materials.begin(), it );
+			} else {
+				textureToMaterialId[i] = (int32_t) graph.materials.size();
+				graph.materials.emplace_back( matName );
+				storage.materials[matName].indexAlbedo = -1;
+			}
+		}
+
+		uf::stl::unordered_map<int32_t, impl::Meshlet> meshlets;
+		for ( const auto& pgon : pgons ) {
+			if ( pgon.v[0] >= positions.size() || pgon.v[1] >= positions.size() || pgon.v[2] >= positions.size() ) continue;
+			const int32_t matID = pgon.smatr < textureToMaterialId.size() && textureToMaterialId[pgon.smatr] >= 0 ? textureToMaterialId[pgon.smatr] : 0;
+			auto& meshlet = meshlets[matID];
+			meshlet.primitive.instance.materialID = matID;
+
+			const uint32_t start = meshlet.vertices.size();
+			for ( int k = 0; k < 3; ++k ) {
+				auto& vert = meshlet.vertices.emplace_back();
+				vert.position = impl::convertPos_NewDark( positions[pgon.v[k]] );
+				vert.normal = impl::convertPos_NewDark( impl::unpackMmNormal( uvns[pgon.v[k]].norm ), 1.0f );
+				vert.uv = { uvns[pgon.v[k]].u, uvns[pgon.v[k]].v };
+				vert.color = { 255, 255, 255, 255 };
+				vert.joints = vertexJoints[pgon.v[k]];
+				vert.weights = vertexWeights[pgon.v[k]];
+			}
+			// winding is counter clockwise from outside in the game's space, opposite the rigid models
+			meshlet.indices.emplace_back( start );
+			meshlet.indices.emplace_back( start + 2 );
+			meshlet.indices.emplace_back( start + 1 );
+		}
+
+		if ( meshlets.empty() ) {
+			UF_MSG_WARNING("LGMM file contained no valid polygons: {}", filename);
+			return false;
+		}
+		if ( skeleton && skeletal ) *skeleton = std::move( bones );
+		return impl::compileMeshlets( graph, filename, meshlets );
+	}
+}
+
+bool ext::lgs::loadBin( pod::Graph& graph, const uf::stl::string& filename, ext::lgs::Skeleton* skeleton ) {
 	uf::stl::vector<uint8_t> buffer;
 	if ( !uf::io::exists( filename ) ) {
 		UF_MSG_ERROR("BIN does not exist: {}", filename);
@@ -147,10 +407,7 @@ bool ext::lgs::loadBin( pod::Graph& graph, const uf::stl::string& filename ) {
 	}
 	impl::BinMainHeader mainHeader = *pMainHeader;
 
-	if ( strncmp(mainHeader.magic, "LGMM", 4) == 0 ) {
-		UF_MSG_ERROR("Attempting to read LGMM file as an LMGD: {}", filename);
-		return false;
-	}
+	if ( strncmp(mainHeader.magic, "LGMM", 4) == 0 ) return impl::loadMm( graph, filename, buffer, skeleton );
 
 	if ( strncmp(mainHeader.magic, "LGMD", 4) != 0 ) {
 		UF_MSG_ERROR("Invalid BIN file magic (Expected LGMD): {}", filename);
@@ -404,26 +661,6 @@ bool ext::lgs::loadBin( pod::Graph& graph, const uf::stl::string& filename ) {
 		return false;
 	}
 
-	uf::stl::string meshName = filename;
-	graph.meshes.emplace_back(meshName);
-	graph.primitives.emplace_back(meshName);
-
-	auto& mesh = storage.meshes[meshName];
-	auto& primitives = storage.primitives[meshName];
-
-	size_t primitiveID = 0;
-	for ( auto& [matID, meshlet] : meshlets ) {
-		meshlet.primitive.drawCommand.indices = meshlet.indices.size();
-		meshlet.primitive.drawCommand.vertices = meshlet.vertices.size();
-		meshlet.primitive.instance.materialID = matID;
-		meshlet.primitive.instance.primitiveID = primitiveID++;
-		meshlet.primitive.instance.bounds = uf::mesh::bounds( meshlet.vertices );
-
-		uf::mesh::tangents( meshlet.vertices, meshlet.indices );
-	}
-
-	mesh.compile( meshlets, primitives );
-
-	return true;
+	return impl::compileMeshlets( graph, filename, meshlets );
 }
 #endif

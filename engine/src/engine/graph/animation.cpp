@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/debug/profile.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/constraints.h>
@@ -14,6 +15,8 @@
 #include <uf/ext/ffx/fsr.h>
 
 #include <uf/engine/ext.h>
+
+#include <deque>
 
 namespace {
 	uf::stl::string keyedID( size_t id ) {
@@ -90,6 +93,100 @@ namespace {
 			parent = graph.nodes[parent].parent;
 		}
 		return matrix;
+	}
+}
+
+namespace {
+	struct WorldMatrices {
+		pod::Graph& graph;
+		uf::stl::vector<pod::Matrix4f>& matrices;
+		uf::stl::vector<uint32_t>& made; // the pass a node's matrix was made in
+		uint32_t pass;
+		bool hasArmature = false;
+		pod::Matrix4f invArmature;
+
+		// kept between passes on purpose, not cleared like STATIC_THREAD_LOCAL
+	#if UF_ENV_DREAMCAST
+		#define UF_SCRATCH static
+	#else
+		#define UF_SCRATCH static thread_local
+	#endif
+		static uf::stl::vector<pod::Matrix4f>& scratchMatrices() { UF_SCRATCH uf::stl::vector<pod::Matrix4f> v; return v; }
+		static uf::stl::vector<uint32_t>& scratchMade() { UF_SCRATCH uf::stl::vector<uint32_t> v; return v; }
+		static uf::stl::vector<int32_t>& scratchChain() { UF_SCRATCH uf::stl::vector<int32_t> v; return v; }
+		static uint32_t& passes() { UF_SCRATCH uint32_t v = 0; return v; }
+	#undef UF_SCRATCH
+
+		WorldMatrices( pod::Graph& g ) : graph( g ), matrices( scratchMatrices() ), made( scratchMade() ) {
+			if ( matrices.size() < graph.nodes.size() ) { matrices.resize( graph.nodes.size() ); made.resize( graph.nodes.size(), 0 ); }
+			if ( ++passes() == 0 ) { std::fill( made.begin(), made.end(), 0 ); passes() = 1; }
+			pass = passes();
+		}
+		// the world matrix of a node (what `::worldMatrix` is): its parents' each made once
+		const pod::Matrix4f& of( int32_t index ) {
+			if ( !::validNode( graph, index ) ) { root = ::localMatrix( graph, index ); return root; }
+			if ( made[index] == pass ) return matrices[index];
+			auto& chain = scratchChain();
+			chain.clear();
+			int32_t at = index;
+			while ( ::validNode( graph, at ) && made[at] != pass && chain.size() <= graph.nodes.size() ) { chain.emplace_back( at ); at = graph.nodes[at].parent; }
+			while ( !chain.empty() ) {
+				const int32_t node = chain.back();
+				chain.pop_back();
+				const int32_t parent = graph.nodes[node].parent;
+				matrices[node] = ::validNode( graph, parent ) && made[parent] == pass ? matrices[parent] * ::localMatrix( graph, node ) : ::localMatrix( graph, node );
+				made[node] = pass;
+			}
+			return matrices[index];
+		}
+		const pod::Matrix4f& armature() {
+			if ( !hasArmature ) {
+				hasArmature = true;
+				invArmature = uf::matrix::identity();
+				if ( graph.root.entity && graph.root.entity->hasComponent<pod::Transform<>>() ) {
+					auto armTf = uf::transform::flatten( graph.root.entity->getComponent<pod::Transform<>>() );
+					invArmature = uf::matrix::inverse( uf::transform::model( armTf ) );
+				}
+			}
+			return invArmature;
+		}
+		pod::Matrix4f root;
+	};
+
+	void updateSkin( pod::Graph& graph, pod::Node& node, WorldMatrices& worlds );
+}
+
+namespace {
+	// puts the nodes where an animation has them at its time, finding the keys it is between instead of walking all of them like the queue
+	void sample( pod::Graph& graph, pod::Animation& animation ) {
+		for ( auto& channel : animation.channels ) {
+			if ( !::validNode( graph, channel.node ) || channel.sampler >= animation.samplers.size() ) continue;
+			auto& sampler = animation.samplers[channel.sampler];
+			const size_t count = std::min( sampler.inputs.size(), sampler.outputs.size() );
+			if ( count == 0 || sampler.interpolator != "LINEAR" ) continue;
+			size_t hi = count > 1 ? std::clamp<size_t>( std::upper_bound( sampler.inputs.begin(), sampler.inputs.begin() + count, animation.cur ) - sampler.inputs.begin(), 1, count - 1 ) : 0;
+			const size_t lo = hi > 0 ? hi - 1 : 0;
+			const float span = sampler.inputs[hi] - sampler.inputs[lo];
+			const float a = span > 0.0f ? std::clamp( ( animation.cur - sampler.inputs[lo] ) / span, 0.0f, 1.0f ) : 0.0f;
+			auto& transform = graph.nodes[channel.node].transform;
+			if ( channel.path == "translation" ) transform.position = uf::vector::mix( sampler.outputs[lo], sampler.outputs[hi], a );
+			else if ( channel.path == "rotation" ) transform.orientation = uf::quaternion::normalize( uf::quaternion::slerp( sampler.outputs[lo], sampler.outputs[hi], a ) );
+			else if ( channel.path == "scale" ) transform.scale = uf::vector::mix( sampler.outputs[lo], sampler.outputs[hi], a );
+		}
+	}
+
+	void updatePlayers( pod::Graph& graph, float delta ) {
+		if ( graph.players.empty() ) return;
+		auto& storage = uf::graph::getStorage( graph );
+		for ( auto& player : graph.players ) {
+			auto it = storage.animations.map.find( player.name );
+			if ( it == storage.animations.map.end() ) continue;
+			auto& animation = it->second;
+			animation.cur += delta * player.speed;
+			if ( animation.end > 0.0f ) animation.cur = player.loop ? std::fmod( animation.cur, animation.end ) : std::min( animation.cur, animation.end );
+			::sample( graph, animation );
+			if ( 0 <= player.skin && player.skin < (int32_t) graph.skins.size() ) storage.skins[graph.skins[player.skin]].settled = false;
+		}
 	}
 }
 
@@ -192,7 +289,7 @@ void uf::graph::updateAnimation( pod::Graph& graph, float delta ) {
 
 	if ( graph.sequence.empty() ) goto UPDATE;
 	if ( graph.settings.animations.override.a >= 0 ) goto OVERRIDE;
-	{
+	{ UF_PROFILE_ZONE("graph: sample");
 		uf::stl::string name = graph.sequence.front();
 		pod::Animation* animation = &storage.animations.map[name]; // &graph.animations[name];
 		animation->cur += delta * graph.settings.animations.speed; // * graph.settings.animations.override.speed;
@@ -217,22 +314,7 @@ void uf::graph::updateAnimation( pod::Graph& graph, float delta ) {
 		// load animation data
 		// if ( animation->channels.empty() || animation->samplers.empty() ) ::loadAnimation( graph, name );
 
-		for ( auto& channel : animation->channels ) {
-			auto& sampler = animation->samplers[channel.sampler];
-			if ( sampler.interpolator != "LINEAR" ) continue;
-			for ( size_t i = 0; i + 1 < sampler.inputs.size() && i + 1 < sampler.outputs.size(); ++i ) { // was `size() - 1`: an empty sampler wraps the bound to SIZE_MAX and the walk runs off the buffer
-				if ( !(animation->cur >= sampler.inputs[i] && animation->cur <= sampler.inputs[i+1]) ) continue;
-				float a = (animation->cur - sampler.inputs[i]) / (sampler.inputs[i+1] - sampler.inputs[i]);
-				auto& transform = graph.nodes[channel.node].transform;
-				if ( channel.path == "translation" ) {
-					transform.position = uf::vector::mix( sampler.outputs[i], sampler.outputs[i+1], a );
-				} else if ( channel.path == "rotation" ) {
-					transform.orientation = uf::quaternion::normalize( uf::quaternion::slerp(sampler.outputs[i], sampler.outputs[i+1], a) );
-				} else if ( channel.path == "scale" ) {
-					transform.scale = uf::vector::mix( sampler.outputs[i], sampler.outputs[i+1], a );
-				}
-			}
-		}
+		::sample( graph, *animation );
 		goto UPDATE;
 	}
 OVERRIDE:
@@ -247,44 +329,51 @@ OVERRIDE:
 		graph.settings.animations.override.map.clear();
 	}
 UPDATE:
-	for ( auto& node : graph.nodes ) uf::graph::updateAnimation( graph, node );
+	{ UF_PROFILE_ZONE("graph: players");
+		::updatePlayers( graph, delta );
+	}
+	{ UF_PROFILE_ZONE("graph: rig");
+		uf::graph::solveRig( graph, delta );
+	}
+	{ UF_PROFILE_ZONE("graph: joints");
+		WorldMatrices worlds( graph );
+		for ( auto& node : graph.nodes ) ::updateSkin( graph, node, worlds );
+	}
 }
 void uf::graph::updateAnimation( pod::Graph& graph, pod::Node& node ) {
-	auto& storage = uf::graph::getStorage( graph );
+	WorldMatrices worlds( graph );
+	::updateSkin( graph, node, worlds );
+}
 
-	if ( 0 <= node.skin && node.skin < graph.skins.size() ) {
-		pod::Matrix4f nodeMatrix = ::worldMatrix( graph, node.index );
-		pod::Matrix4f inverseTransform = uf::matrix::inverse( nodeMatrix );
-
-		pod::Matrix4f invArmatureMatrix = uf::matrix::identity();
-		if ( graph.root.entity && graph.root.entity->hasComponent<pod::Transform<>>() ) {
-			auto armTf = uf::transform::flatten( graph.root.entity->getComponent<pod::Transform<>>() );
-			invArmatureMatrix = uf::matrix::inverse( uf::transform::model( armTf ) );
-		}
-
+namespace {
+	// a skin's joints: node inverse world, joint world, joint inverse bind
+	void updateSkin( pod::Graph& graph, pod::Node& node, WorldMatrices& worlds ) {
+		if ( !( 0 <= node.skin && node.skin < graph.skins.size() ) ) return;
+		auto& storage = uf::graph::getStorage( graph );
 		auto& skinName = graph.skins[node.skin];
 		auto& skin = storage.skins[skinName];
+		if ( skin.posed && skin.settled ) return; // a pose does not move
+
+		const pod::Matrix4f inverseTransform = uf::matrix::inverse( worlds.of( node.index ) );
 		auto objectKeyName = ::keyedID(node.object);
 		auto& joints = storage.joints[objectKeyName];
 		joints.resize( skin.joints.size() );
+		const bool posed = skin.posed || graph.rig.active || graph.settings.animations.override.a >= 0 || !graph.sequence.empty();
 		for ( size_t i = 0; i < skin.joints.size(); ++i ) {
 			auto nodeID = skin.joints[i];
-			auto& node = graph.nodes[nodeID];
+			auto& joint = graph.nodes[nodeID];
 
-			pod::Matrix4f matrix = uf::matrix::identity();
-			bool ragdolled = node.entity && node.entity->hasComponent<pod::PhysicsBody>();
+			bool ragdolled = joint.entity && ( joint.entity->hasComponent<pod::PhysicsBody>() || graph.flags.ragdolled );
 			if ( ragdolled ) {
-				auto transform = uf::transform::flatten( node.entity->getComponent<pod::Transform<>>() );
-				matrix = invArmatureMatrix * uf::transform::model( transform );
-			} else if ( graph.settings.animations.override.a >= 0 || !graph.sequence.empty() ) {
-				matrix = ::worldMatrix(graph, nodeID);
+				auto transform = uf::transform::flatten( joint.entity->getComponent<pod::Transform<>>() );
+				joints[i] = inverseTransform * ( worlds.armature() * uf::transform::model( transform ) ) * skin.inverseBindMatrices[i];
+			} else if ( posed ) {
+				joints[i] = inverseTransform * worlds.of( nodeID ) * skin.inverseBindMatrices[i];
 			} else {
-				joints[i] = matrix;
-				continue;
+				joints[i] = uf::matrix::identity();
 			}
-			
-			joints[i] = inverseTransform * matrix * skin.inverseBindMatrices[i];
 		}
+		if ( skin.posed ) skin.settled = true;
 	}
 }
 
@@ -367,105 +456,380 @@ uf::stl::vector<pod::OBB> uf::graph::obbFromSkin( const pod::Graph& graph, const
 	return bounds;
 }
 
+namespace {
+	// capsule of a limb in its joint's space: the segment and the thickness
+	struct LimbShape {
+		pod::Vector3f start = {}, end = {};
+		float radius = 0.0f;
+		bool skinned = false;
+	};
+
+	// how much of its speed a limb leaves a floor with: vphysics elasticity (surfaceproperties.txt, flesh 0.25, the two bodies' multiplied) gives a speed of its square root
+	float restitutionOf( const uf::stl::string& surfaceprop ) {
+		static const uf::stl::unordered_map<uf::stl::string, float> elasticity = {
+			{ "player", 0.001f }, { "wood", 0.1f }, { "solidmetal", 0.1f }, { "ice", 0.1f }, { "concrete", 0.2f }, { "rubber", 0.2f }, { "tile", 0.3f }, { "carpet", 0.01f }, { "dirt", 0.01f }, { "metal", 0.25f },
+		};
+		auto it = elasticity.find( surfaceprop );
+		return std::sqrt( it != elasticity.end() ? it->second : 0.25f ); // flesh and everything else: the default
+	}
+
+	// meshes of the hulls a ragdoll is made of, kept for the program's life
+	uf::Mesh* hullMesh( const uf::stl::string& key, ext::json::Value& hull, const pod::Vector3f& center ) {
+		static std::deque<uf::Mesh> meshes;
+		static uf::stl::unordered_map<uf::stl::string, uf::Mesh*> found;
+		auto it = found.find( key );
+		if ( it != found.end() ) return it->second;
+
+		uf::stl::vector<pod::Vertex_3F2F> vertices;
+		const size_t count = hull["points"].size() / 3;
+		for ( size_t i = 0; i < count; ++i ) {
+			pod::Vector3f p = { hull["points"][i * 3 + 0].as<float>(), hull["points"][i * 3 + 1].as<float>(), hull["points"][i * 3 + 2].as<float>() };
+			vertices.emplace_back( pod::Vertex_3F2F{ p - center, pod::Vector2f{} } );
+		}
+		uf::stl::vector<uint16_t> indices;
+		for ( size_t i = 0; i < hull["indices"].size(); ++i ) indices.emplace_back( (uint16_t) hull["indices"][i].as<uint32_t>() );
+		if ( vertices.size() < 4 || vertices.size() > 65535 || indices.size() < 12 ) return found[key] = NULL;
+
+		auto& mesh = meshes.emplace_back();
+		mesh.bind<pod::Vertex_3F2F, uint16_t>();
+		mesh.insertVertices<pod::Vertex_3F2F>( vertices );
+		mesh.insertIndices<uint16_t>( indices );
+		mesh.updateDescriptor();
+		return found[key] = &mesh;
+	}
+
+	// which joints get a body and which body each follows, unless graph.metadata["ragdoll"] says
+	struct Rig {
+		uf::stl::vector<bool> hasBody; // per joint of the skin
+		uf::stl::vector<int32_t> owner;
+		uf::stl::vector<int32_t> parent;
+		uf::stl::vector<pod::Vector3f> origin;
+	};
+	Rig makeRig( const pod::Graph& graph, const pod::Skin& skin, ext::json::Value described ) {
+		Rig rig;
+		const size_t count = skin.joints.size();
+
+		uf::stl::vector<int32_t> jointOf( graph.nodes.size(), -1 );
+		for ( size_t i = 0; i < count; ++i ) if ( 0 <= skin.joints[i] && skin.joints[i] < (int32_t) graph.nodes.size() ) jointOf[skin.joints[i]] = (int32_t) i;
+
+		rig.hasBody.assign( count, true );
+		ext::json::Value bodies = described["bodies"]; // a copy: forEach wants one it may change
+		if ( ext::json::isArray( bodies ) && bodies.size() > 0 ) {
+			uf::stl::unordered_set<uf::stl::string> named;
+			ext::json::forEach( bodies, [&]( ext::json::Value& body ){ named.insert( body["name"].as<uf::stl::string>("") ); });
+			size_t found = 0;
+			for ( size_t i = 0; i < count; ++i ) {
+				rig.hasBody[i] = named.count( graph.nodes[skin.joints[i]].name ) > 0;
+				found += rig.hasBody[i] ? 1 : 0;
+			}
+			if ( found == 0 ) {
+				UF_MSG_WARNING( "Ragdoll description names no joint of the skin, every joint gets a body" );
+				rig.hasBody.assign( count, true );
+			}
+		}
+
+		// the nearest joint above a node (itself included, or not) that has a body
+		auto above = [&]( int32_t nodeID, bool includingSelf ) {
+			for ( int32_t n = nodeID; 0 <= n && n < (int32_t) graph.nodes.size(); n = graph.nodes[n].parent ) {
+				if ( n == nodeID && !includingSelf ) continue;
+				int32_t j = jointOf[n];
+				if ( j >= 0 && rig.hasBody[j] ) return j;
+			}
+			return (int32_t) -1;
+		};
+		rig.owner.resize( count );
+		rig.parent.resize( count );
+		rig.origin.resize( count );
+		for ( size_t i = 0; i < count; ++i ) {
+			rig.owner[i] = above( skin.joints[i], true );
+			rig.parent[i] = above( skin.joints[i], false );
+			rig.origin[i] = uf::matrix::multiply( uf::matrix::inverse( skin.inverseBindMatrices[i] ), pod::Vector3f{ 0, 0, 0 } );
+		}
+		return rig;
+	}
+
+	uf::stl::vector<LimbShape> limbShapes( const pod::Graph& graph, const pod::Node& node, const Rig& rig ) {
+		auto& storage = uf::graph::getStorage( graph );
+		auto& skin = storage.skins[graph.skins[node.skin]];
+		auto& mesh = storage.meshes[graph.meshes[node.mesh]];
+
+		// vertices of each body in its joint's space (the joint that moves the vertex most)
+		uf::stl::vector<uf::stl::vector<pod::Vector3f>> vertices( skin.joints.size() );
+		for ( const auto& view : mesh.buffer_views ) {
+			auto posView = view["position"];
+			auto jointsView = view["joints"];
+			auto weightView = view["weights"];
+			for ( auto i = 0; i < view.vertex.count; ++i ) {
+				auto pos = uf::mesh::fetchVertex( view, posView, i );
+				auto joints = uf::mesh::fetchVertexAttribute<pod::Vector4us>( view, jointsView, i );
+				auto weights = uf::mesh::fetchVertexAttribute<pod::Vector4f>( view, weightView, i );
+				int best = -1; float most = 0.0f;
+				for ( auto w = 0; w < 4; ++w ) if ( weights[w] > most ) { most = weights[w]; best = w; }
+				if ( best == -1 || joints[best] >= skin.joints.size() ) continue;
+				int32_t owner = rig.owner[joints[best]];
+				if ( owner < 0 ) continue;
+				vertices[owner].emplace_back( uf::matrix::multiply( skin.inverseBindMatrices[owner], pos ) );
+			}
+		}
+
+		uf::stl::vector<LimbShape> shapes( skin.joints.size() );
+		for ( size_t i = 0; i < skin.joints.size(); ++i ) {
+			if ( !rig.hasBody[i] ) continue;
+			auto& shape = shapes[i];
+			auto& points = vertices[i];
+			shape.skinned = points.size() >= 4;
+
+			// towards the joints of the hanging bodies, in this joint's space
+			pod::Vector3f towards = {};
+			size_t children = 0;
+			for ( size_t c = 0; c < skin.joints.size(); ++c ) {
+				if ( !rig.hasBody[c] || rig.parent[c] != (int32_t) i ) continue;
+				towards += uf::matrix::multiply( skin.inverseBindMatrices[i], rig.origin[c] );
+				++children;
+			}
+			if ( children > 0 ) towards = towards / (float) children;
+
+			if ( !shape.skinned ) {
+				// nothing follows this joint: a short stub towards its child joints, that collides with nothing
+				shape.end = towards;
+				shape.radius = std::max( uf::vector::norm( shape.end ) * 0.15f, 0.01f );
+				continue;
+			}
+
+			// limb: a capsule along the way the joint's vertices stretch most, as long as they reach and as wide as most are
+			pod::Vector3f mean = {};
+			for ( auto& p : points ) mean += p;
+			mean = mean / (float) points.size();
+			float c[3][3] = {};
+			for ( auto& p : points ) {
+				auto d = p - mean;
+				for ( int r = 0; r < 3; ++r ) for ( int k = 0; k < 3; ++k ) c[r][k] += d[r] * d[k];
+			}
+			pod::Vector3f axis = { 1, 0, 0 };
+			pod::Vector3f guess = { 0.577f, 0.577f, 0.577f };
+			for ( int round = 0; round < 24; ++round ) {
+				pod::Vector3f next = { c[0][0] * guess.x + c[0][1] * guess.y + c[0][2] * guess.z, c[1][0] * guess.x + c[1][1] * guess.y + c[1][2] * guess.z, c[2][0] * guess.x + c[2][1] * guess.y + c[2][2] * guess.z };
+				float n = uf::vector::norm( next );
+				if ( n < 1.0e-12f ) break;
+				guess = next / n;
+			}
+			axis = guess;
+			// which way along it: towards the child joints when there are some
+			if ( uf::vector::dot( towards, axis ) < 0.0f || ( uf::vector::norm( towards ) < 1.0e-5f && uf::vector::dot( mean, axis ) < 0.0f ) ) axis = axis * -1.0f;
+
+			float lo = FLT_MAX, hi = -FLT_MAX;
+			uf::stl::vector<float> distances;
+			distances.reserve( points.size() );
+			for ( auto& p : points ) {
+				auto d = p - mean;
+				float t = uf::vector::dot( d, axis );
+				lo = std::min( lo, t ); hi = std::max( hi, t );
+				distances.emplace_back( uf::vector::norm( d - axis * t ) );
+			}
+			std::sort( distances.begin(), distances.end() );
+			shape.radius = std::max( distances[(size_t) ( (float) ( distances.size() - 1 ) * 0.85f )], 0.01f );
+			float mid = ( lo + hi ) * 0.5f, half = std::max( ( hi - lo ) * 0.5f - shape.radius, 0.0f );
+			shape.start = mean + axis * ( mid - half );
+			shape.end = mean + axis * ( mid + half );
+		}
+		return shapes;
+	}
+}
+
 void uf::graph::rigRagdoll( pod::Graph& graph, pod::Node& node ) {
 	auto& storage = uf::graph::getStorage( graph );
 	auto& name = graph.skins[node.skin];
 	auto& skin = storage.skins[name];
 
-	auto bounds = uf::graph::obbFromSkin( graph, node );
-	auto bones = uf::graph::collectBones( graph, node );
-	auto armatureTransform = uf::transform::flatten( graph.root.entity->getComponent<pod::Transform<>>() );
+	ext::json::Value described = graph.metadata["ragdoll"];
+	auto rig = ::makeRig( graph, skin, described );
+	auto shapes = ::limbShapes( graph, node, rig );
 
-	// create physics bodies
-	uf::stl::vector<pod::PhysicsBody*> bodies( graph.nodes.size(), NULL );
-	uf::stl::vector<bool> isJoint( graph.nodes.size(), false );
-	for ( auto i = 0; i < skin.joints.size(); ++i ) isJoint[skin.joints[i]] = true;
+	// what the model says about each body and joint, by the joint's name (the child's for a joint between two)
+	struct Said { float mass = 0.0f, damping = -1.0f, rotdamping = -1.0f; uf::stl::string surfaceprop; ext::json::Value hull; };
+	uf::stl::unordered_map<uf::stl::string, Said> said;
+	uf::stl::unordered_map<uf::stl::string, pod::Vector<float, 6>> limits;
+	if ( ext::json::isArray( described["bodies"] ) ) ext::json::forEach( described["bodies"], [&]( ext::json::Value& body ){
+		auto& s = said[body["name"].as<uf::stl::string>("")];
+		s.mass = body["mass"].as<float>( 0.0f );
+		s.damping = body["damping"].as<float>( -1.0f );
+		s.rotdamping = body["rotdamping"].as<float>( -1.0f );
+		s.surfaceprop = body["surfaceprop"].as<uf::stl::string>( "" );
+		s.hull = body["hull"];
+	});
+	const bool hulls = described["hulls"].as<bool>( true );
+	if ( ext::json::isArray( described["constraints"] ) ) ext::json::forEach( described["constraints"], [&]( ext::json::Value& constraint ){
+		auto& l = limits[constraint["child"].as<uf::stl::string>("")];
+		for ( auto k = 0; k < 6; ++k ) l[k] = constraint["limits"][k].as<float>( 0.0f );
+	});
 
-	const float density = 1000.0f;
-	for ( auto i = 0; i < skin.joints.size(); ++i ) {
-		auto nodeID = skin.joints[i];
-		auto& node = graph.nodes[nodeID];
-		if ( node.parent < 0 ) continue; // root node, skip
-		auto& entity = *node.entity;
-		auto transform = uf::transform::flatten( entity.getComponent<pod::Transform<>>() );
-		// copy to modify in-place
-		auto bone = bones[nodeID];
-		auto obb = bounds[i];
-		// invalid bounds
-		bool useBone = obb.extent.x > 0;
+	UF_MSG_DEBUG_IN( Asset, "Ragdoll: {} joints, {} with a body ({} bodies and {} limits described)", skin.joints.size(), std::count( rig.hasBody.begin(), rig.hasBody.end(), true ), said.size(), limits.size() );
 
-		// skip leaf bones if they aren't used in the mesh
-		if ( !useBone && node.children.empty() ) continue;
-		// useBone = false; // disable for now
-		auto shapeType = pod::ShapeType::CAPSULE; // default to capsules
-		// transform bone into world space
-		bone.start = uf::transform::apply( armatureTransform, bone.start );
-		bone.end = uf::transform::apply( armatureTransform, bone.end );
-		float length = uf::vector::distance( bone.start, bone.end ); // bone length in world-space
-		float thickness = useBone ? MAX( obb.extent.x, obb.extent.z ) : length * 0.15f; // limb thickness
-		// transform into node space
-		auto start = uf::transform::applyInverse( transform, bone.start );
-		auto end = uf::transform::applyInverse( transform, bone.end );
-		auto dir = uf::vector::normalize( end - start );
-
-		auto offset = pod::Vector3f{};
-		auto orientation = uf::quaternion::identity();
-
-		float mass = 0.0f;
-		if ( false && useBone ) {
-			shapeType = pod::ShapeType::OBB;
-		//	volume = obb.extent.x * obb.extent.y * obb.extent.z * 8.0f;
+	// starting pose can be a frame of one of the graph's animations
+	if ( described["animation"].is<uf::stl::string>() ) {
+		uf::stl::string key = graph.metadata["key"].as<uf::stl::string>( "" );
+		if ( key != "" ) key += ":";
+		auto found = storage.animations.map.find( key + described["animation"].as<uf::stl::string>() );
+		if ( found == storage.animations.map.end() ) {
+			UF_MSG_WARNING( "The ragdoll's start animation is not one of the graph's: {}", described["animation"].as<uf::stl::string>() );
 		} else {
-			offset = uf::vector::lerp( start, end, 0.5f );
-		//	auto up = pod::Vector3f{0, 1, 0};
-		//	orientation = uf::quaternion::unitVectors( up, dir );
-		//	dir = up;
-		}
-
-
-		// create body
-		auto& body = uf::physics::create( entity, mass, offset, orientation );
-		bodies[nodeID] = &body;
-
-		// bone unused, just mark it as non-colliding
-		if ( !useBone ) uf::physics::setColliderCategory( body, pod::Collider::CATEGORY_NONE );
-
-		switch ( shapeType ) {
-			case pod::ShapeType::CAPSULE: {
-				float height = length - (thickness * 2); // subtract end-caps
-				uf::physics::initialize( body, pod::Capsule{ thickness, dir * height * 0.5f } );
-			} break;
-			case pod::ShapeType::AABB:
-			case pod::ShapeType::OBB: {
-				uf::physics::initialize( body, obb );
-			} break;
-			// should probably add a NONE shape
-			default:
-			case pod::ShapeType::SPHERE: {
-				uf::physics::initialize( body, pod::Sphere{ 0.01f } );
-			} break;
+			const float time = described["time"].as<float>( 0.0f );
+			size_t placed = 0;
+			for ( auto& channel : found->second.channels ) {
+				auto& sampler = found->second.samplers[channel.sampler];
+				if ( sampler.inputs.empty() || sampler.inputs.size() != sampler.outputs.size() || channel.node < 0 || channel.node >= (int32_t) graph.nodes.size() ) continue;
+				auto& jointNode = graph.nodes[channel.node];
+				if ( !jointNode.entity ) continue;
+				size_t i = 0;
+				while ( i + 1 < sampler.inputs.size() && sampler.inputs[i + 1] < time ) ++i;
+				const size_t j = std::min( i + 1, sampler.inputs.size() - 1 );
+				const float span = sampler.inputs[j] - sampler.inputs[i];
+				const float a = span > 1.0e-6f ? std::clamp( ( time - sampler.inputs[i] ) / span, 0.0f, 1.0f ) : 0.0f;
+				auto& transform = jointNode.entity->getComponent<pod::Transform<>>();
+				if ( channel.path == "translation" ) transform.position = uf::vector::mix( sampler.outputs[i], sampler.outputs[j], a );
+				else if ( channel.path == "rotation" ) transform.orientation = uf::quaternion::normalize( uf::quaternion::slerp( sampler.outputs[i], sampler.outputs[j], a ) );
+				else continue;
+				++placed;
+			}
+			UF_MSG_DEBUG_IN( Asset, "Ragdoll starts in {} at {} s: {} of its tracks applied", found->first, time, placed );
 		}
 	}
 
-	// create constraints
+	if ( ext::json::isObject( described["pose"] ) ) ext::json::forEach( described["pose"], [&]( const uf::stl::string& jointName, ext::json::Value& angles ) {
+		for ( auto i = 0; i < skin.joints.size(); ++i ) {
+			auto& jointNode = graph.nodes[skin.joints[i]];
+			if ( jointNode.name != jointName || !jointNode.entity ) continue;
+			const float rad = (float) M_PI / 180.0f;
+			pod::Vector3f turn = { angles[1].as<float>( 0.0f ) * rad, -angles[2].as<float>( 0.0f ) * rad, -angles[0].as<float>( 0.0f ) * rad };
+			float angle = uf::vector::norm( turn );
+			if ( angle < 1.0e-6f ) break;
+			auto& transform = jointNode.entity->getComponent<pod::Transform<>>();
+			transform.orientation = uf::quaternion::normalize( uf::quaternion::multiply( transform.orientation, uf::quaternion::axisAngle( turn / angle, angle ) ) );
+			break;
+		}
+	});
+
+	// one body per joint that has one: a capsule for the limb it moves
+	// the first bone has one too, a Source pelvis is the root where a glTF's joints hang from an armature node
+	uf::stl::vector<pod::PhysicsBody*> bodies( skin.joints.size(), NULL );
+	const float density = 1000.0f; // a person is about as dense as water
 	for ( auto i = 0; i < skin.joints.size(); ++i ) {
 		auto nodeID = skin.joints[i];
-		auto& node = graph.nodes[nodeID];
-		if ( !bodies[node.parent] ) continue; // no parent body, skip constraint
-		if ( !bodies[nodeID] ) continue; // no node body, skip constraint
-		
-		auto& bodyA = *bodies[node.parent];
-		auto& bodyB = *bodies[nodeID];
+		auto& jointNode = graph.nodes[nodeID];
+		if ( !rig.hasBody[i] || !jointNode.entity ) continue;
+		auto& entity = *jointNode.entity;
+		auto& shape = shapes[i];
+		auto& says = said[jointNode.name];
 
-		auto tA = uf::transform::flatten( *bodyA.transform ); // bone start
-		auto tB = uf::transform::flatten( *bodyB.transform ); // bone end
+		float length = uf::vector::distance( shape.start, shape.end );
+		float radius = shape.radius;
+		auto dir = length > 1.0e-5f ? ( shape.end - shape.start ) / length : pod::Vector3f{ 0, 1, 0 };
+		float half = length * 0.5f;
+		auto offset = ( shape.start + shape.end ) * 0.5f;
 
-		auto pivot = tA.position;
-		auto axis = uf::vector::normalize( tB.position - tA.position );
+		// mass from the model, or volume at density; 0 never moves
+		float mass = says.mass;
+		if ( mass <= 0.0f ) mass = density * ( (float) M_PI * radius * radius * half * 2.0f + (4.0f / 3.0f) * (float) M_PI * radius * radius * radius );
+		mass = std::max( mass, 0.1f );
+
+		// the file's own shape for it, its points are about the solid's centre of mass, which is where the body is
+		uf::Mesh* hull = NULL;
+		pod::Vector3f hullCenter = {};
+		if ( hulls && shape.skinned && ext::json::isObject( says.hull ) && ext::json::isArray( says.hull["points"] ) ) {
+			hullCenter = uf::vector::decode( says.hull["center"], pod::Vector3f{} );
+			hull = ::hullMesh( graph.name + "|" + graph.metadata["key"].as<uf::stl::string>( "" ) + "|" + jointNode.name, says.hull, hullCenter );
+			if ( hull ) offset = hullCenter;
+		}
+
+		auto& body = uf::physics::create( entity, mass, offset, uf::quaternion::identity() );
+		bodies[i] = &body;
+		// limbs don't bounce and grip; damping so a joint can sleep
+		body.linearDamping = says.damping >= 0.0f ? says.damping : 0.05f;
+		body.angularDamping = says.rotdamping >= 0.0f ? says.rotdamping : 0.15f;
+		body.material.restitution = says.surfaceprop.empty() ? 0.0f : ::restitutionOf( says.surfaceprop );
+		body.material.staticFriction = 0.8f;
+		body.material.dynamicFriction = 0.6f;
+		body.material.rollingFriction = 0.02f;
+		body.material.spinningFriction = 0.01f;
+		// a joint no vertex follows (a bone that is only there for the others) has nothing to collide with
+		if ( !shape.skinned ) uf::physics::setColliderCategory( body, pod::Collider::CATEGORY_NONE );
+		else {
+			// limbs collide with world and other ragdolls, with each other as the group below says
+			uf::physics::setColliderCategory( body, pod::Collider::CATEGORY_RAGDOLL );
+			uf::physics::setColliderMask( body, pod::Collider::MASK_RAGDOLL );
+		}
+		if ( hull ) uf::physics::initialize( body, *hull, true );
+		else if ( half < 0.005f ) uf::physics::initialize( body, pod::Sphere{ radius } );
+		else uf::physics::initialize( body, pod::Capsule{ radius, dir * half } );
+	}
+
+	// create constraints: a joint holds a limb to its parent at the joint origin, with limits
+	const float swingLimit = (float) M_PI * 2.0f / 3.0f, twistLimit = (float) M_PI / 4.0f;
+	for ( auto i = 0; i < skin.joints.size(); ++i ) {
+		if ( !bodies[i] || rig.parent[i] < 0 || !bodies[rig.parent[i]] ) continue; // no body, or none to hang from
+
+		auto& bodyA = *bodies[rig.parent[i]];
+		auto& bodyB = *bodies[i];
+		auto tA = uf::transform::flatten( *bodyA.transform );
+		auto tB = uf::transform::flatten( *bodyB.transform );
+
+		auto pivot = tB.position; // the joint
+		auto along = tB.position - tA.position;
+		auto axis = uf::vector::norm( along ) > 1.0e-5f ? uf::vector::normalize( along ) : pod::Vector3f{ 0, 1, 0 };
 
 		auto& constraint = uf::physics::constrain( bodyA, bodyB );
-		uf::physics::constrainConeTwist( constraint, pivot, axis, M_PI, M_PI );
+		auto found = limits.find( graph.nodes[skin.joints[i]].name );
+		if ( found == limits.end() ) {
+			uf::physics::constrainConeTwist( constraint, pivot, axis, swingLimit, twistLimit );
+			continue;
+		}
+		// limits are degrees about the bone's axes in Source's axes; (x, y, z) -> (-y, z, x) flips each turn
+		auto& l = found->second;
+		const float rad = (float) M_PI / 180.0f;
+		pod::Vector3f lower = { l[2] * rad, -l[5] * rad, -l[1] * rad };
+		pod::Vector3f upper = { l[3] * rad, -l[4] * rad, -l[0] * rad };
+		auto bind = [&]( int32_t joint ) { return uf::quaternion::fromMatrix( uf::matrix::inverse( skin.inverseBindMatrices[joint] ) ); };
+		auto rest = uf::quaternion::multiply( uf::quaternion::inverse( bind( rig.parent[i] ) ), bind( i ) );
+		uf::physics::constrainRagdoll( constraint, pivot, lower, upper, &rest );
 	}
 
+	// limb collisions: the model's pairs only, all if it has no rules, none for joined ones; 64 bodies a group
+	{
+		static uint32_t groups = 0;
+		uf::stl::vector<int32_t> index( skin.joints.size(), -1 );
+		int32_t count = 0;
+		for ( size_t i = 0; i < skin.joints.size(); ++i ) if ( bodies[i] ) index[i] = count++;
+		const bool grouped = count <= 64;
+		// vphysics rule: without rules every limb collides but the ones it's joined to, with rules only the named pairs
+		// a model with none (glTF) has fitted limbs overlapping at bends
+		const uf::stl::string collideMode = described["selfCollide"].as<uf::stl::string>( ext::json::isArray( described["collide"] ) && described["collide"].size() > 0 ? "pairs" : "none" );
+		uf::stl::vector<uint64_t> ignores( skin.joints.size(), collideMode == "all" ? 0ull : ~0ull );
+		if ( collideMode == "pairs" && ext::json::isArray( described["collide"] ) ) ext::json::forEach( described["collide"], [&]( ext::json::Value& pair ){
+			int32_t a = -1, b = -1;
+			for ( size_t i = 0; i < skin.joints.size(); ++i ) {
+				auto& jointName = graph.nodes[skin.joints[i]].name;
+				if ( jointName == pair[0].as<uf::stl::string>( "" ) ) a = (int32_t) i;
+				if ( jointName == pair[1].as<uf::stl::string>( "" ) ) b = (int32_t) i;
+			}
+			if ( a < 0 || b < 0 || index[a] < 0 || index[b] < 0 ) return;
+			ignores[a] &= ~( 1ull << index[b] );
+			ignores[b] &= ~( 1ull << index[a] );
+		});
+		++groups;
+		for ( size_t i = 0; i < skin.joints.size(); ++i ) {
+			if ( !bodies[i] ) continue;
+			if ( rig.parent[i] >= 0 && bodies[rig.parent[i]] ) { // the ones that are joined
+				ignores[i] |= 1ull << index[rig.parent[i]];
+				ignores[rig.parent[i]] |= 1ull << index[i];
+			}
+		}
+		for ( size_t i = 0; i < skin.joints.size(); ++i ) {
+			if ( !bodies[i] ) continue;
+			if ( grouped ) uf::physics::setColliderGroup( *bodies[i], groups, (uint32_t) index[i], ignores[i] );
+			else uf::physics::setColliderMask( *bodies[i], pod::Collider::MASK_DYNAMIC & ~pod::Collider::CATEGORY_RAGDOLL );
+		}
+	}
+
+	graph.flags.ragdolled = true;
 	// works only pre-init and for no scaling
 }

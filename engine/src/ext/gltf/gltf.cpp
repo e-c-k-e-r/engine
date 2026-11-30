@@ -114,6 +114,133 @@ namespace {
 		return nodeIndex;
 	}
 
+	// VRM spring bones (0.x `VRM`, 1.0 `VRMC_springBone`) as the rig's metadata (rig.cpp): `colliders` and `springChains` by glTF node index
+	// 0.x vectors are Unity's, z the other way, and x in a node's space is turned over with `renderer.invert`
+	// a 0.x bone group lists chain roots, every node below is a spring bone; `center` is unused
+	namespace vrm {
+		double number( const tinygltf::Value& v, double fallback = 0.0 ) { return v.IsNumber() ? v.GetNumberAsDouble() : fallback; }
+		const tinygltf::Value& member( const tinygltf::Value& v, const char* key ) {
+			static const tinygltf::Value none;
+			return v.IsObject() && v.Has( key ) ? v.Get( key ) : none;
+		}
+		ext::json::Value vector( const tinygltf::Value& v, bool unity, bool invert ) { // {x, y, z} or [x, y, z]
+			double x = 0, y = 0, z = 0;
+			if ( v.IsArray() && v.ArrayLen() >= 3 ) { x = number( v.Get( 0 ) ); y = number( v.Get( 1 ) ); z = number( v.Get( 2 ) ); }
+			else if ( v.IsObject() ) { x = number( member( v, "x" ) ); y = number( member( v, "y" ) ); z = number( member( v, "z" ) ); }
+			if ( unity ) z = -z;
+			if ( invert ) x = -x;
+			ext::json::Value out = ext::json::array();
+			out.emplace_back( x ); out.emplace_back( y ); out.emplace_back( z );
+			return out;
+		}
+		void subtree( const tinygltf::Model& model, int node, uf::stl::vector<int>& out, size_t depth = 0 ) {
+			if ( node < 0 || node >= (int) model.nodes.size() || depth > 64 ) return;
+			out.emplace_back( node );
+			for ( auto child : model.nodes[node].children ) subtree( model, child, out, depth + 1 );
+		}
+	}
+
+	void describeSpringBones( const tinygltf::Model& model, pod::Graph& graph ) {
+		const bool invert = graph.metadata["renderer"]["invert"].as<bool>( true );
+		auto& colliders = graph.metadata["colliders"];
+		auto& chains = graph.metadata["springChains"];
+
+		// VRM 0.x
+		if ( auto found = model.extensions.find( "VRM" ); found != model.extensions.end() ) {
+			const auto& secondary = vrm::member( found->second, "secondaryAnimation" );
+			const auto& groups = vrm::member( secondary, "colliderGroups" );
+			uf::stl::vector<uf::stl::vector<uf::stl::string>> named( groups.IsArray() ? groups.ArrayLen() : 0 );
+			for ( size_t g = 0; g < named.size(); ++g ) {
+				const auto& group = groups.Get( (int) g );
+				const auto& list = vrm::member( group, "colliders" );
+				for ( int c = 0; list.IsArray() && c < list.ArrayLen(); ++c ) {
+					auto& entry = colliders.emplace_back();
+					entry["name"] = FMT_FORMAT( "vrm:{}:{}", g, c );
+					entry["node"] = (int) vrm::number( vrm::member( group, "node" ), -1 );
+					entry["shape"] = "sphere";
+					entry["offset"] = vrm::vector( vrm::member( list.Get( c ), "offset" ), true, invert );
+					entry["radius"] = (float) vrm::number( vrm::member( list.Get( c ), "radius" ) );
+					named[g].emplace_back( entry["name"].as<uf::stl::string>( "" ) );
+				}
+			}
+			const auto& boneGroups = vrm::member( secondary, "boneGroups" );
+			for ( int b = 0; boneGroups.IsArray() && b < boneGroups.ArrayLen(); ++b ) {
+				const auto& group = boneGroups.Get( b );
+				const auto& roots = vrm::member( group, "bones" );
+				uf::stl::vector<int> nodes;
+				for ( int r = 0; roots.IsArray() && r < roots.ArrayLen(); ++r ) vrm::subtree( model, (int) vrm::number( roots.Get( r ), -1 ), nodes );
+				if ( nodes.empty() ) continue;
+				auto& entry = chains.emplace_back();
+				entry["name"] = FMT_FORMAT( "vrm:{}", b );
+				entry["bones"] = ext::json::array();
+				for ( auto node : nodes ) entry["bones"].emplace_back( node );
+				entry["stiffness"] = (float) vrm::number( vrm::member( group, "stiffiness" ), vrm::number( vrm::member( group, "stiffness" ), 1.0 ) );
+				entry["gravity"] = (float) vrm::number( vrm::member( group, "gravityPower" ) );
+				entry["gravityDir"] = vrm::vector( vrm::member( group, "gravityDir" ), true, false );
+				entry["drag"] = (float) vrm::number( vrm::member( group, "dragForce" ), 0.4 );
+				entry["radius"] = (float) vrm::number( vrm::member( group, "hitRadius" ) );
+				entry["colliders"] = ext::json::array();
+				const auto& used = vrm::member( group, "colliderGroups" );
+				for ( int u = 0; used.IsArray() && u < used.ArrayLen(); ++u ) {
+					const int index = (int) vrm::number( used.Get( u ), -1 );
+					if ( 0 <= index && index < (int) named.size() ) for ( auto& name : named[index] ) entry["colliders"].emplace_back( name );
+				}
+			}
+		}
+
+		// VRM 1.0
+		if ( auto found = model.extensions.find( "VRMC_springBone" ); found != model.extensions.end() ) {
+			const auto& spec = found->second;
+			const auto& shapes = vrm::member( spec, "colliders" );
+			for ( int c = 0; shapes.IsArray() && c < shapes.ArrayLen(); ++c ) {
+				const auto& collider = shapes.Get( c );
+				const auto& shape = vrm::member( collider, "shape" );
+				const auto& sphere = vrm::member( shape, "sphere" );
+				const auto& capsule = vrm::member( shape, "capsule" );
+				const auto& body = capsule.IsObject() ? capsule : sphere;
+				if ( !body.IsObject() ) continue;
+				auto& entry = colliders.emplace_back();
+				entry["name"] = FMT_FORMAT( "vrm:collider{}", c );
+				entry["node"] = (int) vrm::number( vrm::member( collider, "node" ), -1 );
+				entry["shape"] = capsule.IsObject() ? "capsule" : "sphere";
+				entry["offset"] = vrm::vector( vrm::member( body, "offset" ), false, invert );
+				if ( capsule.IsObject() ) entry["tail"] = vrm::vector( vrm::member( body, "tail" ), false, invert );
+				entry["radius"] = (float) vrm::number( vrm::member( body, "radius" ) );
+				entry["inside"] = body.IsObject() && vrm::member( body, "inside" ).IsBool() && vrm::member( body, "inside" ).Get<bool>();
+			}
+			const auto& groups = vrm::member( spec, "colliderGroups" );
+			const auto& springs = vrm::member( spec, "springs" );
+			for ( int s = 0; springs.IsArray() && s < springs.ArrayLen(); ++s ) {
+				const auto& spring = springs.Get( s );
+				const auto& joints = vrm::member( spring, "joints" );
+				if ( !joints.IsArray() || joints.ArrayLen() < 2 ) continue;
+				auto& entry = chains.emplace_back();
+				entry["name"] = vrm::member( spring, "name" ).IsString() ? vrm::member( spring, "name" ).Get<std::string>() : FMT_FORMAT( "vrm:spring{}", s );
+				entry["bones"] = ext::json::array();
+				// a joint's parameters are those of the bone from it to the next joint, the last joint is only where the one before ends
+				for ( int j = 0; j + 1 < joints.ArrayLen(); ++j ) {
+					const auto& joint = joints.Get( j );
+					auto& bone = entry["bones"].emplace_back();
+					bone["node"] = (int) vrm::number( vrm::member( joint, "node" ), -1 );
+					bone["stiffness"] = (float) vrm::number( vrm::member( joint, "stiffness" ), 1.0 );
+					bone["gravity"] = (float) vrm::number( vrm::member( joint, "gravityPower" ) );
+					if ( vrm::member( joint, "gravityDir" ).IsArray() ) bone["gravityDir"] = vrm::vector( vrm::member( joint, "gravityDir" ), false, false );
+					else { bone["gravityDir"] = ext::json::array(); bone["gravityDir"].emplace_back( 0.0f ); bone["gravityDir"].emplace_back( -1.0f ); bone["gravityDir"].emplace_back( 0.0f ); }
+					bone["drag"] = (float) vrm::number( vrm::member( joint, "dragForce" ), 0.5 );
+					bone["radius"] = (float) vrm::number( vrm::member( joint, "hitRadius" ) );
+				}
+				entry["colliders"] = ext::json::array();
+				const auto& used = vrm::member( spring, "colliderGroups" );
+				for ( int u = 0; used.IsArray() && u < used.ArrayLen(); ++u ) {
+					const auto& group = groups.IsArray() ? groups.Get( (int) vrm::number( used.Get( u ), -1 ) ) : tinygltf::Value();
+					const auto& list = vrm::member( group, "colliders" );
+					for ( int c = 0; list.IsArray() && c < list.ArrayLen(); ++c ) entry["colliders"].emplace_back( FMT_FORMAT( "vrm:collider{}", (int) vrm::number( list.Get( c ), -1 ) ) );
+				}
+			}
+		}
+		if ( ext::json::isArray( colliders ) || ext::json::isArray( chains ) ) uf::graph::metadataChanged( graph );
+	}
+
 	pod::Vector3f computeTangent( const pod::Vector3f& normal ) {
 		pod::Vector3f up = ( std::fabs(normal.y) < 0.999f ) ? pod::Vector3f{0,1,0} : pod::Vector3f{1,0,0}; // pick a vector not parallel to normal
 		pod::Vector3f tangent = uf::vector::normalize( uf::vector::cross( up, normal ) );
@@ -460,6 +587,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			size_t childIndex = loadNode( model, graph, i, -1 );
 			graph.root.children.emplace_back(childIndex);
 		}
+		::describeSpringBones( model, graph );
 	}
 	// generate atlas
 	if ( graph.metadata["renderer"]["atlas"].as<bool>() ) {

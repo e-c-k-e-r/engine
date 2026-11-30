@@ -1,4 +1,5 @@
 #include <uf/utils/tests/tests.h>
+#include <deque>
 #include <uf/utils/math/physics/material.h>
 #include <uf/utils/debug/profile.h>
 
@@ -254,6 +255,31 @@ TEST(PhysicsStep_SpherePlane_Bounce, {
 	EXPECT_LT(fabs(sphere.velocity.y), 10.0f); // should have reversed sign at least once
 })
 
+// restitution is leaving speed over arriving speed, e = 1 spheres at 10 m/s part at 10
+TEST(PhysicsStep_SphereSphere_RestitutionSpeed, {
+	for ( float e : { 0.5f, 0.8f, 1.0f } ) {
+		pod::World world;
+		world.gravity = {};
+		uf::Object objA, objB;
+
+		auto& A = uf::physics::create(world, objA, pod::Sphere{1.0f}, 1.0f);
+		auto& B = uf::physics::create(world, objB, pod::Sphere{1.0f}, 1.0f);
+		for ( auto* body : { &A, &B } ) {
+			body->material.restitution = e;
+			body->material.restitutionCombine = pod::CombineMode::MAX;
+		}
+		A.transform->position = {-5,0,0};
+		B.transform->position = { 5,0,0};
+		A.velocity = { 5,0,0};
+		B.velocity = {-5,0,0};
+
+		PHYSICS_STEP(3);
+
+		EXPECT_NEAR( A.velocity.x, -5.0f * e, 0.15f );
+		EXPECT_NEAR( B.velocity.x,  5.0f * e, 0.15f );
+	}
+})
+
 TEST(PhysicsStep_AabbStacking, {
 	pod::World world;
 	uf::Object bottomObj, fallingObj;
@@ -478,6 +504,7 @@ TEST(CapsulePlane_SlopeStaticFriction, {
 	bodyA.angularFactor = {0,0,0}; // see CapsulePlane_Slope_StaticHold
 	bodyA.material.staticFriction = 2.0f;
 	bodyA.material.dynamicFriction = 1.5f;
+	bodyA.material.restitution = 0.0f;
 	bodyB.material.staticFriction = 2.0f;
 	bodyB.material.dynamicFriction = 1.5f;
 
@@ -1300,6 +1327,7 @@ TEST(BallSocketJoint_Constraint, {
 		for (int solverIters = 0; solverIters < 10; ++solverIters) {
 			impl::solveBallSocketConstraint( constraint, dt );
 		}
+		if ( uf::physics::settings.ngsPositionSolver ) for ( int i = 0; i < 4; ++i ) impl::solveConstraintPosition( constraint );
 
 		bodyB.transform->position += bodyB.velocity * dt;
 	}
@@ -1348,6 +1376,7 @@ TEST(Hinge_Constraint, {
 		for (int solverIters = 0; solverIters < 10; ++solverIters) {
 			impl::solveHingeConstraint( constraint, dt );
 		}
+		if ( uf::physics::settings.ngsPositionSolver ) for ( int i = 0; i < 4; ++i ) impl::solveConstraintPosition( constraint );
 
 		bodyB.transform->position += bodyB.velocity * dt;
 
@@ -1417,6 +1446,7 @@ TEST(ConeTwist_Constraint, {
         for (int solverIters = 0; solverIters < 10; ++solverIters) {
         	impl::solveConeTwistConstraint( constraint, dt );
         }
+        if ( uf::physics::settings.ngsPositionSolver ) for ( int i = 0; i < 4; ++i ) impl::solveConstraintPosition( constraint );
 
         bodyB.transform->position += bodyB.velocity * dt;
 
@@ -2718,6 +2748,24 @@ TEST(Sleep_TheTimerResetsWhenTheBodyMoves, {
 	EXPECT_FALSE( body.activity.awake );
 })
 
+// a turn is as still as the body's farthest point: a small slow one is still, a large one at the same rate isn't (its end moves a metre a second)
+TEST(Sleep_ATurnIsMeasuredAtTheEndOfTheBody, {
+	pod::World world;
+	world.gravity = {};
+	uf::Object smallObj, largeObj;
+	auto& small = uf::physics::create( world, smallObj, pod::Sphere{ 0.1f }, 1.0f );
+	auto& large = uf::physics::create( world, largeObj, pod::Sphere{ 3.0f }, 1.0f );
+	small.transform->position = { -20, 0, 0 };
+	large.transform->position = {  20, 0, 0 };
+	for ( int i = 0; i < 90; ++i ) {
+		small.angularVelocity = { 0, 0, 0.8f };
+		large.angularVelocity = { 0, 0, 0.8f };
+		uf::physics::step( world, 1.0f / 60.0f );
+	}
+	EXPECT_FALSE( small.activity.awake ); // its end moves at 0.08 m/s
+	EXPECT_TRUE( large.activity.awake ); // its end moves at 2.4 m/s
+})
+
 // a body that must not sleep, and what it is in an island with, does not
 TEST(Sleep_AllowSleepFalseNeverSleeps, {
 	Rest rig;
@@ -3009,3 +3057,139 @@ TEST(Physics_AWarmStepAllocatesNextToNothing, {
 	EXPECT_TRUE( perStep < 12.0 );
 })
 
+
+// bodies at rest on a mesh floor (closed box: top is two triangles, diagonal and edges make contacts)
+namespace impl {
+	uf::Mesh generateBoxMesh( const pod::Vector3f& half, const pod::Vector3f& center ) {
+		pod::Vector3f corners[8];
+		for ( int i = 0; i < 8; ++i ) corners[i] = center + pod::Vector3f{ ( i & 1 ) ? half.x : -half.x, ( i & 2 ) ? half.y : -half.y, ( i & 4 ) ? half.z : -half.z };
+		// the four corners of each of the six faces, and the way out of it
+		const int faces[6][4] = { { 1, 3, 7, 5 }, { 0, 4, 6, 2 }, { 2, 6, 7, 3 }, { 0, 1, 5, 4 }, { 4, 5, 7, 6 }, { 0, 2, 3, 1 } };
+		const pod::Vector3f out[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+		uf::Mesh mesh;
+		mesh.bind<pod::Vertex_3F2F, uint16_t>();
+		uf::stl::vector<pod::Vertex_3F2F> vertices;
+		uf::stl::vector<uint16_t> indices;
+		for ( int f = 0; f < 6; ++f ) {
+			uint16_t base = (uint16_t) vertices.size();
+			for ( int k = 0; k < 4; ++k ) vertices.push_back( { corners[faces[f][k]], pod::Vector2f{ (float) ( k & 1 ), (float) ( k >> 1 ) } } );
+			// counter-clockwise seen from outside, whichever way the four corners were listed
+			auto n = uf::vector::cross( corners[faces[f][1]] - corners[faces[f][0]], corners[faces[f][2]] - corners[faces[f][0]] );
+			bool flip = uf::vector::dot( n, out[f] ) < 0;
+			if ( !flip ) indices.insert( indices.end(), { base, (uint16_t) ( base + 1 ), (uint16_t) ( base + 2 ), base, (uint16_t) ( base + 2 ), (uint16_t) ( base + 3 ) } );
+			else indices.insert( indices.end(), { base, (uint16_t) ( base + 2 ), (uint16_t) ( base + 1 ), base, (uint16_t) ( base + 3 ), (uint16_t) ( base + 2 ) } );
+		}
+		mesh.insertVertices<pod::Vertex_3F2F>( vertices );
+		mesh.insertIndices<uint16_t>( indices );
+		mesh.updateDescriptor();
+		return mesh;
+	}
+	// drops a body from `height` onto a box floor (top at y = 0), lies 4 s: how fast it still moves and how far below the floor it went
+	template<typename F> void lieOnAMeshFloor( F make, float height, float& speed, float& sunk ) {
+		auto saved = uf::physics::settings;
+		pod::World world;
+		uf::Object floorObject, object;
+		auto mesh = impl::generateBoxMesh( { 10, 0.2f, 10 }, { 0, -0.2f, 0 } );
+		uf::physics::create( world, floorObject, mesh, 0.0f );
+		float bottomOffset = 0;
+		auto& body = make( world, object, bottomOffset );
+		body.transform->position.y = height;
+		float lowest = 1.0e9f;
+		for ( int i = 0; i < 240; ++i ) uf::physics::substep( world, 1.0f / 60.0f, uf::physics::settings.substeps );
+		speed = uf::vector::norm( body.velocity );
+		sunk = bottomOffset - body.transform->position.y;
+		uf::physics::destroy( object );
+		uf::physics::destroy( floorObject );
+		uf::physics::settings = saved;
+	}
+}
+TEST(MeshFloor_ASphereLiesStill, {
+	float speed = 0, sunk = 0;
+	impl::lieOnAMeshFloor( []( pod::World& world, uf::Object& object, float& bottom ) -> pod::PhysicsBody& {
+		bottom = 0.17f; return uf::physics::create( world, object, pod::Sphere{ 0.17f }, 5.0f );
+	}, 0.6f, speed, sunk );
+	EXPECT_TRUE( speed < 0.05f );
+	EXPECT_TRUE( sunk < 0.02f ); // the slop
+})
+TEST(MeshFloor_ALyingCapsuleLiesStill, {
+	float speed = 0, sunk = 0;
+	impl::lieOnAMeshFloor( []( pod::World& world, uf::Object& object, float& bottom ) -> pod::PhysicsBody& {
+		bottom = 0.06f; return uf::physics::create( world, object, pod::Capsule{ 0.06f, { 0.15f, 0, 0 } }, 3.0f );
+	}, 0.5f, speed, sunk );
+	EXPECT_TRUE( speed < 0.05f );
+	EXPECT_TRUE( sunk < 0.02f );
+})
+TEST(MeshFloor_ADiagonalCapsuleLiesStill, {
+	float speed = 0, sunk = 0;
+	impl::lieOnAMeshFloor( []( pod::World& world, uf::Object& object, float& bottom ) -> pod::PhysicsBody& {
+		bottom = 0.06f; return uf::physics::create( world, object, pod::Capsule{ 0.06f, { 0.1f, 0, 0.1f } }, 3.0f );
+	}, 0.5f, speed, sunk );
+	EXPECT_TRUE( speed < 0.05f );
+	EXPECT_TRUE( sunk < 0.02f );
+})
+TEST(MeshFloor_CapsulesLieOnTheFloorWhereverTheyLand, {
+	struct Config { pod::Vector3f axis; float x, z; };
+	Config configs[] = { { {0.15f,0,0}, 0, 0 }, { {0.15f,0,0}, 0.5f, 0.5f }, { {0.15f,0,0}, 0.5f, -0.5f }, { {0,0,0.15f}, 0, 0 }, { {0,0,0.15f}, 0.5f, 0.5f }, { {0.15f,0,0}, 3.0f, 1.0f }, { {0.15f,0,0}, 0, 1.0f }, { {0.15f, 0, 0}, 0, 0.1f } };
+	for ( auto& c : configs ) {
+		float speed = 0, sunk = 0;
+		impl::lieOnAMeshFloor( [&]( pod::World& world, uf::Object& object, float& bottom ) -> pod::PhysicsBody& {
+			bottom = 0.06f;
+			auto& body = uf::physics::create( world, object, pod::Capsule{ 0.06f, c.axis }, 3.0f );
+			body.transform->position.x = c.x; body.transform->position.z = c.z;
+			return body;
+		}, 0.5f, speed, sunk );
+		EXPECT_TRUE( speed < 0.1f );
+		EXPECT_TRUE( sunk < 0.02f );
+	}
+})
+
+namespace impl {
+	float chainOnAMeshFloor( bool mesh, int links, float swing, float twist, float& gapOut, float& sunkOut ) {
+		auto saved = uf::physics::settings;
+		pod::World world;
+		world.gravity = { 0, -9.81f, 0 };
+		uf::Object floorObject;
+		std::deque<uf::Object> objects;
+		auto boxMesh = impl::generateBoxMesh( { 10, 0.2f, 10 }, { 0, -0.2f, 0 } );
+		if ( mesh ) uf::physics::create( world, floorObject, boxMesh, 0.0f );
+		else { auto& g = uf::physics::create( world, floorObject, 0.0f ); g.transform->position = { 0, -0.2f, 0 }; uf::physics::initialize( g, pod::OBB{ .center = {}, .extent = { 10, 0.2f, 10 } } ); }
+		uf::stl::vector<pod::PhysicsBody*> bodies;
+		uf::stl::vector<pod::Constraint*> joints;
+		const float length = 0.25f, radius = 0.06f;
+		for ( int i = 0; i < links; ++i ) {
+			auto& object = objects.emplace_back();
+			auto& body = uf::physics::create( world, object, 3.0f );
+			uf::physics::initialize( body, pod::Capsule{ radius, { length * 0.5f - radius, 0, 0 } } );
+			body.transform->position = { ( i + 0.5f ) * length, 0.3f, 0 };
+			bodies.push_back( &body );
+		}
+		for ( int i = 1; i < links; ++i ) {
+			auto& joint = uf::physics::constrain( *bodies[i - 1], *bodies[i] );
+			uf::physics::constrainConeTwist( joint, pod::Vector3f{ i * length, 0.3f, 0 }, pod::Vector3f{ 1, 0, 0 }, swing, twist );
+			joints.push_back( &joint );
+		}
+		for ( int i = 0; i < 360; ++i ) uf::physics::substep( world, 1.0f / 60.0f, uf::physics::settings.substeps );
+		float fastest = 0; gapOut = 0; sunkOut = 0;
+		for ( int i = 0; i < 60; ++i ) {
+			uf::physics::substep( world, 1.0f / 60.0f, uf::physics::settings.substeps );
+			for ( auto* b : bodies ) { fastest = std::max( fastest, uf::vector::norm( b->velocity ) ); sunkOut = std::max( sunkOut, radius - b->transform->position.y ); }
+			for ( auto* j : joints ) {
+				auto tA = impl::getTransform( *j->a ), tB = impl::getTransform( *j->b );
+				gapOut = std::max( gapOut, uf::vector::distance( impl::apply( tA, j->coneTwist.localAnchorA ), impl::apply( tB, j->coneTwist.localAnchorB ) ) );
+			}
+		}
+		for ( auto& o : objects ) uf::physics::destroy( o );
+		uf::physics::destroy( floorObject );
+		uf::physics::settings = saved;
+		return fastest;
+	}
+}
+TEST(MeshFloor_AChainOfLimbsComesToRest, {
+	float gap = 0, sunk = 0;
+	float onBox = impl::chainOnAMeshFloor( false, 5, (float) M_PI / 2.0f, (float) M_PI / 4.0f, gap, sunk );
+	float onMesh = impl::chainOnAMeshFloor( true, 5, (float) M_PI / 2.0f, (float) M_PI / 4.0f, gap, sunk );
+	EXPECT_TRUE( onBox < 0.05f );
+	EXPECT_TRUE( onMesh < 0.1f );
+	EXPECT_TRUE( gap < 0.005f ); // the joints held
+	EXPECT_TRUE( sunk < 0.02f );
+})

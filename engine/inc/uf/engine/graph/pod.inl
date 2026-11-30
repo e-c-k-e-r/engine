@@ -64,6 +64,10 @@ namespace pod {
 
 		uf::stl::vector<int32_t> joints;
 		uf::stl::vector<pod::Matrix4f> inverseBindMatrices;
+
+		// a pose: joints are where their nodes were put, matrices made once (`settled`, unset to remake)
+		bool posed = false;
+		bool settled = false;
 	};
 
 	struct UF_API Bone {

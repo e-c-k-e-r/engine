@@ -336,6 +336,11 @@ void uf::graph::process( pod::Graph& graph ) {
 				texture.aliasTexture(uf::renderer::Texture2D::empty);
 				continue;
 			}
+			if ( image.getPixels().empty() || image.size.x == 0 || image.size.y == 0 ) {
+				UF_MSG_WARNING("Image has no pixels, using the empty texture: {}", key);
+				texture.aliasTexture(uf::renderer::Texture2D::empty);
+				continue;
+			}
 
 			auto filter = uf::renderer::enums::Filter::LINEAR;
 			auto& tag = (graph.metadata["tags"][key] = ext::json::find( key, graphMetadataJson["tags"] ));
@@ -387,7 +392,9 @@ void uf::graph::process( pod::Graph& graph ) {
 		if ( spawnID == -1 && !spawns.empty() ) spawnID = uf::stl::random( spawns );
 		
 		auto& node = spawnID == -1 ? graph.root : graph.nodes[spawnID];
-		auto& child = /*graph.root.entity->*/node.entity->loadChild( "./player.json", false ); // to-do: do not hardcode this
+		// (the graph says which, `player`, when it has one of its own that is not what is found next to it: a scene whose world is not at the scale the stock one is made for)
+		const uf::stl::string playerFilename = graph.metadata["player"].is<uf::stl::string>() ? graph.metadata["player"].as<uf::stl::string>() : uf::stl::string( "./player.json" );
+		auto& child = /*graph.root.entity->*/node.entity->loadChild( playerFilename, false );
 		auto& childTransform = child.getComponent<pod::Transform<>>();
 
 		auto flatten = uf::transform::flatten( node.transform );
@@ -677,9 +684,8 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			// get mass
 			float baseMass = graph.metadata["valve"]["models"][meshName]["mass"].as<float>(1.0f);
 			float massScale = metadataValve["massScale"].as<float>(1.0f);
-			// flag as static
-			//if ( node.name.starts_with("prop_static") || motionDisabled ) massScale = 0;
-			massScale = 0;
+			// flag as static (only a prop_physics or a func_physbox is simulated in Source: prop_dynamic and prop_static never move by themselves)
+			if ( !( node.name.starts_with("prop_physics") || node.name == "func_physbox" ) || motionDisabled ) massScale = 0;
 			float mass = baseMass * massScale;
 
 			node.metadata["physics"]["type"] = massScale ? "obb" : "mesh";
@@ -732,7 +738,12 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 				loadJson["assets"].emplace_back("ent://scripts/valve/counter.lua");
 			} else if ( node.name == "logic_case" ) {
 				loadJson["assets"].emplace_back("ent://scripts/valve/case.lua");
+			} else if ( node.name == "logic_auto" ) {
+				loadJson["assets"].emplace_back("ent://scripts/valve/auto.lua");
 			}
+		}
+		else if ( node.name == "math_counter" ) {
+			loadJson["assets"].emplace_back("ent://scripts/valve/counter.lua");
 		}
 		// assume all other funcs are to have a physics body
 		else if ( node.name.starts_with("func_") ) {
@@ -997,7 +1008,8 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		};
 
 		if ( node.skin >= 0 && node.skin < graph.skins.size() ) {
-			storage.joints[objectKeyName] = {};
+			// it has its room in the joints now: the next skinned object's offset starts where the ones before end, so an empty list would put them all at 0
+			storage.joints[objectKeyName] = uf::stl::vector<pod::Matrix4f>( storage.skins[graph.skins[node.skin]].joints.size(), uf::matrix::identity() );
 		}
 
 		auto& mesh = storage.meshes.map[graph.meshes[node.mesh]];

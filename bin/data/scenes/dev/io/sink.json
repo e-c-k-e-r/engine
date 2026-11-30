@@ -1,0 +1,13 @@
+{
+	"type": "Object",
+	"name": "t_sink",
+	"assets": [
+		"ent://scripts/valve/io.lua",
+		"ent://scripts/test/sink.lua"
+	],
+	"metadata": {
+		"valve": {
+			"targetname": "t_sink"
+		}
+	}
+}

@@ -11,6 +11,8 @@ namespace impl {
 	void updateActivity( pod::PhysicsBody& body, float dt );
 
 	pod::Transform<> getTransform( const pod::PhysicsBody& body );
+		// turns a body by `dq` about its collider's centre, where its mass is
+		void UF_API rotateAboutCenter( pod::PhysicsBody&, const pod::Quaternion<>& dq );
 	pod::Vector3f getPosition( const pod::PhysicsBody& body, bool useTransform = false );
 	pod::Vector3f apply( const pod::Transform<>& t, const pod::Vector3f& p );
 	pod::Vector3f applyInverse( const pod::Transform<>& t, const pod::Vector3f& p );

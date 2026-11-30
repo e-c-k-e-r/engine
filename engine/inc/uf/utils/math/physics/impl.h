@@ -38,6 +38,7 @@ namespace uf {
 		void UF_API setColliderCategory( pod::PhysicsBody&, const uf::stl::string& );
 		void UF_API setColliderMask( pod::PhysicsBody&, uint32_t mask = pod::Collider::MASK_ALL );
 		void UF_API setColliderMask( pod::PhysicsBody&, const uf::stl::string& );
+		void UF_API setColliderGroup( pod::PhysicsBody&, uint32_t group, uint32_t index, uint64_t ignores = 0 );
 		void UF_API setGravity( pod::PhysicsBody&, const pod::Vector3f& = { NAN, NAN, NAN } );
 		pod::Vector3f UF_API getGravity( pod::PhysicsBody& );
 

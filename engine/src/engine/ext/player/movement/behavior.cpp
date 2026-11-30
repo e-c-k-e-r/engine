@@ -108,7 +108,7 @@ void ext::PlayerMovementBehavior::tick(uf::Object& self) {
 	metadata.running = input.run;
 
 	if ( metadata.walking && !metadata.noclipped && physicsBody.object ) {
-		float stepHeight = 0.65f;
+		float stepHeight = metadata.settings.stepHeight;
 		float lookAhead = 0.15f;
 
 		float radius = 0.5f;
@@ -316,6 +316,7 @@ void ext::PlayerMovementBehavior::Metadata::serialize( uf::Object& self, uf::Ser
 	serializer["movement"]["air"] = settings.air;
 	serializer["movement"]["strafe"] = settings.strafe;
 	serializer["movement"]["crouch"] = settings.crouch;
+	serializer["movement"]["step"] = settings.stepHeight;
 	serializer["movement"]["jump"] = uf::vector::encode(settings.jump);
 }
 void ext::PlayerMovementBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
@@ -331,6 +332,7 @@ void ext::PlayerMovementBehavior::Metadata::deserialize( uf::Object& self, uf::S
 	settings.air = serializer["movement"]["air"].as(settings.air);
 	settings.strafe = serializer["movement"]["strafe"].as(settings.strafe);
 	settings.crouch = serializer["movement"]["crouch"].as(settings.crouch);
+	settings.stepHeight = serializer["movement"]["step"].as(settings.stepHeight);
 	settings.jump = uf::vector::decode(serializer["movement"]["jump"], settings.jump);
 }
 #undef this

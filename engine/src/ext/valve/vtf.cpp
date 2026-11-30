@@ -4,6 +4,7 @@
 #include <uf/ext/valve/vtf.h>
 #include <uf/ext/valve/vpk.h>
 #include <uf/ext/valve/common.h>
+#include <uf/ext/valve/keyvalues.h>
 #include <uf/utils/memory/memcpy.h>
 
 namespace impl {
@@ -271,34 +272,82 @@ namespace impl {
 	}
 }
 
-bool ext::valve::loadVmt( uf::Serializer& dict, const uf::stl::string& filename ) {
-	uf::stl::string content;
-	if ( !uf::io::readAsString(content, filename) ) return false;
+namespace {
+	const int dxLevel = 95;
 
-	uf::stl::string line;
-	std::istringstream file(content);
-	while ( std::getline(file, line) ) {
-		uf::stl::string comment = "";
-		size_t commentPos = line.find("//"); // strip comments
-		if ( commentPos != uf::stl::string::npos ) {
-			comment = line.substr(commentPos);
-			line = line.substr(0, commentPos);
+	bool loadVmtAt( uf::Serializer& dict, const uf::stl::string& filename, size_t depth );
+
+	uf::stl::string lowercase( uf::stl::string string ) {
+		std::transform( string.begin(), string.end(), string.begin(), ::tolower );
+		return string;
+	}
+
+	// `>=dx90`, `<dx90_20b`, `dx80` hold when the PC's level matches, a PC has all variants
+	// `lightmappedgeneric_dx9` is shader and level, levels 9, 90, 95 are in
+	bool dxBlockApplies( const uf::stl::string& name ) {
+		size_t suffix = name.rfind( "_dx" );
+		if ( suffix != uf::stl::string::npos && suffix > 0 ) {
+			int level = std::atoi( name.c_str() + suffix + 3 );
+			if ( level < 10 ) level *= 10; // `_DX9` is `_DX90`
+			return 90 <= level && level <= dxLevel;
 		}
+		size_t at = 0;
+		while ( at < name.size() && ( name[at] == '<' || name[at] == '>' || name[at] == '=' ) ) ++at;
+		if ( name.compare( at, 2, "dx" ) != 0 ) return false;
+		int level = std::atoi( name.c_str() + at + 2 );
+		uf::stl::string comparison = name.substr( 0, at );
+		if ( comparison == ">=" ) return dxLevel >= level;
+		if ( comparison == ">" ) return dxLevel > level;
+		if ( comparison == "<=" ) return dxLevel <= level;
+		if ( comparison == "<" ) return dxLevel < level;
+		return dxLevel == level;
+	}
 
-		uf::stl::string key, value;
-		if ( impl::parseKeyValue(line, key, value) ) {
-			std::transform(key.begin(), key.end(), key.begin(), ::tolower);
-			std::transform(value.begin(), value.end(), value.begin(), ::tolower);
-			std::replace(value.begin(), value.end(), '\\', '/');
-
+	void flattenVmt( uf::Serializer& dict, const ext::valve::KeyValues& shader, size_t depth ) {
+		for ( auto& entry : shader.children ) {
+			uf::stl::string key = lowercase( entry.key );
+			if ( entry.block ) {
+				if ( key == "insert" || key == "replace" || dxBlockApplies( key ) ) flattenVmt( dict, entry, depth );
+				continue;
+			}
+			uf::stl::string value = lowercase( entry.value );
+			std::replace( value.begin(), value.end(), '\\', '/' );
 			if ( key == "include" ) {
-				ext::valve::loadVmt( dict, value );
+				if ( depth < 8 ) loadVmtAt( dict, value, depth + 1 );
 			} else {
 				dict[key] = impl::processValue( value );
 			}
 		}
 	}
-	return true;
+
+	bool parseVmtAt( uf::Serializer& dict, const uf::stl::string& text, size_t depth ) {
+		ext::valve::KeyValues vmt;
+		ext::valve::parseKeyValues( vmt, text );
+		for ( auto& shader : vmt.children ) {
+			if ( !shader.block ) continue;
+			uf::stl::string name = lowercase( shader.key );
+			if ( name != "patch" ) dict["shader"] = name;
+			flattenVmt( dict, shader, depth );
+			return true;
+		}
+		return false;
+	}
+
+	bool loadVmtAt( uf::Serializer& dict, const uf::stl::string& filename, size_t depth ) {
+		uf::stl::string content;
+		if ( !uf::io::readAsString( content, filename ) ) return false;
+		parseVmtAt( dict, content, depth );
+		return true;
+	}
+}
+
+// a VMT is a shader name and a block of parameters (`$basetexture`...), read to a dictionary by lowercase name, with the shader as `shader` (a patch has its material's)
+bool ext::valve::parseVmt( uf::Serializer& dict, const uf::stl::string& text ) {
+	return parseVmtAt( dict, text, 0 );
+}
+
+bool ext::valve::loadVmt( uf::Serializer& dict, const uf::stl::string& filename ) {
+	return loadVmtAt( dict, filename, 0 );
 }
 
 bool ext::valve::loadVtf( pod::Image& image, const uf::stl::string& filename ) {

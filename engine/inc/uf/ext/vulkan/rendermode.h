@@ -79,6 +79,8 @@ namespace ext {
 			uf::stl::vector<VkFence> fences;
 			VkQueryPool gpuQueryPool = VK_NULL_HANDLE;
 			uint32_t gpuQueryPending = 0;
+			uint8_t gpuMarkCount[16] = {};
+			const char* gpuMarkLabels[16][16] = {};
 			uf::renderer::QueueEnum queueEnum = {};
 			
 			typedef uf::stl::vector<VkCommandBuffer> commands_container_t;
@@ -122,6 +124,8 @@ namespace ext {
 
 			// begin/end timestamps per frame, read back as gpu: <name> while profiling
 			void gpuTimestamp( VkCommandBuffer, size_t frame, bool begin );
+			// timestamp mid frame, reported as `gpu: <name>: <label>`; label kept by pointer so a literal or interned, 14 per render mode
+			void gpuMark( VkCommandBuffer, size_t frame, const char* label );
 			void gpuCollect( size_t frame );
 
 			virtual ~RenderMode();

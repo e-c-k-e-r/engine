@@ -286,6 +286,8 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 			UF_ASSERT( descriptorSet != VK_NULL_HANDLE );
 
 			for ( auto& layout : bindings ) {
+				// an empty array has nothing to write
+				if ( layout.descriptorCount == 0 ) continue;
 				bool shouldWrite = filter.empty() || filter.end() != std::find_if( filter.begin(), filter.end(), [&]( auto d ) {
 					return d.set == setIndex && d.binding == layout.binding;
 				});

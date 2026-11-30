@@ -40,8 +40,10 @@ local function playSound()
 		loop = not (schemaData.play_once == true)
 	}
 
-	if radius > 0 and not environmental then
-		payload.maxDistance = radius
+	if not environmental then
+		-- (a radius of its own is how far it carries; with none it is the game's rule for a sound of that gain: gone at (5000 + gain) / 55 feet, the gain being the override of its volume or else the schema's)
+		local metersPerUnit = tonumber(darkMeta["metersPerUnit"]) or 0.3048
+		payload.maxDistance = radius > 0 and radius or math.max(0, 5000 + (overrideVol ~= 0 and overrideVol or schemaVol)) / 55 * metersPerUnit
 		payload.referenceDistance = 1.0
 		payload.rolloffFactor = 1.0
 	end

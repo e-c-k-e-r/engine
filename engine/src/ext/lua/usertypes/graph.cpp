@@ -15,6 +15,23 @@ namespace binds {
 	pod::Instance getInstance( pod::Graph& self, size_t id ) {
 		return uf::graph::getInstance( self, id );
 	}
+	// put a graph `ik` chain (a source "rfoot", "lhand") at a world place by `weight` from the animation pose
+	bool ikTarget( pod::Graph& self, const uf::stl::string& chain, const pod::Vector3f& target, float weight ) {
+		return uf::graph::ikTarget( self, chain, target, weight );
+	}
+	bool ikRotation( pod::Graph& self, const uf::stl::string& chain, const pod::Quaternion<>& rotation, float weight ) {
+		return uf::graph::ikRotation( self, chain, rotation, weight );
+	}
+	bool ikRelease( pod::Graph& self, const uf::stl::string& chain ) {
+		return uf::graph::ikRelease( self, chain );
+	}
+	// the end of a chain of a ragdoll held at a place by the physics (what drags the ragdoll by a hand)
+	bool ragdollPin( pod::Graph& self, const uf::stl::string& chain, const pod::Vector3f& target, float frequency, float damping ) {
+		return uf::graph::ragdollPin( self, chain, target, frequency, damping );
+	}
+	bool ragdollRelease( pod::Graph& self, const uf::stl::string& chain ) {
+		return uf::graph::ragdollRelease( self, chain );
+	}
 }
 
 #include <uf/ext/lua/component.h>
@@ -58,6 +75,11 @@ UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::Graph,
 	UF_LUA_REGISTER_USERTYPE_DEFINE( getMaterialName, UF_LUA_C_FUN( ::binds::getMaterialName ) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( getMaterial, UF_LUA_C_FUN( ::binds::getMaterial ) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( getPrimitive, UF_LUA_C_FUN( ::binds::getPrimitive ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getInstance, UF_LUA_C_FUN( ::binds::getInstance ) )
+	UF_LUA_REGISTER_USERTYPE_DEFINE( getInstance, UF_LUA_C_FUN( ::binds::getInstance ) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( ikTarget, UF_LUA_C_FUN( ::binds::ikTarget ) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( ikRotation, UF_LUA_C_FUN( ::binds::ikRotation ) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( ikRelease, UF_LUA_C_FUN( ::binds::ikRelease ) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( ragdollPin, UF_LUA_C_FUN( ::binds::ragdollPin ) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( ragdollRelease, UF_LUA_C_FUN( ::binds::ragdollRelease ) )
 )
 #endif

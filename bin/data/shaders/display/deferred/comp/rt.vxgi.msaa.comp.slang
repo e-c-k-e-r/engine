@@ -8,7 +8,7 @@
 void main( uint3 dispatchThreadID : SV_DispatchThreadID ) {
 	globalInvocationID = dispatchThreadID;
 
-	populateSurface();
-	directLighting();
+	resolveSurfaceFragment();
+
 	postProcess();
 }

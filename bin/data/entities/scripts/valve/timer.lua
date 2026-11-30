@@ -7,25 +7,24 @@ if not timer:running() then
 	timer:start()
 end
 
+-- (Source's logic_timer: `RefireTime` seconds between OnTimer, or with `UseRandomTime` one between `LowerRandomBound` and `UpperRandomBound`; `Enable`, `Disable`, `Toggle`, `ResetTimer`, `FireTimer`,
+-- `RefireTime`, `LowerRandomBound`, `UpperRandomBound`, `AddToTimer`, `SubtractFromTimer`)
 local refireTime = tonumber(metadataValve["RefireTime"]) or 10.0
-local randomRange = tonumber(metadataValve["random"]) or 0.0
-local flags = tonumber(metadataValve["spawnflags"]) or 0
+local useRandom = (tonumber(metadataValve["UseRandomTime"]) or 0) ~= 0
+local lowerBound = tonumber(metadataValve["LowerRandomBound"]) or 0.0
+local upperBound = tonumber(metadataValve["UpperRandomBound"]) or 0.0
 
-local startDisabled = (tonumber(metadataValve["StartDisabled"]) or 0) ~= 0
-if not startDisabled and (math.floor(flags / 1) % 2) ~= 0 then
-	startDisabled = true
-end
-
-local enabled = not startDisabled
-local nextFire = refireTime
+local enabled = (tonumber(metadataValve["StartDisabled"]) or 0) == 0
 
 local function interval()
 	local value = refireTime
-	if randomRange > 0 then
-		value = value + (math.random() * 2.0 - 1.0) * randomRange
+	if useRandom then
+		value = lowerBound + math.random() * math.max( 0.0, upperBound - lowerBound )
 	end
 	return math.max(0.01, value)
 end
+
+local nextFire = timer:elapsed() + interval()
 
 ent:bind( "tick", function(self)
 	if not enabled then return end
@@ -38,18 +37,31 @@ end )
 
 ent:addHook("io:Input.%UID%", function( payload )
 	local input = payload.input
+	local number = tonumber(payload.parameter)
 
 	if input == "Enable" then
 		enabled = true
-		nextFire = timer:elapsed() + refireTime
+		nextFire = timer:elapsed() + interval()
 	elseif input == "Disable" then
 		enabled = false
 	elseif input == "Toggle" then
 		enabled = not enabled
 		if enabled then
-			nextFire = timer:elapsed() + refireTime
+			nextFire = timer:elapsed() + interval()
 		end
-	elseif input == "Reset" then
-		nextFire = timer:elapsed() + refireTime
+	elseif input == "ResetTimer" or input == "Reset" then
+		nextFire = timer:elapsed() + interval()
+	elseif input == "FireTimer" then
+		ent:callHook("io:FireOutput.%UID%", { output = "OnTimer", activator = payload.activator })
+	elseif input == "RefireTime" and number then
+		refireTime = number
+	elseif input == "LowerRandomBound" and number then
+		lowerBound = number
+	elseif input == "UpperRandomBound" and number then
+		upperBound = number
+	elseif input == "AddToTimer" and number then
+		nextFire = nextFire + number
+	elseif input == "SubtractFromTimer" and number then
+		nextFire = nextFire - number
 	end
 end)

@@ -15,18 +15,9 @@ void impl::iterativeImpulseSolver( pod::PhysicsBody& a, pod::PhysicsBody& b, pod
 		auto vB = b.velocity + uf::vector::cross(b.angularVelocity, rB);
 		auto rv = vB - vA;
 
-		auto gA = uf::physics::getGravity( a );
-		auto gB = uf::physics::getGravity( b );
-		float vSlop = std::sqrt( std::max( uf::vector::magnitude( gA ), uf::vector::magnitude( gB ) ) ) * dt;
-
-		float restitutionBias = 0.0f;
-		float e = impl::combineMaterial( a.material.restitutionCombine, b.material.restitutionCombine, a.material.restitution, b.material.restitution );
-		if ( a.inverseMass == 0.0f || b.inverseMass == 0.0f) e = 0.0f;
 		float velAlongNormal = uf::vector::dot(rv, contact.normal);
-		if ( velAlongNormal < -vSlop ) restitutionBias = -e * velAlongNormal;
-		float targetVelocity = restitutionBias;
 
-		float jN = (targetVelocity - velAlongNormal) / invMassN;
+		float jN = (contact.restitutionVelocity - velAlongNormal) / invMassN;
 		impl::applyImpulseTo(a, b, rA, rB, contact.normal, jN, contact.accumulatedNormalImpulse, 0 );
 	}
 	// pseudo impulse
@@ -43,6 +34,27 @@ void impl::iterativeImpulseSolver( pod::PhysicsBody& a, pod::PhysicsBody& b, pod
 	}
 	// tangent friction
 	impl::solveFriction( a, b, rA, rB, contact );
+}
+
+// separating velocity is decided once from the arrival velocity: read each pass, the first bounced the pair and the second took the bounce back out
+void impl::prepareRestitution( pod::PhysicsBody& a, pod::PhysicsBody& b, pod::Contact& contact, float dt ) {
+	contact.restitutionVelocity = 0.0f;
+	if ( a.inverseMass == 0.0f && b.inverseMass == 0.0f ) return;
+
+	float e = impl::combineMaterial( a.material.restitutionCombine, b.material.restitutionCombine, a.material.restitution, b.material.restitution );
+	if ( e <= 0.0f ) return;
+
+	auto rA = contact.point - impl::getPosition( a, true );
+	auto rB = contact.point - impl::getPosition( b, true );
+	auto vA = a.velocity + uf::vector::cross( a.angularVelocity, rA );
+	auto vB = b.velocity + uf::vector::cross( b.angularVelocity, rB );
+	float velAlongNormal = uf::vector::dot( vB - vA, contact.normal );
+
+	// gravity and settling are not impacts, nothing bounces under the threshold
+	auto gA = uf::physics::getGravity( a );
+	auto gB = uf::physics::getGravity( b );
+	float vSlop = std::sqrt( std::max( uf::vector::magnitude( gA ), uf::vector::magnitude( gB ) ) ) * dt;
+	if ( velAlongNormal < -std::max( vSlop, uf::physics::settings.restitutionThreshold ) ) contact.restitutionVelocity = -e * velAlongNormal;
 }
 
 void impl::prepareFriction( const pod::PhysicsBody& a, const pod::PhysicsBody& b, pod::Contact& contact ) {
