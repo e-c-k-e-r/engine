@@ -401,6 +401,7 @@ namespace impl {
 			}
 		}
 
+		bool hasStart = false;
 		for ( const auto& link : ctx.links ) {
 			if ( !objectToNode.count(link.sourceId) ) continue;
 
@@ -413,6 +414,14 @@ namespace impl {
 
 			size_t sourceIdx = objectToNode[link.sourceId];
 			auto& srcNode = graph.nodes[sourceIdx];
+
+			// (the player is made where the marker that has a `PlayerFactory` link is, the mission's "Starting Point" (the link is to the archetype of the player, which is not an object of the mission). The game takes
+			// the link whose data is the player's number, 0, or else one with none; that data is not read, so the first. A graph spawns its player at the node the engine knows as a map's `info_player_start`)
+			if ( flavor == "PlayerFactory" && !hasStart ) {
+				hasStart = true;
+				srcNode.metadata["dark"]["startingPoint"] = srcNode.name;
+				srcNode.name = "info_player_start";
+			}
 
 			if ( !objectToNode.count(link.destId) ) continue;
 

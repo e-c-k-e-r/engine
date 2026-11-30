@@ -4,6 +4,7 @@
 #include <uf/ext/valve/vtf.h>
 #include <uf/ext/valve/vpk.h>
 #include <uf/ext/valve/common.h>
+#include <uf/ext/valve/keyvalues.h>
 #include <uf/ext/zlib/zlib.h>
 
 #include <uf/utils/mesh/grid.h>
@@ -708,55 +709,49 @@ namespace impl {
 	}
 
 	void readEntities( pod::Graph& graph, impl::BspContext& context ) {
-		bool parsing = false;
 		uf::stl::unordered_map<uf::stl::string, uf::stl::string> dict;
 		uf::stl::vector<impl::BSP_IO> connections;
 		
-		uf::stl::string string( (const char*) context.entities.data() );
-		uf::stl::string line;
-		std::istringstream stream(string);
-		while ( std::getline(stream, line) ) {
-			if ( line.find("{") != uf::stl::string::npos ) {
-				parsing = true;
-				dict.clear();
-				connections.clear();
-			} else if ( line.find("}") != uf::stl::string::npos ) {
-				parsing = false;
-				
-				// create node
-				auto nodeID = graph.nodes.size();
-				auto& node = graph.nodes.emplace_back();
-				auto& metadata = node.metadata["valve"];
-				for ( const auto& [k, v] : dict ) metadata[k] = impl::processValue( v ); // store as metadata for later parsing
-
-				// insert IO
-				if ( !connections.empty() ) {
-					if ( ext::json::isNull( metadata["connections"] ) ) {
-						ext::json::reserve( metadata["connections"], connections.size() );
-					}
-					for ( auto& io : connections ) {
-						auto& entry = metadata["connections"].emplace_back();
-						entry["output"] = io.output;
-						entry["target"] = io.target;
-						entry["input"] = io.input;
-						entry["parameter"] = io.parameter;
-						entry["delay"] = io.delay;
-						entry["times"] = io.timesToFire;
-					}
+		// the lump is a run of blocks with no keys, an entity each, of pairs (a key can repeat: an entity's outputs are `On...` keys, each a connection)
+		ext::valve::KeyValues lump;
+		ext::valve::parseKeyValues( lump, uf::stl::string( (const char*) context.entities.data() ) );
+		for ( auto& entity : lump.children ) {
+			if ( !entity.block ) continue;
+			dict.clear();
+			connections.clear();
+			for ( auto& pair : entity.children ) {
+				if ( pair.block ) continue;
+				if ( pair.key.starts_with("On") ) {
+					connections.emplace_back( impl::parseIO( pair.key, pair.value ) );
+					continue;
 				}
+				dict[pair.key] = pair.value;
+			}
 
-				// add node as child
-				graph.root.children.emplace_back( nodeID );
-			} else if ( parsing ) {
-				uf::stl::string key, value;
-				if ( impl::parseKeyValue(line, key, value) ) {
-					if ( key.starts_with("On") ) {
-						connections.emplace_back( impl::parseIO( key, value ) );
-						continue;
-					}
-					dict[key] = value;
+			// create node
+			auto nodeID = graph.nodes.size();
+			auto& node = graph.nodes.emplace_back();
+			auto& metadata = node.metadata["valve"];
+			for ( const auto& [k, v] : dict ) metadata[k] = impl::processValue( v ); // store as metadata for later parsing
+
+			// insert IO
+			if ( !connections.empty() ) {
+				if ( ext::json::isNull( metadata["connections"] ) ) {
+					ext::json::reserve( metadata["connections"], connections.size() );
+				}
+				for ( auto& io : connections ) {
+					auto& entry = metadata["connections"].emplace_back();
+					entry["output"] = io.output;
+					entry["target"] = io.target;
+					entry["input"] = io.input;
+					entry["parameter"] = io.parameter;
+					entry["delay"] = io.delay;
+					entry["times"] = io.timesToFire;
 				}
 			}
+
+			// add node as child
+			graph.root.children.emplace_back( nodeID );
 		}
 	}
 
@@ -1355,6 +1350,9 @@ namespace impl {
 			auto& material = storage.materials[matName];
 
 			if ( !image.getPixels().empty() ) continue;		
+			// (a material is opaque unless it says otherwise: the alpha of its base texture is what it is told to be, which is not always how see-through it is. A car's says where its paint reflects ($basealphaenvmapmask), a normal map's how much a surface does ($normalmapalphaenvmapmask), a phong mask or an
+			// illumination one ($selfillum). Left at the default, the shader took it for opacity and a texel with none was a hole in the car)
+			material.modeAlpha = pod::Material::AlphaMode::OPAQUE;
 			if ( !ext::valve::loadVmt( vmt, vmtPath ) ) goto PEETAH;
 
 			material.factorMetallic = vmt["$metalness"].as<float>(0.0f);

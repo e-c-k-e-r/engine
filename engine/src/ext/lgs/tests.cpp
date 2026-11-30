@@ -236,4 +236,49 @@ TEST(Lgs_ACreatureModelsMaterialsKeepTheirAlphaAndSelfIllumination, {
 	if ( has( rapier, "rapier_h.gif@a0.39e1.00" ) ) EXPECT_NEAR( uf::graph::getStorage( rapier ).materials["rapier_h.gif@a0.39e1.00"].colorBase.w, 0.39f, 1.0e-3f );
 	if ( rapier.storage ) delete rapier.storage;
 })
+
+// the player begins where the mission's starting point is: the marker with a `PlayerFactory` link (to the player's archetype, which is not an object of the mission), that the engine spawns its player at when it is the node `info_player_start`
+TEST(Lgs_ThePlayerStartsAtTheMarkerThatHasAPlayerFactoryLink, {
+	pod::Graph graph;
+	impl::DarkContext ctx;
+	ctx.linkFlavorNames[5] = "Contains";
+	ctx.linkFlavorNames[9] = "PlayerFactory";
+	for ( int32_t objectID : { 11, 12, 13 } ) {
+		auto& node = graph.nodes.emplace_back();
+		node.name = FMT_FORMAT( "object #{}", objectID );
+		node.metadata["dark"]["id"] = objectID;
+	}
+	graph.nodes[1].name = "Starting Point";
+	graph.nodes[2].name = "Second Start";
+	ctx.links.push_back( { 12, -30, 9 } ); // (the player's archetype: no object of the mission, so no node)
+	ctx.links.push_back( { 13, -30, 9 } ); // (another: the first is the one)
+	ctx.links.push_back( { 11, 12, 5 } ); // (not a start)
+	impl::processLinks( graph, ctx );
+	EXPECT_TRUE( graph.nodes[1].name == "info_player_start" );
+	EXPECT_TRUE( graph.nodes[1].metadata["dark"]["startingPoint"].as<uf::stl::string>("") == "Starting Point" ); // (what it was called is kept)
+	EXPECT_TRUE( graph.nodes[0].name == "object #11" && graph.nodes[2].name == "Second Start" );
+	EXPECT_TRUE( graph.nodes[0].metadata["dark"]["connections"].size() == 1 ); // (and the rest of the links are as they were)
+})
+
+TEST(Lgs_EveryMissionHasAStartingPointWithAPosition, {
+	if ( !uf::vfs::exists( "game://Data/MEDSCI1.MIS" ) ) return;
+	size_t missions = 0;
+	auto paths = uf::vfs::list( "game://Data", ".MIS", false ); // (the files are upper case)
+	for ( const auto& path : uf::vfs::list( "game://Data", ".mis", false ) ) if ( std::find( paths.begin(), paths.end(), path ) == paths.end() ) paths.emplace_back( path );
+	for ( const auto& path : paths ) {
+		impl::DarkContext ctx;
+		if ( !uf::io::readAsBuffer( ctx.buffer, path ) || ctx.buffer.size() < sizeof(impl::DarkDBHeader) ) continue;
+		impl::readInventory( ctx, *reinterpret_cast<const impl::DarkDBHeader*>( ctx.buffer.data() ) );
+		++missions;
+		size_t starts = 0;
+		for ( const auto& link : ctx.links ) {
+			if ( !ctx.linkFlavorNames.count( link.flavor ) || ctx.linkFlavorNames.at( link.flavor ) != "PlayerFactory" ) continue;
+			++starts;
+			EXPECT_TRUE( ctx.properties.position.count( link.sourceId ) == 1 ); // (so it is an object with a node)
+			EXPECT_TRUE( link.destId < 0 ); // (to an archetype)
+		}
+		EXPECT_GE( starts, (size_t) 1 );
+	}
+	EXPECT_GE( missions, (size_t) 1 );
+})
 #endif

@@ -4,6 +4,7 @@
 #include <uf/ext/valve/vtf.h>
 #include <uf/ext/valve/vpk.h>
 #include <uf/ext/valve/common.h>
+#include <uf/ext/valve/keyvalues.h>
 #include <uf/utils/memory/memcpy.h>
 
 namespace impl {
@@ -271,34 +272,84 @@ namespace impl {
 	}
 }
 
-bool ext::valve::loadVmt( uf::Serializer& dict, const uf::stl::string& filename ) {
-	uf::stl::string content;
-	if ( !uf::io::readAsString(content, filename) ) return false;
+namespace {
+	const int dxLevel = 95; // what a block named for a DirectX level (`>=DX90`, `<DX90`, `>DX90_20b`) is judged against: the best one a PC has
 
-	uf::stl::string line;
-	std::istringstream file(content);
-	while ( std::getline(file, line) ) {
-		uf::stl::string comment = "";
-		size_t commentPos = line.find("//"); // strip comments
-		if ( commentPos != uf::stl::string::npos ) {
-			comment = line.substr(commentPos);
-			line = line.substr(0, commentPos);
+	bool loadVmtAt( uf::Serializer& dict, const uf::stl::string& filename, size_t depth );
+
+	uf::stl::string lowercase( uf::stl::string string ) {
+		std::transform( string.begin(), string.end(), string.begin(), ::tolower );
+		return string;
+	}
+
+	// A block named for a DirectX level: `>=dx90`, `<dx90_20b`, `dx80` are true when the level of the PC is as they say (what follows the number is a variant of the same level, and a PC has them all);
+	// `lightmappedgeneric_dx9`, a shader's name and a level, is what the shader has at that level, and the ones for the levels the PC has (9, 90, 95) are in: those for the lower ones are for hardware that is not
+	bool dxBlockApplies( const uf::stl::string& name ) {
+		size_t suffix = name.rfind( "_dx" );
+		if ( suffix != uf::stl::string::npos && suffix > 0 ) {
+			int level = std::atoi( name.c_str() + suffix + 3 );
+			if ( level < 10 ) level *= 10; // (`_DX9` is `_DX90`)
+			return 90 <= level && level <= dxLevel;
 		}
+		size_t at = 0;
+		while ( at < name.size() && ( name[at] == '<' || name[at] == '>' || name[at] == '=' ) ) ++at;
+		if ( name.compare( at, 2, "dx" ) != 0 ) return false;
+		int level = std::atoi( name.c_str() + at + 2 );
+		uf::stl::string comparison = name.substr( 0, at );
+		if ( comparison == ">=" ) return dxLevel >= level;
+		if ( comparison == ">" ) return dxLevel > level;
+		if ( comparison == "<=" ) return dxLevel <= level;
+		if ( comparison == "<" ) return dxLevel < level;
+		return dxLevel == level;
+	}
 
-		uf::stl::string key, value;
-		if ( impl::parseKeyValue(line, key, value) ) {
-			std::transform(key.begin(), key.end(), key.begin(), ::tolower);
-			std::transform(value.begin(), value.end(), value.begin(), ::tolower);
-			std::replace(value.begin(), value.end(), '\\', '/');
-
+	// The parameters of a shader's block in order, so that a later one overrides an earlier: its own, those of the `insert` and `replace` of a patch, what an `include` brings in (the VMT a patch is of: it
+	// comes first) and those of the blocks for a DirectX level that the PC has. Any other block (`Proxies`, the animation of a parameter, which is not run) is not a parameter
+	void flattenVmt( uf::Serializer& dict, const ext::valve::KeyValues& shader, size_t depth ) {
+		for ( auto& entry : shader.children ) {
+			uf::stl::string key = lowercase( entry.key );
+			if ( entry.block ) {
+				if ( key == "insert" || key == "replace" || dxBlockApplies( key ) ) flattenVmt( dict, entry, depth );
+				continue;
+			}
+			uf::stl::string value = lowercase( entry.value );
+			std::replace( value.begin(), value.end(), '\\', '/' );
 			if ( key == "include" ) {
-				ext::valve::loadVmt( dict, value );
+				if ( depth < 8 ) loadVmtAt( dict, value, depth + 1 );
 			} else {
 				dict[key] = impl::processValue( value );
 			}
 		}
 	}
-	return true;
+
+	bool parseVmtAt( uf::Serializer& dict, const uf::stl::string& text, size_t depth ) {
+		ext::valve::KeyValues vmt;
+		ext::valve::parseKeyValues( vmt, text ); // (one that is not whole, as many are, is what it says as far as it goes)
+		for ( auto& shader : vmt.children ) { // (the first block is the material, the game does not look at another)
+			if ( !shader.block ) continue;
+			uf::stl::string name = lowercase( shader.key );
+			if ( name != "patch" ) dict["shader"] = name;
+			flattenVmt( dict, shader, depth );
+			return true;
+		}
+		return false;
+	}
+
+	bool loadVmtAt( uf::Serializer& dict, const uf::stl::string& filename, size_t depth ) {
+		uf::stl::string content;
+		if ( !uf::io::readAsString( content, filename ) ) return false;
+		parseVmtAt( dict, content, depth );
+		return true;
+	}
+}
+
+// The text of a VMT is the name of a shader and a block of its parameters (`$basetexture`, `$translucent`...), which are read to a dictionary by the lower case of their names, and the shader's name as `shader` (a patch has its own material's)
+bool ext::valve::parseVmt( uf::Serializer& dict, const uf::stl::string& text ) {
+	return parseVmtAt( dict, text, 0 );
+}
+
+bool ext::valve::loadVmt( uf::Serializer& dict, const uf::stl::string& filename ) {
+	return loadVmtAt( dict, filename, 0 );
 }
 
 bool ext::valve::loadVtf( pod::Image& image, const uf::stl::string& filename ) {

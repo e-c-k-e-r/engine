@@ -4,6 +4,7 @@
 #include <uf/ext/valve/vtf.h>
 #include <uf/ext/valve/vpk.h>
 #include <uf/ext/valve/common.h>
+#include <uf/ext/valve/keyvalues.h>
 
 #include <uf/utils/io/vfs.h>
 #include <uf/utils/userdata/userdata.h>
@@ -54,13 +55,16 @@ namespace impl {
 		std::ifstream file(vdfPath);
 		if ( !file.is_open() ) return libraries;
 
-		uf::stl::string line;
-		while ( std::getline(file, line) ) {
-			uf::stl::string key, value;
+		// (its paths have their backslashes doubled, which is an escape)
+		ext::valve::KeyValuesOptions options;
+		options.escapes = true;
+		ext::valve::KeyValues vdf;
+		ext::valve::parseKeyValues( vdf, uf::stl::string( std::istreambuf_iterator<char>( file ), std::istreambuf_iterator<char>() ), options );
+		if ( auto* folders = vdf.find( "libraryfolders" ) ) for ( auto& folder : folders->children ) {
+			if ( !folder.block ) continue;
+			uf::stl::string value = folder.get( "path" );
+			if ( value.empty() ) continue;
 
-			if ( !impl::parseKeyValue(line, key, value) ) continue;
-			if ( key != "path" ) continue;
-			
 			std::replace( value.begin(), value.end(), '\\', '/' );
 			value = uf::string::replace(value, "//", "/");
 

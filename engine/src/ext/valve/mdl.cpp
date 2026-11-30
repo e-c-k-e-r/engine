@@ -4,6 +4,7 @@
 #include <uf/ext/valve/vtf.h>
 #include <uf/ext/valve/vpk.h>
 #include <uf/ext/valve/common.h>
+#include <uf/ext/valve/keyvalues.h>
 #include <uf/utils/memory/memcpy.h>
 #include <cmath>
 #include <unordered_set>
@@ -577,39 +578,33 @@ namespace impl {
 		uf::stl::vector<uf::stl::string> names; // the name of solid n
 		float totalMass = 0.0f;
 
-		uf::stl::string block, key, value;
-		ext::json::Value current = ext::json::Value();
-		std::istringstream stream( text );
-		uf::stl::string line;
-		auto flush = [&]() {
-			if ( block == "solid" ) {
-				names.emplace_back( current["name"].as<uf::stl::string>("") );
-				bodies.emplace_back( current );
-			} else if ( block == "ragdollconstraint" ) constraints.emplace_back( current );
-			block = "";
-			current = ext::json::Value();
-		};
-		while ( std::getline( stream, line ) ) {
-			while ( !line.empty() && ( line.back() == '\r' || line.back() == ' ' ) ) line.pop_back();
-			if ( line.empty() ) continue;
-			if ( line == "}" ) { flush(); continue; }
-			if ( line == "{" ) continue;
-			if ( line.front() != '"' ) { // a block is its name and then its brace (on the line or the next)
-				block = line;
-				if ( block.back() == '{' ) block.pop_back();
-				while ( !block.empty() && block.back() == ' ' ) block.pop_back();
-				if ( block == "collisionrules" ) hasRules = true;
-				continue;
+		ext::valve::KeyValues phy;
+		ext::valve::parseKeyValues( phy, text ); // (a file that is cut short is read as far as it goes)
+		auto lower = []( uf::stl::string string ) { std::transform( string.begin(), string.end(), string.begin(), ::tolower ); return string; };
+		for ( auto& entry : phy.children ) {
+			if ( !entry.block ) continue;
+			uf::stl::string block = lower( entry.key );
+			if ( block == "solid" || block == "ragdollconstraint" ) {
+				ext::json::Value current = ext::json::Value();
+				for ( auto& pair : entry.children ) if ( !pair.block ) current[pair.key] = impl::processValue( pair.value );
+				if ( block == "solid" ) {
+					names.emplace_back( current["name"].as<uf::stl::string>("") );
+					bodies.emplace_back( current );
+				} else constraints.emplace_back( current );
+			} else if ( block == "editparams" ) {
+				if ( auto* mass = entry.find( "totalmass" ) ) totalMass = std::strtof( mass->value.c_str(), NULL );
+			} else if ( block == "collisionrules" ) {
+				hasRules = true;
+				for ( auto& pair : entry.children ) {
+					if ( pair.block ) continue;
+					uf::stl::string key = lower( pair.key );
+					if ( key == "selfcollisions" ) selfCollisions = std::atoi( pair.value.c_str() );
+					else if ( key == "collisionpair" ) {
+						int a = -1, b = -1;
+						if ( std::sscanf( pair.value.c_str(), "%d,%d", &a, &b ) == 2 ) collisions.emplace_back( a, b );
+					}
+				}
 			}
-			if ( !impl::parseKeyValue( line, key, value ) ) continue;
-			if ( block == "editparams" && key == "totalmass" ) totalMass = std::strtof( value.c_str(), NULL );
-			if ( block == "collisionrules" && key == "selfcollisions" ) { selfCollisions = std::atoi( value.c_str() ); continue; }
-			if ( block == "collisionrules" && key == "collisionpair" ) {
-				int a = -1, b = -1;
-				if ( std::sscanf( value.c_str(), "%d,%d", &a, &b ) == 2 ) collisions.emplace_back( a, b );
-				continue;
-			}
-			current[key] = impl::processValue( value );
 		}
 
 		auto& ragdoll = graph.metadata["ragdoll"]; // (what the entity said about it, a pose, stays)
