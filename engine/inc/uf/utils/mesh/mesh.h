@@ -139,6 +139,10 @@ namespace pod {
 			pod::Matrix4f previous;
 
 			pod::Vector4f color = { 1, 1, 1, 1 };
+		#if !UF_ENV_DREAMCAST
+			// the ambient light of the place the object stands in, as a cube of colours (+x -x +y -y +z -z, in world axes), w at 1 when it has one (a Source map's leaf ambient, see bsp.cpp)
+			pod::Vector4f ambient[6] = {};
+		#endif
 		};
 	//	Addresses addresses = {};
 	};

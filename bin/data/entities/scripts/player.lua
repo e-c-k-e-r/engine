@@ -54,11 +54,9 @@ local pullDistance = 24
 
 local function tickFlashlight( transform, axes, inputState )
 	if light.enabled then
-		local center = transform.position
-		local direction = axes.forward * 8
-		local _, depth = physicsBody:rayCast(center, direction)
-		depth = math.clamp(depth, 0, 0.5)
-		light.transform.position = center + direction * (depth - 0.25)
+		-- a spot lights a cone about its forward, from its apex: at the eye, a little to the right and down (a lamp held in the hand, not a bulb in the head), pointing where the camera does
+		light.transform.position = transform.position + axes.forward * 0.1 + axes.right * 0.15 - axes.up * 0.15
+		light.transform.orientation = transform.orientation
 	end
 
 	-- Flashlight uses 'F' key (we can keep this manual since it's game-specific, or add it to C++ input state)

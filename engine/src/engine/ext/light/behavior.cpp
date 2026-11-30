@@ -13,6 +13,53 @@ namespace {
 		size_t current = 0;
 		uf::stl::vector<uf::Object*> lights;
 	} roundRobin;
+	// the projection of a box (x and y from -half to half, z from 0 to depth, away from the eye) in the convention of the engine's other projections: Vulkan's depth, 0 to 1, y turned over, and (as the lights' own
+	// perspective is, and the depth pass is set up for: it clears to 0 and keeps the greater) the depths turned over too, 1 at the near side, when the engine's projections are reversed
+	pod::Matrix4f orthographicBox( float half, float depth ) {
+		pod::Matrix4f m = uf::matrix::identity();
+		m(0,0) = 1.0f / half;
+		m(1,1) = 1.0f / half;
+	#if UF_USE_VULKAN
+		m(1,1) = -m(1,1);
+	#endif
+		if ( uf::matrix::reverseInfiniteProjection ) {
+			m(2,2) = -1.0f / depth;
+			m(2,3) = 1.0f;
+		} else {
+			m(2,2) = 1.0f / depth;
+		}
+		return m;
+	}
+	// the cascades of a directional light: for each, a box about the eye as wide as the cascade reaches (and so lighting everything within that distance of the eye), looking the way the light travels, with room before it for
+	// whatever stands between the sun and the cascade. Its place is snapped to the texels of the map, so that the shadows do not crawl as the eye moves.
+	void updateCascades( const uf::stl::vector<float>& cascades, uf::Camera& camera, const pod::Transform<>& lightTransform, size_t resolution ) {
+		auto& scene = uf::scene::getCurrentScene();
+		auto& controller = scene.getController();
+		// (while a light's own shadow map is being drawn the scene's "controller" is that light, and its camera is not the eye: leave the cascades as they are)
+		if ( controller.hasComponent<ext::LightBehavior::Metadata>() ) return;
+		const pod::Vector3f eye = uf::transform::flatten( scene.getCamera( controller ).getTransform() ).position;
+		const pod::Quaternion<> orientation = uf::transform::flatten( lightTransform ).orientation;
+		const pod::Vector3f forward = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 0, 0, 1 } ) );
+		const pod::Vector3f right = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 1, 0, 0 } ) );
+		const pod::Vector3f up = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 0, 1, 0 } ) );
+
+		for ( size_t i = 0; i < cascades.size() && i < uf::camera::maxViews; ++i ) {
+			// (a little past what the cascade is for: a filter, or a point moved off its surface, at its edge still finds the map)
+			const float half = cascades[i] * 1.02f;
+			const float texel = 2.0f * half / std::max<size_t>( resolution, 1 );
+			const float margin = std::max( cascades[i] * 2.0f, 80.0f );
+			float x = std::floor( uf::vector::dot( eye, right ) / texel ) * texel;
+			float y = std::floor( uf::vector::dot( eye, up ) / texel ) * texel;
+			const float z = uf::vector::dot( eye, forward );
+
+			pod::Transform<> view = {};
+			view.position = right * x + up * y + forward * z - forward * ( margin + half );
+			view.orientation = orientation;
+			camera.setView( uf::matrix::inverse( uf::transform::model( view, false ) ), i );
+			camera.setProjection( orthographicBox( half, margin + 2.0f * half ), i );
+		}
+	}
+
 	const pod::Quaternion<> rotations[6] = {
 		uf::quaternion::axisAngle( { 0, 1, 0 }, 1 * 1.57079633f ), // right
 		uf::quaternion::axisAngle( { 0, 1, 0 }, 3 * 1.57079633f ), // left
@@ -79,9 +126,15 @@ void ext::LightBehavior::initialize( uf::Object& self ) {
 		renderMode.metadata.json["descriptor"]["depth bias"] = metadataJson["light"]["bias"];
 		renderMode.metadata.json["descriptor"]["renderMode"] = metadataJson["renderMode"];
 
+		const bool directional = metadataJson["light"]["type"].as<uf::stl::string>() == "directional";
 		if ( metadataJson["light"]["type"].as<uf::stl::string>() == "point" ) {
 			metadataJson["light"]["fov"] = 90.0f;
 			renderMode.metadata.views = 6;
+		} else if ( directional ) {
+			// a shadow map for each cascade, their cameras are made as the eye moves (updateCascades)
+			size_t cascades = 4;
+			if ( ext::json::isArray( metadataJson["light"]["cascades"] ) ) cascades = metadataJson["light"]["cascades"].size();
+			renderMode.metadata.views = std::clamp<size_t>( cascades, 1, uf::camera::maxViews );
 		}
 
 		float fov = metadataJson["light"]["fov"].as<float>(90) * (3.14159265358f / 180.0f);
@@ -96,8 +149,13 @@ void ext::LightBehavior::initialize( uf::Object& self ) {
 		} else {
 			size = pod::Vector2ui{ uf::renderer::settings::width, uf::renderer::settings::height };
 		}
-		camera.setProjection( uf::matrix::perspective( fov, (float) size.x / (float) size.y, radius.x, radius.y ) );
-		camera.update();
+		if ( directional ) {
+			camera.data().views = renderMode.metadata.views;
+			for ( size_t i = 0; i < renderMode.metadata.views; ++i ) camera.setProjection( ::orthographicBox( 10.0f, 100.0f ), i );
+		} else {
+			camera.setProjection( uf::matrix::perspective( fov, (float) size.x / (float) size.y, radius.x, radius.y ) );
+			camera.update();
+		}
 		
 		uf::stl::string name = FMT_FORMAT("RT:{}", this->getUid());
 		renderMode.blitter.process = false;
@@ -161,8 +219,12 @@ void ext::LightBehavior::tick( uf::Object& self ) {
 			auto& camera = this->getComponent<uf::Camera>();
 			auto& pod = camera.data();
 			pod.views = 6;
+			// a sun
+			if ( metadata.shadows && std::abs(metadata.type) == 4 ) {
+				pod.views = metadata.cascades.size();
+				::updateCascades( metadata.cascades, camera, this->getComponent<pod::Transform<>>(), renderMode.width );
 			// omni light
-			if ( metadata.shadows && std::abs(metadata.type) == 1 ) {
+			} else if ( metadata.shadows && std::abs(metadata.type) == 1 ) {
 				auto transform = camera.getTransform();
 				for ( size_t i = 0; i < 6; ++i ) {
 					transform.orientation = ::rotations[i];
@@ -199,6 +261,9 @@ void ext::LightBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& 
 	serializer["light"]["color"] = uf::vector::encode( /*this->*/color );
 	serializer["light"]["power"] = /*this->*/power;
 	serializer["light"]["bias"]["shader"] = /*this->*/bias;
+	serializer["light"]["cone"]["outer"] = /*this->*/coneOuter;
+	serializer["light"]["cone"]["inner"] = /*this->*/coneInner;
+	serializer["light"]["cone"]["exponent"] = /*this->*/coneExponent;
 	serializer["light"]["shadows"] = /*this->*/shadows;
 	serializer["light"]["global"] = /*this->*/global;
 	serializer["system"]["renderer"]["mode"] = /*this->*/renderer.mode;
@@ -208,6 +273,7 @@ void ext::LightBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& 
 		case 0: serializer["light"]["type"] = "point"; break;
 		case 1: serializer["light"]["type"] = "point"; break;
 		case 2: serializer["light"]["type"] = "spot"; break;
+		case 4: serializer["light"]["type"] = "directional"; break;
 	}
 	if ( type < 0 ) {
 		serializer["light"]["dynamic"] = true;
@@ -217,6 +283,15 @@ void ext::LightBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer
 	/*this->*/color = uf::vector::decode( serializer["light"]["color"], /*this->*/color );
 	/*this->*/power = serializer["light"]["power"].as(/*this->*/power);
 	/*this->*/bias = serializer["light"]["bias"]["shader"].as(/*this->*/bias);
+	// the cone of a spot is its `fov` (the frustum of its shadow map) unless it says otherwise; the light is whole within three quarters of it unless it says so
+	/*this->*/coneOuter = serializer["light"]["cone"]["outer"].as( serializer["light"]["fov"].as<float>(90.0f) * 0.5f );
+	/*this->*/coneInner = serializer["light"]["cone"]["inner"].as( /*this->*/coneOuter * 0.75f );
+	/*this->*/coneExponent = serializer["light"]["cone"]["exponent"].as(/*this->*/coneExponent);
+	if ( ext::json::isArray( serializer["light"]["cascades"] ) ) {
+		/*this->*/cascades.clear();
+		ext::json::forEach( serializer["light"]["cascades"], [&]( ext::json::Value& value ){ /*this->*/cascades.emplace_back( value.as<float>() ); } );
+		if ( /*this->*/cascades.size() > uf::camera::maxViews ) /*this->*/cascades.resize( uf::camera::maxViews );
+	}
 	/*this->*/shadows = serializer["light"]["shadows"].as(/*this->*/shadows);
 	/*this->*/global = serializer["light"]["global"].as(/*this->*/global);
 	/*this->*/renderer.mode = serializer["system"]["renderer"]["mode"].as(/*this->*/renderer.mode);
@@ -230,6 +305,7 @@ void ext::LightBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer
 		uf::stl::string lightType = serializer["light"]["type"].as<uf::stl::string>();
 		if ( lightType == "point" ) /*this->*/type = 1;
 		else if ( lightType == "spot" ) /*this->*/type = 2;
+		else if ( lightType == "directional" || lightType == "sun" ) /*this->*/type = 4;
 	}
 	if ( serializer["light"]["dynamic"].as<bool>() ) /*this->*/type = -/*this->*/type;
 }
@@ -243,5 +319,8 @@ UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(ext::LightBehavior::Metadata,
 	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::bias),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::shadows),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::type),
+	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::coneOuter),
+	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::coneInner),
+	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::coneExponent),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::global)
 )

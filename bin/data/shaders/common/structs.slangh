@@ -54,6 +54,15 @@ struct Light {
 	int typeMap;
 	int indexMap;
 	float depthBias;
+
+	// a spot: the way it points, and the cosines of its cone (cosOuter at -1: a light without one), see spot.slangh
+	float3 direction;
+	float cosOuter;
+	float cosInner;
+	float exponent;
+	// a directional light's (type 4) cascades: this entry lights what is between these distances from the eye (cascadeFar at 0: all of it), see spot.slangh
+	float cascadeNear;
+	float cascadeFar;
 };
 
 struct Material {
@@ -160,6 +169,8 @@ struct Object {
 	column_major float4x4 previous;
 
 	float4 color;
+	// the ambient light of the place it stands in, a cube of colours (+x -x +y -y +z -z in world axes), w at 1 when it has one
+	float4 ambient[6];
 };
 
 struct SurfaceMaterial {

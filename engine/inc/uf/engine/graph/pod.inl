@@ -57,7 +57,18 @@ namespace pod {
 		int32_t typeMap = 0;
 		int32_t indexMap = -1;
 		float depthBias = 0;
+
+		// a spot: the way it points (world space) and the cosines of the half angles of its cone, the outer one (there is no light beyond it) and the inner one (the light is whole within it), with the light between them raised to `exponent`.
+		// A light with no cone has cosOuter at -1. (The graph's cache keeps these as they are, with the size of this struct: the reader takes the size of the lights it finds, see decode.cpp)
+		pod::Vector3f direction = { 0, 0, 1 };
+		alignas(4) float cosOuter = -1.0f;
+		alignas(4) float cosInner = -1.0f;
+		alignas(4) float exponent = 1.0f;
+		// a directional light (the sun, type 4: `direction` is the way its light travels) with a shadow map per cascade has an entry for each, which lights the points whose distance from the eye is between these two (cascadeFar at 0: the entry lights them all)
+		alignas(4) float cascadeNear = 0.0f;
+		alignas(4) float cascadeFar = 0.0f;
 	};
+	static_assert( sizeof(pod::Light) == 208, "the light buffer is read by the shaders (structs.slangh) and by the graph cache: change both" );
 	//
 	struct UF_API Skin {
 		uf::stl::string name = "";

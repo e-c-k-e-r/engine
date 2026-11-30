@@ -407,6 +407,11 @@ namespace {
 		int32_t type = 0;
 		bool shadows = false;
 		bool global = false;
+		// a spot: where it points (world space) and its cone's cosines (-1: no cone)
+		pod::Vector3f direction = {0,0,1};
+		float cosOuter = -1.0f;
+		float cosInner = -1.0f;
+		float exponent = 1.0f;
 	};
 	struct SceneLights {
 		uf::stl::vector<SceneLight> entities;
@@ -481,6 +486,20 @@ namespace {
 				.shadows = metadata.shadows && hasRT,
 				.global = metadata.global,
 			});
+			// a spot lights a cone about its axis, which is its own forward (the way its shadow map looks); the rest light all around
+			if ( std::abs(metadata.type) == 2 ) {
+				constexpr float DEG_TO_RAD = 3.14159265358979f / 180.0f;
+				const float outer = std::clamp( metadata.coneOuter, 0.01f, 180.0f );
+				const float inner = std::clamp( metadata.coneInner, 0.0f, outer );
+				info.direction = uf::vector::normalize( uf::quaternion::rotate( flatten.orientation, pod::Vector3f{ 0, 0, 1 } ) );
+				info.cosOuter = outer >= 180.0f ? -1.0f : std::cos( outer * DEG_TO_RAD );
+				info.cosInner = std::cos( inner * DEG_TO_RAD );
+				info.exponent = metadata.coneExponent;
+			}
+			// a sun: its light travels along its forward
+			if ( std::abs(metadata.type) == 4 ) {
+				info.direction = uf::vector::normalize( uf::quaternion::rotate( flatten.orientation, pod::Vector3f{ 0, 0, 1 } ) );
+			}
 		}
 	}
 
@@ -608,10 +627,18 @@ namespace {
 						.typeMap = boundTypeMap,
 						.indexMap = boundIndexMap,
 						.depthBias = info.bias,
+						.direction = info.direction,
+						.cosOuter = info.cosOuter,
+						.cosInner = info.cosInner,
+						.exponent = info.exponent,
 					});
 				} else {
+					// a sun with a shadow map for each of its cascades has an entry for each of them: each one lights the points between its distance and the next one's (the last, all the rest)
+					const uf::stl::vector<float>* cascades = hasRT && std::abs(info.type) == 4 && views > 1 ? &entity->getComponent<ext::LightBehavior::Metadata>().cascades : nullptr;
 					for ( size_t view = 0; view < views; ++view ) {
 						if ( storage.lights.size() >= metadata.light.max ) break;
+						const float cascadeNear = cascades && view > 0 && view - 1 < cascades->size() ? (*cascades)[view - 1] : 0.0f;
+						const float cascadeFar = !cascades ? 0.0f : ( view + 1 < views && view < cascades->size() ? (*cascades)[view] : 1.0e9f );
 
 						storage.lights.emplace_back(pod::Light{
 							.view = hasRT ? lightCamera.getView(view) : uf::matrix::identity(),
@@ -624,6 +651,12 @@ namespace {
 							.typeMap = 0,
 							.indexMap = info.shadows ? (boundIndexMap == -1 ? -1 : boundIndexMap + view) : -1,
 							.depthBias = info.bias,
+							.direction = info.direction,
+							.cosOuter = info.cosOuter,
+							.cosInner = info.cosInner,
+							.exponent = info.exponent,
+							.cascadeNear = cascadeNear,
+							.cascadeFar = cascadeFar,
 						});
 					}
 				}
@@ -1274,7 +1307,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.indexSkybox = indexSkybox,
 
 			.maxShadows = metadata.shadow.max,
-			.shadowSamples = std::min( 0, metadata.shadow.samples ),
+			.shadowSamples = std::max( 0, metadata.shadow.samples ),
 			.useLightmaps = metadata.light.useLightmaps,
 		};
 		uniforms.settings.fog = UniformDescriptor::Settings::Fog{

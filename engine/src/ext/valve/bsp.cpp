@@ -150,6 +150,20 @@ namespace impl {
 		int16_t leafWaterDataID;
 	};
 
+	// the ambient light of a place in a leaf: a cube of colours (+x -x +y -y +z -z, in Source's axes), each a ColorRGBExp32 (a byte for each of r, g, b and a signed exponent; the light is byte * 2^exponent: the brightest leaf of d1_canals_01 has 0.61 up,
+	// its sky ambient `_ambient 194 236 252 175` being 0.54 in linear light, and the maps' own constant of 255 is why it is not the lightmaps' byte / 255 * 2^exponent),
+	// and where in the leaf it was taken (a byte for each axis: its fraction of the leaf's box). A version 19 map has the one cube in each leaf's own record; a version 20 map has samples in a lump of their own, and an index of them for each leaf
+	struct BspAmbientCube {
+		uint8_t colors[6][4];
+	};
+	struct BspAmbientSample {
+		impl::BspAmbientCube cube;
+		uint8_t x, y, z, padding;
+	};
+	struct BspAmbientIndex {
+		uint16_t count, first;
+	};
+
 	struct BspDispSubNeighbor {
 		uint16_t neighbor;
 		uint8_t neighborOrientation;
@@ -254,7 +268,10 @@ namespace impl {
 		uf::stl::vector<impl::BspCubemap> cubemaps;
 		// overlay
 		uf::stl::vector<uint8_t> lighting;
-		// ambient lighting
+		// ambient lighting (see BspAmbientCube)
+		uf::stl::vector<impl::BspAmbientIndex> ambientIndex;
+		uf::stl::vector<impl::BspAmbientSample> ambientSamples;
+		uf::stl::vector<impl::BspAmbientCube> leafCubes; // (version 19: the one of each leaf)
 		// occlusion
 		// physics
 		// worldlight
@@ -622,6 +639,17 @@ namespace impl {
 		impl::extractLump<impl::BspPlane>(buffer, header->lumps[impl::BspLump::LUMP_PLANES], context.planes);
 		impl::extractLump<impl::BspNode>(buffer, header->lumps[impl::BspLump::LUMP_NODES], context.nodes);
 		impl::extractLump<impl::BspLeaf>(buffer, header->lumps[impl::BspLump::LUMP_LEAFS], context.leafs);
+		{
+			const auto& lump = header->lumps[impl::BspLump::LUMP_LEAFS];
+			if ( lump.version == 0 && lump.length && lump.offset < buffer.size() ) {
+				// (a leaf is 56 bytes in version 19: its ambient cube follows what a version 20 leaf has, 30 bytes of it)
+				context.leafCubes.resize( lump.length / 56 );
+				for ( size_t i = 0; i < context.leafCubes.size(); ++i ) uf::stl::memcpy( &context.leafCubes[i], buffer.data() + lump.offset + i * 56 + 30, sizeof(impl::BspAmbientCube) );
+			} else {
+				impl::extractLump<impl::BspAmbientIndex>(buffer, header->lumps[impl::BspLump::LUMP_LEAF_AMBIENT_INDEX], context.ambientIndex);
+				if ( header->lumps[impl::BspLump::LUMP_LEAF_AMBIENT_LIGHTING].version == 1 ) impl::extractLump<impl::BspAmbientSample>(buffer, header->lumps[impl::BspLump::LUMP_LEAF_AMBIENT_LIGHTING], context.ambientSamples);
+			}
+		}
 		impl::extractLump<uint16_t>(buffer, header->lumps[impl::BspLump::LUMP_LEAFFACES], context.leaffaces);
 		impl::extractLump<impl::BspTexInfo>(buffer, header->lumps[impl::BspLump::LUMP_TEXINFO], context.texinfos);
 		impl::extractLump<impl::BspTexData>(buffer, header->lumps[impl::BspLump::LUMP_TEXDATA], context.texdatas);
@@ -1106,6 +1134,49 @@ namespace impl {
 		}
 	}
 
+	// the ambient light of a place (in Source's units), as a cube in the engine's axes (+x -x +y -y +z -z): what its leaf's samples say, the nearer ones counting more. False when the leaf has none
+	bool ambientCubeAt( const impl::BspContext& context, const pod::Vector3f& position, pod::Vector3f cube[6] ) {
+		const int32_t leafIndex = impl::findLeaf( context, position );
+		if ( leafIndex < 0 || leafIndex >= (int32_t) context.leafs.size() ) return false;
+
+		pod::Vector3f sum[6] = {};
+		float weights = 0.0f;
+		auto add = [&]( const impl::BspAmbientCube& source, float weight ) {
+			for ( size_t i = 0; i < 6; ++i ) {
+				const float scale = std::ldexp( 1.0f, (int8_t) source.colors[i][3] );
+				sum[i] += pod::Vector3f{ (float) source.colors[i][0], (float) source.colors[i][1], (float) source.colors[i][2] } * ( scale * weight );
+			}
+			weights += weight;
+		};
+		if ( !context.leafCubes.empty() ) {
+			if ( leafIndex < (int32_t) context.leafCubes.size() ) add( context.leafCubes[leafIndex], 1.0f );
+		} else if ( leafIndex < (int32_t) context.ambientIndex.size() ) {
+			const auto& index = context.ambientIndex[leafIndex];
+			const auto& leaf = context.leafs[leafIndex];
+			for ( size_t i = 0; i < index.count && index.first + i < context.ambientSamples.size(); ++i ) {
+				const auto& sample = context.ambientSamples[index.first + i];
+				const pod::Vector3f at = {
+					leaf.mins[0] + ( leaf.maxs[0] - leaf.mins[0] ) * ( sample.x / 255.0f ),
+					leaf.mins[1] + ( leaf.maxs[1] - leaf.mins[1] ) * ( sample.y / 255.0f ),
+					leaf.mins[2] + ( leaf.maxs[2] - leaf.mins[2] ) * ( sample.z / 255.0f ),
+				};
+				const pod::Vector3f delta = at - position;
+				add( sample.cube, 1.0f / ( 1.0f + uf::vector::dot( delta, delta ) ) );
+			}
+		}
+		if ( weights <= 0.0f ) return false;
+		// Source's +x -x +y -y +z -z are the engine's +z -z -x +x +y -y
+		const size_t order[6] = { 3, 2, 4, 5, 0, 1 };
+		for ( size_t i = 0; i < 6; ++i ) cube[i] = sum[order[i]] / weights;
+		return true;
+	}
+	// (a prop is lit by the light of the world around it, which the lightmaps are not there to give it: Source's ambient cubes)
+	void attachAmbient( const impl::BspContext& context, ext::json::Value& metadata, const pod::Vector3f& origin ) {
+		pod::Vector3f cube[6];
+		if ( !impl::ambientCubeAt( context, origin, cube ) ) return;
+		for ( size_t i = 0; i < 6; ++i ) for ( size_t j = 0; j < 3; ++j ) metadata["ambient"][i][j] = cube[i][j];
+	}
+
 	void readStaticProps( pod::Graph& graph, impl::BspContext& context, const uf::stl::vector<uint8_t>& buffer ) {
 		for ( const auto& item : context.gameLumps ) {
 			if ( item.id == 1936749168 ) { // 'sprp' (Static Props)
@@ -1156,6 +1227,7 @@ namespace impl {
 						metadata["model"] = dict[type];
 						metadata["origin"] = FMT_FORMAT("{} {} {}", origin.x, origin.y, origin.z);
 						metadata["angles"] = FMT_FORMAT("{} {} {}", angles.x, angles.y, angles.z);
+						impl::attachAmbient( context, metadata, origin );
 						
 						if ( context.skyArea != -1 ) {
 							int32_t propLeafIdx = impl::findLeaf(context, origin);
@@ -1210,6 +1282,7 @@ namespace impl {
 
 			// parse model
 			auto model = metadata["model"].as<uf::stl::string>();
+			if ( model.length() > 4 && model.ends_with(".mdl") && origin != "" ) impl::attachAmbient( context, metadata, impl::str2vec<pod::Vector3f>( origin ) );
 			if ( classname == "worldspawn" ) {
 				node.mesh = context.modelToMesh[0]; // implicitly bind to model 0
 			} else if ( model.starts_with("*") ) {
@@ -1342,7 +1415,10 @@ namespace impl {
 
 	void loadMaterialImages( pod::Graph& graph, pod::Graph::Storage& storage ) {
 		uf::stl::vector<uint8_t> missing_pixels = { 255, 0, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 0, 255, 255 };
-		for ( auto matName : graph.materials ) {
+		// (the loop adds materials as it goes, for the bump maps and the cubemaps it finds: those are the ones it started with, and a range-for over a vector that grows is a use of freed memory once it moves)
+		const size_t materialCount = graph.materials.size();
+		for ( size_t materialIndex = 0; materialIndex < materialCount; ++materialIndex ) {
+			const auto matName = graph.materials[materialIndex];
 			uf::Serializer vmt;
 			auto vmtPath = FMT_FORMAT("materials/{}.vmt", matName);
 			auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "spot.slangh"
+
 void lambert() {
 #if LIGHTING_IN_WORLD_SPACE
 	const float3 POSITION = surface.position.world;
@@ -35,7 +37,12 @@ void lambert() {
 		// "free" normalization, since we need to compute the above values anyways
 		Li = Li / Ldistance;
 		// attenuation factor
-		const float Lattenuation = 1.0 / (1 + Lmagnitude);
+		float Lattenuation = 1.0 / (1 + Lmagnitude);
+		// (a directional light is not anywhere: its light comes the way it travels, whole)
+		if ( isDirectional( lights[i] ) ) {
+			Li = directionToLight( lights[i] );
+			Lattenuation = 1.0;
+		}
 		// skip if attenuation factor is too low
 	//	if ( Lattenuation <= LIGHT_POWER_CUTOFF ) continue;
 		// ray cast if our surface is occluded from the light
@@ -43,7 +50,7 @@ void lambert() {
 		// skip if our shadow factor is too low
 //		if ( Lshadow <= LIGHT_POWER_CUTOFF ) continue; // in case of any divergence
 		// light radiance
-		const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow;
+		const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow * lightWindow( lights[i], surface.position.world );
 		// skip if our radiance is too low
 	//	if ( Lr <= LIGHT_POWER_CUTOFF ) continue;
 		// angle of incoming light

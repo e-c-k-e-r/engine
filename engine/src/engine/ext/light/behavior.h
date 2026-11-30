@@ -23,6 +23,12 @@ namespace ext {
 			bool shadows = false;
 			int32_t type = 1;
 			bool global = false;
+			// a spot's cone, in degrees from its axis: past `outer` there is no light, within `inner` the light is whole, and between them it falls off by `exponent` (a Source light's `_cone`, `_inner_cone` and `_exponent`)
+			float coneOuter = 45.0f;
+			float coneInner = 33.75f;
+			float coneExponent = 1.0f;
+			// a directional light's cascades (a shadow map each): the distance from the eye, in metres, each one reaches
+			uf::stl::vector<float> cascades = { 6.0f, 20.0f, 60.0f, 180.0f };
 			struct {
 				uf::stl::string mode = "in-range";
 				float limiter = 0.0f;

@@ -721,6 +721,13 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 				node.metadata["physics"]["category"] = "static";
 			}
 		}
+		// bind lights that are switched or run a pattern (the sun has neither)
+		else if ( node.name == "light" || node.name == "light_spot" || node.name == "light_dynamic" ) {
+			const bool switched = metadataValve["targetname"].is<uf::stl::string>() && !metadataValve["targetname"].as<uf::stl::string>().empty();
+			if ( switched || metadataValve["style"].as<int>(0) != 0 || metadataValve["pattern"].is<uf::stl::string>() || ( metadataValve["spawnflags"].as<int>(0) & 1 ) != 0 ) {
+				loadJson["assets"].emplace_back("ent://scripts/valve/light.lua");
+			}
+		}
 		// bind ladder
 		else if ( node.name == "func_ladder" ) {
 			loadJson["assets"].emplace_back("ent://scripts/valve/ladder.lua");
@@ -928,11 +935,70 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			metadataLight["shadows"] = graphMetadataJson["lights"]["shadows"].as<bool>();
 			metadataLight["dynamic"] = false;
 
-		/*
-			if ( uf::string::matched( node.name, R"(/\bspot\b/)" ) ) {
+			// where a Source light points: the compiler takes the direction of its `angles`, in which a `pitch` key (when there is one) is the angle turned over (checked against the compiled lights of cs_office: 119 spots and its sun agree).
+			// That is in Source's axes, where the engine looks along +z and Source along +x; it is made the orientation of the light here, so that a graph that was exported before this still has its lights pointing right.
+			// (a light that is parented has the node's own, relative to its parent: left as it is)
+			auto pointLikeSource = [&]( ext::json::Value& valve ) {
+				if ( valve["parentname"].is<uf::stl::string>() && !valve["parentname"].as<uf::stl::string>().empty() ) return;
+				pod::Vector3f angles = { 0, 0, 0 };
+				if ( valve["angles"].is<uf::stl::string>() ) {
+					uf::stl::string text = uf::string::replace( valve["angles"].as<uf::stl::string>(), " ", "," );
+					ext::json::Value parsed; ext::json::decode( parsed, FMT_FORMAT( "[{}]", text ) );
+					angles = uf::vector::decode( parsed, angles );
+				}
+				if ( !ext::json::isNull( valve["pitch"] ) ) angles.x = -valve["pitch"].as<float>( 0.0f );
+				const float pitch = angles.x * (3.14159265358979f / 180.0f), yaw = angles.y * (3.14159265358979f / 180.0f);
+				const pod::Vector3f source = { std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), -std::sin(pitch) };
+				const pod::Vector3f direction = { -source.y, source.z, source.x };
+				const pod::Vector3f forward = { 0, 0, 1 };
+				const float cosine = uf::vector::dot( forward, direction );
+				if ( cosine > 0.99999f ) node.transform.orientation = uf::quaternion::identity();
+				else if ( cosine < -0.99999f ) node.transform.orientation = uf::quaternion::axisAngle( pod::Vector3f{ 1, 0, 0 }, 3.14159265358979f );
+				else node.transform.orientation = uf::quaternion::axisAngle( uf::vector::normalize( uf::vector::cross( forward, direction ) ), std::acos( cosine ) );
+			};
+
+			// a Source spot: its cone is `_cone` degrees about its axis (the way it points is the node's orientation), whole within `_inner_cone`, falling off by `_exponent`; Hammer's defaults are 45, 30 and 1
+			if ( node.name == "light_spot" ) {
+				auto& valve = node.metadata["valve"];
+				const float outer = valve["_cone"].as<float>( 45.0f );
+				const float inner = std::min( valve["_inner_cone"].as<float>( 30.0f ), outer );
 				metadataLight["type"] = "spot";
+				metadataLight["cone"]["outer"] = outer;
+				metadataLight["cone"]["inner"] = inner;
+				metadataLight["cone"]["exponent"] = valve["_exponent"].as<float>( 1.0f );
+				// (a shadow map is a frustum, which cannot be a hemisphere)
+				metadataLight["fov"] = std::clamp( outer * 2.0f, 10.0f, 170.0f );
+				pointLikeSource( valve );
 			}
-		*/
+			// the sun: a directional light along its `angles`. Its colour and brightness are what the compiler makes of `_light` ("r g b brightness"): pow(rgb / 255, 2.2) * brightness / 255 in linear light (the compiled light of
+			// cs_office, `255 249 225 325`, is 1.275 1.209 0.968 that way), which is what its lightmaps have, so it is the same light on what is not lightmapped. A map has one: the first is the one (cs_office has two with the same keys)
+			else if ( node.name == "light_environment" ) {
+				auto& valve = node.metadata["valve"];
+				int32_t first = -1;
+				for ( size_t i = 0; first < 0 && i < graph.nodes.size(); ++i ) if ( graph.nodes[i].name == "light_environment" ) first = (int32_t) i;
+
+				float red = 255.0f, green = 255.0f, blue = 255.0f, brightness = 200.0f;
+				if ( valve["_light"].is<uf::stl::string>() ) {
+					std::istringstream stream( valve["_light"].as<uf::stl::string>() );
+					stream >> red >> green >> blue;
+					if ( !( stream >> brightness ) ) brightness = 200.0f;
+				}
+				auto& sun = graphMetadataJson["lights"]["sun"];
+				metadataLight["type"] = "directional";
+				metadataLight["color"][0] = std::pow( red / 255.0f, 2.2f );
+				metadataLight["color"][1] = std::pow( green / 255.0f, 2.2f );
+				metadataLight["color"][2] = std::pow( blue / 255.0f, 2.2f );
+				metadataLight["power"] = index == first ? brightness / 255.0f * sun["scale"].as<float>( 1.0f ) : 0.0f;
+				// the shadow maps (in cascades about the eye: how far each reaches, in metres), and the biases they are made with are in the shader and the behavior; a scene's graph metadata `lights.sun` may say otherwise
+				metadataLight["shadows"] = sun["shadows"].as<bool>( true );
+				metadataLight["resolution"] = sun["resolution"].as<int>( 2048 );
+				if ( ext::json::isArray( sun["cascades"] ) ) metadataLight["cascades"] = sun["cascades"];
+				metadataLight["bias"]["constant"] = 0.0f;
+				metadataLight["bias"]["slope"] = 0.0f;
+				metadataLight["bias"]["shader"] = 0.0f;
+				metadataLight["global"] = true;
+				pointLikeSource( valve );
+			}
 		/*
 			if ( ext::json::isArray( graphMetadataJson["lights"]["radius"] ) ) {
 				metadataLight["radius"] = graphMetadataJson["lights"]["radius"];
@@ -1009,6 +1075,16 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			.previous = model,
 			.color = {1, 1, 1, 1},
 		};
+	#if !UF_ENV_DREAMCAST
+		// the ambient light of the place a Source prop stands in
+		if ( ext::json::isArray( node.metadata["valve"]["ambient"] ) && node.metadata["valve"]["ambient"].size() == 6 ) {
+			auto& object = storage.objects[objectKeyName];
+			for ( size_t i = 0; i < 6; ++i ) {
+				auto& color = node.metadata["valve"]["ambient"][i];
+				object.ambient[i] = { color[0].as<float>(), color[1].as<float>(), color[2].as<float>(), 1.0f };
+			}
+		}
+	#endif
 
 		if ( node.skin >= 0 && node.skin < graph.skins.size() ) {
 			// (it has its room in the joints now: the offset of the next skinned object is where the ones before it end, and `jointID` below is made of that, so a list that is empty until it is first animated puts them all at 0)

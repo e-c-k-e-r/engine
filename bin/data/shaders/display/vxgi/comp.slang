@@ -103,6 +103,7 @@ void main( uint3 dispatchThreadID : SV_DispatchThreadID ) {
 			const Region region = regions[REGION];
 			const float3 uvw = (tUvw + 0.5) / float(max(region.resolution, 1u));
 			surface.position.world = region.minBounds + uvw * (region.maxBounds - region.minBounds);
+			surface.ray.origin = ubo.eyes[0].eyePos.xyz; // (the eye the cascades of a sun are measured from)
 			surface.normal.world = decodeNormals( unpackHalf2x16( voxelNormal[REGION][int3(tUvw)] ) );
 		}
 

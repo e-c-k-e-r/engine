@@ -1,5 +1,7 @@
 #pragma once
 
+#include "spot.slangh"
+
 static const float2 poissonDisk[16] = {
    float2( -0.94201624, -0.39906216 ), 
    float2( 0.94558609, -0.76890725 ), 
@@ -111,40 +113,50 @@ float shadowFactor( Light light, float def ) {
 #else
 	if ( light.typeMap != 0 ) return omniShadowMap( light, def );
 	
-	if ( !validTextureIndex(light.indexMap) )
+	if ( !validTextureIndex(light.indexMap) ) {
+		// (a sun is not anywhere to trace to)
+		if ( isDirectional( light ) ) return 1.0;
 	#if VXGI
 		return shadowFactorVXGI( light, def );
 	#else
 		return 1.0;
 	#endif
-
-	float4 positionClip = mul(light.projection, mul(light.view, float4(surface.position.world, 1.0)));
-	positionClip.xyz /= positionClip.w;
-
-	if ( positionClip.x < -1 || positionClip.x >= 1 ) return def;
-	if ( positionClip.y < -1 || positionClip.y >= 1 ) return def;
-	if ( positionClip.z <= 0 || positionClip.z >= 1 ) return def;
-
-	float factor = 1.0;
-
-	// spot light
-	if ( abs(light.type) == 2 || abs(light.type) == 3 ) {
-		const float dist = length( positionClip.xy );
-		if ( dist > 0.5 ) return def;
-		
-		// spot light with attenuation
-		if ( abs(light.type) == 3 ) {
-			factor = 1.0 - (pow(dist * 2,2.0));
-		}
 	}
-	
-	const float2 uv = positionClip.xy * 0.5 + 0.5;
-	const float bias = light.depthBias;
-	const float eyeDepth = positionClip.z;
-	const int samples = int(SHADOW_SAMPLES);
+
 	uint shadowWidth, shadowHeight, shadowLevels;
 	samplerTextures[NONUNIFORM(light.indexMap)].GetDimensions(0, shadowWidth, shadowHeight, shadowLevels);
 	const float invResolution = 1.0 / shadowWidth;
+
+	float3 worldPosition = surface.position.world;
+	float bias = light.depthBias;
+	// A sun's map is a box looking the way the light travels, as wide as its cascade: a texel is a length in the world, and that is what the biases are made of. A point moved off its surface along its normal (more the
+	// more the surface turns from the light), and a depth bias that grows with the slope of the surface, are what keep the surface from shadowing itself (acne) without lifting the shadow off what casts it (peter panning)
+	if ( isDirectional( light ) ) {
+		const float texelWorld = 2.0 / ( abs(light.projection[0][0]) * float(shadowWidth) );
+		const float3 toLight = -normalize( light.direction );
+		const float3 N = normalize( surface.normal.world );
+		const float cosLi = saturate( dot( N, toLight ) );
+		const float tanLi = sqrt( saturate( 1.0 - cosLi * cosLi ) ) / max( cosLi, 0.1 );
+		worldPosition += N * texelWorld * 2.0 * ( 1.0 - cosLi );
+		// (the box is `depth` long and the depths in it go from 0 to 1: 1 / depth is projection[2][2])
+		bias += texelWorld * ( 1.0 + min( tanLi, 3.0 ) ) * abs( light.projection[2][2] );
+	}
+
+	float4 positionClip = mul(light.projection, mul(light.view, float4(worldPosition, 1.0)));
+	positionClip.xyz /= positionClip.w;
+
+	// what the map does not reach is not in its shadow: for a sun, that is lit (the cascade after it, or the distance, has it)
+	const float outside = isDirectional( light ) ? 1.0 : def;
+	if ( positionClip.x < -1 || positionClip.x >= 1 ) return outside;
+	if ( positionClip.y < -1 || positionClip.y >= 1 ) return outside;
+	if ( positionClip.z <= 0 || positionClip.z >= 1 ) return outside;
+
+	// (a spot's cone is spotFactor's, where the light is lit; here it is only whether the map has the point)
+	float factor = 1.0;
+	
+	const float2 uv = positionClip.xy * 0.5 + 0.5;
+	const float eyeDepth = positionClip.z;
+	const int samples = int(SHADOW_SAMPLES);
 	if ( samples < 1 ) return eyeDepth < SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap)], uv).r - bias ? 0.0 : factor;
 	for ( int i = 0; i < samples; ++i ) {
 		const int index = int( float(samples) * interleavedGradientNoise(surface.fragCoord.xy + float(i))) % samples;

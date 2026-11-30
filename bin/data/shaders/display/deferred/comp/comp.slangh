@@ -292,6 +292,13 @@ void populateSurface() {
 
 }
 
+// the ambient light a prop gets from the place it stands in (Source's ambient cube): the colour of each face the normal points to, by the square of the part of the normal along it
+float3 ambientCube( Object object, float3 n ) {
+	if ( object.ambient[0].w <= 0.0 ) return float3(0.0);
+	const float3 n2 = n * n;
+	return object.ambient[n.x < 0.0 ? 1 : 0].rgb * n2.x + object.ambient[n.y < 0.0 ? 3 : 2].rgb * n2.y + object.ambient[n.z < 0.0 ? 5 : 4].rgb * n2.z;
+}
+
 void directLighting() {
 #if VXGI
 	// to-do: proper "visual" of the VXGI maps (directly pick the pixel instead of just rawdog tracing for it)
@@ -312,6 +319,8 @@ void directLighting() {
 #endif
 
 	surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
+	// (what is lightmapped has the world's light in its lightmap)
+	if ( !surface.material.lightmapped ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
 	surface.light.rgb += surface.material.indirect.rgb; // add indirect lighting
 #if PBR
 	pbr();

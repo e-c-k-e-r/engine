@@ -471,15 +471,19 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			uf::stl::vector<uint8_t> ioBuf;
 
 			if (uf::io::readAsBuffer(ioBuf, directory + binName)) {
-				pod::Light* rawLights = reinterpret_cast<pod::Light*>(ioBuf.data());
 				auto names = node["names"].as<uf::stl::vector<uf::stl::string>>();
 
 				graph.lights.reserve(names.size());
 				storage.lights.reserve(names.size());
 
-				for (size_t i = 0; i < names.size(); ++i) {
+				// the size of a light in the file is the one it was written with: a cache from before the lights had a cone (176 bytes) is read as far as it goes, the rest are the defaults
+				const size_t stride = names.empty() ? sizeof(pod::Light) : ioBuf.size() / names.size();
+				constexpr size_t LEGACY_LIGHT_SIZE = 176;
+				if ( stride >= LEGACY_LIGHT_SIZE ) for (size_t i = 0; i < names.size(); ++i) {
 					auto name = key + names[i];
-					graph.lights[name] = rawLights[i];
+					pod::Light light;
+					memcpy( &light, ioBuf.data() + i * stride, std::min( stride, sizeof(pod::Light) ) );
+					graph.lights[name] = light;
 				}
 			}
 		}
