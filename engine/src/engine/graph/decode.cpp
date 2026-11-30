@@ -471,19 +471,45 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			uf::stl::vector<uint8_t> ioBuf;
 
 			if (uf::io::readAsBuffer(ioBuf, directory + binName)) {
-				pod::Light* rawLights = reinterpret_cast<pod::Light*>(ioBuf.data());
 				auto names = node["names"].as<uf::stl::vector<uf::stl::string>>();
 
 				graph.lights.reserve(names.size());
 				storage.lights.reserve(names.size());
 
-				for (size_t i = 0; i < names.size(); ++i) {
+				// light size in the file is as written: an older cache (176 bytes, no cone) is read as far as it goes
+				const size_t stride = names.empty() ? sizeof(pod::Light) : ioBuf.size() / names.size();
+				constexpr size_t LEGACY_LIGHT_SIZE = 176;
+				if ( stride >= LEGACY_LIGHT_SIZE ) for (size_t i = 0; i < names.size(); ++i) {
 					auto name = key + names[i];
-					graph.lights[name] = rawLights[i];
+					pod::Light light;
+					memcpy( &light, ioBuf.data() + i * stride, std::min( stride, sizeof(pod::Light) ) );
+					graph.lights[name] = light;
 				}
 			}
 		}
 		UF_DEBUG_TIMER_MULTITRACE("Read lighting information");
+	});
+	tasks.queue([&]{
+		auto& node = serializer["ambientProbes"];
+		if ( node.isObject() && node["buffer"].is<uf::stl::string>() ) {
+			uf::stl::vector<uint8_t> blob;
+			if ( uf::io::readAsBuffer( blob, directory + node["buffer"].as<uf::stl::string>() ) ) {
+				if ( !uf::graph::unpackAmbientProbes( blob, storage.ambientProbes ) ) UF_MSG_WARNING("The ambient probes of {} are not whole", directory);
+			}
+		}
+	});
+	tasks.queue([&]{
+		auto& node = serializer["lightLayers"];
+		if ( node.isObject() && node["buffer"].is<uf::stl::string>() ) {
+			uf::stl::vector<uint8_t> blob;
+			if ( uf::io::readAsBuffer( blob, directory + node["buffer"].as<uf::stl::string>() ) ) {
+				if ( uf::lightmap::unpack( node, blob, key, storage.lightLayers ) ) {
+					UF_MSG_INFO("Lightmaps with lights that change, from {}: {} atlases, {:.1f} KiB", directory, storage.lightLayers.atlases.size(), storage.lightLayers.bytes() / 1024.0);
+				} else {
+					UF_MSG_WARNING("The light layers of {} are not whole: the lightmaps stay as they were saved", directory);
+				}
+			}
+		}
 	});
 	tasks.queue([&]{
 		UF_DEBUG_TIMER_MULTITRACE("Reading primitives...");

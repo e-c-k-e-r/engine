@@ -407,6 +407,13 @@ namespace {
 		int32_t type = 0;
 		bool shadows = false;
 		bool global = false;
+		// a spot: where it points (world space) and its cone's cosines (-1: no cone)
+		pod::Vector3f direction = {0,0,1};
+		float cosOuter = -1.0f;
+		float cosInner = -1.0f;
+		float exponent = 1.0f;
+		float spread = 0.0f; // a sun's, radians
+		float attenuation[3] = { 0.0f, 0.0f, 0.0f };
 	};
 	struct SceneLights {
 		uf::stl::vector<SceneLight> entities;
@@ -480,6 +487,21 @@ namespace {
 				.shadows = metadata.shadows && hasRT,
 				.global = metadata.global,
 			});
+			if ( std::abs(metadata.type) == 2 ) {
+				constexpr float DEG_TO_RAD = 3.14159265358979f / 180.0f;
+				const float outer = std::clamp( metadata.coneOuter, 0.01f, 180.0f );
+				const float inner = std::clamp( metadata.coneInner, 0.0f, outer );
+				info.direction = uf::vector::normalize( uf::quaternion::rotate( flatten.orientation, pod::Vector3f{ 0, 0, 1 } ) );
+				info.cosOuter = outer >= 180.0f ? -1.0f : std::cos( outer * DEG_TO_RAD );
+				info.cosInner = std::cos( inner * DEG_TO_RAD );
+				info.exponent = metadata.coneExponent;
+			}
+			info.spread = std::clamp( metadata.spread, 0.0f, 45.0f ) * 3.14159265358979f / 180.0f;
+			for ( size_t i = 0; i < 3; ++i ) info.attenuation[i] = metadata.attenuation[i];
+			// a sun: its light travels along its forward
+			if ( std::abs(metadata.type) == 4 ) {
+				info.direction = uf::vector::normalize( uf::quaternion::rotate( flatten.orientation, pod::Vector3f{ 0, 0, 1 } ) );
+			}
 		}
 	}
 
@@ -607,10 +629,19 @@ namespace {
 						.typeMap = boundTypeMap,
 						.indexMap = boundIndexMap,
 						.depthBias = info.bias,
+						.direction = info.direction,
+						.cosOuter = info.cosOuter,
+						.cosInner = info.cosInner,
+						.exponent = info.exponent,
+						.attenuation = { info.attenuation[0], info.attenuation[1], info.attenuation[2] },
 					});
 				} else {
+					// a sun with cascades has an entry each, lighting between its distance and the next one's
+					const uf::stl::vector<float>* cascades = hasRT && std::abs(info.type) == 4 && views > 1 ? &entity->getComponent<ext::LightBehavior::Metadata>().cascades : nullptr;
 					for ( size_t view = 0; view < views; ++view ) {
 						if ( storage.lights.size() >= metadata.light.max ) break;
+						const float cascadeNear = cascades && view > 0 && view - 1 < cascades->size() ? (*cascades)[view - 1] : 0.0f;
+						const float cascadeFar = !cascades ? 0.0f : ( view + 1 < views && view < cascades->size() ? (*cascades)[view] : 1.0e9f );
 
 						storage.lights.emplace_back(pod::Light{
 							.view = hasRT ? lightCamera.getView(view) : uf::matrix::identity(),
@@ -623,6 +654,14 @@ namespace {
 							.typeMap = 0,
 							.indexMap = info.shadows ? (boundIndexMap == -1 ? -1 : boundIndexMap + view) : -1,
 							.depthBias = info.bias,
+							.direction = info.direction,
+							.cosOuter = info.cosOuter,
+							.cosInner = info.cosInner,
+							.exponent = info.exponent,
+							.cascadeNear = cascadeNear,
+							.cascadeFar = cascadeFar,
+							.spread = info.spread,
+							.attenuation = { info.attenuation[0], info.attenuation[1], info.attenuation[2] },
 						});
 					}
 				}
@@ -1084,6 +1123,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		//	alignas(16) pod::Matrix4f iProjectionView;
 			
 			alignas(16) pod::Vector4f eyePos;
+			alignas(16) pod::Vector4f skyEye;
 		} matrices[2];
 
 		struct Settings {
@@ -1188,6 +1228,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	}
 	
 	size_t indexSkybox = 0;
+	bool skyInStorage = false;
 	size_t indexNoise = 0;
 
 	// the shadow maps come with the 2D textures
@@ -1197,17 +1238,19 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	// bind only if this is the deferred rendermode
 	const size_t cubeStart = slot;
 	if ( shaderPipeline == "deferred" ) {
-		// bind cubemaps
+		// bind cubemaps (one of them can be the sky: a map's own, see `Storage::sky`)
+		uf::stl::string skyKey; { std::lock_guard<std::mutex> lock( *storage.mutex ); skyKey = storage.sky; }
 		for ( auto& key : storage.images.keys ) {
 			auto& texture = storage.images.map[key].handle;
 			if ( texture.viewType != uf::renderer::enums::Image::VIEW_TYPE_CUBE ) continue;
+			if ( !skyKey.empty() && key == skyKey && texture.generated() ) { indexSkybox = slot - cubeStart; skyInStorage = true; }
 			put( texture );
 		}
 		// bind shadow maps
 		for ( auto& texture : storage.shadowCubes ) put( texture );
 
-		// bind skybox
-		indexSkybox = slot - cubeStart;
+		// bind skybox (the scene's own, which is the sky when the map has none)
+		if ( !skyInStorage ) indexSkybox = slot - cubeStart;
 		put( sceneTextures.skybox );
 	}
 	while ( slot - cubeStart < metadata.max.texturesCube ) put( uf::renderer::TextureCube::empty );
@@ -1237,6 +1280,8 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		#else
 			auto projection = camera.getProjection(i);
 		#endif
+			// sky camera's view is in the slot after the eyes', position is the player's so read it from the view
+			const auto skyView = uf::matrix::inverse( camera.getView( i + 2 < uf::camera::maxViews ? i + 2 : i ) );
 			uniforms.matrices[i] = UniformDescriptor::Matrices{
 				.view = camera.getView(i),
 				.projection = projection,
@@ -1249,6 +1294,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			//	.iProjectionView = uf::matrix::inverse( projection * camera.getView(i) ),
 
 				.eyePos = camera.getEye( i ),
+				.skyEye = pod::Vector4f{ skyView(0,3), skyView(1,3), skyView(2,3), 1.0f },
 			};
 		}
 		uniforms.settings.lengths = UniformDescriptor::Settings::Lengths{
@@ -1271,7 +1317,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.indexSkybox = indexSkybox,
 
 			.maxShadows = metadata.shadow.max,
-			.shadowSamples = std::min( 0, metadata.shadow.samples ),
+			.shadowSamples = std::max( 0, metadata.shadow.samples ),
 			.useLightmaps = metadata.light.useLightmaps,
 		};
 		uniforms.settings.fog = UniformDescriptor::Settings::Fog{

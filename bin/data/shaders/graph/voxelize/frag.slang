@@ -27,6 +27,15 @@
 
 #include "../../common/functions.slangh"
 
+// what one fragment is in a voxel (the voxels of the three images of its region): written by the voxel the fragment is in, and by the one next to it that the surface is almost in
+void writeVoxel( uint regionIndex, int3 uvw, uint packedId, uint packedNormal, uint packedRadiance ) {
+	const int3 size = imageSizeXYZ(voxelOutput[NONUNIFORM(regionIndex)]);
+	if ( any(uvw < int3(0)) || any(uvw >= size) ) return;
+	InterlockedMax(voxelId[NONUNIFORM(regionIndex)][uvw], packedId);
+	InterlockedMax(voxelNormal[NONUNIFORM(regionIndex)][uvw], packedNormal);
+	InterlockedMax(voxelRadiance[NONUNIFORM(regionIndex)][uvw], packedRadiance);
+}
+
 struct FragmentInput {
 	[[vk::location(0)]] nointerpolation uint4 inId;
 	[[vk::location(1)]] nointerpolation float4 inPOS0;
@@ -100,22 +109,26 @@ void main( FragmentInput input ) {
 	}
 
 	const int3 voxelSize = imageSizeXYZ(voxelOutput[NONUNIFORM(REGION_INDEX)]);
-	const int3 uvw = int3(P * float3(voxelSize));
+	const float3 cell = P * float3(voxelSize);
+	const int3 uvw = clamp( int3(cell), int3(0), voxelSize - int3(1) );
 
-	{
-		uint packedId = ( instanceID + 1 ) << 16 | ( drawID + 1 );
-		InterlockedMax(voxelId[NONUNIFORM(REGION_INDEX)][uvw], packedId);
-	}
-	{
-		float2 N_E = encodeNormals( normalize( N ) );
-		uint packedNormal = packHalf2x16(N_E);
-		InterlockedMax(voxelNormal[NONUNIFORM(REGION_INDEX)][uvw], packedNormal);
-	}
+	const uint packedId = ( instanceID + 1 ) << 16 | ( drawID + 1 );
+	const uint packedNormal = packHalf2x16( encodeNormals( normalize( N ) ) );
+	uint packedRadiance;
 	{
 		uint l = uint(clamp(luma(A.rgb), 0.0, 1.0) * 15.0) & 0xF;
 		uint a = uint(clamp(		A.a, 0.0, 1.0) * 15.0) & 0xF;
 		float packedLumaAlpha = float((l << 4) | a) / 255.0;
-		uint packedRadiance = packUnorm4x8(float4(A.rgb, packedLumaAlpha));
-		InterlockedMax(voxelRadiance[NONUNIFORM(REGION_INDEX)][uvw], packedRadiance);
+		packedRadiance = packUnorm4x8(float4(A.rgb, packedLumaAlpha));
 	}
+	writeVoxel( REGION_INDEX, uvw, packedId, packedNormal, packedRadiance );
+
+	// A surface that is almost on the boundary of its voxel is in one or the other by what the rasterizer's depth happens to be (a floor on the boundary of two layers was a different one from a pixel to the next: a pattern of holes,
+	// which the cone tracing went through and the lighting of what was near was noise): it is in both, along the way its normal goes the most
+	const float3 an = abs( normalize( N ) );
+	const int axis = an.x >= an.y && an.x >= an.z ? 0 : ( an.y >= an.z ? 1 : 2 );
+	const float f = cell[axis] - floor( cell[axis] );
+	int3 next = uvw;
+	if ( f < 0.25 ) { next[axis] -= 1; writeVoxel( REGION_INDEX, next, packedId, packedNormal, packedRadiance ); }
+	else if ( f > 0.75 ) { next[axis] += 1; writeVoxel( REGION_INDEX, next, packedId, packedNormal, packedRadiance ); }
 }

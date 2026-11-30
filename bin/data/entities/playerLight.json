@@ -16,14 +16,16 @@
 		"light": {
 			"type": "spot",
 			"color": [1, 1, 1],
-			"power": 30,
-			"fov": 90,
+			// (a Source flashlight: a 45 degree cone, soft at its edge, that reaches 750 units = 19 m (r_flashlightfov, r_flashlightfar); it is not a bright light, the pool it makes is what lets you see)
+			"power": 15,
+			"fov": 45,
+			"cone": { "outer": 22.5, "inner": 14, "exponent": 1 },
 			"bias": {
 				"constant": 1.25,
 				"slope": 1.75,
 				"shader": 0.000005 //0.000000005
 			},
-			"radius": [0.001, 0],
+			"radius": [0.001, 19],
 			"resolution": 512,
 			"shadows": false,
 			"dynamic": true

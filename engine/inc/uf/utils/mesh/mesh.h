@@ -139,6 +139,13 @@ namespace pod {
 			pod::Matrix4f previous;
 
 			pod::Vector4f color = { 1, 1, 1, 1 };
+		#if !UF_ENV_DREAMCAST
+			// ambient light of the object's place as a cube of colours (+x -x +y -y +z -z, world axes), w 1 if any
+			pod::Vector4f ambient[6] = {};
+			alignas(16) uint32_t sky = 0;
+			uint32_t fogColor = 0;
+			float fogStart = 0, fogEnd = 0;
+		#endif
 		};
 	//	Addresses addresses = {};
 	};

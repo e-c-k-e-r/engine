@@ -86,7 +86,8 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 				if ( material.modeCull == pod::Material::CullMode::NONE ) {
 					tag["renderer"]["cull mode"] = "none";
 				}
-				if ( material.modeAlpha == pod::Material::AlphaMode::BLEND ) {
+				// forward tests the world's depth, sky is seen through the sky camera
+				if ( material.modeAlpha == pod::Material::AlphaMode::BLEND && graphic.descriptor.aux != 1 ) {
 					graphic.descriptor.renderTarget = 1;
 				}
 			}
@@ -298,6 +299,9 @@ void uf::graph::process( pod::Graph& graph ) {
 		}
 	}
 
+	// sky of the graph (a Source map's `skyname`) is what the scene shows behind the world
+	if ( graph.metadata["sky"]["image"].is<uf::stl::string>() ) storage.sky = graph.metadata["sky"]["image"].as<uf::stl::string>();
+
 	// process cubemaps
 	ext::json::forEach( graph.metadata["cubemaps"], [&]( const ext::json::Value& value ) {
 		auto name = value.as<uf::stl::string>();
@@ -363,7 +367,7 @@ void uf::graph::process( pod::Graph& graph ) {
 
 			texture.loadFromImage( image );
 		#if UF_ENV_DREAMCAST
-			image.clear();
+			if ( storage.lightLayers.atlases.count( key ) == 0 ) image.clear();
 		#endif
 		}
 	}
@@ -684,8 +688,8 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			// get mass
 			float baseMass = graph.metadata["valve"]["models"][meshName]["mass"].as<float>(1.0f);
 			float massScale = metadataValve["massScale"].as<float>(1.0f);
-			// flag as static (only a prop_physics or a func_physbox is simulated in Source: prop_dynamic and prop_static never move by themselves)
-			if ( !( node.name.starts_with("prop_physics") || node.name == "func_physbox" ) || motionDisabled ) massScale = 0;
+			// flag as static, only prop_physics and func_physbox are simulated in Source
+			if ( !( node.name.starts_with("prop_physics") || node.name == "func_physbox" ) || motionDisabled || metadataValve["skyboxed"].as<bool>(false) ) massScale = 0;
 			float mass = baseMass * massScale;
 
 			node.metadata["physics"]["type"] = massScale ? "obb" : "mesh";
@@ -717,6 +721,13 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			if ( ext::json::isNull( node.metadata["physics"] ) ) {
 				node.metadata["physics"]["type"] = "mesh";
 				node.metadata["physics"]["category"] = "static";
+			}
+		}
+		// bind lights that are switched or run a pattern (the sun has neither)
+		else if ( node.name == "light" || node.name == "light_spot" || node.name == "light_dynamic" || ( node.name == "light_environment" && metadataValve["style"].as<int>(0) >= 32 ) ) {
+			const bool switched = metadataValve["targetname"].is<uf::stl::string>() && !metadataValve["targetname"].as<uf::stl::string>().empty();
+			if ( switched || metadataValve["style"].as<int>(0) != 0 || metadataValve["pattern"].is<uf::stl::string>() || ( metadataValve["spawnflags"].as<int>(0) & 1 ) != 0 ) {
+				loadJson["assets"].emplace_back("ent://scripts/valve/light.lua");
 			}
 		}
 		// bind ladder
@@ -918,6 +929,9 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			metadataLight["radius"][1] = 0.001;
 			metadataLight["power"] = power;
 
+			// a source light's own falloff: the importer made its power the one at distance 0 and its range where it ends
+			if ( l.attenuation[0] + l.attenuation[1] + l.attenuation[2] > 0.0f ) for ( size_t i = 0; i < 3; ++i ) metadataLight["attenuation"][i] = l.attenuation[i];
+
 			metadataLight["color"][0] = l.color.x;
 			metadataLight["color"][1] = l.color.y;
 			metadataLight["color"][2] = l.color.z;
@@ -925,11 +939,67 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			metadataLight["shadows"] = graphMetadataJson["lights"]["shadows"].as<bool>();
 			metadataLight["dynamic"] = false;
 
-		/*
-			if ( uf::string::matched( node.name, R"(/\bspot\b/)" ) ) {
+			// where a source light points, a `pitch` key is the angle turned over
+			auto pointLikeSource = [&]( ext::json::Value& valve ) {
+				if ( valve["parentname"].is<uf::stl::string>() && !valve["parentname"].as<uf::stl::string>().empty() ) return;
+				pod::Vector3f angles = { 0, 0, 0 };
+				if ( valve["angles"].is<uf::stl::string>() ) {
+					uf::stl::string text = uf::string::replace( valve["angles"].as<uf::stl::string>(), " ", "," );
+					ext::json::Value parsed; ext::json::decode( parsed, FMT_FORMAT( "[{}]", text ) );
+					angles = uf::vector::decode( parsed, angles );
+				}
+				if ( !ext::json::isNull( valve["pitch"] ) ) angles.x = -valve["pitch"].as<float>( 0.0f );
+				const float pitch = angles.x * (3.14159265358979f / 180.0f), yaw = angles.y * (3.14159265358979f / 180.0f);
+				const pod::Vector3f source = { std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), -std::sin(pitch) };
+				const pod::Vector3f direction = { -source.y, source.z, source.x };
+				const pod::Vector3f forward = { 0, 0, 1 };
+				const float cosine = uf::vector::dot( forward, direction );
+				if ( cosine > 0.99999f ) node.transform.orientation = uf::quaternion::identity();
+				else if ( cosine < -0.99999f ) node.transform.orientation = uf::quaternion::axisAngle( pod::Vector3f{ 1, 0, 0 }, 3.14159265358979f );
+				else node.transform.orientation = uf::quaternion::axisAngle( uf::vector::normalize( uf::vector::cross( forward, direction ) ), std::acos( cosine ) );
+			};
+
+			// Source spot: `_cone` degrees, full within `_inner_cone`, `_exponent` falloff (Hammer 45, 30, 1)
+			if ( node.name == "light_spot" ) {
+				auto& valve = node.metadata["valve"];
+				const float outer = valve["_cone"].as<float>( 45.0f );
+				const float inner = std::min( valve["_inner_cone"].as<float>( 30.0f ), outer );
 				metadataLight["type"] = "spot";
+				metadataLight["cone"]["outer"] = outer;
+				metadataLight["cone"]["inner"] = inner;
+				metadataLight["cone"]["exponent"] = valve["_exponent"].as<float>( 1.0f );
+				// a shadow map is a frustum, not a hemisphere
+				metadataLight["fov"] = std::clamp( outer * 2.0f, 10.0f, 170.0f );
+				pointLikeSource( valve );
 			}
-		*/
+			else if ( node.name == "light_environment" ) {
+				auto& valve = node.metadata["valve"];
+				int32_t first = -1;
+				for ( size_t i = 0; first < 0 && i < graph.nodes.size(); ++i ) if ( graph.nodes[i].name == "light_environment" ) first = (int32_t) i;
+
+				float red = 255.0f, green = 255.0f, blue = 255.0f, brightness = 200.0f;
+				if ( valve["_light"].is<uf::stl::string>() ) {
+					std::istringstream stream( valve["_light"].as<uf::stl::string>() );
+					stream >> red >> green >> blue;
+					if ( !( stream >> brightness ) ) brightness = 200.0f;
+				}
+				auto& sun = graphMetadataJson["lights"]["sun"];
+				metadataLight["type"] = "directional";
+				metadataLight["color"][0] = std::pow( red / 255.0f, 2.2f );
+				metadataLight["color"][1] = std::pow( green / 255.0f, 2.2f );
+				metadataLight["color"][2] = std::pow( blue / 255.0f, 2.2f );
+				metadataLight["power"] = index == first ? brightness / 255.0f * sun["scale"].as<float>( 1.0f ) : 0.0f;
+				// cascade reach and biases are in the shader and behavior, a scene's graph metadata `lights.sun` may say otherwise
+				metadataLight["shadows"] = sun["shadows"].as<bool>( true );
+				metadataLight["resolution"] = sun["resolution"].as<int>( 2048 );
+				if ( ext::json::isArray( sun["cascades"] ) ) metadataLight["cascades"] = sun["cascades"];
+				metadataLight["bias"]["constant"] = 0.0f;
+				metadataLight["bias"]["slope"] = 0.0f;
+				metadataLight["bias"]["shader"] = 0.0f;
+				metadataLight["global"] = true;
+				metadataLight["spread"] = valve["SunSpreadAngle"].as<float>( 0.0f );
+				pointLikeSource( valve );
+			}
 		/*
 			if ( ext::json::isArray( graphMetadataJson["lights"]["radius"] ) ) {
 				metadataLight["radius"] = graphMetadataJson["lights"]["radius"];
@@ -1006,6 +1076,24 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			.previous = model,
 			.color = {1, 1, 1, 1},
 		};
+		uf::graph::ambientFromMetadata( node.metadata, storage.objects[objectKeyName] );
+	#if !UF_ENV_DREAMCAST
+		if ( node.name == "skybox" || node.metadata["valve"]["skyboxed"].as<bool>( false ) ) {
+			auto& object = storage.objects[objectKeyName];
+			object.sky = 1;
+			auto& fog = graph.metadata["sky"]["fog"];
+			if ( ext::json::isObject( fog ) ) {
+				auto channel = [&]( size_t i ) { return (uint32_t) std::clamp( fog["color"][i].as<float>( 0.0f ), 0.0f, 255.0f ); };
+				object.fogColor = channel( 0 ) | ( channel( 1 ) << 8 ) | ( channel( 2 ) << 16 ) | 0x1000000u;
+				object.fogStart = fog["start"].as<float>( 0.0f );
+				object.fogEnd = fog["end"].as<float>( 0.0f );
+			}
+		}
+	#endif
+		// what moves is given the light of the place it moves to (a prop the physics moves, what a graph or a node says: `ambient: "probe"`, or `ambient.follow` in the graph's metadata)
+		if ( node.metadata["physics"]["category"].as<uf::stl::string>("") == "dynamic" || ( node.metadata["ambient"].is<uf::stl::string>() && node.metadata["ambient"].as<uf::stl::string>() == "probe" ) || graphMetadataJson["ambient"]["follow"].as<bool>( false ) ) {
+			storage.ambientFollowers.insert( objectKeyName );
+		}
 
 		if ( node.skin >= 0 && node.skin < graph.skins.size() ) {
 			// it has its room in the joints now: the next skinned object's offset starts where the ones before end, so an empty list would put them all at 0

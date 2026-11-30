@@ -57,7 +57,20 @@ namespace pod {
 		int32_t typeMap = 0;
 		int32_t indexMap = -1;
 		float depthBias = 0;
+
+		// spot: direction (world space) and cosines of the cone's half angles, light between them raised to `exponent`
+		// no cone is cosOuter -1; the graph cache keeps the struct's size, see decode.cpp
+		pod::Vector3f direction = { 0, 0, 1 };
+		alignas(4) float cosOuter = -1.0f;
+		alignas(4) float cosInner = -1.0f;
+		alignas(4) float exponent = 1.0f;
+		alignas(4) float cascadeNear = 0.0f;
+		alignas(4) float cascadeFar = 0.0f;
+		alignas(4) float spread = 0.0f;
+		// light falloff 1 / (a0 + a1 d + a2 d^2), d in metres (min 1 cm), all 0 is 1 / (1 + d^2)
+		alignas(4) float attenuation[3] = {};
 	};
+	static_assert( sizeof(pod::Light) == 224, "the light buffer is read by the shaders (structs.slangh) and by the graph cache: change both" );
 	//
 	struct UF_API Skin {
 		uf::stl::string name = "";

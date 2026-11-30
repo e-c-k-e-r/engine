@@ -1,0 +1,121 @@
+// The ambient light an object is given (`test Ambient`)
+#include <uf/engine/graph/graph.h>
+#include <uf/utils/tests/tests.h>
+
+TEST(Ambient_AnObjectTakesSixColoursFromItsNodesMetadata, {
+	ext::json::Value metadata;
+	for ( size_t i = 0; i < 6; ++i ) for ( size_t j = 0; j < 3; ++j ) metadata["ambient"][i][j] = 0.1f * (float) ( i + 1 ) + 0.01f * (float) j;
+	pod::Instance::Object object;
+	EXPECT_FLOAT_EQ( object.ambient[0].w, 0.0f ); // none until it is given
+	EXPECT_TRUE( uf::graph::ambientFromMetadata( metadata, object ) );
+	EXPECT_FLOAT_EQ( object.ambient[0].x, 0.1f );
+	EXPECT_FLOAT_EQ( object.ambient[5].z, 0.62f );
+	EXPECT_FLOAT_EQ( object.ambient[3].w, 1.0f );
+})
+
+TEST(Ambient_AGraphMadeBeforeTheKeyWasTheNodesOwnStillHasItsAmbient, {
+	ext::json::Value metadata;
+	for ( size_t i = 0; i < 6; ++i ) for ( size_t j = 0; j < 3; ++j ) metadata["valve"]["ambient"][i][j] = (float) i;
+	pod::Instance::Object object;
+	EXPECT_TRUE( uf::graph::ambientFromMetadata( metadata, object ) );
+	EXPECT_FLOAT_EQ( object.ambient[4].y, 4.0f );
+})
+
+TEST(Ambient_WhatIsNotSixColoursIsNoAmbient, {
+	pod::Instance::Object object;
+	ext::json::Value none;
+	EXPECT_FALSE( uf::graph::ambientFromMetadata( none, object ) );
+	ext::json::Value few;
+	for ( size_t i = 0; i < 5; ++i ) for ( size_t j = 0; j < 3; ++j ) few["ambient"][i][j] = 1.0f;
+	EXPECT_FALSE( uf::graph::ambientFromMetadata( few, object ) );
+	ext::json::Value short_;
+	for ( size_t i = 0; i < 6; ++i ) short_["ambient"][i][0] = 1.0f; // a colour of one number
+	EXPECT_FALSE( uf::graph::ambientFromMetadata( short_, object ) );
+	EXPECT_FLOAT_EQ( object.ambient[0].w, 0.0f ); // and it was left as it was
+})
+
+namespace {
+	// a probe whose six colours are all `light`
+	void probe( pod::AmbientProbes& probes, float x, float y, float z, float light ) {
+		pod::Vector3f cube[6];
+		for ( auto& c : cube ) c = { light, light * 0.5f, light * 0.25f };
+		probes.add( { x, y, z }, cube );
+	}
+}
+
+TEST(Ambient_TheLightAboutAPlaceIsThatOfTheProbesNearIt, {
+	pod::AmbientProbes probes;
+	pod::Vector3f cube[6];
+	EXPECT_FALSE( probes.sample( { 0, 0, 0 }, cube ) ); // none
+
+	probe( probes, 0, 0, 0, 1.0f );
+	probe( probes, 1, 0, 0, 3.0f );
+	probe( probes, 50, 0, 0, 9.0f ); // far, in another cell
+	// at the first: it counts most, the second a little, the far one not at all
+	EXPECT_TRUE( probes.sample( { 0, 0, 0 }, cube ) );
+	EXPECT_GT( cube[0].x, 1.0f ); EXPECT_LT( cube[0].x, 2.0f );
+	EXPECT_NEAR( cube[0].y, cube[0].x * 0.5f, 1.0e-4f );
+	// halfway between the two: the mean
+	EXPECT_TRUE( probes.sample( { 0.5f, 0, 0 }, cube ) );
+	EXPECT_NEAR( cube[4].x, 2.0f, 1.0e-4f );
+	// by the far one it is that one's
+	EXPECT_TRUE( probes.sample( { 50, 0.5f, 0 }, cube ) );
+	EXPECT_NEAR( cube[2].x, 9.0f, 1.0e-4f );
+	// and a place with none within reach has none
+	EXPECT_FALSE( probes.sample( { 20, 0, 0 }, cube ) );
+	EXPECT_FALSE( probes.sample( { 0, 3.0f, 0 }, cube, 2.0f ) ); // 3 metres off, 2 asked for
+	EXPECT_TRUE( probes.sample( { 0, -3.0f, 0 }, cube, 4.0f ) );
+})
+
+TEST(Ambient_AnObjectThatMovesTakesTheLightOfWhereItGoes, {
+	pod::AmbientProbes probes;
+	probe( probes, 0, 0, 0, 1.0f );
+	probe( probes, 10, 0, 0, 5.0f );
+	pod::Instance::Object object;
+	pod::Vector3f at = {};
+	bool valid = false;
+
+	// the first time it is always given
+	EXPECT_TRUE( uf::graph::followAmbient( probes, { 0, 0, 0 }, at, valid, object ) );
+	EXPECT_NEAR( object.ambient[0].x, 1.0f, 1.0e-4f );
+	EXPECT_FLOAT_EQ( object.ambient[0].w, 1.0f );
+	// a little way is not: it keeps what it has
+	EXPECT_FALSE( uf::graph::followAmbient( probes, { 0.3f, 0, 0 }, at, valid, object ) );
+	EXPECT_NEAR( object.ambient[0].x, 1.0f, 1.0e-4f );
+	// far enough is
+	EXPECT_TRUE( uf::graph::followAmbient( probes, { 10, 0, 0 }, at, valid, object ) );
+	EXPECT_NEAR( object.ambient[0].x, 5.0f, 1.0e-4f );
+	EXPECT_NEAR( at.x, 10.0f, 1.0e-5f );
+	EXPECT_FALSE( uf::graph::followAmbient( probes, { 100, 0, 0 }, at, valid, object ) );
+	EXPECT_NEAR( object.ambient[0].x, 5.0f, 1.0e-4f );
+	pod::AmbientProbes none;
+	pod::Instance::Object other;
+	bool otherValid = false;
+	EXPECT_FALSE( uf::graph::followAmbient( none, { 0, 0, 0 }, at, otherValid, other ) );
+	EXPECT_FLOAT_EQ( other.ambient[0].w, 0.0f );
+})
+
+TEST(Ambient_TheProbesOfAGraphComeBackFromWhatIsSavedOfThem, {
+	pod::AmbientProbes probes;
+	probe( probes, 1, 2, 3, 0.5f );
+	probe( probes, -4, 5, 6, 2.5f );
+	uf::stl::vector<uint8_t> blob;
+	EXPECT_TRUE( uf::graph::packAmbientProbes( probes, blob ) );
+	EXPECT_EQ( blob.size(), (size_t) ( 2 * 84 ) );
+
+	pod::AmbientProbes back;
+	EXPECT_TRUE( uf::graph::unpackAmbientProbes( blob, back ) );
+	EXPECT_EQ( back.probes.size(), (size_t) 2 );
+	EXPECT_FLOAT_EQ( back.probes[1].position.x, -4.0f );
+	EXPECT_FLOAT_EQ( back.probes[1].cube[3].x, 2.5f );
+	pod::Vector3f cube[6];
+	EXPECT_TRUE( back.sample( { 1, 2, 3 }, cube ) ); // they are in the grid again
+	EXPECT_NEAR( cube[0].x, 0.5f, 0.05f );
+
+	// what is not whole is not taken, and nothing is nothing
+	blob.pop_back();
+	pod::AmbientProbes torn;
+	EXPECT_FALSE( uf::graph::unpackAmbientProbes( blob, torn ) );
+	EXPECT_TRUE( torn.empty() );
+	EXPECT_FALSE( uf::graph::packAmbientProbes( pod::AmbientProbes{}, blob ) );
+})

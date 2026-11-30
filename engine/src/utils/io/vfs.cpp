@@ -173,10 +173,12 @@ namespace {
 	bool vfs_mkdir( pod::Mount& mount, const uf::stl::string& file ) {
 		uf::vfs::Lock lock;
 		uf::stl::string path = mount.path + file;
-		#if UF_ENV_DREAMCAST || UF_ENV_LINUX
+		#if UF_ENV_DREAMCAST
 			return false;
 		#else
-			return ::mkdir(path.c_str()) != -1;
+			std::error_code error;
+			std::filesystem::create_directories( path, error );
+			return !error && std::filesystem::is_directory( path, error );
 		#endif
 	}
 

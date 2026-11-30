@@ -1,0 +1,53 @@
+#pragma once
+
+// cone falloff of a spot (Source _cone, _inner_cone, _exponent)
+float spotFactor( Light light, float3 position ) {
+	if ( light.cosOuter <= -1.0 ) return 1.0;
+	const float3 toPoint = position - light.position;
+	const float distance = length( toPoint );
+	if ( distance < 0.00001 ) return 1.0;
+	const float cosAngle = dot( toPoint / distance, light.direction );
+	if ( cosAngle <= light.cosOuter ) return 0.0;
+	if ( cosAngle >= light.cosInner ) return 1.0;
+	return pow( saturate( (cosAngle - light.cosOuter) / (light.cosInner - light.cosOuter) ), light.exponent );
+}
+
+// falloff 1 / (c + l*d + q*d^2) at squared distance, or 1 / (1 + d^2) when it carries none
+bool hasFalloff( Light light ) {
+	return light.attenuation0 + light.attenuation1 + light.attenuation2 > 0.0;
+}
+float lightFalloff( Light light, float distanceSquared ) {
+	if ( !hasFalloff( light ) ) return 1.0 / ( 1.0 + distanceSquared );
+	const float d = max( sqrt( distanceSquared ), 0.01 );
+	return 1.0 / ( light.attenuation0 + light.attenuation1 * d + light.attenuation2 * d * d );
+}
+
+// directional light (type 4, the sun): comes along `direction`, no falloff
+bool isDirectional( Light light ) {
+	return abs(light.type) == 4;
+}
+// the way to the light from a surface, in the space the lighting is done in
+float3 directionToLight( Light light ) {
+#if LIGHTING_IN_WORLD_SPACE
+	return -normalize( light.direction );
+#else
+	return normalize( mul( VIEW_MATRIX, float4( -light.direction, 0 ) ).xyz );
+#endif
+}
+// cascades trade places over the last 15% of the first
+float cascadeFactor( Light light ) {
+	if ( !isDirectional( light ) || light.cascadeFar <= 0.0 ) return 1.0;
+#if BAKING
+	return light.cascadeNear <= 0.0 ? 1.0 : 0.0;
+#else
+	const float distance = length( surface.position.world - surface.ray.origin );
+	float weight = 1.0;
+	if ( light.cascadeNear > 0.0 ) weight *= smoothstep( light.cascadeNear * 0.85, light.cascadeNear, distance );
+	if ( light.cascadeFar < 1.0e8 ) weight *= 1.0 - smoothstep( light.cascadeFar * 0.85, light.cascadeFar, distance );
+	return weight;
+#endif
+}
+// everything but the shadow that keeps a light from a point: spot cone, sun cascade
+float lightWindow( Light light, float3 position ) {
+	return spotFactor( light, position ) * cascadeFactor( light );
+}

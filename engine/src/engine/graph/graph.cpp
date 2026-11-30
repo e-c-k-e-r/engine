@@ -330,6 +330,9 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	}
 	}
 
+	// the lightmaps that change when their lights do
+	uf::graph::updateLightmaps( storage );
+
 	auto& tickCache = storage.tickCache;
 	bool uploadObjects = false;
 	{ UF_PROFILE_ZONE("graph tick: objects");
@@ -345,6 +348,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 				auto& item = cache.items.emplace_back();
 				item.entity = &storage.entities.map[key];
 				item.object = &storage.objects.map[key];
+				item.follows = storage.ambientFollowers.count( key ) > 0;
 			}
 			cache.entitiesRevision = storage.entities.revision; cache.objectsRevision = storage.objects.revision; cache.keys = storage.objects.keys.size();
 			resync = true;
@@ -371,6 +375,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 			if ( moved ) {
 				object.model = uf::transform::model( *item.transform );
 				item.flat = flat; item.flatValid = true;
+				if ( item.follows ) uf::graph::followAmbient( storage.ambientProbes, flat.position, item.ambientAt, item.ambientValid, object );
 			}
 			item.prevStale = moved;
 			out[i] = object;

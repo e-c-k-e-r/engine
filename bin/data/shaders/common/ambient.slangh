@@ -1,0 +1,8 @@
+#pragma once
+
+// ambient colour of the cube face the normal points to, by squared normal component; w = 0 is none
+float3 ambientCube( Object object, float3 n ) {
+	if ( object.ambient[0].w <= 0.0 ) return float3(0.0);
+	const float3 n2 = n * n;
+	return object.ambient[n.x < 0.0 ? 1 : 0].rgb * n2.x + object.ambient[n.y < 0.0 ? 3 : 2].rgb * n2.y + object.ambient[n.z < 0.0 ? 5 : 4].rgb * n2.z;
+}

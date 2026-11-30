@@ -294,6 +294,30 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 		}
 	});
 
+	// what is known of the light about places, for what moves
+	tasks.queue([&]{
+		uf::stl::vector<uint8_t> blob;
+		if ( uf::graph::packAmbientProbes( storage.ambientProbes, blob ) ) {
+			uf::stl::string binName = "ambientprobes.bin";
+			uf::io::write(directory + "/" + binName, blob.data(), blob.size());
+			serializer["ambientProbes"]["buffer"] = binName;
+			serializer["ambientProbes"]["length"] = blob.size();
+		}
+	});
+
+	// the lights that make the lightmaps change (Source styles, Dark animated lights), else a loaded graph has nothing to switch
+	tasks.queue([&]{
+		uf::stl::vector<uint8_t> blob;
+		ext::json::Value json;
+		if ( uf::lightmap::pack( storage.lightLayers, graph.images, json, blob ) ) {
+			uf::stl::string binName = "lightlayers.bin";
+			uf::io::write(directory + "/" + binName, blob.data(), blob.size());
+			json["buffer"] = binName;
+			json["length"] = blob.size();
+			serializer["lightLayers"] = json;
+		}
+	});
+
 	tasks.queue([&]{
 		uf::stl::vector<pod::Primitive> flatPrimitives;
 		size_t totalPrimitives = 0;

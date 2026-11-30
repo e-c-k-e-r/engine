@@ -14,6 +14,8 @@ struct EyeMatrices {
 	column_major float4x4 iProjection;
 	
 	float4 eyePos;
+	// camera of the 3D skybox
+	float4 skyEye;
 };
 
 struct Viewport {
@@ -54,6 +56,21 @@ struct Light {
 	int typeMap;
 	int indexMap;
 	float depthBias;
+
+	// spot direction and cone cosines, cosOuter -1 for no cone
+	float3 direction;
+	float cosOuter;
+	float cosInner;
+	float exponent;
+	// cascade of a directional light: lights what is between these distances from the eye (cascadeFar 0: all)
+	float cascadeNear;
+	float cascadeFar;
+	// a sun's spread (radians): its shadows are softer by it, see shadows.slangh
+	float spread;
+	// falloff 1 / (c + l * d + q * d^2), d in metres, all 0 for the engine's own
+	float attenuation0;
+	float attenuation1;
+	float attenuation2;
 };
 
 struct Material {
@@ -160,6 +177,9 @@ struct Object {
 	column_major float4x4 previous;
 
 	float4 color;
+	// ambient of the place: cube of colours (+x -x +y -y +z -z), w is 1 when it has one
+	float4 ambient[6];
+	uint4 flags;
 };
 
 struct SurfaceMaterial {

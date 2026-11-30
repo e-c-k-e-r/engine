@@ -480,6 +480,17 @@ uint4 uvec2_16x4( uint2 i ) {
 
 #if BUFFER_REFERENCE
 
+#if BARYCENTRIC_CALCULATE
+// where a sky pixel is: ray from the sky's camera against its triangle's plane, depth is cleared for it
+float3 skyPoint( float2 ndc, float3 a, float3 n ) {
+	const float4 eyeNear = mul( ubo.eyes[surface.pass].iProjection, float4( ndc, 0.5, 1.0 ) );
+	const float3 direction = normalize( mul( (float3x3) ubo.eyes[surface.pass].iView, normalize( (eyeNear / eyeNear.w).xyz ) ) );
+	const float3 origin = ubo.eyes[surface.pass].skyEye.xyz;
+	const float facing = dot( direction, n );
+	return origin + direction * ( abs( facing ) > 1.0e-6 ? dot( a - origin, n ) / facing : 0.0 );
+}
+#endif
+
 // vertex buffers are read through physical addresses as tightly packed floats (scalar layout)
 void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 	Triangle tri;
@@ -575,6 +586,12 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 		for ( uint k = 0; k < 3; ++k ) points[k].tangent = float4(tangent, handedness);
 	}
 #if BARYCENTRIC_CALCULATE
+	if ( surface.object.flags.x != 0 ) {
+		const float3 a = mul( surface.object.model, float4( points[0].position, 1 ) ).xyz;
+		const float3 b = mul( surface.object.model, float4( points[1].position, 1 ) ).xyz;
+		const float3 c = mul( surface.object.model, float4( points[2].position, 1 ) ).xyz;
+		surface.position.world = skyPoint( surface.fragCoord, a, normalize( cross( b - a, c - a ) ) );
+	}
 	{
 		const float3 p = mul(inverse( surface.object.model ), float4(surface.position.world, 1)).xyz;
 	
@@ -603,6 +620,14 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 	tri.vertex.position = points[0].position * surface.barycentric[0] + points[1].position * surface.barycentric[1] + points[2].position * surface.barycentric[2];
 	tri.vertex.normal = points[0].normal * surface.barycentric[0] + points[1].normal * surface.barycentric[1] + points[2].normal * surface.barycentric[2];
 	surface.previousPosition = tri.vertex.position;
+#if BARYCENTRIC_CALCULATE
+	if ( surface.object.flags.x != 0 ) {
+		const float3 skyOrigin = ubo.eyes[surface.pass].skyEye.xyz;
+		surface.position.world = mul( surface.object.model, float4( tri.vertex.position, 1.0 ) ).xyz;
+		surface.position.eye = mul( (float3x3) ubo.eyes[surface.pass].view, surface.position.world - skyOrigin );
+		surface.ray.origin = skyOrigin;
+	}
+#endif
 #if SKIN_VERTICES
 	if ( skinned ) {
 		surface.previousPosition = float3(0);
@@ -681,6 +706,13 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 			float4x4 iView = ubo.eyes[surface.pass].iView;
 		#endif
 		float4x4 invModel = inverse(surface.object.model);
+		const bool isSky = surface.object.flags.x != 0;
+		float3 skyA = float3(0);
+		float3 skyN = float3(0, 1, 0);
+		if ( isSky ) {
+			skyA = mul( surface.object.model, float4( points[0].position, 1 ) ).xyz;
+			skyN = normalize( cross( mul( surface.object.model, float4( points[1].position, 1 ) ).xyz - skyA, mul( surface.object.model, float4( points[2].position, 1 ) ).xyz - skyA ) );
+		}
 
 		float3 pA = points[0].position;
 		float3 v0 = points[1].position - pA;
@@ -715,10 +747,16 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 			int2 nCoord = coord + off; \
 			if ( nCoord.x >= 0 && nCoord.y >= 0 && nCoord.x < size.x && nCoord.y < size.y ) { \
 				if ( all(TEXEL_FETCH_ARRAY(samplerId, int3(nCoord, layer), sampleIdx).xy == centerID) ) { \
-					float dN = TEXEL_FETCH_ARRAY(samplerDepth, int3(nCoord, layer), sampleIdx).r; \
 					float2 inUvN = (float2(nCoord) / float2(size)) * 2.0f - 1.0f; \
-					float4 eyeN = mul(iProj, float4(inUvN, dN, 1.0)); \
-					float3 pN = mul(invModel, float4(mul(iView, (eyeN / eyeN.w)).xyz, 1.0)).xyz; \
+					float3 worldN = float3(0); \
+					if ( isSky ) { \
+						worldN = skyPoint( inUvN, skyA, skyN ); \
+					} else { \
+						float dN = TEXEL_FETCH_ARRAY(samplerDepth, int3(nCoord, layer), sampleIdx).r; \
+						float4 eyeN = mul(iProj, float4(inUvN, dN, 1.0)); \
+						worldN = mul(iView, (eyeN / eyeN.w)).xyz; \
+					} \
+					float3 pN = mul(invModel, float4(worldN, 1.0)).xyz; \
 					float3 v2N = pN - pA; \
 					float vN = (d11 * dot(v2N, v0) - d01 * dot(v2N, v1)) / denom; \
 					float wN = (d00 * dot(v2N, v1) - d01 * dot(v2N, v0)) / denom; \

@@ -137,6 +137,9 @@ namespace impl {
 		if ( !header ) return;
 
 		auto& storage = uf::graph::getStorage(graph);
+	#if !UF_ENV_DREAMCAST
+		graph.metadata["ambient"]["follow"] = true;
+	#endif
 		uf::stl::string meshName = "worldspawn";
 		graph.meshes.emplace_back(meshName);
 		graph.primitives.emplace_back(meshName);
@@ -164,6 +167,7 @@ namespace impl {
 
 		uf::stl::vector<ParsedCell> cells( header->numCells );
 		uf::stl::unordered_map<uint32_t, uf::stl::vector<Lightmap>> faceLightmaps;
+		uf::stl::unordered_map<uint32_t, uf::stl::vector<pod::LightmapTile::Layer>> faceLayers;
 
 		for ( uint32_t c = 0; c < cells.size(); ++c ) {
 			auto& cell = cells[c];
@@ -232,11 +236,11 @@ namespace impl {
 						}
 
 						pod::Atlas::hash_t hash;
+						int lightID = -1;
 						if ( layer == 0 ) {
 							hash = FMT_FORMAT("c_{}_p_{}", c, i);
 						} else {
 							int currentLayer = 1;
-							int lightID = -1;
 							for ( int bit = 0; bit < 32; ++bit ) {
 								if ( cell.lmInfos[i].animflags & (1 << bit) ) {
 									if ( currentLayer == layer ) {
@@ -251,7 +255,11 @@ namespace impl {
 							hash = FMT_FORMAT("c_{}_p_{}_anim_{}", c, i, lightID);
 						}
 
-						faceLightmaps[faceID].emplace_back(Lightmap{ std::move(image), hash });
+						if ( layer == 0 ) {
+							faceLightmaps[faceID].emplace_back(Lightmap{ std::move(image), hash });
+						} else {
+							faceLayers[faceID].push_back({ lightID, std::move(image.pixels) });
+						}
 					}
 				} else {
 					reader.skip( totalLmBytes );
@@ -376,6 +384,25 @@ namespace impl {
 					meshlet.indices.emplace_back(indices[t + 1]);
 				}
 
+			#if !UF_ENV_DREAMCAST
+				// a polygon's light is its lightmap's average, as a probe half a metre off along its normal, which nearby objects take as ambient (uf::graph::followAmbient)
+				if ( auto it = faceLightmaps.find( faceID ); it != faceLightmaps.end() && !it->second.empty() ) {
+					const auto& pixels = it->second.front().image.pixels;
+					pod::Vector3f sum = { 0, 0, 0 };
+					const size_t texels = pixels.size() / 4;
+					for ( size_t k = 0; k < texels; ++k ) sum += uf::lightmap::decode( &pixels[k * 4] );
+					if ( texels > 0 ) {
+						sum = sum / (float) texels;
+						pod::Vector3f centre = { 0, 0, 0 };
+						for ( uint8_t v = 0; v < poly.count; ++v ) centre += meshlet.vertices[indices[v]].position;
+						centre = centre / (float) poly.count;
+						const pod::Vector3f normal = uf::vector::normalize( impl::convertPos_NewDark( plane.normal, 1.0f ) );
+						const pod::Vector3f cube[6] = { sum, sum, sum, sum, sum, sum };
+						storage.ambientProbes.add( centre + normal * 0.5f, cube );
+					}
+				}
+			#endif
+
 				unpartitionedMeshlets.emplace_back(std::move(meshlet));
 			}
 		}
@@ -417,7 +444,21 @@ namespace impl {
 				auto it = faceLightmaps.find(faceID);
 				if ( it != faceLightmaps.end() ) {
 					for ( const auto& entry : it->second ) {
-						uf::atlas::add( nodeAtlas, entry.image, entry.hash );
+						// polygon with animated lights is their sum plus the always-on, at starting brightness
+						auto layers = faceLayers.find(faceID);
+						if ( layers != faceLayers.end() && !layers->second.empty() ) {
+							pod::LightmapTile tile;
+							tile.size = { (uint32_t) entry.image.size.x, (uint32_t) entry.image.size.y };
+							tile.base = entry.image.pixels;
+							tile.layers = layers->second;
+							uf::stl::vector<uint8_t> pixels( (size_t) tile.size.x * tile.size.y * 4 );
+							uf::lightmap::composite( tile, storage.lightLayers, pixels.data() );
+							pod::Image summed = entry.image;
+							summed.pixels = std::move( pixels );
+							uf::atlas::add( nodeAtlas, summed, entry.hash );
+						} else {
+							uf::atlas::add( nodeAtlas, entry.image, entry.hash );
+						}
 					}
 				}
 			}
@@ -435,6 +476,21 @@ namespace impl {
 
 				storage.images[imageKey].data = uf::atlas::get( nodeAtlas );
 				storage.textures[textureKey].index = imageID;
+
+				// where the polygons that have animated lights are in it
+				for ( uint32_t faceID : uniqueFaces ) {
+					auto layers = faceLayers.find(faceID);
+					auto lightmaps = faceLightmaps.find(faceID);
+					if ( layers == faceLayers.end() || layers->second.empty() || lightmaps == faceLightmaps.end() || lightmaps->second.empty() ) continue;
+					auto tileIt = nodeAtlas.tiles.find( lightmaps->second.front().hash );
+					if ( tileIt == nodeAtlas.tiles.end() ) continue;
+					pod::LightmapTile tile;
+					tile.coord = tileIt->second.coord;
+					tile.size = tileIt->second.size;
+					tile.base = lightmaps->second.front().image.pixels;
+					tile.layers = layers->second;
+					storage.lightLayers.atlases[imageKey].emplace_back( std::move( tile ) );
+				}
 
 				graph.metadata["lightmaps"][lightmapKey] = textureID;
 			}
@@ -483,6 +539,17 @@ namespace impl {
 		}
 
 		mesh.compile( finalPartitioned, primitives );
+
+		if ( !storage.lightLayers.empty() ) {
+			size_t tiles = 0;
+			for ( auto& pair : storage.lightLayers.atlases ) tiles += pair.second.size();
+			uf::stl::vector<int32_t> ids;
+			for ( auto& pair : storage.lightLayers.atlases ) for ( auto& tile : pair.second ) for ( auto& layer : tile.layers ) if ( std::find( ids.begin(), ids.end(), layer.id ) == ids.end() ) ids.emplace_back( layer.id );
+			std::sort( ids.begin(), ids.end() );
+			uf::stl::string list;
+			for ( size_t i = 0; i < ids.size() && i < 16; ++i ) list += FMT_FORMAT( "{} ", ids[i] );
+			UF_MSG_INFO("Lightmaps with lights that change: {} tiles in {} atlases, {:.1f} KiB, {} lights (objects {}...)", tiles, storage.lightLayers.atlases.size(), storage.lightLayers.bytes() / 1024.0, ids.size(), list);
+		}
 
 		auto nodeID = graph.nodes.size();
 		auto& node = graph.nodes.emplace_back();

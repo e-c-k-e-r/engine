@@ -38,6 +38,7 @@ struct UBO {
 
 #include "../../common/functions.slangh"
 #include "../../common/light.slangh"
+#include "../../common/ambient.slangh"
 // shadows are traced through the voxels everywhere else, not here
 #undef VXGI
 #define VXGI 0
@@ -103,6 +104,7 @@ void main( uint3 dispatchThreadID : SV_DispatchThreadID ) {
 			const Region region = regions[REGION];
 			const float3 uvw = (tUvw + 0.5) / float(max(region.resolution, 1u));
 			surface.position.world = region.minBounds + uvw * (region.maxBounds - region.minBounds);
+			surface.ray.origin = ubo.eyes[0].eyePos.xyz;
 			surface.normal.world = decodeNormals( unpackHalf2x16( voxelNormal[REGION][int3(tUvw)] ) );
 		}
 
@@ -115,7 +117,8 @@ void main( uint3 dispatchThreadID : SV_DispatchThreadID ) {
 		if ( validTextureIndex( surface.instance.lightmapID ) ) {
 			surface.fragment.rgb += surface.material.albedo.rgb;
 		} else {
-			surface.fragment.rgb += surface.material.albedo.rgb * ambient;
+			// (a prop bounces the ambient light of the place it stands in too)
+			surface.fragment.rgb += surface.material.albedo.rgb * ( ambient + ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion );
 		#if PBR
 			pbr();
 		#elif LAMBERT

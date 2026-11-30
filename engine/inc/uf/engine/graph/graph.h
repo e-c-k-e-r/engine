@@ -18,6 +18,8 @@
 #include "mesh.inl"
 #include "scene.inl"
 #include "rig.inl"
+#include "lightmap.inl"
+#include "ambient.inl"
 
 
 namespace pod {
@@ -136,6 +138,13 @@ namespace pod {
 			uf::stl::vector<uf::renderer::TextureCube> shadowCubes;
 			uf::stl::vector<pod::Region> regions;
 
+			// lights that change lightmaps (Source styles, Dark animated lights) and their brightness
+			pod::LightLayers lightLayers;
+
+			// ambient light about places, and objects given the light of their place as they move
+			pod::AmbientProbes ambientProbes;
+			uf::stl::unordered_set<uf::stl::string> ambientFollowers;
+
 			// flattened variants
 			uf::stl::vector<pod::Primitive> flattenedPrimitives;
 
@@ -165,6 +174,9 @@ namespace pod {
 					pod::Transform<> flat;
 					bool flatValid = false;
 					bool prevStale = false;
+					bool follows = false;
+					pod::Vector3f ambientAt = {}; // where it was last given it
+					bool ambientValid = false;
 				};
 				uf::stl::vector<Item> items;
 				uint32_t entitiesRevision = (uint32_t) -1, objectsRevision = (uint32_t) -1;
@@ -182,6 +194,9 @@ namespace pod {
 
 			bool stale = false;
 			bool shouldRebind = false; 
+
+			// key of the sky cube map in `images`, under `mutex` as its graph is processed on another thread
+			uf::stl::string sky;
 
 			std::shared_ptr<std::mutex> mutex = std::make_shared<std::mutex>();
 		}/* storage*/;
@@ -238,6 +253,19 @@ namespace uf {
 		bool UF_API ragdollPin( pod::Graph&, const uf::stl::string& chain, const pod::Vector3f& world, float frequency = 6.0f, float damping = 1.0f, float maxForce = std::numeric_limits<float>::max() );
 		bool UF_API ragdollRelease( pod::Graph&, const uf::stl::string& chain = "" );
 		void UF_API updateAnimation( pod::Graph&, pod::Node& );
+		// light style level: 1 as baked, 0 off, atlases remade next tick
+		void UF_API setLightLevel( pod::Graph::Storage&, int32_t id, float level );
+		void UF_API setLightLevel( int32_t id, float level ); // the current scene's
+		float UF_API lightLevel( int32_t id );
+		// ambient of an object's place from node metadata, six colours (+x -x +y -y +z -z), false when none
+		bool UF_API ambientFromMetadata( ext::json::Value& metadata, pod::Instance::Object& object );
+		// Gives an object that moves the ambient light of the place it has moved to: the probes' light there, when it is `step` metres or more from where it was last given it (`at`, which is where it was then; a
+		// first time, `valid` false, is always). True when it was given. An object with no probes about it is left as it was
+		// What a graph keeps of its probes when it is saved (the probes as they are, one after the other), and the other way
+		bool UF_API packAmbientProbes( const pod::AmbientProbes& probes, uf::stl::vector<uint8_t>& blob );
+		bool UF_API unpackAmbientProbes( const uf::stl::vector<uint8_t>& blob, pod::AmbientProbes& probes );
+		bool UF_API followAmbient( const pod::AmbientProbes& probes, const pod::Vector3f& position, pod::Vector3f& at, bool& valid, pod::Instance::Object& object, float step = 0.5f );
+		size_t UF_API updateLightmaps( pod::Graph::Storage&, bool upload = true );
 		void UF_API override( pod::Graph& );
 		void UF_API animate( pod::Graph&, const uf::stl::string&, float = 1, bool = true );
 
@@ -276,6 +304,7 @@ namespace uf {
 		void UF_API preprocess( pod::Graph&, const uf::Serializer& = ext::json::null(), const uf::stl::string& = "" ); // applies pre-processing for format importing
 		void UF_API postprocess( pod::Graph& ); // applies post-processing for format importing
 		void UF_API import( pod::Graph::Storage& to, pod::Graph::Storage& from, bool move = true  ); // moves storage from one to the other
+		size_t UF_API releaseReplacedImages( pod::Graph::Storage& to, pod::Graph::Storage& from, size_t* shared = NULL );
 		uf::stl::string UF_API save( const pod::Graph&, const uf::stl::string& ); // saves a graph to disk
 
 		uf::stl::string UF_API print( const pod::Graph& graph );
@@ -290,6 +319,21 @@ namespace uf {
 		pod::Material UF_API getMaterial( pod::Graph& graph, size_t id );
 		pod::Primitive UF_API getPrimitive( pod::Graph& graph, size_t id );
 		pod::Instance UF_API getInstance( pod::Graph& graph, size_t id );
+	}
+}
+
+namespace uf {
+	namespace lightmap {
+		// RGBE as the atlases have it: light is (byte / 255) * 2^(exponent byte - 128)
+		pod::Vector3f UF_API decode( const uint8_t* rgbe );
+		void UF_API encode( const pod::Vector3f& color, uint8_t* rgbe );
+		float UF_API level( const pod::LightLayers&, int32_t id );
+		// source light styles 1 to 12 (0 is steady), brightness at a time
+		float UF_API preset( int32_t style, double seconds );
+		void UF_API composite( const pod::LightmapTile&, const pod::LightLayers&, uint8_t* out );
+		// layers of the graph's atlases when saved: structure in `json`, pixels in `blob`
+		bool UF_API pack( const pod::LightLayers& lights, const uf::stl::vector<uf::stl::string>& imageKeys, ext::json::Value& json, uf::stl::vector<uint8_t>& blob );
+		bool UF_API unpack( ext::json::Value& json, const uf::stl::vector<uint8_t>& blob, const uf::stl::string& keyPrefix, pod::LightLayers& lights );
 	}
 }
 

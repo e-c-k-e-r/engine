@@ -1,0 +1,29 @@
+{
+	"import": "/light.json",
+	"name": "t_light",
+	"assets": [
+		"ent://scripts/valve/io.lua",
+		"ent://scripts/valve/light.lua"
+	],
+	"transform": {
+		"position": [
+			0,
+			30,
+			0
+		]
+	},
+	"metadata": {
+		"valve": {
+			"classname": "light",
+			"targetname": "t_light",
+			"style": 0,
+			"spawnflags": 0
+		},
+		"light": {
+			"type": "point",
+			"power": 5,
+			"shadows": false,
+			"dynamic": false
+		}
+	}
+}

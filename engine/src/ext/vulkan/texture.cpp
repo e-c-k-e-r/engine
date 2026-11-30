@@ -862,6 +862,39 @@ void ext::vulkan::Texture::update( void* data, VkDeviceSize bufferSize, VkImageL
 
 	this->updateDescriptors();
 }
+void ext::vulkan::Texture::updateRegion( const void* data, VkDeviceSize bufferSize, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t layer ) {
+	if ( w == 0 || h == 0 || x + w > width || y + h > height ) return;
+	auto& device = *this->device;
+
+	VkImageSubresourceRange subresourceRange = {};
+	subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	subresourceRange.baseMipLevel = 0;
+	subresourceRange.baseArrayLayer = layer;
+	subresourceRange.levelCount = this->mips;
+	subresourceRange.layerCount = 1;
+
+	VkBufferImageCopy bufferCopyRegion = {};
+	bufferCopyRegion.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	bufferCopyRegion.imageSubresource.mipLevel = 0;
+	bufferCopyRegion.imageSubresource.baseArrayLayer = layer;
+	bufferCopyRegion.imageSubresource.layerCount = 1;
+	bufferCopyRegion.imageOffset = { (int32_t) x, (int32_t) y, 0 };
+	bufferCopyRegion.imageExtent = { w, h, 1 };
+	bufferCopyRegion.bufferOffset = 0;
+
+	Buffer staging = device.fetchTransientBuffer( (void*) data, bufferSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT );
+	auto commandBuffer = device.fetchCommandBuffer(QueueEnum::GRAPHICS);
+
+	const VkImageLayout targetImageLayout = this->layout;
+	setImageLayout( commandBuffer, image, layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, subresourceRange );
+	vkCmdCopyBufferToImage( commandBuffer, staging.buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bufferCopyRegion );
+	if ( this->mips > 1 ) this->generateMipmaps( commandBuffer.handle, layer );
+	setImageLayout( commandBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, targetImageLayout, subresourceRange );
+	device.flushCommandBuffer( commandBuffer );
+
+	this->layout = targetImageLayout;
+	this->updateDescriptors();
+}
 void ext::vulkan::Texture::generateMipmaps( VkCommandBuffer commandBuffer, uint32_t layer ) {
 	auto& device = *this->device;
 

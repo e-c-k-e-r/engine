@@ -12,6 +12,7 @@ uf::stl::unordered_map<uf::stl::string, uf::stl::string> ext::lua::modules;
 #include <uf/utils/serialize/serializer.h>
 #include <uf/engine/asset/asset.h>
 #include <uf/engine/object/object.h>
+#include <uf/engine/graph/graph.h>
 #include <uf/engine/object/behaviors/lua.h>
 #include <uf/utils/string/io.h>
 #include <uf/utils/string/ext.h>
@@ -257,6 +258,24 @@ namespace binds {
 			return uf::string::si( value, unit, precision );
 		};
 	}
+	namespace lightmaps {
+		void setLevel( int32_t id, float level ) { uf::graph::setLightLevel( id, level ); }
+		float getLevel( int32_t id ) { return uf::graph::lightLevel( id ); }
+	}
+	namespace ambient {
+		sol::table at( const pod::Vector3f& position ) {
+			auto result = ext::lua::createTable();
+			auto& storage = uf::graph::getStorage( uf::scene::getCurrentScene() );
+			pod::Vector3f cube[6];
+			if ( !storage.ambientProbes.sample( position, cube ) ) return result;
+			for ( size_t i = 0; i < 6; ++i ) {
+				auto color = ext::lua::createTable();
+				color[1] = cube[i].x; color[2] = cube[i].y; color[3] = cube[i].z;
+				result[i + 1] = color;
+			}
+			return result;
+		}
+	}
 	namespace io {
 		void print( sol::variadic_args va ) {
 			size_t count = va.size();
@@ -382,6 +401,17 @@ void ext::lua::initialize() {
 		
 	//	string.set("match", UF_LUA_C_FUN(uf::string::match));
 		string.set("matched", UF_LUA_C_FUN(uf::string::matched));
+	}
+	// `lightmaps` table: brightness of the lights that change a map's lightmaps (source light styles, dark's animated lights by object number), 1 as baked, 0 off
+	{
+		auto lightmaps = state["lightmaps"].get_or_create<sol::table>();
+		lightmaps.set("setLevel", UF_LUA_C_FUN(::binds::lightmaps::setLevel));
+		lightmaps.set("getLevel", UF_LUA_C_FUN(::binds::lightmaps::getLevel));
+	}
+	// `ambient` table
+	{
+		auto ambient = state["ambient"].get_or_create<sol::table>();
+		ambient.set("at", UF_LUA_C_FUN(::binds::ambient::at));
 	}
 	// `io` table
 	{

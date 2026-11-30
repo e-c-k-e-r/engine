@@ -36,7 +36,8 @@ float4 voxelTrace( inout Ray ray, float aperture, float maxDistance ) {
 
 	float startBias = (aperture == 0.0) ? -tDelta : 0.0;
 	ray.distance = tStart + startBias;
-	ray.distance += tDelta * rand2(float2(globalInvocationID.xy)) * 0.5;
+	// (the start of the ray is moved by up to a fifth of a step by interleaved gradient noise: the steps of every ray of a neighbourhood fall at the same places in their voxels without it, which is bands of the voxels' layers; white noise there was a speckle)
+	ray.distance += tDelta * interleavedGradientNoise( float2(globalInvocationID.xy) ) * 0.2;
 
 	float4 color = float4(0);
 	float occlusion = 0;
@@ -185,4 +186,4 @@ void indirectLightingVXGI() {
 		surface.fragment.rgb += (1.0 - surface.material.albedo.a) * radiance.rgb;
 	}
 #endif
-}
+}

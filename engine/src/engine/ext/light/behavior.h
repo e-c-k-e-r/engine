@@ -22,6 +22,16 @@ namespace ext {
 			bool shadows = false;
 			int32_t type = 1;
 			bool global = false;
+			// spot cone in degrees from its axis: none past outer, whole within inner, `exponent` between
+			float coneOuter = 45.0f;
+			float coneInner = 33.75f;
+			float coneExponent = 1.0f;
+			// how wide a sun looks in degrees (source's SunSpreadAngle), softens its shadows
+			float spread = 0.0f;
+			// a point or spot light's falloff (see pod::Light::attenuation): all 0 is the engine's own
+			float attenuation[3] = { 0.0f, 0.0f, 0.0f };
+			// cascade reach of a directional light in metres from the eye
+			uf::stl::vector<float> cascades = { 6.0f, 20.0f, 60.0f, 180.0f };
 			struct {
 				uf::stl::string mode = "in-range";
 				float limiter = 0.0f;

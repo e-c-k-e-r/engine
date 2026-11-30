@@ -286,9 +286,12 @@ void populateSurface() {
 		cNDC /= cNDC.w;
 
 		surface.motion = (pNDC.xy - cNDC.xy) * 0.5;
+		if ( surface.object.flags.x != 0 ) surface.motion = float2(0);
 	}
 
 }
+
+#include "../../../common/ambient.slangh"
 
 void directLighting() {
 #if VXGI
@@ -310,6 +313,8 @@ void directLighting() {
 #endif
 
 	surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
+	// (what is lightmapped has the world's light in its lightmap)
+	if ( !surface.material.lightmapped ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
 	surface.light.rgb += surface.material.indirect.rgb; // add indirect lighting
 #if PBR
 	pbr();
@@ -320,9 +325,18 @@ void directLighting() {
 #endif
 
 	surface.fragment.rgb += surface.light.rgb;
+
+	if ( surface.object.flags.x != 0 && ( surface.object.flags.y & 0x1000000u ) != 0 ) {
+		const float fogStart = asfloat( surface.object.flags.z ), fogEnd = asfloat( surface.object.flags.w );
+		const float3 fogColor = float3( surface.object.flags.y & 255u, ( surface.object.flags.y >> 8 ) & 255u, ( surface.object.flags.y >> 16 ) & 255u ) / 255.0;
+		const float fogged = saturate( ( length( surface.position.world - ubo.eyes[surface.pass].skyEye.xyz ) - fogStart ) / max( fogEnd - fogStart, 0.0001 ) );
+		surface.fragment.rgb = lerp( surface.fragment.rgb, fogColor, fogged );
+	}
 }
 
 void indirectLighting() {
+	// (the voxels and the rays are of the world, and what is of the sky is not in it)
+	if ( surface.object.flags.x != 0 ) return;
 	uint scale = 0;
 #if RT
 	++scale;
