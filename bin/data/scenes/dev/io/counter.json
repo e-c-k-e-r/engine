@@ -1,0 +1,69 @@
+{
+	"type": "Object",
+	"name": "t_counter",
+	"assets": [
+		"ent://scripts/valve/io.lua",
+		"ent://scripts/valve/counter.lua"
+	],
+	"metadata": {
+		"valve": {
+			"startvalue": 0,
+			"min": 0,
+			"max": 3,
+			"classname": "math_counter",
+			"targetname": "t_counter",
+			"connections": [
+				{
+					"output": "OnHitMax",
+					"target": "t_sink",
+					"input": "Hit",
+					"parameter": "max",
+					"delay": 0.0,
+					"times": -1
+				},
+				{
+					"output": "OnHitMin",
+					"target": "t_sink",
+					"input": "Hit",
+					"parameter": "min",
+					"delay": 0.0,
+					"times": -1
+				},
+				{
+					"output": "OnGetValue",
+					"target": "t_sink",
+					"input": "Hit",
+					"parameter": "get",
+					"delay": 0.0,
+					"times": -1
+				}
+			]
+		},
+		"connections": [
+			{
+				"output": "OnHitMax",
+				"target": "t_sink",
+				"input": "Hit",
+				"parameter": "max",
+				"delay": 0.0,
+				"times": -1
+			},
+			{
+				"output": "OnHitMin",
+				"target": "t_sink",
+				"input": "Hit",
+				"parameter": "min",
+				"delay": 0.0,
+				"times": -1
+			},
+			{
+				"output": "OnGetValue",
+				"target": "t_sink",
+				"input": "Hit",
+				"parameter": "get",
+				"delay": 0.0,
+				"times": -1
+			}
+		]
+	}
+}

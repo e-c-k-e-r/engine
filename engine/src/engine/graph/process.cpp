@@ -686,9 +686,8 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			// get mass
 			float baseMass = graph.metadata["valve"]["models"][meshName]["mass"].as<float>(1.0f);
 			float massScale = metadataValve["massScale"].as<float>(1.0f);
-			// flag as static
-			//if ( node.name.starts_with("prop_static") || motionDisabled ) massScale = 0;
-			massScale = 0;
+			// flag as static (only a prop_physics or a func_physbox is simulated in Source: prop_dynamic and prop_static never move by themselves)
+			if ( !( node.name.starts_with("prop_physics") || node.name == "func_physbox" ) || motionDisabled ) massScale = 0;
 			float mass = baseMass * massScale;
 
 			node.metadata["physics"]["type"] = massScale ? "obb" : "mesh";
@@ -741,7 +740,13 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 				loadJson["assets"].emplace_back("ent://scripts/valve/counter.lua");
 			} else if ( node.name == "logic_case" ) {
 				loadJson["assets"].emplace_back("ent://scripts/valve/case.lua");
+			} else if ( node.name == "logic_auto" ) {
+				loadJson["assets"].emplace_back("ent://scripts/valve/auto.lua");
 			}
+		}
+		// (the counter of the games is a math_counter: there is no logic_counter)
+		else if ( node.name == "math_counter" ) {
+			loadJson["assets"].emplace_back("ent://scripts/valve/counter.lua");
 		}
 		// assume all other funcs are to have a physics body
 		else if ( node.name.starts_with("func_") ) {

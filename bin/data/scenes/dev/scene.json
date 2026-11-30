@@ -10,7 +10,13 @@
 		{ "filename": "./animated.json", "delay": 2 },
 		{ "filename": "./citizen.json", "delay": 2 },
 		{ "filename": "./actor.json", "delay": 2 },
-		{ "filename": "./sack.json", "delay": 2 }
+		{ "filename": "./sack.json", "delay": 2 },
+		{ "filename": "./io/sink.json", "delay": 2 },
+		{ "filename": "./io/relay.json", "delay": 2 },
+		{ "filename": "./io/case.json", "delay": 2 },
+		{ "filename": "./io/counter.json", "delay": 2 },
+		{ "filename": "./io/timer.json", "delay": 2 },
+		{ "filename": "./io/auto.json", "delay": 2 }
 	],
 	"metadata": {
 		"light": {

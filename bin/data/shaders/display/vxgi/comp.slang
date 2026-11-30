@@ -34,6 +34,7 @@ struct UBO {
 [[vk::binding(11, 0)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> voxelNormal[REGIONS];
 [[vk::binding(12, 0)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> voxelRadiance[REGIONS];
 [[vk::binding(13, 0)]] [[vk::image_format("rgba8")]] RWTexture3D<float4> voxelOutput[REGIONS];
+[[vk::binding(14, 0)]] StructuredBuffer<Region, Std140DataLayout> regions; // (the regions' bounds: where a voxel is in the world; bound by the render mode, after the other buffers)
 
 #include "../../common/functions.slangh"
 #include "../../common/light.slangh"
@@ -41,6 +42,11 @@ struct UBO {
 #undef VXGI
 #define VXGI 0
 #include "../../common/shadows.slangh"
+
+// (the opposite of packHalf2x16, which the raster packs the voxels' normals with)
+float2 unpackHalf2x16( uint v ) {
+	return float2( f16tof32( v & 0xFFFF ), f16tof32( v >> 16 ) );
+}
 
 [shader("compute")]
 [numthreads(8, 8, 8)]
@@ -91,6 +97,14 @@ void main( uint3 dispatchThreadID : SV_DispatchThreadID ) {
 		float4 A = unpackUnorm4x8(voxelRadiance[REGION][int3(tUvw)]);
 		A.a = float(uint(A.a * 255.0 + 0.5) & 0xF) / 15.0;
 	#endif
+
+		// where the voxel is and which way its surface faces (the raster stored them: the id and the normal; the position is the voxel's centre in its region), which is what the lights need to light it
+		{
+			const Region region = regions[REGION];
+			const float3 uvw = (tUvw + 0.5) / float(max(region.resolution, 1u));
+			surface.position.world = region.minBounds + uvw * (region.maxBounds - region.minBounds);
+			surface.normal.world = decodeNormals( unpackHalf2x16( voxelNormal[REGION][int3(tUvw)] ) );
+		}
 
 		surface.material.albedo = A;
 		surface.material.metallic = material.factorMetallic;

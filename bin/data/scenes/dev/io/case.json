@@ -1,0 +1,101 @@
+{
+	"type": "Object",
+	"name": "t_case",
+	"assets": [
+		"ent://scripts/valve/io.lua",
+		"ent://scripts/valve/case.lua"
+	],
+	"metadata": {
+		"valve": {
+			"Case01": "red",
+			"Case02": "blue",
+			"Case03": "3",
+			"classname": "logic_case",
+			"targetname": "t_case",
+			"connections": [
+				{
+					"output": "OnCase01",
+					"target": "t_sink",
+					"input": "Hit",
+					"parameter": "c1",
+					"delay": 0.0,
+					"times": -1
+				},
+				{
+					"output": "OnCase02",
+					"target": "t_sink",
+					"input": "Hit",
+					"parameter": "c2",
+					"delay": 0.0,
+					"times": -1
+				},
+				{
+					"output": "OnCase03",
+					"target": "t_sink",
+					"input": "Hit",
+					"parameter": "c3",
+					"delay": 0.0,
+					"times": -1
+				},
+				{
+					"output": "OnDefault",
+					"target": "t_sink",
+					"input": "Hit",
+					"parameter": "cd",
+					"delay": 0.0,
+					"times": -1
+				},
+				{
+					"output": "OnCase03",
+					"target": "!self",
+					"input": "InValue",
+					"parameter": "red",
+					"delay": 0.0,
+					"times": -1
+				}
+			]
+		},
+		"connections": [
+			{
+				"output": "OnCase01",
+				"target": "t_sink",
+				"input": "Hit",
+				"parameter": "c1",
+				"delay": 0.0,
+				"times": -1
+			},
+			{
+				"output": "OnCase02",
+				"target": "t_sink",
+				"input": "Hit",
+				"parameter": "c2",
+				"delay": 0.0,
+				"times": -1
+			},
+			{
+				"output": "OnCase03",
+				"target": "t_sink",
+				"input": "Hit",
+				"parameter": "c3",
+				"delay": 0.0,
+				"times": -1
+			},
+			{
+				"output": "OnDefault",
+				"target": "t_sink",
+				"input": "Hit",
+				"parameter": "cd",
+				"delay": 0.0,
+				"times": -1
+			},
+			{
+				"output": "OnCase03",
+				"target": "!self",
+				"input": "InValue",
+				"parameter": "red",
+				"delay": 0.0,
+				"times": -1
+			}
+		]
+	}
+}

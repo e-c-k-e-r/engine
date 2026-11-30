@@ -12,6 +12,8 @@ end
 local classname = metadataValve["classname"] or "trigger_multiple"
 local wait = tonumber(metadataValve["wait"]) or 0.2
 local isActive = true
+-- (Source's `StartDisabled`, and the `Enable` / `Disable` / `Toggle` inputs: a disabled trigger touches nothing; isActive is only for a trigger_once that has gone off)
+local enabled = (tonumber(metadataValve["StartDisabled"]) or 0) == 0
 
 if classname == "trigger_once" then
 	wait = -1
@@ -20,8 +22,21 @@ end
 local touching = {}
 local nextTriggerTime = 0
 
+ent:addHook("io:Input.%UID%", function( payload )
+	local input = payload.input
+	if input == "Enable" then
+		enabled = true
+	elseif input == "Disable" then
+		enabled = false
+		touching = {}
+	elseif input == "Toggle" then
+		enabled = not enabled
+		if not enabled then touching = {} end
+	end
+end)
+
 ent:bind( "tick", function(self)
-	if not isActive or not physicsBody:initialized() then return end
+	if not isActive or not enabled or not physicsBody:initialized() then return end
 
 	local currentCollisions = {}
 	local collisionEvents = physicsBody:getCollisionEvents()
@@ -40,10 +55,10 @@ ent:bind( "tick", function(self)
 
 			if not touching[uid] then
 				touching[uid] = true
-				ent:queueHook("io:FireOutput.%UID%", { output = "OnStartTouch" }, 0)
+				ent:queueHook("io:FireOutput.%UID%", { output = "OnStartTouch", activator = uid }, 0)
 
 				if wait == -1 or timer:elapsed() >= nextTriggerTime then
-					ent:queueHook("io:FireOutput.%UID%", { output = "OnTrigger" }, 0)
+					ent:queueHook("io:FireOutput.%UID%", { output = "OnTrigger", activator = uid }, 0)
 
 					if wait == -1 then
 						isActive = false
@@ -60,7 +75,7 @@ ent:bind( "tick", function(self)
 	for uid, _ in pairs(touching) do
 		if not currentCollisions[uid] then
 			touching[uid] = nil
-			ent:queueHook("io:FireOutput.%UID%", { output = "OnEndTouch" }, 0)
+			ent:queueHook("io:FireOutput.%UID%", { output = "OnEndTouch", activator = uid }, 0)
 		end
 	end
 end )

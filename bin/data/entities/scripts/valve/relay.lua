@@ -7,10 +7,12 @@ if not timer:running() then
 	timer:start()
 end
 
-local delay = tonumber(metadataValve["delay"]) or 0.0
-local enabled = true
-
-local pendingOutputs = {}
+-- (Source's logic_relay: `Trigger` fires `OnTrigger`; `Enable`/`Disable`/`Toggle` say whether it does; `OnSpawn` fires at the start. The delays are the connections' own)
+local flags = tonumber(metadataValve["spawnflags"]) or 0
+local triggerOnce = (math.floor(flags / 1) % 2) ~= 0
+local enabled = (tonumber(metadataValve["StartDisabled"]) or 0) == 0
+local spent = false
+local spawned = false
 
 ent:addHook("io:Input.%UID%", function( payload )
 	local input = payload.input
@@ -21,23 +23,16 @@ ent:addHook("io:Input.%UID%", function( payload )
 		enabled = false
 	elseif input == "Toggle" then
 		enabled = not enabled
-	else
-		if not enabled then return end
-
-		table.insert(pendingOutputs, {
-			fireTime = timer:elapsed() + math.max(0.0, delay),
-			input = input,
-			parameter = payload.parameter
-		})
+	elseif input == "Trigger" then
+		if not enabled or spent then return end
+		if triggerOnce then spent = true end
+		ent:callHook("io:FireOutput.%UID%", { output = "OnTrigger", activator = payload.activator })
 	end
 end)
 
+-- OnSpawn waits for the rest of the map to have its targets
 ent:bind( "tick", function(self)
-	for i = #pendingOutputs, 1, -1 do
-		local job = pendingOutputs[i]
-		if timer:elapsed() >= job.fireTime then
-			ent:queueHook("io:FireOutput.%UID%", { output = job.input, parameter = job.parameter }, 0)
-			table.remove(pendingOutputs, i)
-		end
-	end
+	if spawned or timer:elapsed() < 1.0 then return end
+	spawned = true
+	ent:callHook("io:FireOutput.%UID%", { output = "OnSpawn" })
 end )

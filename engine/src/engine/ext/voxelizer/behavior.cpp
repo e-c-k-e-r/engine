@@ -213,7 +213,7 @@ void ext::VoxelizerSceneBehavior::initialize( uf::Object& self ) {
 		}
 	#endif
 
-		renderMode.bindCallback( renderMode.CALLBACK_BEGIN, [&]( VkCommandBuffer commandBuffer, size_t _ ){
+		renderMode.bindCallback( renderMode.CALLBACK_BEGIN, [&]( VkCommandBuffer commandBuffer, size_t frame ){
 			VkMemoryBarrier warBarrier = {};
 			warBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
 			warBarrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -258,10 +258,12 @@ void ext::VoxelizerSceneBehavior::initialize( uf::Object& self ) {
 				0, nullptr,
 				0, nullptr
 			);
+			renderMode.gpuMark( commandBuffer, frame, "clear" );
 		});
 
 		// 
-		renderMode.bindCallback( renderMode.CALLBACK_END, [&]( VkCommandBuffer commandBuffer, size_t _ ){
+		renderMode.bindCallback( renderMode.CALLBACK_END, [&]( VkCommandBuffer commandBuffer, size_t frame ){
+			renderMode.gpuMark( commandBuffer, frame, "voxelize" ); // (the render pass before it: the scene drawn into the grid)
 			VkMemoryBarrier fragToCompBarrier = {};
 			fragToCompBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
 			fragToCompBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -281,6 +283,7 @@ void ext::VoxelizerSceneBehavior::initialize( uf::Object& self ) {
 				auto descriptor = blitter.descriptor;
 				blitter.record( commandBuffer, descriptor );
 			}
+			renderMode.gpuMark( commandBuffer, frame, "inject" );
 
 			VkMemoryBarrier compToCompBarrier = {};
 			compToCompBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -350,6 +353,7 @@ void ext::VoxelizerSceneBehavior::initialize( uf::Object& self ) {
 				t.setImageLayout( commandBuffer, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, t.layout, subresourceRange );
 			}
 		#endif
+			renderMode.gpuMark( commandBuffer, frame, "mips" );
 
 			VkMemoryBarrier compToDeferredBarrier = {};
 			compToDeferredBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;

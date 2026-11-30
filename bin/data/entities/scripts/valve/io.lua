@@ -22,6 +22,34 @@ if metadataValve["targetname"] then
 	end
 end
 
+local pendingOutputs = {}
+
+-- how long an output waits for a target that is not there (yet: the entities of a map load as they come, and a target's script may still be loading) before it is given up on
+local PATIENCE = 10.0
+
+-- the entities a name stands for: a targetname, a pattern with `*` in it, or one of Source's own (!self, !player, !caller, !activator)
+local function resolveTargets( name, job )
+	if name == "!self" then return { ent:uid() } end
+	if name == "!player" then
+		local controller = entities.controller()
+		return controller:uid() and { controller:uid() } or nil
+	end
+	if name == "!caller" then return job.caller and { job.caller } or nil end
+	if name == "!activator" then return job.activator and { job.activator } or nil end
+
+	if string.find(name, "*", 1, true) then
+		local pattern = "^" .. string.gsub(string.gsub(name, "[%^%$%(%)%%%.%[%]%+%-%?]", "%%%0"), "%*", ".*") .. "$"
+		local found = {}
+		for tname, uids in pairs(_G.IOTargets) do
+			if string.find(tname, pattern) then
+				for _, uid in ipairs(uids) do table.insert(found, uid) end
+			end
+		end
+		return #found > 0 and found or nil
+	end
+	return _G.IOTargets[name]
+end
+
 ent:addHook("io:Input.%UID%", function(payload)
 	local input = payload.input
 	local param = payload.parameter
@@ -29,15 +57,18 @@ ent:addHook("io:Input.%UID%", function(payload)
 	-- kill
 	if input == "Kill" or input == "KillHierarchy" then
 		entities.destroy(ent)
+	-- the outputs that were told to wait are not to be fired
+	elseif input == "CancelPending" then
+		pendingOutputs = {}
 	-- relays
 	elseif input == "FireUser1" then
-		ent:callHook("io:FireOutput.%UID%", { output = "OnUser1" })
+		ent:callHook("io:FireOutput.%UID%", { output = "OnUser1", activator = payload.activator })
 	elseif input == "FireUser2" then
-		ent:callHook("io:FireOutput.%UID%", { output = "OnUser2" })
+		ent:callHook("io:FireOutput.%UID%", { output = "OnUser2", activator = payload.activator })
 	elseif input == "FireUser3" then
-		ent:callHook("io:FireOutput.%UID%", { output = "OnUser3" })
+		ent:callHook("io:FireOutput.%UID%", { output = "OnUser3", activator = payload.activator })
 	elseif input == "FireUser4" then
-		ent:callHook("io:FireOutput.%UID%", { output = "OnUser4" })
+		ent:callHook("io:FireOutput.%UID%", { output = "OnUser4", activator = payload.activator })
 	-- colors
 	elseif input == "Alpha" then
 		local alphaVal = tonumber(param) / 255.0
@@ -66,31 +97,35 @@ for i = 1, #connections do
 	timesFired[i] = 0
 end
 
-local pendingOutputs = {}
-
 ent:bind("tick", function(self)
 	local currentTime = timer:elapsed()
 
-	for i = #pendingOutputs, 1, -1 do
-		local job = pendingOutputs[i]
-		if currentTime >= job.fireTime then
-			local targetUIDs = _G.IOTargets[job.target]
-			if targetUIDs then
-				for _, targetUID in ipairs(targetUIDs) do
-					local targetEnt = entities.get(targetUID)
-					if targetEnt:uid() then
-						targetEnt:callHook("io:Input." .. targetUID, {
-							input = job.input,
-							parameter = job.parameter,
-							caller = ent:uid()
-						})
-					end
-				end
-			else
-				print("I/O Warning: Targetname '" .. job.target .. "' not found!")
-			end
+	-- the ones that are due, in the order they were queued (Source fires the outputs of a connection list in its order); what they cause is queued after them and goes next tick
+	local due, waiting = {}, {}
+	for _, job in ipairs(pendingOutputs) do
+		if currentTime >= job.fireTime then table.insert(due, job) else table.insert(waiting, job) end
+	end
+	if #due == 0 then return end
+	pendingOutputs = waiting
 
-			table.remove(pendingOutputs, i)
+	for _, job in ipairs(due) do
+		local targetUIDs = resolveTargets( job.target, job )
+		if targetUIDs then
+			for _, targetUID in ipairs(targetUIDs) do
+				local targetEnt = entities.get(targetUID)
+				if targetEnt:uid() then
+					targetEnt:callHook("io:Input." .. targetUID, {
+						input = job.input,
+						parameter = job.parameter,
+						caller = ent:uid(),
+						activator = job.activator
+					})
+				end
+			end
+		elseif currentTime >= job.fireTime + PATIENCE then
+			print("I/O Warning: Targetname '" .. tostring(job.target) .. "' not found!")
+		else
+			table.insert(pendingOutputs, job) -- (not there yet)
 		end
 	end
 end)
@@ -108,12 +143,16 @@ ent:addHook("io:FireOutput.%UID%", function(payload)
 				timesFired[i] = timesFired[i] + 1
 
 				local delay = conn.delay or 0.0
-				
+				-- a connection that gives no parameter passes on the one the output has (the value a counter reports, say)
+				local parameter = conn.parameter
+				if parameter == nil or tostring(parameter) == "" then parameter = payload.parameter end
+
 				table.insert(pendingOutputs, {
 					fireTime = timer:elapsed() + delay,
 					target = conn.target,
 					input = conn.input,
-					parameter = conn.parameter
+					parameter = parameter,
+					activator = payload.activator
 				})
 			end
 		end
@@ -136,8 +175,8 @@ end)
 
 ent:addHook("entity:Use.%UID%", function(payload)
 	if payload.user == ent:uid() then return end
-	ent:callHook("io:FireOutput.%UID%", { output = "OnPlayerUse" })
-	ent:callHook("io:FireOutput.%UID%", { output = "OnUse" })
-	ent:callHook("io:FireOutput.%UID%", { output = "OnPressed" })
-	ent:callHook("io:FireOutput.%UID%", { output = "OnIn" })
+	ent:callHook("io:FireOutput.%UID%", { output = "OnPlayerUse", activator = payload.user })
+	ent:callHook("io:FireOutput.%UID%", { output = "OnUse", activator = payload.user })
+	ent:callHook("io:FireOutput.%UID%", { output = "OnPressed", activator = payload.user })
+	ent:callHook("io:FireOutput.%UID%", { output = "OnIn", activator = payload.user })
 end)
