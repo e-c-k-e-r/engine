@@ -83,3 +83,91 @@ TEST(GraphIdle_ReallocatedBuffersKeepAGraphAwakeUntilTheyAreBound, {
 	uf::ObjectBehavior::tick( o );
 	EXPECT_TRUE( o.sleeping( uf::scene::SLEEP_OBJECT ) );
 })
+
+// Posed skins and the animations that play beside the queue (`test GraphPose`, `test GraphPlayers`): a node with a skin of two joints, the second a unit above the first, which turn about their own places
+namespace {
+	struct Creature {
+		GraphHolder holder;
+		pod::Graph& graph = holder.graph;
+		pod::Skin* skin = NULL;
+		Creature() {
+			graph.metadata["renderer"]["skinned"] = true;
+			graph.nodes.resize( 3 );
+			for ( int32_t i = 0; i < 3; ++i ) graph.nodes[i].index = i;
+			graph.nodes[0].skin = 0; graph.nodes[0].object = 0;
+			graph.nodes[1].parent = 0; graph.nodes[2].parent = 1;
+			graph.nodes[2].transform.position = { 0, 1, 0 };
+			graph.skins.emplace_back( "skin" );
+			skin = &holder.storage.skins["skin"];
+			skin->joints = { 1, 2 };
+			pod::Transform<> rest;
+			skin->inverseBindMatrices = { uf::matrix::identity(), {} };
+			rest.position = { 0, 1, 0 };
+			skin->inverseBindMatrices[1] = uf::matrix::inverse( uf::transform::model( rest ) );
+		}
+		// where a point goes through the joint
+		pod::Vector3f through( size_t joint, const pod::Vector3f& point ) { return uf::matrix::multiply<float>( holder.storage.joints["0"][joint], point, 1.0f ); }
+	};
+}
+
+TEST(GraphPose_ASkinThatIsNotPosedIsInItsBindPose, {
+	Creature c;
+	c.graph.nodes[2].transform.orientation = { 0, 0, std::sqrt( 0.5f ), std::sqrt( 0.5f ) };
+	uf::graph::updateAnimation( c.graph, 0.0f );
+	auto point = c.through( 1, { 0, 2, 0 } );
+	EXPECT_NEAR( point.x, 0.0f, 1.0e-4f ); EXPECT_NEAR( point.y, 2.0f, 1.0e-4f ); // (no animation is playing: the nodes are not looked at)
+})
+
+TEST(GraphPose_APosedSkinMakesItsJointsOnceAndAgainWhenToldItMoved, {
+	Creature c;
+	c.skin->posed = true;
+	c.graph.nodes[2].transform.orientation = { 0, 0, std::sqrt( 0.5f ), std::sqrt( 0.5f ) }; // (a quarter turn about z)
+	uf::graph::updateAnimation( c.graph, 0.0f );
+	auto point = c.through( 1, { 0, 2, 0 } ); // (a unit above the joint, turned about it: a unit to the left of it, level with it)
+	EXPECT_NEAR( point.x, -1.0f, 1.0e-4f ); EXPECT_NEAR( point.y, 1.0f, 1.0e-4f );
+	EXPECT_TRUE( c.skin->settled );
+
+	// a pose does not move: the joints are not made again for a node that was turned back
+	c.graph.nodes[2].transform.orientation = { 0, 0, 0, 1 };
+	uf::graph::updateAnimation( c.graph, 0.0f );
+	point = c.through( 1, { 0, 2, 0 } );
+	EXPECT_NEAR( point.x, -1.0f, 1.0e-4f );
+
+	// until it is told
+	c.skin->settled = false;
+	uf::graph::updateAnimation( c.graph, 0.0f );
+	point = c.through( 1, { 0, 2, 0 } );
+	EXPECT_NEAR( point.x, 0.0f, 1.0e-4f ); EXPECT_NEAR( point.y, 2.0f, 1.0e-4f );
+})
+
+TEST(GraphPlayers_AnAnimationPlaysOnTheNodesOfItsSkinAndLoops, {
+	Creature c;
+	c.skin->posed = true;
+	auto& animation = c.holder.storage.animations["clip"];
+	animation.name = "clip";
+	animation.end = 1.0f;
+	auto& sampler = animation.samplers.emplace_back();
+	sampler.interpolator = "LINEAR";
+	sampler.inputs = { 0.0f, 1.0f };
+	sampler.outputs = { pod::Vector4f{ 0, 0, 0, 1 }, pod::Vector4f{ 0, 0, std::sqrt( 0.5f ), std::sqrt( 0.5f ) } }; // (a quarter turn about z in a second)
+	auto& channel = animation.channels.emplace_back();
+	channel.path = "rotation"; channel.node = 2; channel.sampler = 0;
+	c.graph.animations.emplace_back( "clip" );
+	auto& player = c.graph.players.emplace_back();
+	player.name = "clip"; player.skin = 0; player.loop = true;
+
+	// half way: an eighth of a turn, and the joints follow it
+	uf::graph::updateAnimation( c.graph, 0.5f );
+	EXPECT_NEAR( c.graph.nodes[2].transform.orientation.z, std::sin( 0.125f * 3.14159265f ), 1.0e-3f ); // (a turn of 45 degrees: sin of half of it)
+	auto point = c.through( 1, { 0, 2, 0 } );
+	EXPECT_NEAR( point.x, -std::sqrt( 0.5f ), 1.0e-3f ); EXPECT_NEAR( point.y, 1.0f + std::sqrt( 0.5f ), 1.0e-3f );
+
+	// a second and a quarter in: it has started again, a quarter of the way along
+	uf::graph::updateAnimation( c.graph, 0.75f );
+	EXPECT_NEAR( c.graph.nodes[2].transform.orientation.z, std::sin( 0.0625f * 3.14159265f ), 1.0e-3f );
+
+	// one that does not loop stays at its end
+	player.loop = false;
+	uf::graph::updateAnimation( c.graph, 5.0f );
+	EXPECT_NEAR( c.graph.nodes[2].transform.orientation.z, std::sqrt( 0.5f ), 1.0e-3f );
+})

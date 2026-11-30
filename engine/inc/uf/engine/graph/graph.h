@@ -53,6 +53,14 @@ namespace pod {
 		uf::stl::vector<uf::stl::string> animations;
 		// Animation queue
 		uf::stl::queue<uf::stl::string> sequence;
+		// Animations that go on beside it, each its own and on the nodes of one skin: the creatures of a map each loop one, where the queue is one animation for the whole graph
+		struct Player {
+			uf::stl::string name;
+			int32_t skin = -1; // (what has to make its joints again each time it moves)
+			float speed = 1.0f;
+			bool loop = true;
+		};
+		uf::stl::vector<Player> players;
 
 		struct {
 			struct {

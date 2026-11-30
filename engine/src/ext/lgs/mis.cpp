@@ -125,8 +125,20 @@ namespace impl {
 
 		if ( reader.read(count, chunkLinks) ) {
 			for ( const auto& l : chunkLinks ) {
-				ctx.links.emplace_back(DarkLinkData{l.src, l.dest, l.flavor});
+				ctx.links.emplace_back(DarkLinkData{l.src, l.dest, l.flavor, l.id});
 			}
+		}
+	}
+
+	// the data of the TPath links: a version (the size of a datum), then for each link its id and the datum
+	void parseTerrainPaths( impl::DarkContext& ctx, const impl::DarkDBInvItem& item ) {
+		uf::stl::reader reader(ctx.buffer, item.start(), item.len());
+		if ( !reader.read<uint32_t>() ) return;
+		while ( reader.remaining() >= sizeof(uint32_t) + sizeof(impl::PropertyTerrainPath) ) {
+			const auto* id = reader.read<uint32_t>();
+			const auto* path = reader.read<impl::PropertyTerrainPath>();
+			if ( !id || !path ) break;
+			ctx.terrainPaths[*id] = *path;
 		}
 	}
 
@@ -260,6 +272,10 @@ namespace impl {
 
 		impl::extractProperty( ctx, "Position", 		ctx.properties.position );
 		impl::extractProperty( ctx, "Light", 			ctx.properties.light );
+		impl::extractProperty( ctx, "LightColor", 		ctx.properties.lightColor );
+		impl::extractProperty( ctx, "CretPose", 		ctx.properties.cretPose );
+		impl::extractProperty( ctx, "MotActorTagList", ctx.properties.motActorTags, 0 );
+		impl::extractProperty( ctx, "Scale", 			ctx.properties.scale );
 		impl::extractProperty( ctx, "TransDoor", 		ctx.properties.transDoor );
 		impl::extractProperty( ctx, "RotDoor", 			ctx.properties.rotDoor );
 		impl::extractProperty( ctx, "FrobInfo",			ctx.properties.frobInfo );
@@ -274,6 +290,11 @@ namespace impl {
 		impl::extractProperty( ctx, "SchLoopParams", 	ctx.properties.schLoopParams );
 		impl::extractProperty( ctx, "TripFlags", 		ctx.properties.tripFlags );
 
+		// the creatures' saved poses
+		if ( inventory.count("CRET_SYSTEM") > 0 ) {
+			impl::parseCreatures( ctx, inventory["CRET_SYSTEM"] );
+		}
+
 		// parse schsamp
 		if ( inventory.count("SchSamp") > 0 ) {
 			impl::parseSchSamp( ctx, inventory["SchSamp"] );
@@ -287,6 +308,8 @@ namespace impl {
 		for ( const auto& [ name, item ] : inventory ) {
 			if ( name.starts_with("L$") && !name.starts_with("LD$")) {
 				impl::parsePartitionedLinks( ctx, item );
+			} else if ( name == "LD$TPath" ) {
+				impl::parseTerrainPaths( ctx, item );
 			}
 		}
 
@@ -390,6 +413,7 @@ void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, cons
 	auto mshMount = uf::vfs::mount(ext::zlib::createZipMount("OBJ://", "game://Data/res/MESH.CRF", 1000), true);
 	auto bmpMount = uf::vfs::mount(ext::zlib::createZipMount("OBJ://", "game://Data/res/BITMAP.CRF", 1000), true);
 	auto objMount = uf::vfs::mount(ext::zlib::createZipMount("OBJ://", "game://Data/res/OBJ.CRF", 1000), true);
+	auto motMount = uf::vfs::mount(ext::zlib::createZipMount("MOT://", "game://Data/res/MOTIONS.CRF", 1000), true); // (the poses of the creatures)
 
 	auto sndMount = uf::vfs::mount(ext::zlib::createZipMount("SND://", "game://Data/res/SND.CRF", 1000)); // not temp
 	auto snd2Mount = uf::vfs::mount(ext::zlib::createZipMount("SND://", "game://Data/res/SND2.CRF", 1000)); // not temp
@@ -433,6 +457,10 @@ void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, cons
 
 					if (ctx.fileDatabase.count(baseName) == 0) {
 						ctx.fileDatabase[baseName] = path;
+					}
+					// (and by its whole name, which is how a model of a creature asks for it: CORPSE.gif and CORPSE.pcx are two of one base name)
+					if (ctx.fileDatabase.count(filename) == 0) {
+						ctx.fileDatabase[filename] = path;
 					}
 
 					if (lowerPath.starts_with("fam://")) {

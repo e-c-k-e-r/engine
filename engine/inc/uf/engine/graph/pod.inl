@@ -64,6 +64,10 @@ namespace pod {
 
 		uf::stl::vector<int32_t> joints;
 		uf::stl::vector<pod::Matrix4f> inverseBindMatrices;
+
+		// a pose: the joints are where their nodes were put, not at the bind pose, whether or not an animation is playing. It does not change after that, so the joints' matrices are made once (`settled`; make it false to have them made again)
+		bool posed = false;
+		bool settled = false;
 	};
 
 	struct UF_API Bone {

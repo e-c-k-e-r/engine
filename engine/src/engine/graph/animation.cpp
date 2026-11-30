@@ -96,6 +96,41 @@ namespace {
 	}
 }
 
+namespace {
+	// puts the nodes where an animation has them at its time. It looks for the keys it is between, where the queue's walks all of them: a clip of a hundred and fifty frames on dozens of tracks, for each creature of a map, every tick
+	void sample( pod::Graph& graph, pod::Animation& animation ) {
+		for ( auto& channel : animation.channels ) {
+			if ( !::validNode( graph, channel.node ) || channel.sampler >= animation.samplers.size() ) continue;
+			auto& sampler = animation.samplers[channel.sampler];
+			const size_t count = std::min( sampler.inputs.size(), sampler.outputs.size() );
+			if ( count == 0 || sampler.interpolator != "LINEAR" ) continue;
+			size_t hi = count > 1 ? std::clamp<size_t>( std::upper_bound( sampler.inputs.begin(), sampler.inputs.begin() + count, animation.cur ) - sampler.inputs.begin(), 1, count - 1 ) : 0;
+			const size_t lo = hi > 0 ? hi - 1 : 0;
+			const float span = sampler.inputs[hi] - sampler.inputs[lo];
+			const float a = span > 0.0f ? std::clamp( ( animation.cur - sampler.inputs[lo] ) / span, 0.0f, 1.0f ) : 0.0f;
+			auto& transform = graph.nodes[channel.node].transform;
+			if ( channel.path == "translation" ) transform.position = uf::vector::mix( sampler.outputs[lo], sampler.outputs[hi], a );
+			else if ( channel.path == "rotation" ) transform.orientation = uf::quaternion::normalize( uf::quaternion::slerp( sampler.outputs[lo], sampler.outputs[hi], a ) );
+			else if ( channel.path == "scale" ) transform.scale = uf::vector::mix( sampler.outputs[lo], sampler.outputs[hi], a );
+		}
+	}
+
+	void updatePlayers( pod::Graph& graph, float delta ) {
+		if ( graph.players.empty() ) return;
+		auto& storage = uf::graph::getStorage( graph );
+		for ( auto& player : graph.players ) {
+			auto it = storage.animations.map.find( player.name );
+			if ( it == storage.animations.map.end() ) continue;
+			auto& animation = it->second;
+			animation.cur += delta * player.speed;
+			if ( animation.end > 0.0f ) animation.cur = player.loop ? std::fmod( animation.cur, animation.end ) : std::min( animation.cur, animation.end );
+			::sample( graph, animation );
+			// (its joints are made again: they are not where they were)
+			if ( 0 <= player.skin && player.skin < (int32_t) graph.skins.size() ) storage.skins[graph.skins[player.skin]].settled = false;
+		}
+	}
+}
+
 pod::Node* uf::graph::find( pod::Graph& graph, int32_t index ) {
 	return 0 <= index && index < graph.nodes.size() ? &graph.nodes[index] : NULL;
 }
@@ -250,12 +285,14 @@ OVERRIDE:
 		graph.settings.animations.override.map.clear();
 	}
 UPDATE:
+	::updatePlayers( graph, delta );
 	for ( auto& node : graph.nodes ) uf::graph::updateAnimation( graph, node );
 }
 void uf::graph::updateAnimation( pod::Graph& graph, pod::Node& node ) {
 	auto& storage = uf::graph::getStorage( graph );
 
 	if ( 0 <= node.skin && node.skin < graph.skins.size() ) {
+		{ auto& pose = storage.skins[graph.skins[node.skin]]; if ( pose.posed && pose.settled ) return; } // (a pose does not move)
 		pod::Matrix4f nodeMatrix = ::worldMatrix( graph, node.index );
 		pod::Matrix4f inverseTransform = uf::matrix::inverse( nodeMatrix );
 
@@ -280,7 +317,7 @@ void uf::graph::updateAnimation( pod::Graph& graph, pod::Node& node ) {
 			if ( ragdolled ) {
 				auto transform = uf::transform::flatten( node.entity->getComponent<pod::Transform<>>() );
 				matrix = invArmatureMatrix * uf::transform::model( transform );
-			} else if ( graph.settings.animations.override.a >= 0 || !graph.sequence.empty() ) {
+			} else if ( skin.posed || graph.settings.animations.override.a >= 0 || !graph.sequence.empty() ) {
 				matrix = ::worldMatrix(graph, nodeID);
 			} else {
 				joints[i] = matrix;
@@ -289,6 +326,7 @@ void uf::graph::updateAnimation( pod::Graph& graph, pod::Node& node ) {
 			
 			joints[i] = inverseTransform * matrix * skin.inverseBindMatrices[i];
 		}
+		if ( skin.posed ) skin.settled = true;
 	}
 }
 

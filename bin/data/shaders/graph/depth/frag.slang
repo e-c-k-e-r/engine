@@ -39,7 +39,10 @@ void main( FragmentInput input ) {
 	const Material material = materials[instance.materialID];
 
 	surface.uv.xy = wrap(input.inUv.xy);
-	surface.uv.z = mipLevel(ddx(input.inUv), ddy(input.inUv));
+	// (the gradients the albedo is sampled with, see graph/base/frag.slang: an undefined value when they are not set)
+	surface.dUvDx = ddx(input.inUv);
+	surface.dUvDy = ddy(input.inUv);
+	surface.uv.z = mipLevel(surface.dUvDx, surface.dUvDy);
 
 	float4 A = input.inColor * material.colorBase;	
 	// sample albedo

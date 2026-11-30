@@ -6,7 +6,8 @@ local physicsBody = ent:getComponent("PhysicsBody")
 local metadata = ent:getComponent("Metadata")
 local darkMeta = metadata["dark"] or {}
 
-local speed = 2.0
+local defaultSpeed = 2.0 -- (for a path that does not say)
+local speed = defaultSpeed
 local state = 0
 local currentTargetPos = nil
 local activeWaypointDarkID = nil
@@ -33,6 +34,19 @@ local function getWaypointPos(darkID)
 		end
 	end
 	return nil
+end
+
+-- how fast it goes to a waypoint: what the path that leads to it says, in metres a second (the loader converts it from the game's units)
+local function legSpeed(darkID)
+	local targetUID = darkID and _G.DarkTargets[darkID]
+	local wpEnt = targetUID and entities.get(targetUID)
+	if wpEnt then
+		local incoming = (wpEnt:getComponent("Metadata")["dark"] or {})["incoming_connections"] or {}
+		for _, conn in ipairs(incoming) do
+			if conn.flavor == "TPath" and conn.speed then return tonumber(conn.speed) end
+		end
+	end
+	return defaultSpeed
 end
 
 local function advanceWaypoint(darkID)
@@ -103,6 +117,7 @@ ent:addHook("link:Message.%UID%", function(payload)
 		if targetPos then
 			currentTargetPos = targetPos
 			activeWaypointDarkID = currentWaypointID
+			speed = legSpeed(currentWaypointID)
 			state = 1
 			ent:wake() -- (the tick sleeps while it is not moving)
 		end

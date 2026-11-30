@@ -38,7 +38,8 @@ namespace impl {
 		uint32_t length;
 		
 		inline uint32_t start() const { return offset + sizeof(impl::DarkDBChunkHeader); }
-		inline uint32_t len() const { return length >= sizeof(impl::DarkDBChunkHeader) ? length - sizeof(impl::DarkDBChunkHeader) : 0; }
+		// (the inventory's length is that of the data: the chunk's header is before it, not in it. It was taken away from it, so every chunk lost its last 24 bytes: the last record of each property and link table, the last 192 objects of the active bitmap, the last room)
+		inline uint32_t len() const { return length; }
 	};
 
 	struct WRHeader {
@@ -131,6 +132,7 @@ namespace impl {
 		int32_t sourceId;
 		int32_t destId;
 		uint16_t flavor;
+		uint32_t id = 0;
 	};
 
 	struct DarkPartitionedLink {
@@ -146,12 +148,27 @@ namespace impl {
 		int16_t facing[3]; // heading, pitch, bank
 	};
 
+	// the game's sLightProp (render/litprops.h): the file of a map has the first 20 bytes, a newer one the rest. The colour is another property
 	struct PropertyLight {
 		float brightness;
-		float hue;
-		float saturation;
-		float z_offset;
-		float radius;
+		pod::Vector3f offset; // in the space of the host object, units
+		float radius; // 0: no limit
+		int32_t quad;
+		float inner_radius;
+	};
+
+	struct PropertyLightColor {
+		float hue; // 0 to 1
+		float saturation; // 0 to 1
+	};
+
+	// where a creature that is not moving is left (src/motion/cretprop.h): a motion, by name (type 1; type 0 asks the motion database with tags) and how far along it, 0 to 1
+	struct PropertyCretPose {
+		int32_t type;
+		char motion[80];
+		float frac;
+		float scale; // (the radius of its physics model, not of the mesh)
+		int32_t ballistic;
 	};
 
 	struct PropertyDoor {
@@ -165,7 +182,25 @@ namespace impl {
 		float sound_blocking;
 		int32_t vision_blocking;
 		float push_mass;
-		// ...
+		// (what the game sets itself; a rotating door's too, from `clockwise` on: sRotDoorProp, sim/doorprop.h)
+		pod::Vector3f base_closed_location;
+		pod::Vector3f base_open_location;
+		pod::Vector3f base_location;
+		uint16_t base_angle[3];
+		float base;
+		int32_t room1;
+		int32_t room2;
+		int32_t clockwise;
+		uint16_t base_closed_facing[3];
+		uint16_t base_open_facing[3];
+	};
+
+	// the data of a TPath link (physics/phmtprop.h): how a moving terrain (an elevator) goes from one waypoint to the next
+	struct PropertyTerrainPath {
+		float speed; // units a second
+		int32_t pause; // milliseconds
+		int32_t path_limit;
+		int32_t cur_paused;
 	};
 
 	struct PropertyAmbient {
@@ -383,6 +418,29 @@ namespace impl {
 		uf::stl::vector<SongSection> sections;
 	};
 
+	// what a mission saved of a creature (CRET_SYSTEM): its type (the game's creature types: humanoid 0, wrench 1, avatar 2, rumbler 3, droid 4, overlord 5, arachnid 6, monkey 7, baby arachnid 8, shodan 9) and the rotation of each of its joints, by joint id, as ours
+	struct DarkCreature {
+		int32_t type = 0;
+		uf::stl::vector<pod::Vector4f> rotations;
+	};
+
+	// the game's database of motions (Data/motiondb.bin): which motion a creature of some kind makes for some tags. The match is the game's own (framewrk/tagdbdat.cpp MatchPartialSet), the schemas' first motion is what a query gives
+	struct MotionDatabase {
+		struct Branch { uint32_t type = 0; int32_t min = 0, max = 0, child = -1; };
+		struct Node { uf::stl::vector<std::pair<int32_t, float>> data; uf::stl::vector<Branch> branches; };
+		bool loaded = false, failed = false;
+		uf::stl::vector<uf::stl::string> motions; // by index, lower case
+		uf::stl::unordered_map<uf::stl::string, uint32_t> tags; // lower case name to type
+		uf::stl::vector<std::pair<bool, float>> tagInfo; // mandatory, weight
+		uf::stl::vector<Node> nodes;
+		uf::stl::vector<int32_t> roots; // for each actor: 0 humanoid, 1 player limb, 2 droid, 3 overlord, 4 arachnid
+		uf::stl::vector<uf::stl::vector<uint32_t>> schemas; // the motions of each
+
+		bool load( const uf::stl::string& filename = "game://Data/motiondb.bin" );
+		// the motion for a list of tags ("stand, human": a tag and perhaps a number after it, separated by commas)
+		bool find( int32_t actor, const uf::stl::string& tags, uf::stl::string& motion );
+	};
+
 	struct DarkRoomPortal {
 		int32_t portalId;
 		int32_t index;
@@ -404,11 +462,14 @@ namespace impl {
 		uf::stl::vector<uf::stl::vector<float>> portalDists;
 		uf::stl::vector<uf::stl::vector<int32_t>> watchList;
 
+		// the half size along x, y and z: a room is a box of six planes that come in any order (the first three are x, y, z in 161 of the 234 rooms of medsci1 and y, x, z in 68), so each is taken by the axis its normal is along
 		pod::Vector3f getSize() const {
-			pod::Vector3f size;
-			size.x = -(uf::vector::dot(planes[0].normal, center) + planes[0].d);
-			size.y = -(uf::vector::dot(planes[1].normal, center) + planes[1].d);
-			size.z = -(uf::vector::dot(planes[2].normal, center) + planes[2].d);
+			pod::Vector3f size = {};
+			for ( int i = 0; i < 6; ++i ) {
+				const auto& n = planes[i].normal;
+				int axis = std::abs(n.x) >= std::abs(n.y) && std::abs(n.x) >= std::abs(n.z) ? 0 : ( std::abs(n.y) >= std::abs(n.z) ? 1 : 2 );
+				size[axis] = std::max( size[axis], -(uf::vector::dot(n, center) + planes[i].d) );
+			}
 			return size;
 		}
 
@@ -438,6 +499,10 @@ namespace impl {
 		struct {
 			uf::stl::unordered_map<int32_t, PropertyPosition> position;
 			uf::stl::unordered_map<int32_t, PropertyLight> light;
+			uf::stl::unordered_map<int32_t, PropertyLightColor> lightColor;
+			uf::stl::unordered_map<int32_t, PropertyCretPose> cretPose;
+			uf::stl::unordered_map<int32_t, uf::stl::string> motActorTags; // ("human, unarmed": what a creature is to the motion database)
+			uf::stl::unordered_map<int32_t, pod::Vector3f> scale; // the model's, along the object's x, y, z
 			uf::stl::unordered_map<int32_t, PropertyDoor> rotDoor;
 			uf::stl::unordered_map<int32_t, PropertyDoor> transDoor;
 			uf::stl::unordered_map<int32_t, PropertyFrobInfo> frobInfo;
@@ -474,6 +539,10 @@ namespace impl {
 
 		uf::stl::unordered_map<int32_t, DarkSchema> schemas;
 		uf::stl::vector<DarkLinkData> links;
+		uf::stl::unordered_map<uint32_t, PropertyTerrainPath> terrainPaths; // by link id
+		uf::stl::unordered_map<uf::stl::string, ext::lgs::Skeleton> skeletons; // of the creatures' models that were read, by the name of the mesh
+		uf::stl::unordered_map<int32_t, DarkCreature> creatures; // by object
+		impl::MotionDatabase motions;
 		uf::stl::unordered_map<uint16_t, uf::stl::string> linkFlavorNames;
 
 		uf::stl::unordered_map<int16_t, size_t> roomNodes;
@@ -520,7 +589,22 @@ namespace impl {
 	void loadMaterials( pod::Graph& graph, impl::DarkContext& ctx );
 	void processMaterials( pod::Graph& graph, impl::DarkContext& ctx );
 	void parseWorld( pod::Graph& graph, impl::DarkContext& ctx, const impl::DarkDBInvItem& item );
-	void loadObjects( pod::Graph& graph, const impl::DarkContext& ctx );
+	void loadObjects( pod::Graph& graph, impl::DarkContext& ctx );
+	void parseCreatures( impl::DarkContext& ctx, const impl::DarkDBInvItem& item );
+	int32_t actorOfCreature( int32_t type ); // the database's actor for a creature type
+
+	// mis_creatures.cpp: a creature's pose and the bones it has in the graph
+	pod::Vector4f convertRotation( float w, float x, float y, float z );
+	// a whole motion: its rate, its number of frames, and for each joint that it turns a rotation of each frame, as ours
+	struct MotionClip {
+		float fps = 30.0f;
+		int32_t frames = 0;
+		uf::stl::vector<std::pair<int32_t, uf::stl::vector<pod::Vector4f>>> rotations;
+	};
+	bool readClip( const uf::stl::string& motion, MotionClip& clip );
+	void playCreature( pod::Graph& graph, int32_t nodeID, const ext::lgs::Skeleton& skeleton, const MotionClip& clip, const uf::stl::string& motion, float phase );
+	bool readPose( const uf::stl::string& motion, float fraction, uf::stl::unordered_map<int32_t, pod::Vector4f>& rotations );
+	void buildCreature( pod::Graph& graph, int32_t nodeID, const ext::lgs::Skeleton& skeleton, const uf::stl::unordered_map<int32_t, pod::Vector4f>& pose );
 	void processLinks( pod::Graph& graph, const impl::DarkContext& ctx );
 	void processSongs( pod::Graph& graph, impl::DarkContext& ctx );
 	void processSchema( pod::Graph& graph, impl::DarkContext& ctx );

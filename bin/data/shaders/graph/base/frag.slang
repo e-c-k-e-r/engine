@@ -77,7 +77,10 @@ FragmentOutput main(
 	const Material material = materials[instance.materialID];
 
 	surface.uv.xy = wrap(input.inUv.xy);
-	surface.uv.z = mipLevel(ddx(input.inUv), ddy(input.inUv));
+	// (the gradients the albedo is sampled with: `sampleTexture` takes them from the surface, and left unset they are an undefined value, not zero. The compiler is free to make anything of that, and on Nvidia the alpha of a masked texture was a random texel's: the transparent parts of a sign passed the cutoff at random and were shaded black. They are taken before any discard, which would leave the neighbours' undefined)
+	surface.dUvDx = ddx(input.inUv);
+	surface.dUvDy = ddy(input.inUv);
+	surface.uv.z = mipLevel(surface.dUvDx, surface.dUvDy);
 	
 	surface.st.xy = wrap(input.inSt.xy);
 	surface.st.z = mipLevel(ddx(input.inSt), ddy(input.inSt));

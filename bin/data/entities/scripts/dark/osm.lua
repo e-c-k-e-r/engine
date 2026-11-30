@@ -13,9 +13,9 @@ end
 local function playActivateSound( entity, dMeta )
 	local tags = dMeta["class_tags"] or ""
 	if tags ~= "" then tags = tags .. ", " end
-	local played = _G.DarkUtils.playSound( entity, tags .. "Event Activate", nil, { spatial = true, maxDistance = 15.0 } )
-	if not played then played = _G.DarkUtils.playSound( entity, tags .. "Event StateChange", nil, { spatial = true, maxDistance = 15.0 } ) end
-	if not played then _G.DarkUtils.playSound( entity, dMeta["class_tags"] or "", nil, { spatial = true, maxDistance = 15.0 } ) end
+	local played = _G.DarkUtils.playSound( entity, tags .. "Event Activate", nil, { spatial = true } )
+	if not played then played = _G.DarkUtils.playSound( entity, tags .. "Event StateChange", nil, { spatial = true } ) end
+	if not played then _G.DarkUtils.playSound( entity, dMeta["class_tags"] or "", nil, { spatial = true } ) end
 end
 
 local function broadcast( entity, dMeta, message, caller, flavors )
@@ -179,12 +179,12 @@ _G.OSM["TweqLockedButton"] = {
 
 		if isLocked then
 			-- print(string.format("%s is locked! Emitting 'cardfail'.", eName))
-			_G.DarkUtils.playSound(entity, "", "cardfail", { spatial = true, maxDistance = 15.0 })
+			_G.DarkUtils.playSound(entity, "", "cardfail", { spatial = true })
 			-- entity:callHook("ui:FlashMessage", { text = "Access Required: {}" })
 		else
 			-- unlock logic
 			local cTags = (dMeta["class_tags"] or "") .. ", Event StateChange"
-			_G.DarkUtils.playSound(entity, cTags, "", { spatial = true, maxDistance = 15.0 })
+			_G.DarkUtils.playSound(entity, cTags, "", { spatial = true })
 
 			entity:callHook("link:Broadcast.%UID%", {
 				message = "TurnOn", flavors = { "ControlDevice" }, caller = payload.user, callerDarkID = dMeta["id"]

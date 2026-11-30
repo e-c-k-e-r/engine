@@ -6,12 +6,12 @@
 	"transform": {
 	//	"orientation": [ 0, 1, 0, 0 ]
 	},
-	// the Dark Engine's unit is a foot that this loader takes as 0.7 m (a 6 unit person is 4.2 m): the map is made for the player of 4 m this scene had, which is not the stock one anymore (a person's, 2 m)
+	// the Dark Engine's player, in its own numbers at a foot a unit (0.3048 m): 6.0 high and 1.2 wide (a capsule of radius 1.2 u and a segment of 3.6 u), the eye 5.6 u up (2.6 over the centre), 32 u/s^2 of gravity, a jump of 14 u/s, a walk of 5.5 u/s and a run of 11 and 22,
+	// steps of 2 u, 2.02 u less tall crouched (sim/plyrspd.h, physics/physapi.h, phmoapi.cpp, phcore.cpp of the game's source)
 	"metadata": {
-		"movement": { "walk": 6, "move": 12, "run": 18, "jump": [ 0, 8, 0 ], "step": 0.65 },
-		"physics": { "radius": 1, "height": 2, "mass": 100 },
-		"camera": { "position": [ 0, 1.8, 0 ] },
-		"use": { "length": 5 }
+		"movement": { "walk": 1.68, "move": 3.35, "run": 6.71, "jump": [ 0, 4.27, 0 ], "step": 0.61, "crouch": 0.62 },
+		"physics": { "radius": 0.366, "height": 1.097, "gravity": [ 0, -9.754, 0 ] },
+		"camera": { "position": [ 0, 0.79, 0 ] }
 	}
 //	"metadata": { "physics": { "gravity": [ 0, 0, 0 ] } }
 }

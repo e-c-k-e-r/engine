@@ -81,7 +81,7 @@ VertexOutput main(
 	const uint instanceID = instanceIndex; // drawCommand.instanceID; // instanceIndex;
 	const Instance instance = instances[instanceID];
 	const Object object = objects[instance.objectID];
-	const uint jointID = instance.jointID;
+	const int jointID = instance.jointID; // (signed: -1 is an instance with no joints, which `jointID < 0` below is for. As a uint it was never true, and every static instance of a graph with skinned ones went through joints that are not its)
 
 	uint viewportIndex = viewIndex;
 	if ( PushConstant.aux == 1 ) viewportIndex += 2;

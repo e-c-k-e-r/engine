@@ -13,17 +13,19 @@ namespace impl {
 
 			bool loaded = false;
 			uf::stl::string family = "";
-			uf::stl::string texName = matName;
+			// (the file is the one of the name before an @: what follows says how a model has that texture, see `loadMm`)
+			const uf::stl::string fileName = matName.substr( 0, matName.find('@') );
+			uf::stl::string texName = fileName;
 
-			size_t slashPos = matName.find('/');
+			size_t slashPos = fileName.find('/');
 			if ( slashPos != uf::stl::string::npos ) {
-				family = matName.substr(0, slashPos);
-				texName = matName.substr(slashPos + 1);
+				family = fileName.substr(0, slashPos);
+				texName = fileName.substr(slashPos + 1);
 			}
 
 			uf::stl::string targetPath = "";
-			if ( ctx.fileDatabase.count(matName) ) {
-				targetPath = ctx.fileDatabase[matName];
+			if ( ctx.fileDatabase.count(fileName) ) {
+				targetPath = ctx.fileDatabase[fileName];
 			} else {
 				for ( const auto& fam : ctx.families ) {
 					if ( ctx.fileDatabase.count(fam + "/" + texName) ) {
@@ -35,6 +37,11 @@ namespace impl {
 			}
 			if ( targetPath.empty() && ctx.fileDatabase.count(texName) ) {
 				targetPath = ctx.fileDatabase[texName];
+			}
+			// (a name that has its extension, a creature's, and no file of it: the one that does not)
+			if ( targetPath.empty() ) {
+				size_t dot = texName.find_last_of('.');
+				if ( dot != uf::stl::string::npos && ctx.fileDatabase.count(texName.substr(0, dot)) ) targetPath = ctx.fileDatabase[texName.substr(0, dot)];
 			}
 
 			if ( !targetPath.empty() && uf::io::readAsBuffer( buffer, targetPath ) ) {
@@ -95,6 +102,19 @@ namespace impl {
 				material.modeAlpha = pod::Material::AlphaMode::MASK;
 			}
 		*/
+			// what a model of a creature says of its material: how see-through it is and how much it lights itself, as an object's render properties do (`processMaterials`)
+			if ( matName.find('@') != uf::stl::string::npos ) {
+				auto& settings = graph.metadata["dark"]["materials"][matName];
+				const float alpha = settings["alpha"].as<float>(1.0f), glow = settings["emissive"].as<float>(0.0f);
+				if ( alpha < 1.0f ) {
+					material.modeAlpha = pod::Material::AlphaMode::BLEND;
+					material.colorBase.w *= alpha;
+				}
+				if ( glow > 0.0f ) {
+					material.modeAlpha = pod::Material::AlphaMode::EMISSIVE;
+					material.colorEmissive = { glow, glow, glow, 1.0f };
+				}
+			}
 			uf::stl::string mtlPath = targetPath;
 			size_t extPos = mtlPath.find_last_of('.');
 			if ( extPos != uf::stl::string::npos ) {

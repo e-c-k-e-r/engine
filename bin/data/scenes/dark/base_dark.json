@@ -2,6 +2,7 @@
 	"import": "/model.json",
 	"metadata": {
 		"graph": {
+			"player": "scene://dark/player.json", // (the game's own player: 6 feet tall, see it)
 			"renderer": { "separate": false },
 			"exporter": {
 				"optimize": { "simplify": 0, "lods": true, "print": true }

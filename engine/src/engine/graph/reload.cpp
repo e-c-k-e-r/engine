@@ -51,7 +51,8 @@ void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
 	auto& mesh = storage.meshes.map[meshName];
 
 	bool graphicOwner = graphMetadataJson["renderer"]["render"].as<bool>();
-	bool isSkinned = graphMetadataJson["renderer"]["skinned"].as<bool>();
+	// (every node of a skinned graph draws for itself: a model that is one character. A graph with skinned objects among many that are not, a map with creatures in it, says `shared skins`: its instances of one mesh are one draw as any, and each has its own joints)
+	bool isSkinned = graphMetadataJson["renderer"]["skinned"].as<bool>() && !graphMetadataJson["renderer"]["shared skins"].as<bool>();
 	if ( graphicOwner ) {
 		if ( isSkinned ) {
 			graphicOwner = true;

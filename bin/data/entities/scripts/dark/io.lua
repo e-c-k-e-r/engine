@@ -29,6 +29,8 @@ _G.DarkUtils.playSound = function(entity, tags, explicitSchema, emitOptions)
 		options.filename = resolvedUrl
 		if options.spatial == nil then options.spatial = true end
 		if options.volume == nil then options.volume = 1.0 end
+		-- how far it is heard: the game's rule, a sound is gone at (5000 + its gain) / 55 feet, the gain being the schema's volume (a schema has no radius of its own: that is a play's, an ambient sound's), in metres by what the loader says a unit is
+		if options.maxDistance == nil then options.maxDistance = math.max(0, 5000 + (tonumber(result.schema_volume) or 0)) / 55 * (tonumber((meta["dark"] or {})["metersPerUnit"]) or 0.3048) end
 
 		entity:callHook("sound:Emit.%UID%", options)
 		return resolvedUrl, result.name
@@ -118,9 +120,9 @@ if darkMeta["frob"] ~= nil then
 			if not handledByScript then
 				--print("  -> Frob falling back to default TurnOn broadcast.")
 
-				local played, schema = _G.DarkUtils.playSound(ent, classTags .. ", Event StateChange", nil, { spatial = true, maxDistance = 15.0 })
-				if not played then played, schema = _G.DarkUtils.playSound(ent, classTags .. ", Event Activate", nil, { spatial = true, maxDistance = 15.0 }) end
-				if not played then played, schema = _G.DarkUtils.playSound(ent, classTags, nil, { spatial = true, maxDistance = 15.0 }) end
+				local played, schema = _G.DarkUtils.playSound(ent, classTags .. ", Event StateChange", nil, { spatial = true })
+				if not played then played, schema = _G.DarkUtils.playSound(ent, classTags .. ", Event Activate", nil, { spatial = true }) end
+				if not played then played, schema = _G.DarkUtils.playSound(ent, classTags, nil, { spatial = true }) end
 
 				if played then
 					--print(string.format("  -> Played fallback sound schema: %s", schema))

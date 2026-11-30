@@ -41,6 +41,10 @@ struct FragmentInput {
 
 [shader("fragment")]
 void main( FragmentInput input ) {
+	// the derivatives first: after a discard the neighbours of a pixel that was discarded have none, and the gradients the textures are sampled with are the surface's (see graph/base/frag.slang)
+	const float2 uvDx = ddx(input.inUv), uvDy = ddy(input.inUv);
+	const float2 stDx = ddx(input.inSt), stDy = ddy(input.inSt);
+
 	const uint REGION_INDEX = input.inId.w;
 	if ( REGIONS <= REGION_INDEX ) discard;
 
@@ -55,9 +59,11 @@ void main( FragmentInput input ) {
 	const uint instanceID = uint(input.inId.z);
 
 	surface.uv.xy = wrap(input.inUv.xy);
-	surface.uv.z = mipLevel(ddx(input.inUv), ddy(input.inUv));
+	surface.dUvDx = uvDx;
+	surface.dUvDy = uvDy;
+	surface.uv.z = mipLevel(uvDx, uvDy);
 	surface.st.xy = input.inSt;
-	surface.st.z = mipLevel(ddx(input.inSt), ddy(input.inSt));
+	surface.st.z = mipLevel(stDx, stDy);
 
 	const DrawCommand drawCommand = drawCommands[drawID];
 	const Instance instance = instances[instanceID];
@@ -79,7 +85,7 @@ void main( FragmentInput input ) {
 
 #if USE_LIGHTMAP
 	if ( validTextureIndex( instance.lightmapID ) ) {
-		A.rgb *= sampleTexture( instance.lightmapID, input.inSt ).rgb;
+		A.rgb *= sampleTexture( instance.lightmapID, input.inSt, stDx, stDy ).rgb;
 	}
 #endif
 
