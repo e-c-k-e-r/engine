@@ -72,8 +72,28 @@ local function apply()
 	m.power = enabled and base * value or 0.0
 end
 
+-- the baked lightmaps of a switchable light (its style, 32 and up: faces that it lights have a lightmap of its own, which is how bright the light is: see lightmaps in the lua api). A style is shared by the lights of one name
+local style = tonumber(metadataValve["style"]) or 0
+local lastLevel = nil
+local function applyLightmaps()
+	if style < 32 then return end
+	local now = timer:elapsed()
+	local index = math.floor( now / STEP ) + 1
+	local value = level( pattern, index )
+	if previousPattern and fadeStart then
+		local t = math.min( 1.0, (now - fadeStart) / FADE )
+		value = level( previousPattern, index ) * (1.0 - t) + value * t
+	end
+	local lit = enabled and value or 0.0
+	if lit ~= lastLevel then
+		lastLevel = lit
+		lightmaps.setLevel( style, lit )
+	end
+end
+
 ent:bind( "tick", function(self)
 	apply()
+	applyLightmaps()
 end )
 
 ent:addHook("io:Input.%UID%", function( payload )
@@ -94,4 +114,5 @@ ent:addHook("io:Input.%UID%", function( payload )
 		pattern = text
 	end
 	apply()
+	applyLightmaps()
 end)

@@ -86,7 +86,8 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 				if ( material.modeCull == pod::Material::CullMode::NONE ) {
 					tag["renderer"]["cull mode"] = "none";
 				}
-				if ( material.modeAlpha == pod::Material::AlphaMode::BLEND ) {
+				// (the forward pass tests against the depth of the world, and what is of the sky is seen through the sky's camera, where it is a sixteenth as far: it was drawn over the world. The sky is drawn before the world, in the pass that is not blended: a texel with no alpha is cut out of it there)
+				if ( material.modeAlpha == pod::Material::AlphaMode::BLEND && graphic.descriptor.aux != 1 ) {
 					graphic.descriptor.renderTarget = 1;
 				}
 			}
@@ -298,6 +299,9 @@ void uf::graph::process( pod::Graph& graph ) {
 		}
 	}
 
+	// the sky of the graph (a Source map's `skyname`) is what the scene shows behind the world (this is under the storage's mutex, taken above)
+	if ( graph.metadata["sky"]["image"].is<uf::stl::string>() ) storage.sky = graph.metadata["sky"]["image"].as<uf::stl::string>();
+
 	// process cubemaps
 	ext::json::forEach( graph.metadata["cubemaps"], [&]( const ext::json::Value& value ) {
 		auto name = value.as<uf::stl::string>();
@@ -365,7 +369,8 @@ void uf::graph::process( pod::Graph& graph ) {
 
 			texture.loadFromImage( image );
 		#if UF_ENV_DREAMCAST
-			image.clear();
+			// (an atlas that has lights that make it change is made again on the CPU: it is the one that stays)
+			if ( storage.lightLayers.atlases.count( key ) == 0 ) image.clear();
 		#endif
 		}
 	}
@@ -687,7 +692,8 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			float baseMass = graph.metadata["valve"]["models"][meshName]["mass"].as<float>(1.0f);
 			float massScale = metadataValve["massScale"].as<float>(1.0f);
 			// flag as static (only a prop_physics or a func_physbox is simulated in Source: prop_dynamic and prop_static never move by themselves)
-			if ( !( node.name.starts_with("prop_physics") || node.name == "func_physbox" ) || motionDisabled ) massScale = 0;
+			// (and what is of the sky does not move: it is in a room far from where the world is)
+			if ( !( node.name.starts_with("prop_physics") || node.name == "func_physbox" ) || motionDisabled || metadataValve["skyboxed"].as<bool>(false) ) massScale = 0;
 			float mass = baseMass * massScale;
 
 			node.metadata["physics"]["type"] = massScale ? "obb" : "mesh";
@@ -722,7 +728,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			}
 		}
 		// bind lights that are switched or run a pattern (the sun has neither)
-		else if ( node.name == "light" || node.name == "light_spot" || node.name == "light_dynamic" ) {
+		else if ( node.name == "light" || node.name == "light_spot" || node.name == "light_dynamic" || ( node.name == "light_environment" && metadataValve["style"].as<int>(0) >= 32 ) ) {
 			const bool switched = metadataValve["targetname"].is<uf::stl::string>() && !metadataValve["targetname"].as<uf::stl::string>().empty();
 			if ( switched || metadataValve["style"].as<int>(0) != 0 || metadataValve["pattern"].is<uf::stl::string>() || ( metadataValve["spawnflags"].as<int>(0) & 1 ) != 0 ) {
 				loadJson["assets"].emplace_back("ent://scripts/valve/light.lua");
@@ -997,6 +1003,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 				metadataLight["bias"]["slope"] = 0.0f;
 				metadataLight["bias"]["shader"] = 0.0f;
 				metadataLight["global"] = true;
+				metadataLight["spread"] = valve["SunSpreadAngle"].as<float>( 0.0f );
 				pointLikeSource( valve );
 			}
 		/*
@@ -1075,16 +1082,24 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			.previous = model,
 			.color = {1, 1, 1, 1},
 		};
+		uf::graph::ambientFromMetadata( node.metadata, storage.objects[objectKeyName] );
 	#if !UF_ENV_DREAMCAST
-		// the ambient light of the place a Source prop stands in
-		if ( ext::json::isArray( node.metadata["valve"]["ambient"] ) && node.metadata["valve"]["ambient"].size() == 6 ) {
+		if ( node.name == "skybox" || node.metadata["valve"]["skyboxed"].as<bool>( false ) ) {
 			auto& object = storage.objects[objectKeyName];
-			for ( size_t i = 0; i < 6; ++i ) {
-				auto& color = node.metadata["valve"]["ambient"][i];
-				object.ambient[i] = { color[0].as<float>(), color[1].as<float>(), color[2].as<float>(), 1.0f };
+			object.sky = 1;
+			auto& fog = graph.metadata["sky"]["fog"];
+			if ( ext::json::isObject( fog ) ) {
+				auto channel = [&]( size_t i ) { return (uint32_t) std::clamp( fog["color"][i].as<float>( 0.0f ), 0.0f, 255.0f ); };
+				object.fogColor = channel( 0 ) | ( channel( 1 ) << 8 ) | ( channel( 2 ) << 16 ) | 0x1000000u;
+				object.fogStart = fog["start"].as<float>( 0.0f );
+				object.fogEnd = fog["end"].as<float>( 0.0f );
 			}
 		}
 	#endif
+		// what moves is given the light of the place it moves to (a prop the physics moves, what a graph or a node says: `ambient: "probe"`, or `ambient.follow` in the graph's metadata)
+		if ( node.metadata["physics"]["category"].as<uf::stl::string>("") == "dynamic" || ( node.metadata["ambient"].is<uf::stl::string>() && node.metadata["ambient"].as<uf::stl::string>() == "probe" ) || graphMetadataJson["ambient"]["follow"].as<bool>( false ) ) {
+			storage.ambientFollowers.insert( objectKeyName );
+		}
 
 		if ( node.skin >= 0 && node.skin < graph.skins.size() ) {
 			// (it has its room in the joints now: the offset of the next skinned object is where the ones before it end, and `jointID` below is made of that, so a list that is empty until it is first animated puts them all at 0)

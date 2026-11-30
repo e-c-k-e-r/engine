@@ -264,6 +264,7 @@ void ext::LightBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& 
 	serializer["light"]["cone"]["outer"] = /*this->*/coneOuter;
 	serializer["light"]["cone"]["inner"] = /*this->*/coneInner;
 	serializer["light"]["cone"]["exponent"] = /*this->*/coneExponent;
+	serializer["light"]["spread"] = /*this->*/spread;
 	serializer["light"]["shadows"] = /*this->*/shadows;
 	serializer["light"]["global"] = /*this->*/global;
 	serializer["system"]["renderer"]["mode"] = /*this->*/renderer.mode;
@@ -287,6 +288,7 @@ void ext::LightBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer
 	/*this->*/coneOuter = serializer["light"]["cone"]["outer"].as( serializer["light"]["fov"].as<float>(90.0f) * 0.5f );
 	/*this->*/coneInner = serializer["light"]["cone"]["inner"].as( /*this->*/coneOuter * 0.75f );
 	/*this->*/coneExponent = serializer["light"]["cone"]["exponent"].as(/*this->*/coneExponent);
+	/*this->*/spread = serializer["light"]["spread"].as(/*this->*/spread);
 	if ( ext::json::isArray( serializer["light"]["cascades"] ) ) {
 		/*this->*/cascades.clear();
 		ext::json::forEach( serializer["light"]["cascades"], [&]( ext::json::Value& value ){ /*this->*/cascades.emplace_back( value.as<float>() ); } );

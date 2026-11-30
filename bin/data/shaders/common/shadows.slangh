@@ -111,6 +111,8 @@ float shadowFactor( Light light, float def ) {
 #if RT
 	return shadowFactorRT( light, def );
 #else
+	// (the shadows are of the world, and what is of the sky is not in it)
+	if ( surface.object.flags.x != 0 ) return 1.0;
 	if ( light.typeMap != 0 ) return omniShadowMap( light, def );
 	
 	if ( !validTextureIndex(light.indexMap) ) {
@@ -157,10 +159,16 @@ float shadowFactor( Light light, float def ) {
 	const float2 uv = positionClip.xy * 0.5 + 0.5;
 	const float eyeDepth = positionClip.z;
 	const int samples = int(SHADOW_SAMPLES);
+	// a sun that is a disc in the sky (not a point) has a penumbra: how wide it is depends on how far the occluder is, which the map does not say here, so it is that of one a few metres off, in texels of this cascade (up to 6)
+	float filterTexels = 1.0;
+	if ( isDirectional( light ) && light.spread > 0.0 ) {
+		const float texelWorld = 2.0 / ( abs(light.projection[0][0]) * float(shadowWidth) );
+		filterTexels = clamp( 4.0 * tan( 0.5 * light.spread ) / texelWorld, 1.0, 6.0 );
+	}
 	if ( samples < 1 ) return eyeDepth < SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap)], uv).r - bias ? 0.0 : factor;
 	for ( int i = 0; i < samples; ++i ) {
 		const int index = int( float(samples) * interleavedGradientNoise(surface.fragCoord.xy + float(i))) % samples;
-		const float lightDepth = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap)], uv + poissonDisk[index] * invResolution).r;
+		const float lightDepth = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap)], uv + poissonDisk[index] * invResolution * filterTexels).r;
 		if ( eyeDepth < lightDepth - bias ) factor -= 1.0 / samples;
 	}
 	return factor;

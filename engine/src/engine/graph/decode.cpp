@@ -490,6 +490,28 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 		UF_DEBUG_TIMER_MULTITRACE("Read lighting information");
 	});
 	tasks.queue([&]{
+		auto& node = serializer["ambientProbes"];
+		if ( node.isObject() && node["buffer"].is<uf::stl::string>() ) {
+			uf::stl::vector<uint8_t> blob;
+			if ( uf::io::readAsBuffer( blob, directory + node["buffer"].as<uf::stl::string>() ) ) {
+				if ( !uf::graph::unpackAmbientProbes( blob, storage.ambientProbes ) ) UF_MSG_WARNING("The ambient probes of {} are not whole", directory);
+			}
+		}
+	});
+	tasks.queue([&]{
+		auto& node = serializer["lightLayers"];
+		if ( node.isObject() && node["buffer"].is<uf::stl::string>() ) {
+			uf::stl::vector<uint8_t> blob;
+			if ( uf::io::readAsBuffer( blob, directory + node["buffer"].as<uf::stl::string>() ) ) {
+				if ( uf::lightmap::unpack( node, blob, key, storage.lightLayers ) ) {
+					UF_MSG_INFO("Lightmaps with lights that change, from {}: {} atlases, {:.1f} KiB", directory, storage.lightLayers.atlases.size(), storage.lightLayers.bytes() / 1024.0);
+				} else {
+					UF_MSG_WARNING("The light layers of {} are not whole: the lightmaps stay as they were saved", directory);
+				}
+			}
+		}
+	});
+	tasks.queue([&]{
 		UF_DEBUG_TIMER_MULTITRACE("Reading primitives...");
 
 		uf::stl::string binName = "primitives.bin";

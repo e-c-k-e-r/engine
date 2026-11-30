@@ -263,8 +263,17 @@ local function getLightComponent( entity )
 	return lightEnt:getComponent("LightBehavior::Metadata")
 end
 
+-- (the baked lightmaps of an animated light: the light that is this object, by its number, goes on and off in the lightmaps of the faces it lights, as it does for what is not baked)
+local function setLightmapLevel( entity, on )
+	local metadata = entity:getComponent("Metadata")
+	local dark = metadata and metadata["dark"]
+	local id = dark and tonumber(dark["id"])
+	if id then lightmaps.setLevel( id, on and 1.0 or 0.0 ) end
+end
+
 local function setLightPower( entity, on )
 	local st = getState( entity )
+	setLightmapLevel( entity, on )
 	local lightComp = getLightComponent( entity )
 	if not lightComp then return end
 	if st.lightPower == nil then st.lightPower = lightComp.power end

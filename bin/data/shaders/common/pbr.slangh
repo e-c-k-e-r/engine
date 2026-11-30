@@ -30,6 +30,8 @@ void pbr() {
 		// skip if surface is already baked, and this isn't a dynamic light
 		// to-do: still calculate specular
 		if ( surface.material.lightmapped && lights[i].type >= 0 ) continue;
+		// (what is of the sky is not in the world the lights are in: only the sun reaches it)
+		if ( surface.object.flags.x != 0 && !isDirectional( lights[i] ) ) continue;
 	#endif
 		// incoming light to surface (non-const to normalize it later)
 	#if LIGHTING_IN_WORLD_SPACE

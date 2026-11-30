@@ -67,8 +67,11 @@ namespace pod {
 		// a directional light (the sun, type 4: `direction` is the way its light travels) with a shadow map per cascade has an entry for each, which lights the points whose distance from the eye is between these two (cascadeFar at 0: the entry lights them all)
 		alignas(4) float cascadeNear = 0.0f;
 		alignas(4) float cascadeFar = 0.0f;
+		// a sun's spread: the angle, in radians, its disc takes in the sky (Source's `SunSpreadAngle`, 0 for a hard shadow), which softens its shadows
+		alignas(4) float spread = 0.0f;
+		alignas(4) float reserved[3] = {};
 	};
-	static_assert( sizeof(pod::Light) == 208, "the light buffer is read by the shaders (structs.slangh) and by the graph cache: change both" );
+	static_assert( sizeof(pod::Light) == 224, "the light buffer is read by the shaders (structs.slangh) and by the graph cache: change both" );
 	//
 	struct UF_API Skin {
 		uf::stl::string name = "";

@@ -1,0 +1,9 @@
+#pragma once
+
+// the ambient light of the place an object stands in (a cube of colours in world axes, +x -x +y -y +z -z, that an importer or a script gave it: Source's leaf ambient, see bsp.cpp), for a surface of it that faces `n`: the colour of each face
+// the normal points to, by the square of the part of the normal along it. None (w at 0) is no light
+float3 ambientCube( Object object, float3 n ) {
+	if ( object.ambient[0].w <= 0.0 ) return float3(0.0);
+	const float3 n2 = n * n;
+	return object.ambient[n.x < 0.0 ? 1 : 0].rgb * n2.x + object.ambient[n.y < 0.0 ? 3 : 2].rgb * n2.y + object.ambient[n.z < 0.0 ? 5 : 4].rgb * n2.z;
+}

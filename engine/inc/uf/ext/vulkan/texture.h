@@ -152,6 +152,8 @@ namespace ext {
 			
 			void update( uf::Image& image, VkImageLayout, uint32_t layer = 1 );
 			void update( void*, VkDeviceSize, VkImageLayout, uint32_t layer = 1 );
+			// writes a rectangle of the texture (the pixels of just that, a row after the other) and leaves the rest: what a lightmap that changes in a few places is made of
+			void updateRegion( const void* data, VkDeviceSize size, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t layer = 0 );
 
 			inline void fromBuffers( void* buffer, VkDeviceSize bufferSize, VkFormat format, uint32_t texWidth, uint32_t texHeight, Device& device, VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT, VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VkImageCreateFlags flags = {} ) { return this->fromBuffers(buffer, bufferSize, format, texWidth, texHeight, 1, 1, device, usage, layout, flags); }
 			inline void update( uf::Image& image, uint32_t layer = 1 ) { return this->update(image, this->layout, layer); }

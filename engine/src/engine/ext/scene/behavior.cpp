@@ -412,6 +412,7 @@ namespace {
 		float cosOuter = -1.0f;
 		float cosInner = -1.0f;
 		float exponent = 1.0f;
+		float spread = 0.0f; // (a sun's, radians)
 	};
 	struct SceneLights {
 		uf::stl::vector<SceneLight> entities;
@@ -496,6 +497,7 @@ namespace {
 				info.cosInner = std::cos( inner * DEG_TO_RAD );
 				info.exponent = metadata.coneExponent;
 			}
+			info.spread = std::clamp( metadata.spread, 0.0f, 45.0f ) * 3.14159265358979f / 180.0f;
 			// a sun: its light travels along its forward
 			if ( std::abs(metadata.type) == 4 ) {
 				info.direction = uf::vector::normalize( uf::quaternion::rotate( flatten.orientation, pod::Vector3f{ 0, 0, 1 } ) );
@@ -657,6 +659,7 @@ namespace {
 							.exponent = info.exponent,
 							.cascadeNear = cascadeNear,
 							.cascadeFar = cascadeFar,
+							.spread = info.spread,
 						});
 					}
 				}
@@ -1118,6 +1121,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		//	alignas(16) pod::Matrix4f iProjectionView;
 			
 			alignas(16) pod::Vector4f eyePos;
+			alignas(16) pod::Vector4f skyEye; // (the camera the sky is drawn by: the views after the eyes)
 		} matrices[2];
 
 		struct Settings {
@@ -1224,6 +1228,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	}
 	
 	size_t indexSkybox = 0;
+	bool skyInStorage = false;
 	size_t indexNoise = 0;
 
 	// the shadow maps come with the 2D textures
@@ -1233,17 +1238,19 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	// bind only if this is the deferred rendermode
 	const size_t cubeStart = slot;
 	if ( shaderPipeline == "deferred" ) {
-		// bind cubemaps
+		// bind cubemaps (one of them can be the sky: a map's own, see `Storage::sky`)
+		uf::stl::string skyKey; { std::lock_guard<std::mutex> lock( *storage.mutex ); skyKey = storage.sky; }
 		for ( auto& key : storage.images.keys ) {
 			auto& texture = storage.images.map[key].handle;
 			if ( texture.viewType != uf::renderer::enums::Image::VIEW_TYPE_CUBE ) continue;
+			if ( !skyKey.empty() && key == skyKey && texture.generated() ) { indexSkybox = slot - cubeStart; skyInStorage = true; }
 			put( texture );
 		}
 		// bind shadow maps
 		for ( auto& texture : storage.shadowCubes ) put( texture );
 
-		// bind skybox
-		indexSkybox = slot - cubeStart;
+		// bind skybox (the scene's own, which is the sky when the map has none)
+		if ( !skyInStorage ) indexSkybox = slot - cubeStart;
 		put( sceneTextures.skybox );
 	}
 	while ( slot - cubeStart < metadata.max.texturesCube ) put( uf::renderer::TextureCube::empty );
@@ -1273,6 +1280,8 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		#else
 			auto projection = camera.getProjection(i);
 		#endif
+			// (where the sky's camera is: its view is in the slot after the eyes' and the camera's own position is the player's, so it is read from the view)
+			const auto skyView = uf::matrix::inverse( camera.getView( i + 2 < uf::camera::maxViews ? i + 2 : i ) );
 			uniforms.matrices[i] = UniformDescriptor::Matrices{
 				.view = camera.getView(i),
 				.projection = projection,
@@ -1285,6 +1294,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			//	.iProjectionView = uf::matrix::inverse( projection * camera.getView(i) ),
 
 				.eyePos = camera.getEye( i ),
+				.skyEye = pod::Vector4f{ skyView(0,3), skyView(1,3), skyView(2,3), 1.0f },
 			};
 		}
 		uniforms.settings.lengths = UniformDescriptor::Settings::Lengths{

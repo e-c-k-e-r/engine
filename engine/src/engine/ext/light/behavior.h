@@ -27,6 +27,8 @@ namespace ext {
 			float coneOuter = 45.0f;
 			float coneInner = 33.75f;
 			float coneExponent = 1.0f;
+			// how wide a sun looks in the sky, in degrees (Source's `SunSpreadAngle`): its shadows are softer by it
+			float spread = 0.0f;
 			// a directional light's cascades (a shadow map each): the distance from the eye, in metres, each one reaches
 			uf::stl::vector<float> cascades = { 6.0f, 20.0f, 60.0f, 180.0f };
 			struct {

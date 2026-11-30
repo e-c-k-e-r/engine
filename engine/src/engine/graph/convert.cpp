@@ -358,8 +358,49 @@ void uf::graph::postprocess( pod::Graph& graph ) {
 	}
 }
 
+// an image of a name the target has already is replaced by the one that comes in, and the one that was there is kept nowhere else: it stayed on the GPU for good when two graphs have a texture of the same name, which a model that is in a
+// scene twice does (the allocator found its images still there at shutdown). It is freed when the frames that may use it are done, and the slot is empty for the one that comes in (the same image, a copy of it, is not a replacement)
+size_t uf::graph::releaseReplacedImages( pod::Graph::Storage& target, pod::Graph::Storage& storage, size_t* shared ) {
+	size_t released = 0;
+	if ( shared ) *shared = 0;
+	for ( auto& key : storage.images.keys ) {
+		auto found = target.images.map.find( key );
+		if ( found == target.images.map.end() ) continue;
+		auto& previous = found->second.handle;
+		auto& incoming = storage.images.map.at( key );
+		if ( !previous.generated() || previous.image == incoming.handle.image ) continue;
+		// (the same name does not say that it is the same picture, the images of glTFs are named by their number: only what has the same pixels is shared, which saves the upload of it again and its memory)
+		const auto& was = found->second.data;
+		const auto& is = incoming.data;
+		if ( !incoming.handle.generated() && !is.getPixels().empty() && was.getDimensions() == is.getDimensions() && was.getChannels() == is.getChannels() && was.getBpp() == is.getBpp() && was.getPixels().size() == is.getPixels().size() && std::memcmp( was.getPixels().data(), is.getPixels().data(), is.getPixels().size() ) == 0 ) {
+			incoming.handle = previous;
+			if ( shared ) ++*shared;
+			continue;
+		}
+		previous.destroy( true );
+		previous = std::decay_t<decltype( previous )>();
+		++released;
+	}
+	return released;
+}
+
 void uf::graph::import( pod::Graph::Storage& target, pod::Graph::Storage& storage, bool move ) {
 	std::lock_guard<std::mutex> lock(*target.mutex);
+
+	// the lights that make the lightmaps change: the atlases are keyed by the graph's images, which are its own
+	for ( auto& pair : storage.lightLayers.atlases ) {
+		if ( move ) target.lightLayers.atlases[pair.first] = std::move( pair.second );
+		else target.lightLayers.atlases[pair.first] = pair.second;
+	}
+	for ( auto& pair : storage.lightLayers.levels ) target.lightLayers.levels.emplace( pair.first, pair.second );
+	for ( auto& probe : storage.ambientProbes.probes ) target.ambientProbes.add( probe.position, probe.cube );
+	for ( auto& key : storage.ambientFollowers ) target.ambientFollowers.insert( key );
+	target.lightLayers.presetStyles = target.lightLayers.presetStyles || storage.lightLayers.presetStyles;
+
+	size_t shared = 0;
+	uf::graph::releaseReplacedImages( target, storage, &shared );
+	if ( shared > 0 ) UF_MSG_DEBUG_IN( Graph, "{} images of the graph are ones the scene has already", shared );
+	if ( !storage.sky.empty() ) target.sky = storage.sky;
 
 	if ( move ) {
 		target.primitives.merge(std::move(storage.primitives));

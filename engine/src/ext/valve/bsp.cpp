@@ -2,6 +2,7 @@
 #include <uf/ext/valve/bsp.h>
 #include <uf/ext/valve/mdl.h>
 #include <uf/ext/valve/vtf.h>
+#include <uf/ext/valve/sky.h>
 #include <uf/ext/valve/vpk.h>
 #include <uf/ext/valve/common.h>
 #include <uf/ext/valve/keyvalues.h>
@@ -278,6 +279,7 @@ namespace impl {
 		// other
 
 		int32_t skyArea = -1;
+		pod::Vector3f skyMins = {}, skyMaxs = {}; // (the box of the leaves of that area: the room the 3D skybox is in)
 		uf::stl::unordered_set<int32_t> skyboxFaces;
 		uf::stl::vector<int32_t> modelToMesh;
 		uf::stl::vector<int32_t> texdataToMaterial;
@@ -628,8 +630,40 @@ namespace impl {
 	struct Lightmap {
 		uf::Image image;
 		pod::Atlas::hash_t hash;
+		// the lights that make it change, when it has any: what is always on (light style 0) and a layer for each of its other styles, as RGBE the size of the image (`image` is the first of them)
+		uf::stl::vector<uint8_t> base;
+		uf::stl::vector<pod::LightmapTile::Layer> layers;
 	};
 	typedef uf::stl::unordered_map<uint32_t, Lightmap> Lightmaps;
+
+	// the lightmap of a face with its lights at their levels (a face with none that change is the image it was read as)
+	uf::Image lightmapAt( const impl::Lightmap& lightmap, const pod::LightLayers& lights ) {
+		if ( lightmap.layers.empty() ) return lightmap.image;
+		pod::LightmapTile tile;
+		tile.size = { (uint32_t) lightmap.image.size.x, (uint32_t) lightmap.image.size.y };
+		tile.base = lightmap.base;
+		tile.layers = lightmap.layers;
+		uf::stl::vector<uint8_t> pixels( (size_t) tile.size.x * tile.size.y * 4 );
+		uf::lightmap::composite( tile, lights, pixels.data() );
+		uf::Image image;
+		image.loadFromBuffer( pixels.data(), { tile.size.x, tile.size.y }, 8, 4 );
+		return image;
+	}
+	// where the faces of an atlas that have lights that change ended up in it
+	void recordLightLayers( pod::Graph::Storage& storage, const uf::stl::string& imageKey, const pod::Atlas& atlas, const impl::Lightmaps& faceLightmaps, const uf::stl::unordered_set<uint32_t>& faces ) {
+		for ( uint32_t faceID : faces ) {
+			auto it = faceLightmaps.find( faceID );
+			if ( it == faceLightmaps.end() || it->second.layers.empty() ) continue;
+			auto tileIt = atlas.tiles.find( it->second.hash );
+			if ( tileIt == atlas.tiles.end() ) continue;
+			pod::LightmapTile tile;
+			tile.coord = tileIt->second.coord;
+			tile.size = tileIt->second.size;
+			tile.base = it->second.base;
+			tile.layers = it->second.layers;
+			storage.lightLayers.atlases[imageKey].emplace_back( std::move( tile ) );
+		}
+	}
 
 	void readLumps( const uf::stl::vector<uint8_t>& buffer, const impl::BspHeader* header, impl::BspContext& context ) {
 		impl::extractLump<impl::BspVertex>(buffer, header->lumps[impl::BspLump::LUMP_VERTICES], context.vertices);
@@ -695,6 +729,74 @@ namespace impl {
 		}
 	}
 
+	// the sky of the map, which the world says by its `skyname`: six pictures (`materials/skybox/<skyname>{ft,bk,lf,rt,up,dn}.vmt`, which name their texture) as one cube map in the graph, that the scene shows behind the world when it
+	// has one (see `Storage::sky`). It is kept as the other cube maps of the map are, so a saved graph has it. The map's own `sky_camera` is another thing: what is in the world far away (see findSkybox)
+	void loadSkybox( pod::Graph& graph, pod::Graph::Storage& storage ) {
+	#if !UF_ENV_DREAMCAST
+		uf::stl::string skyname;
+		for ( auto& node : graph.nodes ) {
+			auto& metadata = node.metadata["valve"];
+			if ( !ext::json::isObject( metadata ) || metadata["classname"].as<uf::stl::string>("") != "worldspawn" ) continue;
+			skyname = uf::string::lowercase( metadata["skyname"].as<uf::stl::string>("") );
+			break;
+		}
+		if ( skyname.empty() ) return;
+
+		auto store = [&]( const uf::stl::vector<uint8_t>& pixels, uint32_t size ) {
+			const auto key = FMT_FORMAT( "skybox/{}", skyname );
+			int32_t textureID = -1;
+			impl::addMaterial( graph, key, textureID );
+			graph.metadata["cubemaps"].emplace_back( key ); // (what makes its layers six, see uf::graph::process)
+			graph.metadata["sky"]["image"] = key;
+			storage.images[key].data.loadFromBuffer( pixels, { size, size * 6 }, 8, 4 );
+			storage.images[key].handle.viewType = uf::renderer::enums::Image::VIEW_TYPE_CUBE;
+		};
+
+		// Garry's Mod's `painted` is a shader that an `env_skypaint` entity drives, and its pictures are only what is used when it cannot be (a plain gradient): the entity's two colours and its sun are made into the cube map.
+		// (The curve of its gradient and the size of its sun are guesses from its keys: `fadebias` is the gradient's exponent (smaller: more of the sky is the top colour), and `sunsize` half a degree each; its stars and dusk are not made)
+		if ( skyname == "painted" ) {
+			for ( auto& node : graph.nodes ) {
+				auto& metadata = node.metadata["valve"];
+				if ( !ext::json::isObject( metadata ) || metadata["classname"].as<uf::stl::string>("") != "env_skypaint" ) continue;
+				auto colour = [&]( const char* key, const char* fallback ) { return impl::str2vec<pod::Vector3f>( metadata[key].as<uf::stl::string>( fallback ) ); };
+				uf::stl::vector<uint8_t> pixels;
+				ext::valve::skyPaint( 128, colour( "topcolor", "0.2 0.5 1" ), colour( "bottomcolor", "0.8 1 1" ), metadata["fadebias"].as<float>( 1.0f ), colour( "sunnormal", "0 0 1" ), metadata["sunsize"].as<float>( 0.0f ) * 0.5f, colour( "suncolor", "0 0 0" ), pixels );
+				store( pixels, 128 );
+				return;
+			}
+		}
+
+		static const char* sides[6] = { "ft", "bk", "lf", "rt", "up", "dn" };
+		pod::Image images[6];
+		uf::stl::vector<uint8_t> narrowed[6]; // (the pictures of an HDR sky, 16 bit floats, as 8 bits)
+		ext::valve::SkyFace faces[6];
+		uint32_t size = 16;
+		for ( size_t i = 0; i < 6; ++i ) {
+			const auto name = FMT_FORMAT( "skybox/{}{}", skyname, sides[i] );
+			uf::stl::string texture = name; // (what its material names, `$basetexture`, is that when it is not there)
+			uf::Serializer vmt;
+			if ( ext::valve::loadVmt( vmt, FMT_FORMAT( "materials/{}.vmt", name ) ) && vmt["$basetexture"].is<uf::stl::string>() ) texture = uf::string::lowercase( vmt["$basetexture"].as<uf::stl::string>() );
+			auto& image = images[i];
+			const bool loaded = ext::valve::loadVtf( image, FMT_FORMAT( "materials/{}.vtf", texture ) ) && image.channels == 4 && image.size.x != 0 && image.size.y != 0;
+			const size_t texels = (size_t) image.size.x * image.size.y;
+			if ( !loaded || ( image.bpp != 32 && image.bpp != 64 ) || image.pixels.size() < texels * ( image.bpp / 8 ) ) {
+				UF_MSG_WARNING( "Sky `{}` of the map is not there (or is in a format it is not made from): materials/{}.vtf, using the engine's own", skyname, texture );
+				return;
+			}
+			faces[i] = { image.pixels.data(), image.size.x, image.size.y };
+			if ( image.bpp == 64 ) {
+				ext::valve::skyNarrow( (const uint16_t*) image.pixels.data(), texels, narrowed[i] );
+				faces[i].pixels = narrowed[i].data();
+			}
+			size = std::max( size, std::min<uint32_t>( 2048, std::max( image.size.x, image.size.y ) ) );
+		}
+
+		uf::stl::vector<uint8_t> pixels;
+		if ( !ext::valve::skyToCube( faces, size, pixels ) ) return;
+		store( pixels, size );
+	#endif
+	}
+
 	void readMaterials( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context ) {
 		for ( int32_t texDataID = 0; texDataID < context.texdatas.size(); ++texDataID ) {
 			const auto& data = context.texdatas[texDataID];
@@ -727,11 +829,30 @@ namespace impl {
 
 			size_t width  = face.lightmapTextureSize.x + 1;
 			size_t height = face.lightmapTextureSize.y + 1;
+			if ( (size_t) face.lightofs + width * height * 4 > context.lighting.size() ) continue;
 
 			uf::Image image;
 			image.loadFromBuffer( (uint8_t*)(context.lighting.data() + face.lightofs), { width, height }, 8, 4 );
 
-			faceLightmaps[faceID] = { std::move(image), impl::faceHash( faceID ) };
+			impl::Lightmap lightmap = { std::move(image), impl::faceHash( faceID ) };
+
+			// A face has a lightmap for each of its light styles (up to four, a 255 ends the list), one after the other. Style 0 is the light that is always on; the others are lights that can be switched or run a pattern, and
+			// each of those is kept by itself so that the face can be made again when its light changes. (A face lit for bump mapping has four lightmaps for each style, the first of which is the one that is used.)
+			size_t styles = 0;
+			for ( size_t s = 0; s < 4; ++s ) if ( face.styles[s] != 255 ) ++styles;
+			if ( styles > 1 || ( styles == 1 && face.styles[0] != 0 ) ) {
+				const bool bumped = 0 <= face.texinfo && face.texinfo < (int) context.texinfos.size() && ( context.texinfos[face.texinfo].flags & 0x800 ) != 0;
+				const size_t slice = width * height * 4, stride = slice * ( bumped ? 4 : 1 );
+				for ( size_t s = 0; s < styles; ++s ) {
+					const size_t at = (size_t) face.lightofs + s * stride;
+					if ( at + slice > context.lighting.size() ) break;
+					uf::stl::vector<uint8_t> pixels( context.lighting.begin() + at, context.lighting.begin() + at + slice );
+					if ( face.styles[s] == 0 ) lightmap.base = std::move( pixels );
+					else lightmap.layers.push_back({ (int32_t) face.styles[s], std::move( pixels ) });
+				}
+			}
+
+			faceLightmaps[faceID] = std::move( lightmap );
 		}
 		return faceLightmaps;
 	}
@@ -783,6 +904,14 @@ namespace impl {
 		}
 	}
 
+	// is a point in the 3D skybox's room: in a leaf of its area, or in the box of them (what is put in the room often has its origin, at the foot of a model, in a leaf that is not of the area: in the floor)
+	bool inSkyArea( const impl::BspContext& context, const pod::Vector3f& position ) {
+		if ( context.skyArea == -1 ) return false;
+		const int32_t leafIndex = impl::findLeaf( context, position );
+		if ( 0 <= leafIndex && leafIndex < (int32_t) context.leafs.size() && ( context.leafs[leafIndex].area_flags & 0x01FF ) == context.skyArea ) return true;
+		return context.skyMins.x <= position.x && position.x <= context.skyMaxs.x && context.skyMins.y <= position.y && position.y <= context.skyMaxs.y && context.skyMins.z <= position.z && position.z <= context.skyMaxs.z;
+	}
+
 	void findSkybox( pod::Graph& graph, impl::BspContext& context ) {
 		pod::Vector3f skyCameraOrigin = {NAN, NAN, NAN};
 		for ( auto& node : graph.nodes ) {
@@ -791,11 +920,20 @@ namespace impl {
 			auto originStr = metadataValve["origin"].as<uf::stl::string>("");
 			if ( originStr == "" ) continue;
 			skyCameraOrigin = impl::str2vec<pod::Vector3f>( originStr );
+			// the fog of the sky (what is in it is seen through it: the sky's own distances, a Source unit a 39th of a meter)
+			if ( metadataValve["fogenable"].as<int>( 0 ) != 0 ) {
+				const auto colour = impl::str2vec<pod::Vector3f>( metadataValve["fogcolor"].as<uf::stl::string>( "255 255 255" ) );
+				auto& fog = graph.metadata["sky"]["fog"];
+				for ( size_t i = 0; i < 3; ++i ) fog["color"][i] = colour[i];
+				fog["start"] = metadataValve["fogstart"].as<float>( 0.0f ) * impl::sourceToMeters;
+				fog["end"] = metadataValve["fogend"].as<float>( 0.0f ) * impl::sourceToMeters;
+			}
 			break;
 		}
 
 		if ( uf::vector::isValid( skyCameraOrigin ) ) {
 			int32_t skyLeafIdx = impl::findLeaf(context, skyCameraOrigin);
+			bool first = true;
 
 			context.skyArea = context.leafs[skyLeafIdx].area_flags & 0x01FF;
 
@@ -806,6 +944,34 @@ namespace impl {
 					for ( int i = 0; i < leaf.numleaffaces; ++i ) {
 						context.skyboxFaces.insert(context.leaffaces[leaf.firstleafface + i]);
 					}
+					for ( int k = 0; k < 3; ++k ) {
+						const float low = leaf.mins[k], high = leaf.maxs[k];
+						if ( first ) { context.skyMins[k] = low; context.skyMaxs[k] = high; }
+						else { context.skyMins[k] = std::min( context.skyMins[k], low ); context.skyMaxs[k] = std::max( context.skyMaxs[k], high ); }
+					}
+					first = false;
+				}
+			}
+
+			// what stands in the sky's area is of the sky, whatever kind of entity it is (a static prop is marked as it is read, see readStaticProps; this is the rest: a `prop_physics_override` or a `prop_dynamic` somebody put there, and
+			// a brush entity by the middle of its model), and is drawn by the sky's camera and not simulated
+			auto inSky = [&]( const pod::Vector3f& position ) { return impl::inSkyArea( context, position ); };
+			for ( auto& node : graph.nodes ) {
+				auto& metadataValve = node.metadata["valve"];
+				if ( !ext::json::isObject( metadataValve ) ) continue;
+				const auto classname = metadataValve["classname"].as<uf::stl::string>("");
+				if ( classname == "sky_camera" || classname == "worldspawn" ) continue;
+				const auto model = metadataValve["model"].as<uf::stl::string>("");
+				const auto originStr = metadataValve["origin"].as<uf::stl::string>("");
+				if ( model.starts_with("*") ) {
+					const int modelID = std::atoi( model.c_str() + 1 );
+					if ( modelID <= 0 || modelID >= (int) context.models.size() ) continue;
+					const auto& bounds = context.models[modelID];
+					pod::Vector3f center = ( bounds.mins + bounds.maxs ) * 0.5f;
+					if ( originStr != "" ) center += impl::str2vec<pod::Vector3f>( originStr );
+					if ( inSky( center ) ) metadataValve["skyboxed"] = true;
+				} else if ( originStr != "" ) {
+					if ( inSky( impl::str2vec<pod::Vector3f>( originStr ) ) ) metadataValve["skyboxed"] = true;
 				}
 			}
 		}
@@ -945,7 +1111,7 @@ namespace impl {
 			for ( uint32_t faceID : uniqueFaces ) {
 				auto it = faceLightmaps.find(faceID);
 				if ( it != faceLightmaps.end() ) {
-					uf::atlas::add( nodeAtlas, it->second.image, it->second.hash );
+					uf::atlas::add( nodeAtlas, impl::lightmapAt( it->second, storage.lightLayers ), it->second.hash );
 				}
 			}
 
@@ -962,6 +1128,7 @@ namespace impl {
 
 				storage.images[imageKey].data = uf::atlas::get( nodeAtlas );
 				storage.textures[textureKey].index = imageID;
+				impl::recordLightLayers( storage, imageKey, nodeAtlas, faceLightmaps, uniqueFaces );
 
 				graph.metadata["lightmaps"][lightmapKey] = textureID;
 			}
@@ -1021,7 +1188,7 @@ namespace impl {
 		for ( uint32_t faceID : uniqueFaces ) {
 			auto it = faceLightmaps.find(faceID);
 			if ( it != faceLightmaps.end() ) {
-				uf::atlas::add( modelAtlas, it->second.image, it->second.hash );
+				uf::atlas::add( modelAtlas, impl::lightmapAt( it->second, storage.lightLayers ), it->second.hash );
 			}
 		}
 
@@ -1038,6 +1205,7 @@ namespace impl {
 
 			storage.images[imageKey].data = uf::atlas::get( modelAtlas );
 			storage.textures[textureKey].index = imageID;
+			impl::recordLightLayers( storage, imageKey, modelAtlas, faceLightmaps, uniqueFaces );
 
 			graph.metadata["lightmaps"][lightmapKey] = textureID;
 		}
@@ -1110,7 +1278,23 @@ namespace impl {
 		graph.root.children.emplace_back(nodeID);
 	}
 
+	// how bright the lights that make lightmaps change begin: a light flagged `Initially Dark` is off (a style is lit if any light of it is not), styles 1 to 12 are patterns the engine runs
+	void readLightLevels( pod::Graph& graph, pod::Graph::Storage& storage ) {
+		uf::stl::unordered_map<int32_t, bool> lit;
+		for ( auto nodeID : graph.root.children ) {
+			auto& metadata = graph.nodes[nodeID].metadata["valve"];
+			if ( !ext::json::isObject( metadata ) || !metadata["classname"].as<uf::stl::string>("").starts_with("light") ) continue;
+			const int32_t style = metadata["style"].as<int>( 0 );
+			if ( style < 32 ) continue;
+			const bool dark = ( metadata["spawnflags"].as<int>( 0 ) & 1 ) != 0;
+			lit[style] = lit[style] || !dark;
+		}
+		for ( auto& [style, on] : lit ) if ( !on ) storage.lightLayers.levels[style] = 0.0f;
+		storage.lightLayers.presetStyles = true;
+	}
+
 	void readModels( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, const impl::Lightmaps& faceLightmaps ) {
+		impl::readLightLevels( graph, storage );
 		for ( auto m = 0; m < context.models.size(); ++m ) {
 			uf::stl::unordered_map<uint64_t, impl::Meshlet> meshlets;
 			uf::stl::unordered_map<int32_t, impl::Meshlet> skyboxMeshlets; // segregate skybox geometry
@@ -1134,6 +1318,17 @@ namespace impl {
 		}
 	}
 
+	// a cube as the engine has it: Source's +x -x +y -y +z -z are the engine's +z -z -x +x +y -y (convertPos)
+	void ambientCubeToEngine( const impl::BspAmbientCube& source, pod::Vector3f cube[6] ) {
+		pod::Vector3f colors[6];
+		for ( size_t i = 0; i < 6; ++i ) {
+			const float scale = std::ldexp( 1.0f, (int8_t) source.colors[i][3] );
+			colors[i] = pod::Vector3f{ (float) source.colors[i][0], (float) source.colors[i][1], (float) source.colors[i][2] } * scale;
+		}
+		const size_t order[6] = { 3, 2, 4, 5, 0, 1 };
+		for ( size_t i = 0; i < 6; ++i ) cube[i] = colors[order[i]];
+	}
+
 	// the ambient light of a place (in Source's units), as a cube in the engine's axes (+x -x +y -y +z -z): what its leaf's samples say, the nearer ones counting more. False when the leaf has none
 	bool ambientCubeAt( const impl::BspContext& context, const pod::Vector3f& position, pod::Vector3f cube[6] ) {
 		const int32_t leafIndex = impl::findLeaf( context, position );
@@ -1142,10 +1337,9 @@ namespace impl {
 		pod::Vector3f sum[6] = {};
 		float weights = 0.0f;
 		auto add = [&]( const impl::BspAmbientCube& source, float weight ) {
-			for ( size_t i = 0; i < 6; ++i ) {
-				const float scale = std::ldexp( 1.0f, (int8_t) source.colors[i][3] );
-				sum[i] += pod::Vector3f{ (float) source.colors[i][0], (float) source.colors[i][1], (float) source.colors[i][2] } * ( scale * weight );
-			}
+			pod::Vector3f engine[6];
+			impl::ambientCubeToEngine( source, engine );
+			for ( size_t i = 0; i < 6; ++i ) sum[i] += engine[i] * weight;
 			weights += weight;
 		};
 		if ( !context.leafCubes.empty() ) {
@@ -1165,12 +1359,40 @@ namespace impl {
 			}
 		}
 		if ( weights <= 0.0f ) return false;
-		// Source's +x -x +y -y +z -z are the engine's +z -z -x +x +y -y
-		const size_t order[6] = { 3, 2, 4, 5, 0, 1 };
-		for ( size_t i = 0; i < 6; ++i ) cube[i] = sum[order[i]] / weights;
+		for ( size_t i = 0; i < 6; ++i ) cube[i] = sum[i] / weights;
 		return true;
 	}
+	// every sample of the map as a probe, for what moves to be given the light of the place it goes to (a leaf's own cube, version 19, is taken to be in the middle of the leaf). Not on Dreamcast: 84 bytes each
+	void readAmbientProbes( const impl::BspContext& context, pod::Graph::Storage& storage ) {
+	#if !UF_ENV_DREAMCAST
+		auto add = [&]( const impl::BspAmbientCube& source, const pod::Vector3f& at ) {
+			pod::Vector3f cube[6];
+			impl::ambientCubeToEngine( source, cube );
+			float most = 0.0f;
+			for ( size_t i = 0; i < 6; ++i ) most = std::max( most, std::max( cube[i].x, std::max( cube[i].y, cube[i].z ) ) );
+			if ( most <= 1.0e-6f ) return; // (a solid leaf: no light at all, which would only darken what is near)
+			storage.ambientProbes.add( impl::convertPos( at ), cube );
+		};
+		for ( size_t l = 0; l < context.leafs.size(); ++l ) {
+			const auto& leaf = context.leafs[l];
+			if ( l < context.leafCubes.size() ) {
+				add( context.leafCubes[l], pod::Vector3f{ ( leaf.mins[0] + leaf.maxs[0] ) * 0.5f, ( leaf.mins[1] + leaf.maxs[1] ) * 0.5f, ( leaf.mins[2] + leaf.maxs[2] ) * 0.5f } );
+			} else if ( l < context.ambientIndex.size() ) {
+				const auto& index = context.ambientIndex[l];
+				for ( size_t i = 0; i < index.count && index.first + i < context.ambientSamples.size(); ++i ) {
+					const auto& sample = context.ambientSamples[index.first + i];
+					add( sample.cube, pod::Vector3f{
+						leaf.mins[0] + ( leaf.maxs[0] - leaf.mins[0] ) * ( sample.x / 255.0f ),
+						leaf.mins[1] + ( leaf.maxs[1] - leaf.mins[1] ) * ( sample.y / 255.0f ),
+						leaf.mins[2] + ( leaf.maxs[2] - leaf.mins[2] ) * ( sample.z / 255.0f ),
+					} );
+				}
+			}
+		}
+	#endif
+	}
 	// (a prop is lit by the light of the world around it, which the lightmaps are not there to give it: Source's ambient cubes)
+	// (into the node's own metadata under `ambient`, where any importer can put it: see uf::graph::ambientFromMetadata)
 	void attachAmbient( const impl::BspContext& context, ext::json::Value& metadata, const pod::Vector3f& origin ) {
 		pod::Vector3f cube[6];
 		if ( !impl::ambientCubeAt( context, origin, cube ) ) return;
@@ -1227,17 +1449,9 @@ namespace impl {
 						metadata["model"] = dict[type];
 						metadata["origin"] = FMT_FORMAT("{} {} {}", origin.x, origin.y, origin.z);
 						metadata["angles"] = FMT_FORMAT("{} {} {}", angles.x, angles.y, angles.z);
-						impl::attachAmbient( context, metadata, origin );
+						impl::attachAmbient( context, node.metadata, origin );
 						
-						if ( context.skyArea != -1 ) {
-							int32_t propLeafIdx = impl::findLeaf(context, origin);
-							if ( propLeafIdx >= 0 && propLeafIdx < context.leafs.size() ) {
-								int16_t propArea = context.leafs[propLeafIdx].area_flags & 0x01FF;
-								if ( propArea == context.skyArea ) {
-									metadata["skyboxed"] = true;
-								}
-							}
-						}
+						if ( impl::inSkyArea( context, origin ) ) metadata["skyboxed"] = true;
 
 						graph.root.children.emplace_back( nodeID );
 					}
@@ -1282,7 +1496,7 @@ namespace impl {
 
 			// parse model
 			auto model = metadata["model"].as<uf::stl::string>();
-			if ( model.length() > 4 && model.ends_with(".mdl") && origin != "" ) impl::attachAmbient( context, metadata, impl::str2vec<pod::Vector3f>( origin ) );
+			if ( model.length() > 4 && model.ends_with(".mdl") && origin != "" ) impl::attachAmbient( context, node.metadata, impl::str2vec<pod::Vector3f>( origin ) );
 			if ( classname == "worldspawn" ) {
 				node.mesh = context.modelToMesh[0]; // implicitly bind to model 0
 			} else if ( model.starts_with("*") ) {
@@ -1553,11 +1767,19 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	impl::readMaterials( graph, storage, context );
 	auto faceLightmaps = impl::readLightmaps( context );
 	impl::readEntities( graph, context );
+	impl::loadSkybox( graph, storage );
 	impl::findSkybox( graph, context );
 	impl::readModels( graph, storage, context, faceLightmaps );
 	impl::readStaticProps( graph, context, buffer );
 	impl::processNodes( graph, context );
 	impl::loadMaterialImages( graph, storage );
+	impl::readAmbientProbes( context, storage );
+	if ( !storage.ambientProbes.empty() ) UF_MSG_INFO("Ambient probes: {} ({:.1f} KiB)", storage.ambientProbes.probes.size(), storage.ambientProbes.probes.size() * sizeof(pod::AmbientProbes::Probe) / 1024.0);
+	if ( !storage.lightLayers.empty() ) {
+		size_t tiles = 0;
+		for ( auto& pair : storage.lightLayers.atlases ) tiles += pair.second.size();
+		UF_MSG_INFO("Lightmaps with lights that change: {} tiles in {} atlases, {:.1f} KiB", tiles, storage.lightLayers.atlases.size(), storage.lightLayers.bytes() / 1024.0);
+	}
 
 	// disable postprocessing flags
 	if ( filename.starts_with("valve://") ) graph.metadata["exporter"]["enabled"] = false; // disable exporting if loaded from a VPK

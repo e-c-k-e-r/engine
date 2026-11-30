@@ -142,6 +142,10 @@ namespace pod {
 		#if !UF_ENV_DREAMCAST
 			// the ambient light of the place the object stands in, as a cube of colours (+x -x +y -y +z -z, in world axes), w at 1 when it has one (a Source map's leaf ambient, see bsp.cpp)
 			pod::Vector4f ambient[6] = {};
+			// what an importer says of the object (x at 1: it is of the sky, a Source map's 3D skybox: it is seen by a camera of its own, see `skyEye` in the shaders)
+			alignas(16) uint32_t sky = 0;
+			uint32_t fogColor = 0; // (of the sky's fog: 8 bits each, bit 24 set when there is one)
+			float fogStart = 0, fogEnd = 0;
 		#endif
 		};
 	//	Addresses addresses = {};

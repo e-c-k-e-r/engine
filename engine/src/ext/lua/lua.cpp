@@ -12,6 +12,7 @@ uf::stl::unordered_map<uf::stl::string, uf::stl::string> ext::lua::modules;
 #include <uf/utils/serialize/serializer.h>
 #include <uf/engine/asset/asset.h>
 #include <uf/engine/object/object.h>
+#include <uf/engine/graph/graph.h>
 #include <uf/engine/object/behaviors/lua.h>
 #include <uf/utils/string/io.h>
 #include <uf/utils/string/ext.h>
@@ -257,6 +258,25 @@ namespace binds {
 			return uf::string::si( value, unit, precision );
 		};
 	}
+	namespace lightmaps {
+		void setLevel( int32_t id, float level ) { uf::graph::setLightLevel( id, level ); }
+		float getLevel( int32_t id ) { return uf::graph::lightLevel( id ); }
+	}
+	namespace ambient {
+		// the ambient light about a place, as the map knows it: six colours ({r, g, b}) for +x -x +y -y +z -z in world axes, or an empty table when it knows none there
+		sol::table at( const pod::Vector3f& position ) {
+			auto result = ext::lua::createTable();
+			auto& storage = uf::graph::getStorage( uf::scene::getCurrentScene() );
+			pod::Vector3f cube[6];
+			if ( !storage.ambientProbes.sample( position, cube ) ) return result;
+			for ( size_t i = 0; i < 6; ++i ) {
+				auto color = ext::lua::createTable();
+				color[1] = cube[i].x; color[2] = cube[i].y; color[3] = cube[i].z;
+				result[i + 1] = color;
+			}
+			return result;
+		}
+	}
 	namespace io {
 		void print( sol::variadic_args va ) {
 			size_t count = va.size();
@@ -382,6 +402,17 @@ void ext::lua::initialize() {
 		
 	//	string.set("match", UF_LUA_C_FUN(uf::string::match));
 		string.set("matched", UF_LUA_C_FUN(uf::string::matched));
+	}
+	// `lightmaps` table: how bright the lights that make a map's lightmaps change are (Source's light styles, Dark's animated lights by their object's number): 1 is as baked, 0 is off
+	{
+		auto lightmaps = state["lightmaps"].get_or_create<sol::table>();
+		lightmaps.set("setLevel", UF_LUA_C_FUN(::binds::lightmaps::setLevel));
+		lightmaps.set("getLevel", UF_LUA_C_FUN(::binds::lightmaps::getLevel));
+	}
+	// `ambient` table
+	{
+		auto ambient = state["ambient"].get_or_create<sol::table>();
+		ambient.set("at", UF_LUA_C_FUN(::binds::ambient::at));
 	}
 	// `io` table
 	{

@@ -14,6 +14,8 @@ struct EyeMatrices {
 	column_major float4x4 iProjection;
 	
 	float4 eyePos;
+	// where the camera of the sky is (what a map has far away and small, to be seen as if it were around: Source's 3D skybox), see `Object.flags`
+	float4 skyEye;
 };
 
 struct Viewport {
@@ -63,6 +65,11 @@ struct Light {
 	// a directional light's (type 4) cascades: this entry lights what is between these distances from the eye (cascadeFar at 0: all of it), see spot.slangh
 	float cascadeNear;
 	float cascadeFar;
+	// a sun's spread (radians): its shadows are softer by it, see shadows.slangh
+	float spread;
+	float reserved0;
+	float reserved1;
+	float reserved2;
 };
 
 struct Material {
@@ -171,6 +178,9 @@ struct Object {
 	float4 color;
 	// the ambient light of the place it stands in, a cube of colours (+x -x +y -y +z -z in world axes), w at 1 when it has one
 	float4 ambient[6];
+	// x at 1: it is of the sky, which is drawn by the sky's camera (and has no depth to find where it is by: see `skyPoint`). y the colour of the sky's fog (8 bits each, the bit 24 set when there is one), z and w
+	// where it begins and ends (floats, in the sky's own distances)
+	uint4 flags;
 };
 
 struct SurfaceMaterial {

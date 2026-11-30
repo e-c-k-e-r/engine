@@ -164,6 +164,8 @@ namespace impl {
 
 		uf::stl::vector<ParsedCell> cells( header->numCells );
 		uf::stl::unordered_map<uint32_t, uf::stl::vector<Lightmap>> faceLightmaps;
+		// the lightmaps of a polygon that are of an animated light of its own (a layer of the polygon's lightmap for each, in RGBE the size of it), by the number of the light's object: they are kept for the lights to be switched
+		uf::stl::unordered_map<uint32_t, uf::stl::vector<pod::LightmapTile::Layer>> faceLayers;
 
 		for ( uint32_t c = 0; c < cells.size(); ++c ) {
 			auto& cell = cells[c];
@@ -232,11 +234,11 @@ namespace impl {
 						}
 
 						pod::Atlas::hash_t hash;
+						int lightID = -1;
 						if ( layer == 0 ) {
 							hash = FMT_FORMAT("c_{}_p_{}", c, i);
 						} else {
 							int currentLayer = 1;
-							int lightID = -1;
 							for ( int bit = 0; bit < 32; ++bit ) {
 								if ( cell.lmInfos[i].animflags & (1 << bit) ) {
 									if ( currentLayer == layer ) {
@@ -251,7 +253,11 @@ namespace impl {
 							hash = FMT_FORMAT("c_{}_p_{}_anim_{}", c, i, lightID);
 						}
 
-						faceLightmaps[faceID].emplace_back(Lightmap{ std::move(image), hash });
+						if ( layer == 0 ) {
+							faceLightmaps[faceID].emplace_back(Lightmap{ std::move(image), hash });
+						} else {
+							faceLayers[faceID].push_back({ lightID, std::move(image.pixels) });
+						}
 					}
 				} else {
 					reader.skip( totalLmBytes );
@@ -417,7 +423,21 @@ namespace impl {
 				auto it = faceLightmaps.find(faceID);
 				if ( it != faceLightmaps.end() ) {
 					for ( const auto& entry : it->second ) {
-						uf::atlas::add( nodeAtlas, entry.image, entry.hash );
+						// a polygon with animated lights is the sum of them and what is always on, the lights as bright as they are to begin with
+						auto layers = faceLayers.find(faceID);
+						if ( layers != faceLayers.end() && !layers->second.empty() ) {
+							pod::LightmapTile tile;
+							tile.size = { (uint32_t) entry.image.size.x, (uint32_t) entry.image.size.y };
+							tile.base = entry.image.pixels;
+							tile.layers = layers->second;
+							uf::stl::vector<uint8_t> pixels( (size_t) tile.size.x * tile.size.y * 4 );
+							uf::lightmap::composite( tile, storage.lightLayers, pixels.data() );
+							pod::Image summed = entry.image;
+							summed.pixels = std::move( pixels );
+							uf::atlas::add( nodeAtlas, summed, entry.hash );
+						} else {
+							uf::atlas::add( nodeAtlas, entry.image, entry.hash );
+						}
 					}
 				}
 			}
@@ -435,6 +455,21 @@ namespace impl {
 
 				storage.images[imageKey].data = uf::atlas::get( nodeAtlas );
 				storage.textures[textureKey].index = imageID;
+
+				// where the polygons that have animated lights are in it
+				for ( uint32_t faceID : uniqueFaces ) {
+					auto layers = faceLayers.find(faceID);
+					auto lightmaps = faceLightmaps.find(faceID);
+					if ( layers == faceLayers.end() || layers->second.empty() || lightmaps == faceLightmaps.end() || lightmaps->second.empty() ) continue;
+					auto tileIt = nodeAtlas.tiles.find( lightmaps->second.front().hash );
+					if ( tileIt == nodeAtlas.tiles.end() ) continue;
+					pod::LightmapTile tile;
+					tile.coord = tileIt->second.coord;
+					tile.size = tileIt->second.size;
+					tile.base = lightmaps->second.front().image.pixels;
+					tile.layers = layers->second;
+					storage.lightLayers.atlases[imageKey].emplace_back( std::move( tile ) );
+				}
 
 				graph.metadata["lightmaps"][lightmapKey] = textureID;
 			}
@@ -483,6 +518,17 @@ namespace impl {
 		}
 
 		mesh.compile( finalPartitioned, primitives );
+
+		if ( !storage.lightLayers.empty() ) {
+			size_t tiles = 0;
+			for ( auto& pair : storage.lightLayers.atlases ) tiles += pair.second.size();
+			uf::stl::vector<int32_t> ids;
+			for ( auto& pair : storage.lightLayers.atlases ) for ( auto& tile : pair.second ) for ( auto& layer : tile.layers ) if ( std::find( ids.begin(), ids.end(), layer.id ) == ids.end() ) ids.emplace_back( layer.id );
+			std::sort( ids.begin(), ids.end() );
+			uf::stl::string list;
+			for ( size_t i = 0; i < ids.size() && i < 16; ++i ) list += FMT_FORMAT( "{} ", ids[i] );
+			UF_MSG_INFO("Lightmaps with lights that change: {} tiles in {} atlases, {:.1f} KiB, {} lights (objects {}...)", tiles, storage.lightLayers.atlases.size(), storage.lightLayers.bytes() / 1024.0, ids.size(), list);
+		}
 
 		auto nodeID = graph.nodes.size();
 		auto& node = graph.nodes.emplace_back();
