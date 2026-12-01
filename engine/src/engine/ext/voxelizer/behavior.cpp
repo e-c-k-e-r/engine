@@ -386,8 +386,6 @@ void ext::VoxelizerSceneBehavior::tick( uf::Object& self ) {
 	
 	auto& scene = uf::scene::getCurrentScene();
 	auto& sceneTextures = scene.getComponent<pod::SceneTextures>();
-	renderMode.setTarget("");
-
 	if ( renderMode.executed ) {
 		if ( !metadata.initialized ) metadata.initialized = true;
 

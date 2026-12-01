@@ -22,6 +22,17 @@ static const float2 poissonDisk[16] = {
    float2( 0.14383161, -0.14100790 ) 
 };
 
+// The taps of a soft shadow: the points of a poisson disk (the first `samples` of its 16, each once), all turned about the centre by one angle that is another at every pixel (an interleaved gradient noise of the pixel), so what is left of
+// the filter at a pixel is noise, not a pattern. (It picked a tap at random for each, with repeats, from the first few: the same few points at every pixel, and a pick that was bands.)
+float2 shadowRotation() {
+	const float angle = 6.2831853 * interleavedGradientNoise( surface.pixel );
+	return float2( cos(angle), sin(angle) );
+}
+float2 shadowTap( int i, float2 rotation ) {
+	const float2 p = poissonDisk[i & 15];
+	return float2( p.x * rotation.x - p.y * rotation.y, p.x * rotation.y + p.y * rotation.x );
+}
+
 #ifndef SHADOW_SAMPLES
 	#define SHADOW_SAMPLES ubo.settings.lighting.shadowSamples
 #endif
@@ -50,21 +61,43 @@ float omniShadowMap( Light light, float def ) {
 		float4x4( -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1 )
 	};
 	
-	const float3 D = normalize(surface.position.world - light.position);
-	const float3 N = abs(D);
+	float3 worldPosition = surface.position.world;
+	float3 D = normalize(worldPosition - light.position);
+	float3 N = abs(D);
 	uint A = N.y > N.x ? 1 : 0;
 	A = N.z > N[A] ? 2 : A;
 	uint index = A * 2;
 	if ( D[A] < 0.0 ) ++index;
-	
-	float4 positionClip = mul(light.projection, mul(views[index], float4(surface.position.world - light.position, 1.0)));
+
+	float bias = light.depthBias;
+	// a point moved off its surface along its normal (more the more the surface turns from the light) and a depth bias that grows with the slope keep the surface from shadowing itself without lifting the shadow off what casts it (see shadowFactor): a
+	// face of the cube is 90 degrees wide, so its texel is 2 * distance / size in the world, the distance being the point's along the axis of that face
+	uint cubeWidth = 1, cubeHeight, cubeLevels;
+	if ( light.typeMap == 1 ) {
+		samplerCubemaps[NONUNIFORM(light.indexMap)].GetDimensions(0, cubeWidth, cubeHeight, cubeLevels);
+		const float distance = max( abs( ( worldPosition - light.position )[A] ), 0.0001 );
+		const float texelWorld = 2.0 * distance / float(cubeWidth);
+		// (what a face stores is the distance along its axis, so the slope that matters is that of the surface against the axis: not against the ray, which is turned from it by up to 45 degrees)
+		const float3 normal = normalize( surface.normal.world );
+		const float cosAxis = saturate( abs( normal[A] ) );
+		const float tanAxis = sqrt( saturate( 1.0 - cosAxis * cosAxis ) ) / max( cosAxis, 0.1 );
+		worldPosition += normal * texelWorld * 2.0 * ( 1.0 - cosAxis );
+		bias += texelWorld * ( 1.0 + min( tanAxis, 6.0 ) ) * abs( light.projection[2][3] ) / ( distance * distance );
+		D = normalize( worldPosition - light.position );
+		N = abs(D);
+		A = N.y > N.x ? 1 : 0;
+		A = N.z > N[A] ? 2 : A;
+		index = A * 2;
+		if ( D[A] < 0.0 ) ++index;
+	}
+
+	float4 positionClip = mul(light.projection, mul(views[index], float4(worldPosition - light.position, 1.0)));
 	positionClip.xy /= positionClip.w;
 
 	if ( positionClip.x < -1 || positionClip.x >= 1 ) return 1.0f;
 	if ( positionClip.y < -1 || positionClip.y >= 1 ) return 1.0f;
 	if ( positionClip.z <= 0 || positionClip.z >= 1 ) return 1.0f;
 
-	const float bias = light.depthBias;
 	const float eyeDepth = abs(positionClip.z / positionClip.w);
 
 	static const float3 sampleOffsetDirections[20] = {
@@ -82,11 +115,13 @@ float omniShadowMap( Light light, float def ) {
 		if ( samples < 1 ) {
 			sampled = SAMPLE_IMPLICIT_LOD(samplerCubemaps[NONUNIFORM(light.indexMap)], D).r ;
 		} else {
+			const float2 rotation = shadowRotation();
+			// (a texel wide, across the ray: the same filter as a spot's map, and what the bias is made for. It was 1 / 700 of the direction, along the axes of the world)
+			const float3 T = normalize( cross( D, abs(D.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0) ) );
+			const float3 B = cross( D, T );
 			for ( int i = 0; i < samples; ++i ) {
-				const int idx = int( float(samples) * interleavedGradientNoise(surface.fragCoord.xy + float(i))) % samples;
-				float2 poisson = poissonDisk[idx] / 700.0;
-				float3 P = float3( poisson.xy, (poisson.x + poisson.y) * 0.5 );
-				sampled = SAMPLE_IMPLICIT_LOD(samplerCubemaps[NONUNIFORM(light.indexMap)], D + P).r ;
+				const float2 poisson = shadowTap( i, rotation ) * ( 2.0 / float(cubeWidth) );
+				sampled = SAMPLE_IMPLICIT_LOD(samplerCubemaps[NONUNIFORM(light.indexMap)], D + T * poisson.x + B * poisson.y).r ;
 				if ( eyeDepth < sampled - bias ) factor -= 1.0 / samples;
 			}
 			return factor;
@@ -97,9 +132,9 @@ float omniShadowMap( Light light, float def ) {
 		if ( samples < 1 ) {
 			sampled = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap + index)], uv).r ;
 		} else {
+			const float2 rotation = shadowRotation();
 			for ( int i = 0; i < samples; ++i ) {
-				const int idx = int( float(samples) * interleavedGradientNoise(surface.fragCoord.xy + float(i))) % samples;
-				sampled = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap + index)], uv + poissonDisk[idx] / 700.0).r ;
+				sampled = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap + index)], uv + shadowTap( i, rotation ) / 700.0).r ;
 				if ( eyeDepth < sampled - bias ) factor -= 1.0 / samples;
 			}
 			return factor;
@@ -139,6 +174,15 @@ float shadowFactor( Light light, float def ) {
 		worldPosition += N * texelWorld * 2.0 * ( 1.0 - cosLi );
 		// (the box is `depth` long and the depths in it go from 0 to 1: 1 / depth is projection[2][2])
 		bias += texelWorld * ( 1.0 + min( tanLi, 3.0 ) ) * abs( light.projection[2][2] );
+	} else {
+		// the same for a map that looks out from a point: its texels grow with the distance along its axis (the w of the point in it), and its depth is near / distance, so a length is worth near / distance^2 of it
+		const float distance = max( abs( mul( light.projection, mul( light.view, float4(worldPosition, 1.0) ) ).w ), 0.0001 );
+		const float texelWorld = 2.0 * distance / ( abs(light.projection[0][0]) * float(shadowWidth) );
+		const float3 N = normalize( surface.normal.world );
+		const float cosAxis = saturate( abs( dot( N, normalize( light.view[2].xyz ) ) ) ); // (against the axis of the map, which is what its depth is the distance along)
+		const float tanAxis = sqrt( saturate( 1.0 - cosAxis * cosAxis ) ) / max( cosAxis, 0.1 );
+		worldPosition += N * texelWorld * 2.0 * ( 1.0 - cosAxis );
+		bias += texelWorld * ( 1.0 + min( tanAxis, 6.0 ) ) * abs( light.projection[2][3] ) / ( distance * distance );
 	}
 
 	float4 positionClip = mul(light.projection, mul(light.view, float4(worldPosition, 1.0)));
@@ -163,9 +207,9 @@ float shadowFactor( Light light, float def ) {
 		filterTexels = clamp( 4.0 * tan( 0.5 * light.spread ) / texelWorld, 1.0, 6.0 );
 	}
 	if ( samples < 1 ) return eyeDepth < SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap)], uv).r - bias ? 0.0 : factor;
+	const float2 rotation = shadowRotation();
 	for ( int i = 0; i < samples; ++i ) {
-		const int index = int( float(samples) * interleavedGradientNoise(surface.fragCoord.xy + float(i))) % samples;
-		const float lightDepth = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap)], uv + poissonDisk[index] * invResolution * filterTexels).r;
+		const float lightDepth = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap)], uv + shadowTap( i, rotation ) * invResolution * filterTexels).r;
 		if ( eyeDepth < lightDepth - bias ) factor -= 1.0 / samples;
 	}
 	return factor;

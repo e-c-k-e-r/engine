@@ -35,8 +35,6 @@ namespace ext {
 			uf::stl::vector<float> cascades = { 6.0f, 20.0f, 60.0f, 180.0f };
 			struct {
 				uf::stl::string mode = "in-range";
-				float limiter = 0.0f;
-				float timer = 0.0f;
 				bool rendered = false;
 				bool external = false;
 			} renderer;

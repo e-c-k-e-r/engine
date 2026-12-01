@@ -554,6 +554,15 @@ const ext::vulkan::DescriptorSets& ext::vulkan::Graphic::getDescriptorSet( const
 	std::shared_lock<std::shared_mutex> lock( graphicdetail::descriptorSetMapMutex );
 	return descriptorSets.at(descriptor);
 }
+size_t ext::vulkan::Graphic::updateDescriptorSets( const uf::stl::string& pipeline, const uf::stl::vector<Shader::Metadata::Definition>& filter ) {
+	uf::stl::vector<GraphicDescriptor> keys;
+	{
+		std::shared_lock<std::shared_mutex> lock( graphicdetail::descriptorSetMapMutex );
+		for ( auto& [ key, _ ] : descriptorSets ) if ( key.pipeline == pipeline ) keys.emplace_back( key );
+	}
+	for ( auto& key : keys ) getDescriptorSet( key ).update( *this, key, filter );
+	return keys.size();
+}
 void ext::vulkan::Graphic::record( VkCommandBuffer commandBuffer, size_t pass, size_t draw, size_t offset ) const {
 	return this->record( commandBuffer, descriptor, pass, draw, offset );
 }

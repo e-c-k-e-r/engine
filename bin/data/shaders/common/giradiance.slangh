@@ -64,6 +64,7 @@ void giInject( uint index ) {
 	surface.light = float4( 0 );
 	surface.motion = float2( 0 );
 	surface.fragCoord = float2( float( index % GI_PASS_WIDTH ), float( index / GI_PASS_WIDTH ) );
+	surface.pixel = surface.fragCoord;
 	Object noObject = {};
 	surface.object = noObject;
 	surface.ray.origin = ubo.eyes[0].eyePos.xyz;

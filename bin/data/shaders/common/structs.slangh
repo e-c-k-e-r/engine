@@ -221,6 +221,7 @@ struct Surface {
 	float4 light;
 	float4 fragment;
 	float2 fragCoord;
+	float2 pixel; // (where in the target, in pixels: what a noise that is per pixel is made from. fragCoord is the NDC of the lighting, which changes by 1 / 640 a pixel: a noise of it is bands)
 };
 static Surface surface;
 

@@ -666,7 +666,6 @@ void ext::vulkan::render() {
 			if ( renderMode->getType() != "Swapchain" ) {
 				uf::scene::render();
 			}
-			renderMode->render();
 			ext::vulkan::setCurrentRenderMode(NULL);
 		}
 
@@ -691,6 +690,14 @@ void ext::vulkan::render() {
 				auto lock = device.lockQueue( queue );
 				VK_CHECK_RESULT(vkQueueSubmit(queue, submitsGraphics.size(), submitsGraphics.data(), ::auxFences.graphics[states::currentBuffer]));
 			}
+		}
+
+		// the lighting (the "" render mode) is submitted after the passes it reads (the shadow maps, the voxels), as it is when they are not batched: the order of the list. It was submitted before them, so it read what they drew the frame before.
+		for ( auto renderMode : specialRenderModes ) {
+			if ( renderMode == swapchainRenderMode ) continue;
+			ext::vulkan::setCurrentRenderMode(renderMode);
+			renderMode->render();
+			ext::vulkan::setCurrentRenderMode(NULL);
 		}
 
 		// submit swapchain (record + submit + present) last

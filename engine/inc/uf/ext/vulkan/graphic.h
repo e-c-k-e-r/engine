@@ -150,6 +150,8 @@ namespace ext {
 			const DescriptorSets& getDescriptorSet() const;
 			DescriptorSets& getDescriptorSet( const GraphicDescriptor& descriptor );
 			const DescriptorSets& getDescriptorSet( const GraphicDescriptor& descriptor ) const;
+			// writes `filter` (all of the bindings when empty) again in every set of a pipeline: each descriptor that runs it has a set of its own, and those are what its command buffers bind. Returns how many there were
+			size_t updateDescriptorSets( const uf::stl::string& pipeline, const uf::stl::vector<Shader::Metadata::Definition>& filter = {} );
 			
 			void record( VkCommandBuffer commandBuffer, size_t pass = 0, size_t draw = 0, size_t offset = 0 ) const;
 			void record( VkCommandBuffer commandBuffer, const GraphicDescriptor& descriptor, size_t pass = 0, size_t draw = 0, size_t offset = 0 ) const;

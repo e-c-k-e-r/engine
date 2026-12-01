@@ -200,7 +200,9 @@ void populateSurface() {
 	const uint2 renderSize = uint2(imageSizeXY(imageColor));
 	if ( globalInvocationID.x >= renderSize.x || globalInvocationID.y >= renderSize.y /*|| globalInvocationID.z > PushConstant.pass*/ ) return;
 
-	surface.fragCoord = (float2(globalInvocationID.xy) / float2(renderSize)) * 2.0f - 1.0f;
+	// (the centre of the pixel, which is where its depth is: put back through its corner the point is off the surface by how far the ray moves across half a pixel, centimetres on a slanted surface in the distance, which a shadow took for the surface in its own shadow)
+	surface.fragCoord = ((float2(globalInvocationID.xy) + 0.5f) / float2(renderSize)) * 2.0f - 1.0f;
+	surface.pixel = float2(globalInvocationID.xy);
 	surface.pass = globalInvocationID.z;
 	surface.fragment = float4(0);
 	surface.light = float4(0);

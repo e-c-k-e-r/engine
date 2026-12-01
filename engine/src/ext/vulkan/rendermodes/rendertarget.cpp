@@ -35,7 +35,9 @@ void ext::vulkan::RenderTargetRenderMode::initialize( Device& device ) {
 	
 	ext::vulkan::RenderMode::initialize( device );
 
-	this->setTarget( this->getName() );
+	// a shadow map, or the voxels of the old cones, draw what the scene draws: the graphics that name no render mode. The light used to say so on its tick, which is before this is called in the frame the render mode is registered, and a pass
+	// that is recorded for a name no graphic has draws nothing (its first command buffers were that, and stayed so until something else rebuilt them)
+	this->setTarget( metadata.type == "depth" || metadata.type == uf::renderer::settings::pipelines::names::vxgi ? uf::stl::string("") : this->getName() );
 	uint8_t msaa = ext::vulkan::sampleCount(metadata.samples);
 	if ( metadata.subpasses == 0 ) metadata.subpasses = 1;
 	renderTarget.device = &device;

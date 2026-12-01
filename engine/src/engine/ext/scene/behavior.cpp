@@ -527,27 +527,29 @@ namespace {
 		int32_t shadowCount = metadata.shadow.max; // how many shadow maps we should pass, based on range
 		if ( shadowCount <= 0 ) shadowCount = std::numeric_limits<int32_t>::max();
 
-		// iterate over sorted indices
+		// the lights that keep a shadow map and are drawn as they come in range
+		uf::stl::vector<size_t> updates;
 		for ( auto idx : indices ) {
 			auto& info = entities[idx];
 			if ( !info.shadows ) continue;
 			// outside of top-k, disable
 			if ( shadowCount-- <= 0 ) info.shadows = false;
-			else {
-				// enable if also in-range
-				auto* entity = info.entity;
-				if ( entity->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
-					auto& lightMetadata = entity->getComponent<ext::LightBehavior::Metadata>();
-
-					if ( lightMetadata.renderer.mode == "in-range" && shadowUpdateThreshold-- > 0 ) {
-						auto& renderMode = entity->getComponent<uf::renderer::RenderTargetRenderMode>();
-						renderMode.execute = true;
-						renderMode.metadata.limiter.execute = true;
-					}
-				}
-			}
+			else if ( info.entity->hasComponent<uf::renderer::RenderTargetRenderMode>() && info.entity->getComponent<ext::LightBehavior::Metadata>().renderer.mode == "in-range" ) updates.emplace_back( idx );
 		}
-
+		// as many are drawn a frame as `update` says, nearest first, but a map that was never drawn goes before the ones that were: until it is drawn its light has no shadow
+		std::stable_partition( updates.begin(), updates.end(), [&]( size_t idx ){ return !entities[idx].entity->getComponent<uf::renderer::RenderTargetRenderMode>().executed; } );
+		for ( auto idx : updates ) {
+			if ( shadowUpdateThreshold-- <= 0 ) break;
+			auto& renderMode = entities[idx].entity->getComponent<uf::renderer::RenderTargetRenderMode>();
+			renderMode.execute = true;
+			renderMode.metadata.limiter.execute = true;
+		}
+		// a map that has not been drawn, and is not about to be (its pass comes before the lighting in the frame it is), is not read: what it holds is whatever the memory had
+		for ( auto& info : entities ) {
+			if ( !info.shadows || !info.entity->hasComponent<uf::renderer::RenderTargetRenderMode>() ) continue;
+			auto& renderMode = info.entity->getComponent<uf::renderer::RenderTargetRenderMode>();
+			if ( !renderMode.executed && !( renderMode.execute && renderMode.metadata.limiter.execute ) ) info.shadows = false;
+		}
 	}
 
 	// the light buffer: every light, and the shadow maps they ended up with
@@ -1377,9 +1379,13 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	if ( shouldUpdate ) {
 		auto samplerTexturesDefinition = shader.getDefinition("samplerTextures");
 		auto samplerCubemapsDefinition = shader.getDefinition("samplerCubemaps");
-		auto descriptor = graphic.descriptor;
-		auto& descriptorSets = graphic.getDescriptorSet( descriptor );
-		descriptorSets.update( graphic, descriptor, { samplerTexturesDefinition, samplerCubemapsDefinition } );
+		// the sets that are written are those of the pipeline of the shader: the graphic's own descriptor is its default pipeline's (for the deferred blitter, the blit to the swapchain), and the lighting is a compute pipeline of its own with sets of its own,
+		// so a shadow map put in the list after they were made was never in what the lighting read: a light's shadows were whatever texture sat in its slot
+		const uf::stl::vector<uf::renderer::Shader::Metadata::Definition> filter = { samplerTexturesDefinition, samplerCubemapsDefinition };
+		if ( graphic.updateDescriptorSets( shaderPipeline, filter ) == 0 ) {
+			auto descriptor = graphic.descriptor;
+			graphic.getDescriptorSet( descriptor ).update( graphic, descriptor, filter );
+		}
 	}
 
 	if ( !shader.hasUniform("UBO") ) return;
