@@ -94,11 +94,13 @@ typealias Joint = column_major float4x4;
 [[vk::binding(27, 0)]] StructuredBuffer<Joint, Std140DataLayout> jointsPrevious; // (the tick before's, for the motion vectors)
 // the static surfaces of the world as a signed distance (uf::gi::upload; see common/gistatic.slangh)
 [[vk::binding(28, 0)]] StructuredBuffer<uint> giPages;
-[[vk::binding(29, 0)]] StructuredBuffer<uint2> giVoxels;
+[[vk::binding(29, 0)]] StructuredBuffer<uint> giVoxels; // (3 words a voxel: see giVoxelWords)
 // what the grid sends (common/giradiance.slangh), and the voxels at the surface that it is made for
 [[vk::binding(30, 0)]] RWStructuredBuffer<uint2> giRadiance;
 [[vk::binding(31, 0)]] RWStructuredBuffer<uint2> giLattice;
 [[vk::binding(32, 0)]] StructuredBuffer<uint> giSurface;
+// the radiance cascades (common/giradiance.slangh), made every frame when `engine.scenes.gi.cascades` is set
+[[vk::binding(33, 0)]] RWStructuredBuffer<uint2> giCascades;
 
 // vertex data is read through physical pointers (`buffer_reference` in GLSL), see populateSurface in functions.slangh
 
@@ -125,6 +127,8 @@ typealias Joint = column_major float4x4;
 static bool USE_SKYBOX_ON_DIVERGENCE = false;
 
 void postProcess() {
+	// (the view of the reflections is made here, after the shading: it traces a ray that shades what it hits, which the shading cannot be asked to do for itself)
+	if ( ubo.settings.mode.type == UBO_RENDER_MODE_GI_STATIC && int( ubo.settings.mode.parameters.x ) == 8 ) giReflectionDebug();
 #if !MULTISAMPLING
 	if ( USE_SKYBOX_ON_DIVERGENCE ) {
 		if ( 0 <= ubo.settings.lighting.indexSkybox && ubo.settings.lighting.indexSkybox < CUBEMAPS ) {
@@ -148,7 +152,8 @@ void postProcess() {
 		//	if ( ubo.settings.mode.type == 0x0001 ) outFragColor = float4(surface.barycentric.rgb, 1);
 			if ( ubo.settings.mode.type == 0x0001 ) outFragColor = float4(surface.material.albedo.rgb, 1);
 			else if ( ubo.settings.mode.type == 0x0002 ) outFragColor = float4(surface.light.rgb, 1);
-			else if ( ubo.settings.mode.type == 0x0003 ) outFragColor = float4(float3(surface.material.indirect.rgb), 1);
+			// (the indirect light alone: the second parameter multiplies it, so a small contribution can be seen)
+			else if ( ubo.settings.mode.type == 0x0003 ) outFragColor = float4(float3(surface.material.indirect.rgb) * ( ubo.settings.mode.parameters.y > 0.0 ? ubo.settings.mode.parameters.y : 1.0 ), 1);
 			else if ( ubo.settings.mode.type == 0x0004 ) outFragColor = float4(surface.normal.eye.rgb, 1);
 			else if ( ubo.settings.mode.type == 0x0005 ) outFragColor = float4(surface.uv.xy, 0, 1);
 			else if ( ubo.settings.mode.type == 0x0006 ) outFragColor = float4(surface.st.xy, 0, 1);
@@ -323,14 +328,15 @@ void directLighting() {
 	}
 #endif
 
-	if ( ubo.settings.mode.type == UBO_RENDER_MODE_GI_STATIC ) {
+	if ( ubo.settings.mode.type == UBO_RENDER_MODE_GI_STATIC && !giDebugSuppressed ) {
 		giStaticDebug();
 		return;
 	}
 
 	surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
 	// (what is lightmapped has the world's light in its lightmap)
-	if ( !surface.material.lightmapped ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
+	// (and what the grid covers has the light about it from the grid, which the cube was a guess at: its bounce is in the field's, and would be there twice)
+	if ( !surface.material.lightmapped && !giStaticCovers( surface.position.world ) ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
 	surface.light.rgb += surface.material.indirect.rgb; // add indirect lighting
 #if PBR
 	pbr();

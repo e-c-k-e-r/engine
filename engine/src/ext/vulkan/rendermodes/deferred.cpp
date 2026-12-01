@@ -575,6 +575,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		if ( shader.hasStorageAt( 30 ) ) shader.aliasBuffer( "giRadiance", storage.buffers.giRadiance );
 		if ( shader.hasStorageAt( 31 ) ) shader.aliasBuffer( "giLattice", storage.buffers.giLattice );
 		if ( shader.hasStorageAt( 32 ) ) shader.aliasBuffer( "giSurface", storage.buffers.giSurface );
+		if ( shader.hasStorageAt( 33 ) ) shader.aliasBuffer( "giCascades", storage.buffers.giCascades );
 	}
 
 	// (re)initialize pipelines
@@ -595,7 +596,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 			blitter.update( descriptor );
 			// the passes that make the radiance of the world's grid are the same shader, told which by `aux` (see giPass in common/giradiance.slangh): a pipeline of its own for each
 			if ( uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) {
-				for ( uint32_t pass = 1; pass <= uf::gi::GI_PASSES; ++pass ) {
+				for ( uint32_t pass = 1; pass <= uf::gi::GI_PASSES + ( uf::gi::cascadesOn() ? uf::gi::GI_CASCADE_PASSES : 0 ); ++pass ) {
 					descriptor.aux = pass;
 					blitter.update( descriptor );
 				}
@@ -955,8 +956,9 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				// the radiance of the world's grid (made for what the lights and the shadow maps of this frame say): the voxels at the surface, the levels above them in the bricks, and the levels of the lattice above the bricks, each
 				// pass after the one it reads
 				if ( uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && storage.giPass.surface > 0 ) {
-					const uint32_t threads[uf::gi::GI_PASSES] = { storage.giPass.surface, storage.giPass.bricks * 73, storage.giPass.lattice[0], storage.giPass.lattice[1], storage.giPass.lattice[2], storage.giPass.lattice[3] };
-					for ( uint32_t pass = 1; pass <= uf::gi::GI_PASSES; ++pass ) {
+					const uint32_t P = uf::gi::GI_CASCADE_PROBES;
+					const uint32_t threads[uf::gi::GI_PASSES + uf::gi::GI_CASCADE_PASSES] = { storage.giPass.surface, storage.giPass.bricks * 73, storage.giPass.lattice[0], storage.giPass.lattice[1], storage.giPass.lattice[2], storage.giPass.lattice[3], uf::gi::GI_CASCADE_PROBE_COUNT, ( P >> 3 ) * ( P >> 3 ) * ( P >> 3 ) * 1024, ( P >> 2 ) * ( P >> 2 ) * ( P >> 2 ) * 256, ( P >> 1 ) * ( P >> 1 ) * ( P >> 1 ) * 64, P * P * P * 16 };
+					for ( uint32_t pass = 1; pass <= uf::gi::GI_PASSES + ( uf::gi::cascadesOn() ? uf::gi::GI_CASCADE_PASSES : 0 ); ++pass ) {
 						VkMemoryBarrier giBarrier = {};
 						giBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
 						giBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;

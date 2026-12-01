@@ -149,6 +149,11 @@ void uf::gi::BrickGrid::add( const Triangle& triangle ) {
 	const V3 a = of( triangle.points[0] ), b = of( triangle.points[1] ), c = of( triangle.points[2] ), n = of( triangle.normal );
 	const float vs = this->m_voxelSize, bs = this->brickSize(), band = this->bandSize();
 	const uint16_t packed = packNormal( triangle.normal );
+	// (for where on the lightmap a point of the triangle is: its barycentrics, from these)
+	const V3 e0 = b - a, e1 = c - a;
+	const float d00 = dot( e0, e0 ), d01 = dot( e0, e1 ), d11 = dot( e1, e1 );
+	const float denominator = d00 * d11 - d01 * d01;
+	const bool hasLightmap = triangle.lightmap >= 0 && std::abs( denominator ) > 1.0e-12f;
 	const float radius = std::sqrt( 3.0f ) * bs * 0.5f; // (of the sphere about a brick)
 
 	const V3 lo = { std::min( { a.x, b.x, c.x } ) - band, std::min( { a.y, b.y, c.y } ) - band, std::min( { a.z, b.z, c.z } ) - band };
@@ -168,7 +173,8 @@ void uf::gi::BrickGrid::add( const Triangle& triangle ) {
 		for ( uint32_t y = 0; y < BRICK_SIZE; ++y )
 		for ( uint32_t x = 0; x < BRICK_SIZE; ++x ) {
 			const V3 p = { ( cx * int32_t( BRICK_SIZE ) + int32_t( x ) + 0.5f ) * vs, ( cy * int32_t( BRICK_SIZE ) + int32_t( y ) + 0.5f ) * vs, ( cz * int32_t( BRICK_SIZE ) + int32_t( z ) + 0.5f ) * vs };
-			const V3 away = p - closest( p, a, b, c );
+			const V3 nearest = closest( p, a, b, c );
+			const V3 away = p - nearest;
 			const float d2 = dot( away, away );
 			if ( d2 > band * band ) continue;
 			const float d = std::sqrt( d2 );
@@ -181,6 +187,16 @@ void uf::gi::BrickGrid::add( const Triangle& triangle ) {
 			voxel.distance = q;
 			voxel.material = uint16_t( std::min<uint32_t>( triangle.material, 0xFFFF ) );
 			voxel.normal = packed;
+			voxel.lightmap = 0; voxel.s = 0; voxel.t = 0;
+			if ( hasLightmap ) {
+				const V3 e2 = nearest - a;
+				const float d20 = dot( e2, e0 ), d21 = dot( e2, e1 );
+				const float v = ( d11 * d20 - d01 * d21 ) / denominator, w = ( d00 * d21 - d01 * d20 ) / denominator, u = 1.0f - v - w;
+				const float s = u * triangle.st[0].x + v * triangle.st[1].x + w * triangle.st[2].x, t = u * triangle.st[0].y + v * triangle.st[1].y + w * triangle.st[2].y;
+				voxel.lightmap = uint16_t( std::min<int64_t>( int64_t( triangle.lightmap ) + 1, 0xFFFF ) );
+				voxel.s = uint16_t( std::lround( std::clamp( s, 0.0f, 1.0f ) * 65535.0f ) );
+				voxel.t = uint16_t( std::lround( std::clamp( t, 0.0f, 1.0f ) * 65535.0f ) );
+			}
 		}
 	}
 }

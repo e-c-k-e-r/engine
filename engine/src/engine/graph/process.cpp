@@ -61,6 +61,8 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 	if ( entityName == "skybox" || metadataValve["skyboxed"].as<bool>(false) ) {
 		graphic.descriptor.aux = 1; // to-do: some global enums for this shit
 	}
+	// (what is of the static world is in the grid of it: the voxels of the dynamic layer are of what is not)
+	if ( entityName == "worldspawn" || metadataJson["gi"]["static"].as<bool>(false) ) graphic.material.metadata.json["gi"]["static"] = true;
 
 	auto tag = metadataJson["graph"];
 	if ( !ext::json::isObject( tag ) ) {
@@ -546,6 +548,13 @@ void uf::graph::process( pod::Graph& graph ) {
 	UF_DEBUG_TIMER_MULTITRACE("Remapping material -> texture IDs");
 	for ( auto& name : graph.materials ) {
 		auto& material = storage.materials[name];
+		// (a test bench: `engine.scenes.gi.debug.glossy` is a list of { "match", "roughness", "metallic" }, and a material whose name has `match` is given them. A way to have a surface reflect where the importer
+		// has none do, to try the reflections of the grid against another way of making them. Nothing is done when the list is not there)
+		ext::json::forEach( uf::config["engine"]["scenes"]["gi"]["debug"]["glossy"], [&]( const ext::json::Value& rule ) {
+			if ( !rule["match"].is<uf::stl::string>() || name.find( rule["match"].as<uf::stl::string>() ) == uf::stl::string::npos ) return;
+			material.factorRoughness = rule["roughness"].as<float>( material.factorRoughness );
+			material.factorMetallic = rule["metallic"].as<float>( material.factorMetallic );
+		});
 		auto& keys = storage.textures.keys;
 		auto& indices = storage.textures.indices;
 		int32_t* IDs[] = { &material.indexAlbedo, &material.indexNormal, &material.indexEmissive, &material.indexOcclusion, &material.indexMetallicRoughness, &material.indexCubemap };

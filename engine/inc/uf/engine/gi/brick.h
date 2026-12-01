@@ -21,9 +21,10 @@ namespace uf {
 			int16_t distance = VOXEL_UNKNOWN; // signed, from -32766 to 32766 over the band (positive on the side the normal of the nearest surface faces: the air of a room)
 			uint16_t material = 0; // of the nearest surface: its index in the scene's materials (what the shaders read the albedo of it from), the last one when there are more than 65535
 			uint16_t normal = 0; // of the nearest surface, octahedral (8 bits each way): see packNormal
-			uint16_t flags = 0;
+			uint16_t lightmap = 0; // the lightmap of the nearest surface: the index of its texture in the scene's, plus 1 (0 for none)
+			uint16_t s = 0, t = 0; // where on that lightmap the nearest point of the surface is, 0 to 65535 across it (the `st` the surface has there)
 		};
-		static_assert( sizeof(Voxel) == 8, "a voxel is 8 bytes" );
+		static_assert( sizeof(Voxel) == 12, "a voxel is 12 bytes" );
 
 		struct UF_API Brick {
 			pod::Vector3i cell = {}; // on the lattice of bricks (the brick of the point p is floor(p / (voxelSize * BRICK_SIZE)))
@@ -35,6 +36,8 @@ namespace uf {
 			pod::Vector3f points[3];
 			pod::Vector3f normal = { 0, 1, 0 }; // which side is out of the surface (what is in front of it is positive): the normal the surface is shaded with, not the winding's
 			uint32_t material = 0; // the index of its material in the scene's
+			int32_t lightmap = -1; // the index of its lightmap's texture in the scene's, when it has one, and the `st` of its points on it
+			pod::Vector2f st[3] = {};
 		};
 
 		// the point of the triangle nearest to `point`

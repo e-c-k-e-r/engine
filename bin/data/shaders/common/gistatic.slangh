@@ -7,8 +7,13 @@
 static const uint GI_STATIC_NO_BRICK = 0xFFFFFFFFu;
 static const uint GI_STATIC_HEADER = 32; // words, before the table of the cells
 
+// (set while a ray shades what it hit, in the builds that have them, so the debug views are of the pixel and not of what is behind it)
+static bool giDebugSuppressed = false;
+
 struct GIStaticVoxel {
 	bool known;       // false where nothing is within the band of a surface
+	uint lightmap;    // the index of the nearest surface's lightmap texture plus one, 0 for none, and where on it
+	float2 st;
 	float distance;   // in metres, positive in front of a surface, the width of the band when it is not known
 	uint material;    // the index of the nearest surface's material
 	float3 normal;    // of the nearest surface
@@ -42,10 +47,17 @@ float3 giStaticDecodeNormal( uint packed ) {
 	return normalize( n );
 }
 
+// a voxel is 12 bytes: the distance (the low half, signed, 32767 for none) and the material, then the normal (octahedral, 8 bits each way) and the lightmap, then where on the lightmap (16 bits each way)
+uint3 giVoxelWords( uint voxelIndex ) {
+	return uint3( giVoxels[voxelIndex * 3u], giVoxels[voxelIndex * 3u + 1u], giVoxels[voxelIndex * 3u + 2u] );
+}
+
 // the voxel a point is in
 GIStaticVoxel giStaticAt( float3 p ) {
 	GIStaticVoxel v;
 	v.known = false;
+	v.lightmap = 0;
+	v.st = float2( 0 );
 	v.distance = giStaticBand();
 	v.material = 0;
 	v.normal = float3( 0, 1, 0 );
@@ -54,13 +66,15 @@ GIStaticVoxel giStaticAt( float3 p ) {
 	const uint brick = giStaticBrickAt( cell );
 	if ( brick == GI_STATIC_NO_BRICK ) return v;
 	const int3 local = clamp( int3( floor( p / voxelSize ) ) - cell * 8, int3( 0 ), int3( 7 ) );
-	const uint2 packed = giVoxels[brick * 512u + uint( local.x ) + 8u * ( uint( local.y ) + 8u * uint( local.z ) )];
+	const uint3 packed = giVoxelWords( brick * 512u + uint( local.x ) + 8u * ( uint( local.y ) + 8u * uint( local.z ) ) );
 	const int distance = int( packed.x << 16 ) >> 16; // (the low half, with its sign)
 	if ( distance == 32767 ) return v;
 	v.known = true;
 	v.distance = float( distance ) / 32766.0 * giStaticBand();
 	v.material = packed.x >> 16;
 	v.normal = giStaticDecodeNormal( packed.y & 0xFFFFu );
+	v.lightmap = packed.y >> 16;
+	v.st = float2( float( packed.z & 0xFFFFu ), float( packed.z >> 16 ) ) / 65535.0;
 	return v;
 }
 
@@ -80,7 +94,7 @@ float giStaticDistance( float3 p ) {
 }
 
 // sphere tracing through the field: the bricks that are not there are crossed a brick at a time, a voxel that is not near anything by the width of the band
-GIStaticHit giStaticTrace( float3 origin, float3 direction, float tMax ) {
+GIStaticHit giStaticTraceN( float3 origin, float3 direction, float tMax, uint iterations, uint refinements ) {
 	GIStaticHit hit;
 	hit.hit = false;
 	hit.t = tMax;
@@ -91,7 +105,7 @@ GIStaticHit giStaticTrace( float3 origin, float3 direction, float tMax ) {
 	const float brickSize = giStaticBrickSize(), voxelSize = giStaticVoxelSize(), band = giStaticBand();
 	const float3 d = float3( abs( direction.x ) < 1.0e-6 ? 1.0e-6 : direction.x, abs( direction.y ) < 1.0e-6 ? 1.0e-6 : direction.y, abs( direction.z ) < 1.0e-6 ? 1.0e-6 : direction.z );
 	float t = 0.0;
-	for ( uint i = 0; i < 768u && t < tMax; ++i ) {
+	for ( uint i = 0; i < iterations && t < tMax; ++i ) {
 		hit.steps = i;
 		const float3 p = origin + direction * t;
 		const int3 cell = int3( floor( p / brickSize ) );
@@ -106,7 +120,7 @@ GIStaticHit giStaticTrace( float3 origin, float3 direction, float tMax ) {
 		if ( v.distance <= voxelSize * 0.75 ) {
 			// (near it: from here to where the interpolated field is 0, which a voxel of the nearest alone is too coarse for)
 			float refined = t;
-			for ( uint k = 0; k < 10u; ++k ) {
+			for ( uint k = 0; k < refinements; ++k ) {
 				const float d = giStaticDistance( origin + direction * refined );
 				if ( abs( d ) < voxelSize * 0.02 ) break;
 				refined += clamp( d, -voxelSize, voxelSize );
@@ -124,7 +138,31 @@ GIStaticHit giStaticTrace( float3 origin, float3 direction, float tMax ) {
 
 // (the debug view, `UBO_RENDER_MODE_GI_STATIC`: what the eye sees of the field. The first parameter picks what is shown: 0 the albedo of the material shaded by the normal, 1 the normal, 2 how many steps it took,
 // 3 how far the field's surface is from the one that was drawn, in voxels: green where they agree, red where the field is behind it, blue where it is in front, 4 a colour for the material)
+// (the whole of a trace: what the views of it are made with. A mirror's is shorter: see giTraceRadiance)
+GIStaticHit giStaticTrace( float3 origin, float3 direction, float tMax ) { return giStaticTraceN( origin, direction, tMax, 768u, 10u ); }
+
+// (mode 12, first parameter 7: not the field but what the provider says of this surface, red where its diffuse is not a number or is infinite, green its specular, blue what it is hidden from, and a grey of the light where it is
+// all finite)
+void giProviderDebug() {
+	const GIResult gi = giStaticGI();
+	const bool badDiffuse = any( isnan( gi.diffuse ) ) || any( isinf( gi.diffuse ) );
+	const bool badSpecular = any( isnan( gi.specular ) ) || any( isinf( gi.specular ) );
+	const bool badVisibility = isnan( gi.visibility ) || isinf( gi.visibility );
+	const bool badNormal = any( isnan( surface.normal.world ) ) || any( isinf( surface.normal.world ) );
+	const bool badPosition = any( isnan( surface.position.world ) ) || any( isinf( surface.position.world ) );
+	float3 color = float3( 0.05 + luma( gi.diffuse ) );
+	if ( badDiffuse || badSpecular || badVisibility ) color = float3( badDiffuse ? 1.0 : 0.0, badSpecular ? 1.0 : 0.0, badVisibility ? 1.0 : 0.0 );
+	if ( badNormal ) color = float3( 1, 1, 0 ); // yellow: the surface's own normal is the trouble
+	if ( badPosition ) color = float3( 1, 0, 1 ); // magenta: its position
+	surface.material.albedo.rgb = color;
+	surface.material.indirect.rgb = float3( 0 );
+	surface.fragment.rgb = color;
+	surface.fragment.a = 1;
+}
+
 void giStaticDebug() {
+	if ( int( ubo.settings.mode.parameters.x ) == 7 ) { giProviderDebug(); return; }
+	if ( int( ubo.settings.mode.parameters.x ) == 9 ) { giCascadeDebug(); return; }
 	const float3 origin = surface.ray.origin, direction = normalize( surface.ray.direction );
 	const float drawn = length( surface.position.world - origin );
 	const GIStaticHit hit = giStaticTrace( origin, direction, 4096.0 );

@@ -117,6 +117,8 @@ float shadowFactorVXGI( Light light, float def ) {
 // what the voxels say of the world about a surface (see gi.slangh)
 GIResult giVXGI() {
 	GIResult gi = giNothing();
+	// (when the world has a grid of its own the voxels are only of what moves, and the grid's cones read them: they are not a provider then)
+	if ( giStaticPresent() ) return gi;
 	const float3 P = surface.position.world;
 	const float3 N = surface.normal.world;
 	const float3 V = normalize(surface.ray.origin - surface.position.world);

@@ -251,6 +251,7 @@ void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements
 		if ( !storage.buffers.giRadiance.buffer ) storage.buffers.giRadiance.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giLattice.buffer ) storage.buffers.giLattice.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giSurface.buffer ) storage.buffers.giSurface.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giCascades.buffer ) storage.buffers.giCascades.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 	}
 #endif
 }
@@ -547,6 +548,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 				if ( shader.hasStorageAt( 30 ) ) shader.aliasBuffer( "giRadiance", storage.buffers.giRadiance );
 				if ( shader.hasStorageAt( 31 ) ) shader.aliasBuffer( "giLattice", storage.buffers.giLattice );
 				if ( shader.hasStorageAt( 32 ) ) shader.aliasBuffer( "giSurface", storage.buffers.giSurface );
+				if ( shader.hasStorageAt( 33 ) ) shader.aliasBuffer( "giCascades", storage.buffers.giCascades );
 			}
 		}
 	#endif
@@ -766,6 +768,7 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 		storage.buffers.giRadiance.destroy(true);
 		storage.buffers.giLattice.destroy(true);
 		storage.buffers.giSurface.destroy(true);
+		storage.buffers.giCascades.destroy(true);
 		storage.buffers.depthPyramid.destroy(true);
 	}
 

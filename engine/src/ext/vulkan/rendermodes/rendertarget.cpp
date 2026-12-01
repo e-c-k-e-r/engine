@@ -453,6 +453,8 @@ void ext::vulkan::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 						size_t currentDraw = 0;
 						for ( auto graphic : graphics ) {
 							if ( graphic->descriptor.renderMode != this->getTarget() ) continue;
+							// (the voxels of this are the dynamic layer of the static grid when there is one: what is of the static world is not drawn into them, it is in the grid)
+							if ( metadata.type == uf::renderer::settings::pipelines::names::vxgi && uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && graphic->material.metadata.json["gi"]["static"].as<bool>( false ) ) continue;
 							ext::vulkan::GraphicDescriptor descriptor = bindGraphicDescriptor(graphic->descriptor, currentPass);
 							device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, FMT_FORMAT("graphic[{}]", currentDraw) );
 							graphic->record( commandBuffer, descriptor, currentPass, currentDraw++, frame );

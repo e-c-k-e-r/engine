@@ -20,9 +20,10 @@ namespace {
 	}
 
 	// the triangles of a draw of a mesh, in the world, into `grid`: how many
-	size_t addDraw( uf::gi::BrickGrid& grid, const uf::Mesh::View& view, const pod::Matrix4f& model, uint32_t material ) {
+	size_t addDraw( uf::gi::BrickGrid& grid, const uf::Mesh::View& view, const pod::Matrix4f& model, uint32_t material, int32_t lightmap ) {
 		const auto& positions = view["position"]; const auto& indices = view["index"];
 		const bool hasNormals = view.has( "normal" ) && view["normal"].valid();
+		const bool hasSt = lightmap >= 0 && view.has( "st" ) && view["st"].valid(); // (where on its lightmap a point of the draw is)
 		size_t added = 0;
 		const size_t triangles = view.index.count / 3;
 		for ( size_t t = 0; t < triangles; ++t ) {
@@ -32,12 +33,14 @@ namespace {
 				const size_t index = uf::mesh::fetchIndex( view, indices, t * 3 + i );
 				triangle.points[i] = uf::matrix::multiply<float>( model, uf::mesh::fetchVertex( view, positions, index ), 1.0f );
 				if ( hasNormals ) shading += uf::mesh::fetchVertex( view, view["normal"], index );
+				if ( hasSt ) triangle.st[i] = uf::mesh::fetchVertexAttribute<pod::Vector2f>( view, view["st"], index );
 			}
 			const pod::Vector3f geometric = uf::vector::cross( triangle.points[1] - triangle.points[0], triangle.points[2] - triangle.points[0] );
 			if ( uf::vector::dot( geometric, geometric ) < 1.0e-12f ) continue; // (a sliver: it is no surface)
 			shading = uf::matrix::multiply<float>( model, shading, 0.0f );
 			triangle.normal = uf::vector::dot( shading, shading ) > 1.0e-8f ? uf::vector::normalize( shading ) : uf::vector::normalize( geometric );
 			triangle.material = material;
+			triangle.lightmap = hasSt ? lightmap : -1;
 			grid.add( triangle );
 			++added;
 		}
@@ -89,7 +92,7 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
 			made.grid = BrickGrid( voxelSize, band );
 			made.grid.owner = [slice]( const pod::Vector3f& ) { return (uint32_t) slice; };
 			made.triangles = 0;
-			for ( uint32_t id : ids ) made.triangles += addDraw( made.grid, mesh.buffer_views[id], model, primitives && id < primitives->size() && 0 <= (*primitives)[id].instance.materialID ? (uint32_t) (*primitives)[id].instance.materialID : 0 );
+			for ( uint32_t id : ids ) made.triangles += addDraw( made.grid, mesh.buffer_views[id], model, primitives && id < primitives->size() && 0 <= (*primitives)[id].instance.materialID ? (uint32_t) (*primitives)[id].instance.materialID : 0, primitives && id < primitives->size() ? (*primitives)[id].instance.lightmapID : -1 );
 			made.signature = signature;
 			++rebuilt;
 		}
@@ -105,6 +108,14 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
 	return rebuilt;
 #else
 	return 0;
+#endif
+}
+
+bool uf::gi::cascadesOn() {
+#if UF_USE_VULKAN
+	return uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && uf::config["engine"]["scenes"]["gi"]["cascades"].as<bool>( false );
+#else
+	return false;
 #endif
 }
 
@@ -172,6 +183,10 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	pages[7] = bits( grid.voxelSize() ); pages[8] = bits( grid.brickSize() ); pages[9] = bits( grid.bandSize() );
 	pages[10] = uint32_t( bricks.size() );
 	pages[11] = uint32_t( surface.size() );
+	pages[18] = cascadesOn() ? 1u : 0u;
+	pages[19] = bits( std::max( uf::config["engine"]["scenes"]["gi"]["cascade"]["spacing"].as<float>( 1.0f ), 0.05f ) ); // (the spacing of the probes of the finest cascade, in metres: 1.0 is four voxels of the field, and a finer one has probes whose first interval is within the band of the surfaces, which read black blobs)
+	pages[20] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["feedback"].as<float>( 0.0f ), 0.0f, 1.0f ) ); // (how much of what the cones gather of the field is put back in it, as a bounce, 1 for all: 0, none, is the default, as a wall that is about a voxel thick has one radiance for both its faces, which the bounce makes a leak of several times what it was: see the suite's hall)
+	pages[17] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["lightmapped"].as<float>( 0.0f ), 0.0f, 1.0f ) ); // (how much of the static world's light a lightmapped surface is given as well)
 	for ( uint32_t k = 0; k < GI_LATTICE_LEVELS; ++k ) pages[12 + k] = latticeOffset[k];
 	pages[16] = uint32_t( GI_HEADER_WORDS + cells ); // (where the cells of the bricks are: 3 words each)
 	for ( size_t b = 0; b < bricks.size(); ++b ) {
@@ -190,6 +205,11 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	rebuild = storage.buffers.giRadiance.update( (const void*) radiance.data(), radiance.size() * sizeof(uint64_t) ) || rebuild;
 	rebuild = storage.buffers.giLattice.update( (const void*) lattice.data(), lattice.size() * sizeof(uint64_t) ) || rebuild;
 	rebuild = storage.buffers.giSurface.update( (const void*) surface.data(), surface.size() * sizeof(uint32_t) ) || rebuild;
+	if ( cascadesOn() ) {
+		// (made every frame: it starts as none)
+		uf::stl::vector<uint64_t> cascades( GI_CASCADE_ENTRIES, 0 );
+		rebuild = storage.buffers.giCascades.update( (const void*) cascades.data(), cascades.size() * sizeof(uint64_t) ) || rebuild;
+	}
 
 	// (the passes are recorded with how many threads they take: when that is not what it was, they are recorded again)
 	pod::Graph::Storage::GIPass pass;

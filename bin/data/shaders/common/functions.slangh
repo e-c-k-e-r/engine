@@ -442,7 +442,10 @@ void populateSurfaceMaterial() {
 	}
 	// Normal mapping
 	if ( validTextureIndex( material.indexNormal ) && any(surface.tangent.world != float3(0)) ) {
-		surface.normal.world = mul(surface.tbn, normalize( sampleTexture( material.indexNormal ).xyz * 2.0 - float3(1.0)));
+		const float3 mapped = mul(surface.tbn, normalize( sampleTexture( material.indexNormal ).xyz * 2.0 - float3(1.0)));
+		// (a sliver of a triangle has no tangent to make a basis of, which is a normal that is not a number: on some GPUs that is every light of the frame at the pixel, and what bloom does with it is a block of black.
+		// What is not a number keeps the normal of the vertices)
+		if ( !any( isnan( mapped ) ) && !any( isinf( mapped ) ) ) surface.normal.world = mapped;
 	}
 	{
 		surface.normal.eye = normalize(mul(VIEW_MATRIX, float4(surface.normal.world, 0.0)).xyz);
@@ -654,7 +657,8 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 #endif
 	// bind normals
 	{
-		surface.normal.world = normalize(mul(surface.object.model, float4(tri.vertex.normal, 0.0 )).xyz);
+		const float3 vertexNormal = mul(surface.object.model, float4(tri.vertex.normal, 0.0 )).xyz;
+		surface.normal.world = dot( vertexNormal, vertexNormal ) > 0.0 ? normalize( vertexNormal ) : float3( 0, 1, 0 ); // (nothing to normalize at a pixel whose barycentrics are not numbers: up)
 	//	surface.normal.eye = mul(VIEW_MATRIX, float4(surface.normal.world, 0.0)).xyz;
 	}
 	// bind tangent

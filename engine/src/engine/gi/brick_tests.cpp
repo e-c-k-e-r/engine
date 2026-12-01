@@ -166,6 +166,27 @@ TEST(Brick_AMergeIsWhatAddingBothWouldHaveMade, {
 	const size_t before = merged.bricks().size(); merged.merge( coarse ); EXPECT_EQ( merged.bricks().size(), before );
 })
 
+TEST(Brick_AVoxelKnowsWhereOnItsLightmapItsSurfaceIs, {
+	// (a floor 4 m by 4 m whose lightmap runs across it, st = (x / 4, z / 4), as the 5th lightmap: the voxel over a point has the st of the point under it)
+	uf::gi::BrickGrid grid( 0.25f, 3 );
+	auto lit = [&]( pod::Vector3f a, pod::Vector3f b, pod::Vector3f c ) {
+		Triangle t = tri( a, b, c, { 0, 1, 0 } ); t.lightmap = 4;
+		for ( int i = 0; i < 3; ++i ) t.st[i] = { t.points[i].x / 4.0f, t.points[i].z / 4.0f };
+		grid.add( t );
+	};
+	lit( { 0, 0, 0 }, { 4, 0, 4 }, { 4, 0, 0 } ); lit( { 0, 0, 0 }, { 0, 0, 4 }, { 4, 0, 4 } );
+	const auto* voxel = grid.voxelAt( { 1.1f, 0.1f, 3.1f } ); // (the voxel's centre is (1.125, 0.125, 3.125))
+	EXPECT_TRUE( voxel != NULL );
+	if ( voxel ) {
+		EXPECT_EQ( voxel->lightmap, uint16_t( 5 ) ); // (the texture's index plus one)
+		EXPECT_NEAR( float( voxel->s ) / 65535.0f, 1.125f / 4.0f, 0.002f );
+		EXPECT_NEAR( float( voxel->t ) / 65535.0f, 3.125f / 4.0f, 0.002f );
+	}
+	// (a surface with no lightmap says so)
+	uf::gi::BrickGrid plain( 0.25f, 3 ); plain.add( tri( { 0, 0, 0 }, { 4, 0, 4 }, { 4, 0, 0 }, { 0, 1, 0 } ) );
+	const auto* none = plain.voxelAt( { 3.1f, 0.1f, 1.1f } ); EXPECT_TRUE( none != NULL ); if ( none ) EXPECT_EQ( none->lightmap, uint16_t( 0 ) );
+})
+
 TEST(Brick_AnOwnerIsOfTheBrickNotOfWhatCameInFirst, {
 	uf::gi::BrickGrid grid( 0.25f, 3 );
 	grid.owner = []( const pod::Vector3f& centre ) { return centre.x < 0 ? 7u : 9u; }; // (two halves of a map)

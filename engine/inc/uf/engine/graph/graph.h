@@ -178,6 +178,7 @@ namespace pod {
 				uf::renderer::Buffer giRadiance; // (what the grid sends: a radiance for every voxel of a brick and the levels above it, half floats, written by the passes of the deferred render mode)
 				uf::renderer::Buffer giLattice; // (the levels of it above the bricks)
 				uf::renderer::Buffer giSurface; // (the voxels at the surface: the ones the radiance is made for)
+				uf::renderer::Buffer giCascades; // (the radiance cascades: probes with a radiance for each of their directions, made every frame when `engine.scenes.gi.cascades` is set)
 
 				uf::renderer::Texture2D depthPyramid;
 			} buffers;

@@ -10,6 +10,8 @@
 #include <uf/ext/zlib/zlib.h>
 
 #include <uf/utils/mesh/grid.h>
+#include <uf/ext/valve/envmap.h>
+#include <uf/engine/ext.h>
 #include <uf/utils/memory/unordered_set.h>
 #include <uf/utils/memory/memcpy.h>
 
@@ -1681,6 +1683,21 @@ namespace impl {
 			}
 			// cubemap
 			if ( vmt["$envmap"].as<uf::stl::string>() != "" ) {
+				// (a material that reflects its surroundings is a glossier one, by `engine.ext.valve.envmap` { "roughness", "metallic", "shaders" } (the metallic for each of the tint, and the shaders it is for, the props' by default:
+				// the world's floors and windows have a cubemap too, and the map's are a few texels, so they are not made glossy unless they are asked for): the importer made none that was, and nothing reflected. Not done when
+				// there is no such setting: it changes how a map looks)
+				auto& envmap = uf::config["engine"]["ext"]["valve"]["envmap"]; // (not const: reading a key that is not there from a const one is an assertion of the library)
+				bool envmapShader = false;
+				if ( ext::json::isObject( envmap ) ) {
+					const auto shader = vmt["shader"].as<uf::stl::string>();
+					if ( ext::json::isArray( envmap["shaders"] ) ) ext::json::forEach( envmap["shaders"], [&]( const ext::json::Value& value ) { if ( value.as<uf::stl::string>() == shader ) envmapShader = true; } );
+					else envmapShader = shader == "vertexlitgeneric";
+				}
+				if ( envmapShader ) {
+					const auto glossy = ext::valve::envmapMaterial( ext::valve::envmapTint( vmt["$envmaptint"].as<uf::stl::string>() ), envmap["roughness"].as<float>( 0.35f ), envmap["metallic"].as<float>( 2.0f ), material.factorRoughness, material.factorMetallic );
+					material.factorRoughness = glossy.roughness;
+					material.factorMetallic = glossy.metallic;
+				}
 				auto matName = uf::string::lowercase(vmt["$envmap"].as<uf::stl::string>());
 				auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
 
