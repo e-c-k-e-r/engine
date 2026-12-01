@@ -1,0 +1,62 @@
+#pragma once
+
+// The light that comes to a surface from the rest of the world (what the lightmaps, the lights and the shadow maps do not have) is the business of a provider:
+// the voxels (vxgi.slangh) and the rays (rt.slangh) are two. A provider reads `surface` and answers with a GIResult, it does not write the surface:
+// indirectLighting() (display/deferred/comp/comp.slangh) is the one place that adds the providers up and applies the sum, so one can be swapped for another,
+// or one can answer for the diffuse and another for the specular, without the rest of the shading knowing which it was.
+struct GIResult {
+	float3 diffuse;       // light from the world that the surface scatters, already multiplied by what the surface takes of it (albedo, what the fresnel leaves): goes to `indirect`
+	float3 specular;      // the same, of the mirror-like part
+	float visibility;     // 1 when nothing of the world hides the surface from the ambient light, 0 when everything does: multiplies `occlusion`
+	float3 transmitted;   // what is seen through a surface that is not opaque, already weighted by how much of it shows: goes to the fragment
+	bool hasTransmitted;  // (a provider that has nothing to say of what is behind the surface leaves this false)
+	float weight;         // how much of the point the provider covers, 0 to 1 (0 outside what it has: it adds nothing and takes nothing from the others)
+};
+
+// what a provider starts from: it says nothing, and covers nothing until it says it does (`weight`)
+GIResult giNothing() {
+	GIResult gi;
+	gi.diffuse = float3(0);
+	gi.specular = float3(0);
+	gi.visibility = 1.0;
+	gi.transmitted = float3(0);
+	gi.hasTransmitted = false;
+	gi.weight = 0.0;
+	return gi;
+}
+
+// what the providers are added up in (the light and the visibility are sums of theirs, each times how much of the point it covers)
+GIResult giSum() {
+	GIResult total = giNothing();
+	total.visibility = 0.0;
+	return total;
+}
+
+// Providers that say the same thing (the light that comes from the world) do not add up to twice of it: each is weighed by how much of the point it covers, and giApply takes the average of what covers
+// it (what covers it by less than 1 is its share of the light, and the rest is nothing: no light, nothing hidden). What is behind the surface is told by the first provider that tells it.
+void giAccumulate( inout GIResult total, GIResult gi ) {
+	total.diffuse += gi.diffuse * gi.weight;
+	total.specular += gi.specular * gi.weight;
+	total.visibility += gi.visibility * gi.weight;
+	total.weight += gi.weight;
+	if ( !total.hasTransmitted && gi.hasTransmitted ) {
+		total.transmitted = gi.transmitted;
+		total.hasTransmitted = true;
+	}
+}
+
+void giApply( GIResult sum ) {
+	const float normal = 1.0 / max( sum.weight, 1.0 );
+	surface.material.indirect.rgb += ( sum.diffuse + sum.specular ) * normal;
+	surface.material.occlusion *= ( sum.visibility + max( 1.0 - sum.weight, 0.0 ) ) * normal;
+	if ( sum.hasTransmitted ) surface.fragment.rgb += sum.transmitted;
+}
+
+// A shadow that is traced, for a light that has no shadow map: by the provider that has the world to trace (the voxels). The rays of the `RT` build answer for every light in shadowFactor.
+float giShadow( Light light, float def ) {
+#if VXGI
+	return shadowFactorVXGI( light, def );
+#else
+	return 1.0;
+#endif
+}

@@ -1,0 +1,164 @@
+#pragma once
+
+// The static surfaces of the world as a signed distance in bricks of voxels (what uf::gi::upload gives: see uf/engine/gi/static.h). `giPages` and `giVoxels` are bound by whatever includes this.
+// A word is 0 in the first of the pages when there is no grid; the header says where the lattice is and how big a voxel, a brick and the band are; a brick is 8 x 8 x 8 voxels of 8 bytes: the distance (a signed
+// 16 bits over the band, 32767 for a voxel nothing was near) and the material in the first word, the normal (octahedral, 8 bits each way) in the second.
+
+static const uint GI_STATIC_NO_BRICK = 0xFFFFFFFFu;
+static const uint GI_STATIC_HEADER = 32; // words, before the table of the cells
+
+struct GIStaticVoxel {
+	bool known;       // false where nothing is within the band of a surface
+	float distance;   // in metres, positive in front of a surface, the width of the band when it is not known
+	uint material;    // the index of the nearest surface's material
+	float3 normal;    // of the nearest surface
+};
+
+struct GIStaticHit {
+	bool hit;
+	float t;
+	uint steps;
+	GIStaticVoxel voxel;
+};
+
+bool giStaticPresent() { return giPages[0] != 0; }
+int3 giStaticCellMin() { return int3( asint( giPages[1] ), asint( giPages[2] ), asint( giPages[3] ) ); }
+uint3 giStaticDims() { return uint3( giPages[4], giPages[5], giPages[6] ); }
+float giStaticVoxelSize() { return asfloat( giPages[7] ); }
+float giStaticBrickSize() { return asfloat( giPages[8] ); }
+float giStaticBand() { return asfloat( giPages[9] ); }
+
+uint giStaticBrickAt( int3 cell ) {
+	const int3 c = cell - giStaticCellMin();
+	const uint3 dims = giStaticDims();
+	if ( any( c < 0 ) || any( uint3( c ) >= dims ) ) return GI_STATIC_NO_BRICK;
+	return giPages[GI_STATIC_HEADER + uint( c.x ) + dims.x * ( uint( c.y ) + dims.y * uint( c.z ) )];
+}
+
+float3 giStaticDecodeNormal( uint packed ) {
+	const float2 e = float2( float( packed & 0xFFu ), float( ( packed >> 8 ) & 0xFFu ) ) / 255.0 * 2.0 - 1.0;
+	float3 n = float3( e.x, e.y, 1.0 - abs( e.x ) - abs( e.y ) );
+	if ( n.z < 0.0 ) n.xy = ( 1.0 - abs( n.yx ) ) * float2( e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0 );
+	return normalize( n );
+}
+
+// the voxel a point is in
+GIStaticVoxel giStaticAt( float3 p ) {
+	GIStaticVoxel v;
+	v.known = false;
+	v.distance = giStaticBand();
+	v.material = 0;
+	v.normal = float3( 0, 1, 0 );
+	const float brickSize = giStaticBrickSize(), voxelSize = giStaticVoxelSize();
+	const int3 cell = int3( floor( p / brickSize ) );
+	const uint brick = giStaticBrickAt( cell );
+	if ( brick == GI_STATIC_NO_BRICK ) return v;
+	const int3 local = clamp( int3( floor( p / voxelSize ) ) - cell * 8, int3( 0 ), int3( 7 ) );
+	const uint2 packed = giVoxels[brick * 512u + uint( local.x ) + 8u * ( uint( local.y ) + 8u * uint( local.z ) )];
+	const int distance = int( packed.x << 16 ) >> 16; // (the low half, with its sign)
+	if ( distance == 32767 ) return v;
+	v.known = true;
+	v.distance = float( distance ) / 32766.0 * giStaticBand();
+	v.material = packed.x >> 16;
+	v.normal = giStaticDecodeNormal( packed.y & 0xFFFFu );
+	return v;
+}
+
+// the distance at a point, from the eight voxels about it (a voxel that has none counts as the width of the band)
+float giStaticDistance( float3 p ) {
+	const float voxelSize = giStaticVoxelSize();
+	const float3 q = p / voxelSize - 0.5;
+	const float3 base = floor( q );
+	const float3 f = q - base;
+	float sum = 0.0;
+	[unroll] for ( uint k = 0; k < 8u; ++k ) {
+		const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
+		const float3 w = lerp( 1.0 - f, f, corner );
+		sum += w.x * w.y * w.z * giStaticAt( ( base + corner + 0.5 ) * voxelSize ).distance;
+	}
+	return sum;
+}
+
+// sphere tracing through the field: the bricks that are not there are crossed a brick at a time, a voxel that is not near anything by the width of the band
+GIStaticHit giStaticTrace( float3 origin, float3 direction, float tMax ) {
+	GIStaticHit hit;
+	hit.hit = false;
+	hit.t = tMax;
+	hit.steps = 0;
+	hit.voxel.known = false; hit.voxel.distance = 0; hit.voxel.material = 0; hit.voxel.normal = float3( 0, 1, 0 );
+	if ( !giStaticPresent() ) return hit;
+
+	const float brickSize = giStaticBrickSize(), voxelSize = giStaticVoxelSize(), band = giStaticBand();
+	const float3 d = float3( abs( direction.x ) < 1.0e-6 ? 1.0e-6 : direction.x, abs( direction.y ) < 1.0e-6 ? 1.0e-6 : direction.y, abs( direction.z ) < 1.0e-6 ? 1.0e-6 : direction.z );
+	float t = 0.0;
+	for ( uint i = 0; i < 768u && t < tMax; ++i ) {
+		hit.steps = i;
+		const float3 p = origin + direction * t;
+		const int3 cell = int3( floor( p / brickSize ) );
+		if ( giStaticBrickAt( cell ) == GI_STATIC_NO_BRICK ) {
+			const float3 next = ( float3( cell ) + float3( d.x > 0 ? 1.0 : 0.0, d.y > 0 ? 1.0 : 0.0, d.z > 0 ? 1.0 : 0.0 ) ) * brickSize;
+			const float3 toNext = ( next - p ) / d;
+			t += max( min( toNext.x, min( toNext.y, toNext.z ) ), 1.0e-4 ) + voxelSize * 0.01;
+			continue;
+		}
+		const GIStaticVoxel v = giStaticAt( p );
+		if ( !v.known ) { t += max( band - voxelSize, voxelSize ); continue; }
+		if ( v.distance <= voxelSize * 0.75 ) {
+			// (near it: from here to where the interpolated field is 0, which a voxel of the nearest alone is too coarse for)
+			float refined = t;
+			for ( uint k = 0; k < 10u; ++k ) {
+				const float d = giStaticDistance( origin + direction * refined );
+				if ( abs( d ) < voxelSize * 0.02 ) break;
+				refined += clamp( d, -voxelSize, voxelSize );
+			}
+			hit.hit = true;
+			hit.t = refined;
+			hit.voxel = giStaticAt( origin + direction * refined );
+			if ( !hit.voxel.known ) hit.voxel = v;
+			return hit;
+		}
+		t += max( v.distance - voxelSize * 0.75, voxelSize * 0.25 );
+	}
+	return hit;
+}
+
+// (the debug view, `UBO_RENDER_MODE_GI_STATIC`: what the eye sees of the field. The first parameter picks what is shown: 0 the albedo of the material shaded by the normal, 1 the normal, 2 how many steps it took,
+// 3 how far the field's surface is from the one that was drawn, in voxels: green where they agree, red where the field is behind it, blue where it is in front, 4 a colour for the material)
+void giStaticDebug() {
+	const float3 origin = surface.ray.origin, direction = normalize( surface.ray.direction );
+	const float drawn = length( surface.position.world - origin );
+	const GIStaticHit hit = giStaticTrace( origin, direction, 4096.0 );
+	const int mode = int( ubo.settings.mode.parameters.x );
+	float3 color = float3( 0.0 );
+	if ( hit.hit ) {
+		if ( mode == 1 ) {
+			color = hit.voxel.normal * 0.5 + 0.5;
+		} else if ( mode == 2 ) {
+			color = float3( float( hit.steps ) / 128.0 );
+		} else if ( mode == 5 ) {
+			// (the radiance of the voxel the surface is at, the one of a level above it for the second parameter above 0)
+			color = giRadianceAt( origin + direction * hit.t, uint( ubo.settings.mode.parameters.y ) ).rgb;
+		} else if ( mode == 4 ) {
+			// (which material: a colour from its number, and the number of the texture of its albedo where there is one is what the blue is)
+			const uint m = hit.voxel.material;
+			color = float3( frac( float( m ) * 0.61803 ), frac( float( m ) * 0.38197 + 0.3 ), frac( float( m ) * 0.7548 + 0.6 ) );
+		} else if ( mode == 3 ) {
+			const float off = ( hit.t - drawn ) / giStaticVoxelSize();
+			color = float3( saturate( off * 0.5 ), saturate( 1.0 - abs( off ) * 0.5 ), saturate( -off * 0.5 ) );
+		} else {
+			float3 albedo = float3( 0.7 );
+			if ( hit.voxel.material < MAX_TEXTURES ) {
+				const Material material = materials[hit.voxel.material];
+				albedo = material.colorBase.rgb;
+				if ( validTextureIndex( material.indexAlbedo ) ) albedo *= sampleTexture( uint( material.indexAlbedo ), float2( 0.5 ), 16.0 ).rgb;
+			}
+			color = albedo * ( 0.25 + 0.75 * saturate( dot( hit.voxel.normal, -direction ) ) );
+		}
+	} else if ( mode == 2 ) {
+		color = float3( float( hit.steps ) / 128.0, 0.0, 0.0 );
+	}
+	surface.material.albedo.rgb = color;
+	surface.material.indirect.rgb = float3( 0 );
+	surface.fragment.rgb = color;
+	surface.fragment.a = 1;
+}

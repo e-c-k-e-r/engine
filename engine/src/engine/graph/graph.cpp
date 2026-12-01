@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/gi/static.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/material.h>
@@ -241,6 +242,17 @@ void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements
 	if ( !storage.buffers.texture.buffer ) storage.buffers.texture.initialize( (const void*) nullptr, sizeof(pod::Texture) * initialElements, uf::renderer::enums::Buffer::STORAGE );
 	if ( !storage.buffers.light.buffer ) storage.buffers.light.initialize( (const void*) nullptr, sizeof(pod::Light) * initialElements, uf::renderer::enums::Buffer::STORAGE );
 	if ( !storage.buffers.region.buffer ) storage.buffers.region.initialize( (const void*) nullptr, sizeof(pod::Region) * initialElements, uf::renderer::enums::Buffer::STORAGE );
+#if UF_USE_VULKAN
+	// (what is read of the static grid when there is none says so: the first word, 0, is that there is no grid)
+	{
+		static const uint32_t nothing[32] = {};
+		if ( !storage.buffers.giPages.buffer ) storage.buffers.giPages.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giVoxels.buffer ) storage.buffers.giVoxels.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giRadiance.buffer ) storage.buffers.giRadiance.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giLattice.buffer ) storage.buffers.giLattice.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giSurface.buffer ) storage.buffers.giSurface.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+	}
+#endif
 }
 
 void uf::graph::initialize( pod::Graph& graph ) {
@@ -497,6 +509,9 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 		rebuild = storage.buffers.lodMetadata.update( (const void*) lodMetadata.data(), lodMetadata.size() * sizeof(pod::LODMetadata) ) || rebuild;
 		rebuild = storage.buffers.material.update( (const void*) materials.data(), materials.size() * sizeof(pod::Material) ) || rebuild;
 		rebuild = storage.buffers.texture.update( (const void*) textures.data(), textures.size() * sizeof(pod::Texture) ) || rebuild;
+#if !UF_ENV_DREAMCAST
+		rebuild = uf::gi::upload( storage ) || rebuild;
+#endif
 //		rebuild = storage.buffers.region.update( (const void*) storage.regions.data(), storage.regions.size() * sizeof(pod::Region) ) || rebuild;
 
 		storage.stale = false;
@@ -527,6 +542,11 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 				if ( shader.hasStorageAt( 24 ) ) shader.aliasBuffer( "region", storage.buffers.region );
 				if ( shader.hasStorageAt( 26 ) ) shader.aliasBuffer( "joint", storage.buffers.joint );
 				if ( shader.hasStorageAt( 27 ) ) shader.aliasBuffer( "jointPrevious", storage.buffers.jointPrevious );
+				if ( shader.hasStorageAt( 28 ) ) shader.aliasBuffer( "giPages", storage.buffers.giPages );
+				if ( shader.hasStorageAt( 29 ) ) shader.aliasBuffer( "giVoxels", storage.buffers.giVoxels );
+				if ( shader.hasStorageAt( 30 ) ) shader.aliasBuffer( "giRadiance", storage.buffers.giRadiance );
+				if ( shader.hasStorageAt( 31 ) ) shader.aliasBuffer( "giLattice", storage.buffers.giLattice );
+				if ( shader.hasStorageAt( 32 ) ) shader.aliasBuffer( "giSurface", storage.buffers.giSurface );
 			}
 		}
 	#endif
@@ -741,6 +761,11 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 		storage.buffers.texture.destroy(true);
 		storage.buffers.light.destroy(true);
 		storage.buffers.region.destroy(true);
+		storage.buffers.giPages.destroy(true);
+		storage.buffers.giVoxels.destroy(true);
+		storage.buffers.giRadiance.destroy(true);
+		storage.buffers.giLattice.destroy(true);
+		storage.buffers.giSurface.destroy(true);
 		storage.buffers.depthPyramid.destroy(true);
 	}
 

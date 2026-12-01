@@ -92,6 +92,13 @@ struct UBO {
 typealias Joint = column_major float4x4;
 [[vk::binding(26, 0)]] StructuredBuffer<Joint, Std140DataLayout> joints;
 [[vk::binding(27, 0)]] StructuredBuffer<Joint, Std140DataLayout> jointsPrevious; // (the tick before's, for the motion vectors)
+// the static surfaces of the world as a signed distance (uf::gi::upload; see common/gistatic.slangh)
+[[vk::binding(28, 0)]] StructuredBuffer<uint> giPages;
+[[vk::binding(29, 0)]] StructuredBuffer<uint2> giVoxels;
+// what the grid sends (common/giradiance.slangh), and the voxels at the surface that it is made for
+[[vk::binding(30, 0)]] RWStructuredBuffer<uint2> giRadiance;
+[[vk::binding(31, 0)]] RWStructuredBuffer<uint2> giLattice;
+[[vk::binding(32, 0)]] StructuredBuffer<uint> giSurface;
 
 // vertex data is read through physical pointers (`buffer_reference` in GLSL), see populateSurface in functions.slangh
 
@@ -99,6 +106,8 @@ typealias Joint = column_major float4x4;
 #include "../../../common/fog.slangh"
 #include "../../../common/light.slangh"
 #include "../../../common/shadows.slangh"
+#include "../../../common/gistatic.slangh"
+#include "../../../common/giradiance.slangh"
 #if VXGI
 	#include "../../../common/vxgi.slangh"
 #endif
@@ -314,6 +323,11 @@ void directLighting() {
 	}
 #endif
 
+	if ( ubo.settings.mode.type == UBO_RENDER_MODE_GI_STATIC ) {
+		giStaticDebug();
+		return;
+	}
+
 	surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
 	// (what is lightmapped has the world's light in its lightmap)
 	if ( !surface.material.lightmapped ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
@@ -340,17 +354,17 @@ void directLighting() {
 void indirectLighting() {
 	// (the voxels and the rays are of the world, and what is of the sky is not in it)
 	if ( surface.object.flags.x != 0 ) return;
-	uint scale = 0;
+	// (the providers add up: with both on the light is the sum of theirs; dividing the sum by how many there are was left commented out here)
+	GIResult gi = giSum();
 #if RT
-	++scale;
-	indirectLightingRT();
+	giAccumulate( gi, giRT() );
 #endif
 #if VXGI
-	++scale;
-	indirectLightingVXGI();
+	giAccumulate( gi, giVXGI() );
 #endif
-
-//	if ( scale > 1 ) surface.material.indirect.rgb /= scale;
+	// (the grid of the static world, when there is one: what its lit voxels send, read by cones)
+	if ( giStaticPresent() ) giAccumulate( gi, giStaticGI() );
+	giApply( gi );
 }
 
 #if MULTISAMPLING
@@ -385,9 +399,7 @@ void resolveSurfaceFragment() {
 					surface.fragment.a = 1.0;
 				}
 			} else {
-			#if VXGI || RT
 				indirectLighting();
-			#endif
 				directLighting();
 			}
 		}

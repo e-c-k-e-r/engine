@@ -1,0 +1,237 @@
+#pragma once
+
+#include "lambert.slangh" // (the deferred shading is not lambert's, but the radiance a voxel sends is a diffuse surface's)
+
+// The radiance of the static world's grid (see common/gistatic.slangh for the grid): what the voxels at the surface send, made every frame for the lights and the shadow maps of it, and the levels above them,
+// that a cone too wide for a voxel reads (4 x 4 x 4, 2 x 2 x 2 and 1 in a brick, then the cells of 2, 4, 8 and 16 bricks a side of the lattice). The passes are this shader dispatched with `aux` for
+// the pass (see giPass); each is over a list, the thread of an index being x + y * GI_PASS_WIDTH. A level is an entry of the opacity (the greatest of what is under it) and the radiance (the average of what
+// has any, weighted by it), 4 half floats.
+
+static const uint GI_PASS_WIDTH = 4096;
+static const uint GI_ENTRIES = 585;     // of a brick: 512 + 64 + 8 + 1
+static const uint GI_LEVEL1 = 512, GI_LEVEL2 = 576, GI_LEVEL3 = 584;
+
+float4 giUnpack( uint2 packed ) { return float4( f16tof32( packed.x & 0xFFFFu ), f16tof32( packed.x >> 16 ), f16tof32( packed.y & 0xFFFFu ), f16tof32( packed.y >> 16 ) ); }
+uint2 giPack( float4 v ) { return uint2( f32tof16( v.r ) | ( f32tof16( v.g ) << 16 ), f32tof16( v.b ) | ( f32tof16( v.a ) << 16 ) ); }
+
+int3 giBrickCell( uint brick ) {
+	const uint at = giPages[16] + brick * 3u;
+	return int3( asint( giPages[at] ), asint( giPages[at + 1] ), asint( giPages[at + 2] ) );
+}
+
+// the radiance at a point, at a level: 0 the voxels, 1 to 3 the levels in the brick, 4 to 7 the levels of the lattice (nothing where there is no brick)
+float4 giRadianceAt( float3 p, uint level ) {
+	const float brickSize = giStaticBrickSize(), voxelSize = giStaticVoxelSize();
+	const int3 cell = int3( floor( p / brickSize ) );
+	if ( level <= 3u ) {
+		const uint brick = giStaticBrickAt( cell );
+		if ( brick == GI_STATIC_NO_BRICK ) return float4( 0 );
+		const uint n = 8u >> level;
+		const int3 local = clamp( int3( floor( ( p - float3( cell ) * brickSize ) / ( voxelSize * float( 1u << level ) ) ) ), int3( 0 ), int3( int( n ) - 1 ) );
+		const uint base = level == 0u ? 0u : ( level == 1u ? GI_LEVEL1 : ( level == 2u ? GI_LEVEL2 : GI_LEVEL3 ) );
+		return giUnpack( giRadiance[brick * GI_ENTRIES + base + uint( local.x ) + n * ( uint( local.y ) + n * uint( local.z ) )] );
+	}
+	const uint k = min( level - 3u, 4u );
+	const int3 rel = cell - giStaticCellMin();
+	const uint3 dims = giStaticDims();
+	if ( any( rel < 0 ) || any( uint3( rel ) >= dims ) ) return float4( 0 );
+	const uint3 d = ( dims + ( 1u << k ) - 1u ) >> k;
+	const uint3 c = uint3( rel ) >> k;
+	return giUnpack( giLattice[giPages[12 + k - 1u] + c.x + d.x * ( c.y + d.y * c.z )] );
+}
+
+// the pass that makes the radiance of the voxels at the surface: where the voxel is, which way its surface faces and what it is made of are in the grid, and the light that reaches it is what the lights and
+// the shadow maps say (`lambert`, as the deferred shading has it, for a surface that no lightmap lights)
+void giInject( uint index ) {
+	if ( index >= giPages[11] ) return;
+	const uint voxelIndex = giSurface[index];
+	const uint brick = voxelIndex / 512u, local = voxelIndex % 512u;
+	const uint2 packed = giVoxels[voxelIndex];
+	const float distance = float( int( packed.x << 16 ) >> 16 ) / 32766.0 * giStaticBand();
+	const uint material = packed.x >> 16;
+	const float3 normal = giStaticDecodeNormal( packed.y & 0xFFFFu );
+	const float voxelSize = giStaticVoxelSize();
+	const int3 cell = giBrickCell( brick );
+	const int3 l = int3( int( local & 7u ), int( ( local >> 3 ) & 7u ), int( local >> 6 ) );
+	const float3 world = ( float3( cell * 8 + l ) + 0.5 ) * voxelSize - normal * distance; // (the voxel's centre, put on the surface)
+
+	surface.pass = 0;
+	surface.subID = 0;
+	surface.fragment = float4( 0 );
+	surface.light = float4( 0 );
+	surface.motion = float2( 0 );
+	surface.fragCoord = float2( float( index % GI_PASS_WIDTH ), float( index / GI_PASS_WIDTH ) );
+	Object noObject = {};
+	surface.object = noObject;
+	surface.ray.origin = ubo.eyes[0].eyePos.xyz;
+	surface.position.world = world;
+	surface.normal.world = normal;
+	surface.position.eye = mul( ubo.eyes[0].view, float4( world, 1.0 ) ).xyz;
+	surface.normal.eye = normalize( mul( ubo.eyes[0].view, float4( normal, 0.0 ) ).xyz );
+
+	float3 albedo = float3( 0.7 );
+	float3 emissive = float3( 0 );
+	if ( material < ubo.settings.lengths.materials ) {
+		const Material m = materials[material];
+		albedo = m.colorBase.rgb;
+		if ( validTextureIndex( m.indexAlbedo ) ) albedo *= sampleTexture( uint( m.indexAlbedo ), float2( 0.5 ), 16.0 ).rgb;
+		emissive = m.colorEmissive.rgb;
+	}
+	surface.material.albedo = float4( albedo, 1.0 );
+	surface.material.indirect = float4( 0 );
+	surface.material.metallic = 0.0;
+	surface.material.roughness = 1.0;
+	surface.material.occlusion = 1.0;
+	surface.material.lightmapped = false;
+
+	lambert();
+	giRadiance[brick * GI_ENTRIES + local] = giPack( float4( surface.light.rgb + emissive, 1.0 ) );
+}
+
+// the levels of a brick, each made of the voxels under it (the opacity the greatest of them, the radiance the average of what has any weighted by it)
+void giBrickLevels( uint index ) {
+	if ( index >= giPages[10] * 73u ) return;
+	const uint brick = index / 73u, e = index % 73u;
+	const uint n = e < 64u ? 4u : ( e < 72u ? 2u : 1u );
+	const uint at = e < 64u ? e : ( e < 72u ? e - 64u : 0u );
+	const uint base = e < 64u ? GI_LEVEL1 : ( e < 72u ? GI_LEVEL2 : GI_LEVEL3 );
+	const uint span = 8u / n;
+	const uint3 c = uint3( at % n, ( at / n ) % n, at / ( n * n ) );
+	float3 sum = float3( 0 );
+	float weight = 0.0, opacity = 0.0;
+	for ( uint z = 0; z < span; ++z ) for ( uint y = 0; y < span; ++y ) for ( uint x = 0; x < span; ++x ) {
+		const uint3 v = c * span + uint3( x, y, z );
+		const float4 r = giUnpack( giRadiance[brick * GI_ENTRIES + v.x + 8u * ( v.y + 8u * v.z )] );
+		sum += r.rgb * r.a; weight += r.a; opacity = max( opacity, r.a );
+	}
+	giRadiance[brick * GI_ENTRIES + base + at] = giPack( float4( weight > 0.0 ? sum / weight : float3( 0 ), opacity ) );
+}
+
+// a level of the lattice above the bricks, made of the eight under it (the bricks' coarsest level, for the first)
+void giLatticeLevel( uint index, uint k ) {
+	const uint3 dims = giStaticDims();
+	const uint3 d = ( dims + ( 1u << k ) - 1u ) >> k;
+	if ( index >= d.x * d.y * d.z ) return;
+	const uint3 c = uint3( index % d.x, ( index / d.x ) % d.y, index / ( d.x * d.y ) );
+	const uint3 below = ( dims + ( 1u << ( k - 1u ) ) - 1u ) >> ( k - 1u ); // (how many cells of the level under)
+	float3 sum = float3( 0 );
+	float weight = 0.0, opacity = 0.0;
+	for ( uint i = 0; i < 8u; ++i ) {
+		const uint3 child = c * 2u + uint3( i & 1u, ( i >> 1 ) & 1u, ( i >> 2 ) & 1u );
+		if ( any( child >= below ) ) continue;
+		float4 r = float4( 0 );
+		if ( k == 1u ) {
+			const uint brick = giStaticBrickAt( giStaticCellMin() + int3( child ) );
+			if ( brick != GI_STATIC_NO_BRICK ) r = giUnpack( giRadiance[brick * GI_ENTRIES + GI_LEVEL3] );
+		} else {
+			r = giUnpack( giLattice[giPages[12 + k - 2u] + child.x + below.x * ( child.y + below.y * child.z )] );
+		}
+		sum += r.rgb * r.a; weight += r.a; opacity = max( opacity, r.a );
+	}
+	giLattice[giPages[12 + k - 1u] + index] = giPack( float4( weight > 0.0 ? sum / weight : float3( 0 ), opacity ) );
+}
+
+// the passes, by `aux`: 1 the radiance of the voxels at the surface, 2 the levels of the bricks, 3 to 6 the levels of the lattice. True when it was one: the shader is not the deferred shading then.
+bool giPass( uint3 id ) {
+	const uint pass = PushConstant.aux;
+	if ( pass == 0u || pass > 6u ) return false;
+	const uint index = id.x + id.y * GI_PASS_WIDTH;
+	if ( !giStaticPresent() ) return true;
+	if ( pass == 1u ) giInject( index );
+	else if ( pass == 2u ) giBrickLevels( index );
+	else giLatticeLevel( index, pass - 2u );
+	return true;
+}
+
+// the radiance at a point at a level, from the eight cells about it (the cells of a level are `width` wide and their centres half a width in: so the value is smooth across the cells, where the nearest is blocks).
+// The colours are weighted by the opacity as they are mixed, so a cell that has none does not dim what is next to it
+float4 giRadianceSmooth( float3 p, uint level ) {
+	const float width = level <= 3u ? giStaticVoxelSize() * float( 1u << level ) : giStaticBrickSize() * float( 1u << ( level - 3u ) );
+	const float3 q = p / width - 0.5;
+	const float3 base = floor( q );
+	const float3 f = q - base;
+	float4 sum = float4( 0 );
+	[unroll] for ( uint k = 0; k < 8u; ++k ) {
+		const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
+		const float3 w3 = lerp( 1.0 - f, f, corner );
+		const float4 s = giRadianceAt( ( base + corner + 0.5 ) * width, level );
+		sum += float4( s.rgb * s.a, s.a ) * ( w3.x * w3.y * w3.z );
+	}
+	return float4( sum.a > 0.0 ? sum.rgb / sum.a : float3( 0 ), sum.a );
+}
+
+// A cone through the radiance of the grid, front to back: at each step the level is the one whose cells are as wide as the cone (what is wider than a brick is read from the lattice), the opacity of a level is the
+// greatest of what is under it, so what a wall hides stays hidden at every width. What comes back is the radiance in front of the opacity that hid the rest.
+float4 giConeTrace( float3 origin, float3 direction, float aperture, float maxDistance, float3 normal ) {
+	const float voxelSize = giStaticVoxelSize(), brickSize = giStaticBrickSize();
+	const float3 lo = float3( giStaticCellMin() ) * brickSize, hi = float3( giStaticCellMin() + int3( giStaticDims() ) ) * brickSize;
+	const float coefficient = 2.0 * tan( aperture * 0.5 );
+	// (the start is moved by up to half a voxel by interleaved gradient noise, so that the steps of a neighbourhood do not all fall at the same places in the voxels: bands, as the voxel cone trace had)
+	float t = voxelSize * 1.5 + voxelSize * 0.25 * interleavedGradientNoise( float2( globalInvocationID.xy ) );
+	float3 color = float3( 0 );
+	float alpha = 0.0;
+	for ( uint i = 0; i < 64u && alpha < 0.95 && t < maxDistance; ++i ) {
+		const float3 p = origin + direction * t;
+		if ( any( p < lo ) || any( p > hi ) ) break;
+		const float diameter = max( coefficient * t, voxelSize );
+		// (a cell is not to be wider than half the height of the sample above the surface the cone starts from: the surface is lit, and a cell that reached it would be what lights it)
+		const float height = max( dot( p - origin, normal ), 0.0 ) + voxelSize * 1.5;
+		const float width = min( diameter, max( height * 0.5, voxelSize ) );
+		// (between the two levels the width falls between: the one below and the one above)
+		const float exact = clamp( log2( width / voxelSize ), 0.0, 7.0 );
+		const uint level = min( uint( floor( exact ) ), 6u );
+		const float blend = exact - float( level );
+		float4 s = giRadianceSmooth( p, level );
+		if ( blend > 0.25 ) {
+			const float4 above = giRadianceSmooth( p, level + 1u );
+			const float a = lerp( s.a, above.a, blend );
+			s = float4( a > 0.0 ? lerp( s.rgb * s.a, above.rgb * above.a, blend ) / a : float3( 0 ), a );
+		}
+		color += ( 1.0 - alpha ) * s.rgb * s.a;
+		alpha += ( 1.0 - alpha ) * s.a;
+		t += max( diameter * 0.7, voxelSize ); // (by the cone: the width is held down near the surface, and a step is not to follow it down)
+	}
+	return float4( color, alpha );
+}
+
+// What the grid says of the world about a surface (see common/gi.slangh): the light that comes to it from the lit voxels in four cones about its normal, and what it is hidden from, and the mirror-like part
+// from a cone along the way the eye is reflected.
+GIResult giStaticGI() {
+	GIResult gi = giNothing();
+	const float3 P = surface.position.world;
+	const float3 N = surface.normal.world;
+	// (it covers what is within the lattice of its bricks)
+	const float brickSize = giStaticBrickSize();
+	if ( any( P < float3( giStaticCellMin() ) * brickSize ) || any( P > float3( giStaticCellMin() + int3( giStaticDims() ) ) * brickSize ) ) return gi;
+	// (what has a lightmap has the world's light in it, bounces and all: the grid does not light it a second time. A mirror-like surface still has what it reflects of the world)
+	if ( surface.material.lightmapped && surface.material.roughness >= 1.0 ) return gi;
+	gi.weight = 1.0;
+	const float3 V = normalize( surface.ray.origin - P );
+	const float3 origin = P + N * ( giStaticVoxelSize() * 1.5 );
+
+	const float3 right = normalize( orthogonal( N ) );
+	const float3 up = normalize( cross( right, N ) );
+	const float3 CONES[4] = { normalize( N + right + up ), normalize( N - right + up ), normalize( N + right - up ), normalize( N - right - up ) };
+
+	float4 indirectDiffuse = float4( 0 );
+	if ( !surface.material.lightmapped ) {
+		for ( uint i = 0; i < 4u; ++i ) indirectDiffuse += giConeTrace( origin, CONES[i], 1.1547, 96.0, N ) * 0.25;
+		gi.visibility = 1.0 - clamp( indirectDiffuse.a, 0.0, 1.0 );
+	}
+
+	float4 indirectSpecular = float4( 0 );
+	const float specFactor = 1.0 - surface.material.roughness;
+	if ( specFactor > 0.0 ) {
+		float3 R = reflect( -V, N );
+		if ( dot( R, N ) < 0.0 ) R = normalize( R - 2.0 * dot( R, N ) * N );
+		indirectSpecular = giConeTrace( origin, R, clamp( tan( PI * 0.5 * surface.material.roughness ), 0.0174533, PI ), 96.0, N );
+	}
+
+	const float NdotV = max( dot( N, V ), 0.0 );
+	const float3 F0 = lerp( float3( 0.04 ), surface.material.albedo.rgb, surface.material.metallic );
+	const float3 F = fresnelSchlick( F0, NdotV );
+	const float3 kD = ( float3( 1.0 ) - F ) * ( 1.0 - surface.material.metallic );
+	if ( !surface.material.lightmapped ) gi.diffuse = indirectDiffuse.rgb * kD * surface.material.albedo.rgb;
+	gi.specular = indirectSpecular.rgb * F * specFactor;
+	return gi;
+}

@@ -14,6 +14,7 @@
 
 #include <uf/ext/vulkan/graphic.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/gi/static.h>
 #include <uf/engine/ext.h>
 #include <uf/ext/ffx/fsr.h>
 #include <uf/ext/openvr/openvr.h>
@@ -569,6 +570,11 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		if ( shader.hasStorageAt( 24 ) ) shader.aliasBuffer( "region", storage.buffers.region );
 		if ( shader.hasStorageAt( 26 ) ) shader.aliasBuffer( "joint", storage.buffers.joint );
 		if ( shader.hasStorageAt( 27 ) ) shader.aliasBuffer( "jointPrevious", storage.buffers.jointPrevious );
+		if ( shader.hasStorageAt( 28 ) ) shader.aliasBuffer( "giPages", storage.buffers.giPages );
+		if ( shader.hasStorageAt( 29 ) ) shader.aliasBuffer( "giVoxels", storage.buffers.giVoxels );
+		if ( shader.hasStorageAt( 30 ) ) shader.aliasBuffer( "giRadiance", storage.buffers.giRadiance );
+		if ( shader.hasStorageAt( 31 ) ) shader.aliasBuffer( "giLattice", storage.buffers.giLattice );
+		if ( shader.hasStorageAt( 32 ) ) shader.aliasBuffer( "giSurface", storage.buffers.giSurface );
 	}
 
 	// (re)initialize pipelines
@@ -587,6 +593,14 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 			descriptor.subpass = 0;
 			descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
 			blitter.update( descriptor );
+			// the passes that make the radiance of the world's grid are the same shader, told which by `aux` (see giPass in common/giradiance.slangh): a pipeline of its own for each
+			if ( uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) {
+				for ( uint32_t pass = 1; pass <= uf::gi::GI_PASSES; ++pass ) {
+					descriptor.aux = pass;
+					blitter.update( descriptor );
+				}
+				descriptor.aux = {};
+			}
 		}
 
 		if ( settings::pipelines::bloom ) {
@@ -754,6 +768,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 	
 	auto& scene = uf::scene::getCurrentScene();
 	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
+	auto& storage = uf::graph::getStorage( scene );
 
 	auto& commands = getCommands();
 
@@ -936,6 +951,32 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				// transition attachments to general attachments for imageStore
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
 				::transitionAttachmentsTo( this, shader, commandBuffer, frame );
+
+				// the radiance of the world's grid (made for what the lights and the shadow maps of this frame say): the voxels at the surface, the levels above them in the bricks, and the levels of the lattice above the bricks, each
+				// pass after the one it reads
+				if ( uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && storage.giPass.surface > 0 ) {
+					const uint32_t threads[uf::gi::GI_PASSES] = { storage.giPass.surface, storage.giPass.bricks * 73, storage.giPass.lattice[0], storage.giPass.lattice[1], storage.giPass.lattice[2], storage.giPass.lattice[3] };
+					for ( uint32_t pass = 1; pass <= uf::gi::GI_PASSES; ++pass ) {
+						VkMemoryBarrier giBarrier = {};
+						giBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+						giBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+						giBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+						vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &giBarrier, 0, nullptr, 0, nullptr );
+
+						ext::vulkan::GraphicDescriptor giDescriptor = descriptor;
+						giDescriptor.aux = pass;
+						giDescriptor.bind.width = uf::gi::GI_PASS_WIDTH;
+						giDescriptor.bind.height = std::max<uint32_t>( 1, ( threads[pass - 1] + uf::gi::GI_PASS_WIDTH - 1 ) / uf::gi::GI_PASS_WIDTH );
+						giDescriptor.bind.depth = 1;
+						device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "gi" );
+						blitter.record(commandBuffer, giDescriptor, 0, 0, frame);
+					}
+					VkMemoryBarrier giDone = {};
+					giDone.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+					giDone.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+					giDone.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+					vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &giDone, 0, nullptr, 0, nullptr );
+				}
 
 				// dispatch compute shader				
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "deferred" );

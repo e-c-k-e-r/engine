@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/gi/static.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/material.h>
@@ -442,6 +443,10 @@ void uf::graph::reload( pod::Graph& graph ) {
 			if ( bvhValid && !rebuildBvh ) uf::bvh::flagAsActive( bvh, ctx->updatedCommands );
 
 			mesh.updateDescriptor();
+		#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+			// (what draws are loaded has changed: the slices of the static grid that are of them are made again)
+			uf::gi::meshChanged( graph, ctx->meshID );
+		#endif
 			if ( rebuildBvh ) {
 				uf::bvh::build( bvh, mesh );
 			}
@@ -474,6 +479,11 @@ void uf::graph::reload( pod::Graph& graph ) {
 				ctx->bvhRawBuffer.clear();
 				ctx->bvhRawBuffer.shrink_to_fit();
 			}
+
+		#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+			// (the mesh is here now: what of it is static goes in the grid the shaders read of the world)
+			uf::gi::meshChanged( graph, ctx->meshID );
+		#endif
 
 			for ( auto nodeID : ctx->deps ) {
 				uf::graph::reload( graph, graph.nodes[nodeID] );

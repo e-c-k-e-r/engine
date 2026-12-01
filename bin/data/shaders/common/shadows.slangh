@@ -1,6 +1,7 @@
 #pragma once
 
 #include "spot.slangh"
+#include "gi.slangh"
 
 static const float2 poissonDisk[16] = {
    float2( -0.94201624, -0.39906216 ), 
@@ -118,11 +119,7 @@ float shadowFactor( Light light, float def ) {
 	if ( !validTextureIndex(light.indexMap) ) {
 		// (a sun is not anywhere to trace to)
 		if ( isDirectional( light ) ) return 1.0;
-	#if VXGI
-		return shadowFactorVXGI( light, def );
-	#else
-		return 1.0;
-	#endif
+		return giShadow( light, def );
 	}
 
 	uint shadowWidth, shadowHeight, shadowLevels;

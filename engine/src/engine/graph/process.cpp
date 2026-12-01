@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/gi/static.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/material.h>
@@ -607,6 +608,12 @@ void uf::graph::process( pod::Graph& graph ) {
 			}
 		}
 	}
+
+#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+	// the static surfaces of the world as a signed distance the shaders can read (see uf/engine/gi/static.h): the meshes that are here already; the ones that load after come in as they have
+	UF_DEBUG_TIMER_MULTITRACE("Making the static distance bricks");
+	uf::gi::meshChanged( graph );
+#endif
 
 	UF_DEBUG_TIMER_MULTITRACE("Updating master graph");
 	uf::graph::reload( graph );

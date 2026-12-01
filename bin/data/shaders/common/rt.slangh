@@ -1,4 +1,6 @@
 // RT
+#include "gi.slangh"
+
 static RayTracePayload payload;
 
 // ray queries (inline ray tracing) are used rather than a separate trace pipeline, so this works from compute
@@ -88,7 +90,10 @@ float shadowFactorRT( Light light, float def ) {
 	return rayQuery.CommittedStatus() == COMMITTED_NOTHING ? 1.0 : 0.0;
 }
 
-void indirectLightingRT() {	
+// what the rays say of the world about a surface (see gi.slangh)
+GIResult giRT() {
+	GIResult gi = giNothing();
+	gi.weight = 1.0; // (a ray goes anywhere)
 	const float3 P = surface.position.world;
 	const float3 N = surface.normal.world;
 
@@ -127,7 +132,7 @@ void indirectLightingRT() {
 			weight = PI * 0.15f;
 		}
 		indirectDiffuse.rgb *= surface.material.albedo.rgb;
-		surface.material.occlusion += 1.0 - clamp(indirectDiffuse.a, 0.0, 1.0);
+		gi.visibility *= 1.0 - clamp(indirectDiffuse.a, 0.0, 1.0);
 	// 	outFragColor.rgb = indirectDiffuse.rgb; return;
 	//	outFragColor.rgb = float3(surface.material.occlusion); return;
 	}
@@ -146,7 +151,8 @@ void indirectLightingRT() {
 	indirectSpecular *= SPECULAR_INDIRECT_FACTOR;
 
 
-	surface.material.indirect += indirectDiffuse + indirectSpecular;
+	gi.diffuse = indirectDiffuse.rgb;
+	gi.specular = indirectSpecular.rgb;
 //	outFragColor.rgb = surface.material.indirect.rgb; return;
 	
 #if 1 || !VXGI
@@ -157,7 +163,9 @@ void indirectLightingRT() {
 		ray.direction = surface.ray.direction;
 		ray.origin = surface.position.world + ray.direction;
 		float4 radiance = traceStep( ray/*, surface.material.albedo.a * 0.5*/ );
-		surface.fragment.rgb += (1.0 - surface.material.albedo.a) * radiance.rgb;
+		gi.transmitted = (1.0 - surface.material.albedo.a) * radiance.rgb;
+		gi.hasTransmitted = true;
 	}
 #endif
+	return gi;
 }
