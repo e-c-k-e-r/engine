@@ -252,6 +252,9 @@ void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements
 		if ( !storage.buffers.giLattice.buffer ) storage.buffers.giLattice.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giSurface.buffer ) storage.buffers.giSurface.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giCascades.buffer ) storage.buffers.giCascades.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giDynDraws.buffer ) storage.buffers.giDynDraws.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giDynamic.buffer ) storage.buffers.giDynamic.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giDynRadiance.buffer ) storage.buffers.giDynRadiance.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 	}
 #endif
 }
@@ -441,6 +444,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 
 	if ( storage.stale ) {
 		storage.flattenedPrimitives.clear();
+		uf::stl::vector<uint32_t> dynamicInstances, dynamicTriangles; // (the instances of what moves, and the triangles of each)
 
 		for ( auto& key : storage.primitives.keys ) {
 			auto& primitives = storage.primitives.map[key];
@@ -471,6 +475,20 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 
 				for ( size_t i = 0; i < count; ++i ) {
 					size_t strideIndex = (i * primitives.size()) + drawID;
+
+				#if !UF_ENV_DREAMCAST
+					// (what moves is every instance that is not of the static world, the nodes that are `worldspawn` or say `gi.static`: they are voxelized each frame, see uf::gi::dynamics)
+					if ( 3 <= primitive.drawCommand.indices ) {
+						auto entityIt = storage.entities.map.find( keyedID( grouped[strideIndex].objectID ) );
+						if ( entityIt != storage.entities.map.end() && entityIt->second ) {
+							auto& entity = *entityIt->second;
+							if ( !( entity.getName() == "worldspawn" || entity.getName() == "skybox" || entity.getComponent<uf::Serializer>()["gi"]["static"].as<bool>( false ) ) ) {
+								dynamicInstances.emplace_back( uint32_t( instances.size() ) );
+								dynamicTriangles.emplace_back( primitive.drawCommand.indices / 3 );
+							}
+						}
+					}
+				#endif
 
 					auto& p = storage.flattenedPrimitives.emplace_back( primitive );
 					p.instance = instances.emplace_back( grouped[strideIndex] );
@@ -512,6 +530,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 		rebuild = storage.buffers.texture.update( (const void*) textures.data(), textures.size() * sizeof(pod::Texture) ) || rebuild;
 #if !UF_ENV_DREAMCAST
 		rebuild = uf::gi::upload( storage ) || rebuild;
+		rebuild = uf::gi::dynamics( storage, dynamicInstances, dynamicTriangles ) || rebuild;
 #endif
 //		rebuild = storage.buffers.region.update( (const void*) storage.regions.data(), storage.regions.size() * sizeof(pod::Region) ) || rebuild;
 
@@ -549,6 +568,9 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 				if ( shader.hasStorageAt( 31 ) ) shader.aliasBuffer( "giLattice", storage.buffers.giLattice );
 				if ( shader.hasStorageAt( 32 ) ) shader.aliasBuffer( "giSurface", storage.buffers.giSurface );
 				if ( shader.hasStorageAt( 33 ) ) shader.aliasBuffer( "giCascades", storage.buffers.giCascades );
+				if ( shader.hasStorageAt( 34 ) ) shader.aliasBuffer( "giDynDraws", storage.buffers.giDynDraws );
+				if ( shader.hasStorageAt( 35 ) ) shader.aliasBuffer( "giDynamic", storage.buffers.giDynamic );
+				if ( shader.hasStorageAt( 36 ) ) shader.aliasBuffer( "giDynRadiance", storage.buffers.giDynRadiance );
 			}
 		}
 	#endif
@@ -769,6 +791,9 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 		storage.buffers.giLattice.destroy(true);
 		storage.buffers.giSurface.destroy(true);
 		storage.buffers.giCascades.destroy(true);
+		storage.buffers.giDynDraws.destroy(true);
+		storage.buffers.giDynamic.destroy(true);
+		storage.buffers.giDynRadiance.destroy(true);
 		storage.buffers.depthPyramid.destroy(true);
 	}
 

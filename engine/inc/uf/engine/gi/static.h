@@ -11,8 +11,9 @@ namespace uf {
 		constexpr uint32_t GI_HEADER_WORDS = 32; // of the buffer of pages, before the table of the cells of the lattice
 		constexpr uint32_t GI_ENTRIES_PER_BRICK = 585; // of the radiance of a brick: 8 x 8 x 8 voxels, then 4^3, 2^3 and 1 of the levels above them
 		constexpr uint32_t GI_LATTICE_LEVELS = 4; // above the bricks: cells of 2, 4, 8 and 16 bricks a side
-		constexpr uint32_t GI_PASSES = 7; // that make the radiance: the voxels at the surface (1), the levels above them in the bricks (2), the four levels of the lattice (3 to 6) and the light of the faces of the shapes of what moves (7)
-		constexpr uint32_t GI_CASCADE_PASSES = 5; // after those, when `engine.scenes.gi.cascades` is set: which probes are in what is solid (8), and the radiance cascades, from the coarsest (9) to the finest (12)
+		constexpr uint32_t GI_PASSES = 15; // that make the radiance, in order: what moves is voxelized (1 makes its volume ready, 2 puts the triangles in it, 3 makes the voxels of them), the voxels of the static world at the surface (4), what moves is lit (5), the levels above the
+		// voxels in the bricks (6), the four levels of the lattice (7 to 10), the levels above the voxels of what moves (11 in its bricks, 12 to 14 above them) and the light of the faces of the shapes of what moves (15: a debug view)
+		constexpr uint32_t GI_CASCADE_PASSES = 5; // after those, when `engine.scenes.gi.cascades` is set: which probes are in what is solid (16), and the radiance cascades, from the coarsest (17) to the finest (20)
 		constexpr uint32_t GI_CASCADE_PROBES = 32; // of the finest, along a side (and half of that for each cascade after)
 		constexpr uint32_t GI_PROXY_FACE = 25; // the samples of a face of a shape of what moves, 5 x 5
 		constexpr uint32_t GI_PROXY_ENTRIES = 32 * 6 * GI_PROXY_FACE; // the light of the faces of each of the shapes of what moves: at the start of the buffer of the cascades
@@ -21,6 +22,26 @@ namespace uf {
 		// how many passes there are: the cascades are an option
 		bool UF_API cascadesOn();
 		constexpr uint32_t GI_PASS_WIDTH = 4096; // the passes are over a list: the thread of an index is x + y * this
+		// What moves is voxelized every frame into a volume about the eye (the same voxels, band and distance as the static world's, not bricks: GI_DYNAMIC_N along a side, from a corner that is a multiple of 16 voxels): every instance
+		// that is not of the static world, up to GI_DYNAMIC_INSTANCES of them and GI_DYNAMIC_TRIANGLES triangles in all. `engine.scenes.gi.dynamic` (default on) turns it off
+		constexpr uint32_t GI_DYNAMIC_N = 128;
+		constexpr uint32_t GI_DYNAMIC_VOXELS = GI_DYNAMIC_N * GI_DYNAMIC_N * GI_DYNAMIC_N;
+		constexpr uint32_t GI_DYNAMIC_TRIANGLES = 131072; // (a triangle is named by 17 bits in the key of a voxel)
+		constexpr uint32_t GI_DYNAMIC_INSTANCES = 1024;
+		constexpr uint32_t GI_DYNAMIC_BRICKS = 16 * 16 * 16; // of 8 voxels a side, in the volume
+		constexpr uint32_t GI_DYNAMIC_POOL = 512; // how many of them the passes that go over the bricks that have any have threads for (they step on for the rest)
+		constexpr uint32_t GI_DYNAMIC_FIELD_WORDS = GI_DYNAMIC_VOXELS * 3 + GI_DYNAMIC_BRICKS + 16 + GI_DYNAMIC_BRICKS; // a key for each voxel (all ones: none), then the voxel's first and second word, then a word for each brick (bit 0 when any voxel of it was reached, bit 1 when what moved this tick is in it, bit 2 when it is in the list), the boxes about the bricks that have any and about those of what moved (6 words each), how many are in the list and the frame (16 words with those), and the list
+		constexpr uint32_t GI_DYNAMIC_LEVELS = 7; // of the radiance: the voxels, then 2, 4, 8, 16, 32 and 64 of them across
+		constexpr uint32_t GI_DYNAMIC_RADIANCE = GI_DYNAMIC_VOXELS + ( GI_DYNAMIC_VOXELS >> 3 ) + ( GI_DYNAMIC_VOXELS >> 6 ) + ( GI_DYNAMIC_VOXELS >> 9 ) + ( GI_DYNAMIC_VOXELS >> 12 ) + ( GI_DYNAMIC_VOXELS >> 15 ) + ( GI_DYNAMIC_VOXELS >> 18 );
+		bool UF_API dynamicOn();
+		// whether there is anything that moves to voxelize: the passes that do it take no threads when there is not (and are recorded again when this changes)
+		extern UF_API bool dynamicActive;
+		// how many triangles there are of it, and the threads each has in the pass that puts them in the volume (a triangle that reaches many voxels is shared out among them: one thread went through all of them one after another)
+		extern UF_API uint32_t dynamicTriangles;
+		constexpr uint32_t GI_DYNAMIC_LANES = 16;
+		// The instances that are not of the static world (their index among all the instances, and how many triangles each has), as the pass that voxelizes them reads them (`storage.buffers.giDynDraws`: the count, the triangles in all, then
+		// for each the instance and the triangles before it), and the buffers of the volume: made when the instances change. True when a buffer had to be made again
+		bool UF_API dynamics( pod::Graph::Storage& storage, const uf::stl::vector<uint32_t>& instances, const uf::stl::vector<uint32_t>& triangles );
 		// The static surfaces of a graph (the nodes of its world, `worldspawn`, and any that say `gi.static` in their metadata) as they are loaded now: for each slice of the partition the mesh is cut by (the `auxID`
 		// of its draws), the grid of the triangles of its draws that are loaded, in the world, with their shading normals and the indices of their materials in the scene's (the grids are of the size
 		// `engine.scenes.gi.voxel` and band `engine.scenes.gi.band`). A slice is made again when its draws are not the ones it was made of, and dropped when it has none: so a graph that streams has what it has loaded.

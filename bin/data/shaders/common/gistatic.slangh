@@ -17,6 +17,7 @@ struct GIStaticVoxel {
 	float distance;   // in metres, positive in front of a surface, the width of the band when it is not known
 	uint material;    // the index of the nearest surface's material
 	float3 normal;    // of the nearest surface
+	uint field;       // 0 of the static world, 1 of what moves
 };
 
 struct GIStaticHit {
@@ -52,9 +53,127 @@ uint3 giVoxelWords( uint voxelIndex ) {
 	return uint3( giVoxels[voxelIndex * 3u], giVoxels[voxelIndex * 3u + 1u], giVoxels[voxelIndex * 3u + 2u] );
 }
 
-// the voxel a point is in
-GIStaticVoxel giStaticAt( float3 p ) {
+// What moves, voxelized every frame (see common/giradiance.slangh): a volume of GI_DYN_N voxels a side, the voxel size and band of the static world's, from a corner that is a multiple of 16 voxels, about the eye, in `giDynamic` (a
+// key, then the voxel's 3 words, as the static world's: 4 words a voxel; then a word for each brick of 8 voxels a side that has any). `giDynDraws` says how many instances there are of it
+static const uint GI_DYN_N = 128u;
+static const uint GI_DYN_VOXELS = GI_DYN_N * GI_DYN_N * GI_DYN_N;
+static const uint GI_DYN_BRICKS = 16u; // along a side
+// where what is in the buffer of what moves is: the key of each voxel (the nearest triangle's, while the volume is made: none otherwise), the first word of each (the distance, and the frame it was made in: it is of this
+// frame or it is not there) and the second (the normal, the material), then a word for each brick of the volume (bit 0: any of its voxels was reached, bit 1: what moved this tick is in it, bit 2: it is in the list), then
+// the box about the bricks that have any (the low corner, then the high one: 6 words) and the box about the bricks that what moved is in (6 more), how many bricks are in the list, the frame, and the list
+static const uint GI_DYN_KEYS = 0u;
+static const uint GI_DYN_W0 = GI_DYN_VOXELS;
+static const uint GI_DYN_W1 = GI_DYN_VOXELS * 2u;
+static const uint GI_DYN_FLAGS = GI_DYN_VOXELS * 3u;
+static const uint GI_DYN_BOX = GI_DYN_FLAGS + GI_DYN_BRICKS * GI_DYN_BRICKS * GI_DYN_BRICKS;
+static const uint GI_DYN_COUNT = GI_DYN_BOX + 12u;
+static const uint GI_DYN_EPOCH = GI_DYN_BOX + 13u;
+static const uint GI_DYN_LIST = GI_DYN_BOX + 16u;
+static const uint GI_DYN_POOL = 512u; // how many bricks the passes over the list have threads for (they go on past that by stepping, when there are more)
+bool giDynEnabled() { return giPages[0] != 0u && giPages[22] != 0u; }
+// whether there are instances of what moves to voxelize (the passes that make the volume), and the state of the volume as the other passes find it: where it is, and the box about what is in it. Read once for a
+// thread (giDynBegin): a lookup that is not near any of what moves does not read the volume at all
+static bool giDynActive = false;
+static int3 giDynBaseValue = int3( 0 );
+static float3 giDynLoWorld = float3( 0 ), giDynHiWorld = float3( 0 );
+static uint giDynEpochValue = 0u; // (the frame that the volume was made in: a voxel that has another is not there)
+static bool giDynMovedActive = false; // (and the box about what moved this tick: which of the probes of the cascades have to be made again)
+static float3 giDynMovedLoWorld = float3( 0 ), giDynMovedHiWorld = float3( 0 );
+bool giDynLive() { return giDynEnabled() && giDynDraws[0] != 0u; }
+void giDynBegin() {
+	giDynActive = false;
+	giDynMovedActive = false;
+	if ( !giDynEnabled() ) return;
+	const float step = giStaticVoxelSize() * 16.0;
+	giDynBaseValue = int3( floor( ubo.eyes[0].eyePos.xyz / step ) ) * 16 - int3( int( GI_DYN_N / 2u ) );
+	if ( giDynDraws[0] == 0u ) return;
+	giDynEpochValue = giDynamic[GI_DYN_EPOCH];
+	const uint at = GI_DYN_BOX;
+	const uint3 lo = uint3( giDynamic[at], giDynamic[at + 1u], giDynamic[at + 2u] ), hi = uint3( giDynamic[at + 3u], giDynamic[at + 4u], giDynamic[at + 5u] );
+	if ( any( lo > hi ) ) return; // (nothing was reached: the box starts empty)
+	const float vs = giStaticVoxelSize();
+	giDynLoWorld = float3( giDynBaseValue + int3( lo ) ) * vs - vs;
+	giDynHiWorld = float3( giDynBaseValue + int3( hi ) + 1 ) * vs + vs;
+	giDynActive = true;
+	const uint3 movedLo = uint3( giDynamic[at + 6u], giDynamic[at + 7u], giDynamic[at + 8u] ), movedHi = uint3( giDynamic[at + 9u], giDynamic[at + 10u], giDynamic[at + 11u] );
+	if ( all( movedLo <= movedHi ) ) {
+		giDynMovedLoWorld = float3( giDynBaseValue + int3( movedLo ) ) * vs - vs;
+		giDynMovedHiWorld = float3( giDynBaseValue + int3( movedHi ) + 1 ) * vs + vs;
+		giDynMovedActive = true;
+	}
+}
+bool giDynPresent() { return giDynActive; }
+int3 giDynBase() { return giDynBaseValue; }
+// a voxel by where it is: in bricks of 8 x 8 x 8, one after another, so that the voxels about a point are in a few lines of memory and not a plane apart. `c` is from the corner of the volume, and the place a voxel has
+// is that of where it is in the world, wrapped about the volume (the corner moves by whole bricks, and what a voxel holds, its light, stays with it)
+uint giDynIndex( int3 c ) {
+	const int3 w = ( c + giDynBaseValue ) & int( GI_DYN_N - 1u );
+	const int3 b = w >> 3, l = w & 7;
+	return ( uint( b.x ) + GI_DYN_BRICKS * ( uint( b.y ) + GI_DYN_BRICKS * uint( b.z ) ) ) * 512u + uint( l.x ) + 8u * ( uint( l.y ) + 8u * uint( l.z ) );
+}
+int3 giDynFromIndex( uint t ) {
+	const uint brick = t >> 9u, local = t & 511u;
+	const int3 w = int3( int( brick % GI_DYN_BRICKS ) * 8 + int( local & 7u ), int( ( brick / GI_DYN_BRICKS ) % GI_DYN_BRICKS ) * 8 + int( ( local >> 3u ) & 7u ), int( brick / ( GI_DYN_BRICKS * GI_DYN_BRICKS ) ) * 8 + int( local >> 6u ) );
+	return ( w - giDynBaseValue ) & int( GI_DYN_N - 1u );
+}
+// the word of a brick (by its place from the corner of the volume, in bricks): bit 0 is whether any voxel of it was reached, bit 1 whether what moved this tick is in it
+uint giDynFlagIndex( int3 b ) {
+	const int3 w = ( b + ( giDynBaseValue >> 3 ) ) & int( GI_DYN_BRICKS - 1u );
+	return GI_DYN_FLAGS + uint( w.x ) + GI_DYN_BRICKS * ( uint( w.y ) + GI_DYN_BRICKS * uint( w.z ) );
+}
+bool giDynHas( int3 b ) { return ( giDynamic[giDynFlagIndex( b )] & 1u ) != 0u; }
+bool giDynInside( int3 c ) { return all( c >= 0 ) && all( c < int( GI_DYN_N ) ); }
+
+// the distance of a voxel of what moves (from the corner of the volume): the width of the band where it has none. Only its first word is read
+float giDynVoxelDistance( int3 c ) {
+	if ( !giDynInside( c ) ) return giStaticBand();
+	const uint w0 = giDynamic[GI_DYN_W0 + giDynIndex( c )];
+	return ( w0 >> 16 ) == giDynEpochValue ? float( int( w0 << 16 ) >> 16 ) / 32766.0 * giStaticBand() : giStaticBand();
+}
+
+// the voxel of what moves that a point is in (not known where there is none, or the point is outside the volume: the bricks that have any are looked at first, a small table, and then the key of the voxel, which says
+// whether any triangle reached it)
+GIStaticVoxel giDynAt( float3 p ) {
 	GIStaticVoxel v;
+	v.known = false; v.lightmap = 0; v.st = float2( 0 ); v.distance = giStaticBand(); v.material = 0; v.normal = float3( 0, 1, 0 ); v.field = 1;
+	if ( any( p < giDynLoWorld ) || any( p > giDynHiWorld ) ) return v;
+	const int3 c = int3( floor( p / giStaticVoxelSize() ) ) - giDynBase();
+	if ( !giDynInside( c ) ) return v;
+	const uint at = giDynIndex( c );
+	const uint w0 = giDynamic[GI_DYN_W0 + at];
+	if ( ( w0 >> 16 ) != giDynEpochValue ) return v; // (made this frame, or not there)
+	const uint w1 = giDynamic[GI_DYN_W1 + at];
+	const int distance = int( w0 << 16 ) >> 16;
+	v.known = true;
+	v.distance = float( distance ) / 32766.0 * giStaticBand();
+	v.material = w1 >> 16;
+	v.normal = giStaticDecodeNormal( w1 & 0xFFFFu );
+	return v;
+}
+
+// whether a brick of the static lattice is in the volume of what moves and has any voxel of it
+bool giDynBrickOccupied( int3 cell ) {
+	const float brickSize = giStaticBrickSize();
+	if ( any( float3( cell ) * brickSize + brickSize < giDynLoWorld ) || any( float3( cell ) * brickSize > giDynHiWorld ) ) return false; // (not near any of it)
+	const int3 c = cell - giDynBase() / 8;
+	if ( any( c < 0 ) || any( c >= int( GI_DYN_BRICKS ) ) ) return false;
+	return giDynHas( c );
+}
+
+// the voxel a point is in: the static world's, or what moves where it has a nearer surface
+GIStaticVoxel giStaticAt( float3 p ) {
+	GIStaticVoxel v = giStaticWorldAt( p );
+	if ( giDynPresent() ) {
+		const GIStaticVoxel d = giDynAt( p );
+		if ( d.known && ( !v.known || abs( d.distance ) < abs( v.distance ) ) ) return d;
+	}
+	return v;
+}
+
+// the voxel of the static world a point is in
+GIStaticVoxel giStaticWorldAt( float3 p ) {
+	GIStaticVoxel v;
+	v.field = 0;
 	v.known = false;
 	v.lightmap = 0;
 	v.st = float2( 0 );
@@ -78,17 +197,70 @@ GIStaticVoxel giStaticAt( float3 p ) {
 	return v;
 }
 
-// the distance at a point, from the eight voxels about it (a voxel that has none counts as the width of the band)
+// the distance of a voxel of the static world, by its place in the bricks (the index of the brick and the voxel in it): the band where it has none. Only its first word is read
+float giStaticWordDistance( uint voxelIndex ) {
+	const int distance = int( giVoxels[voxelIndex * 3u] << 16 ) >> 16;
+	return distance == 32767 ? giStaticBand() : float( distance ) / 32766.0 * giStaticBand();
+}
+
+// the distance at a point: the nearer of the static world's and what moves has (each from the eight voxels about it: the field is the union of the two)
 float giStaticDistance( float3 p ) {
+	float d = giStaticWorldDistance( p );
+	if ( giDynPresent() && all( p >= giDynLoWorld - giStaticBand() ) && all( p <= giDynHiWorld + giStaticBand() ) ) d = min( d, giDynDistance( p ) ); // (only near what is in the volume)
+	return d;
+}
+
+// the distance of what moves at a point, from the eight voxels about it
+float giDynDistance( float3 p ) {
+	const float voxelSize = giStaticVoxelSize();
+	const float3 q = p / voxelSize - 0.5;
+	// (the eight voxels are in one brick or in two of them along an axis: when none of the bricks has a voxel there is none to read)
+	{
+		const int3 c0 = int3( floor( q ) ) - giDynBase();
+		const int3 b0 = clamp( c0 >> 3, int3( 0 ), int3( int( GI_DYN_BRICKS ) - 1 ) ), b1 = clamp( ( c0 + 1 ) >> 3, int3( 0 ), int3( int( GI_DYN_BRICKS ) - 1 ) );
+		bool any_ = false;
+		for ( uint k = 0; k < 8u && !any_; ++k ) {
+			const int3 b = int3( ( k & 1u ) != 0u ? b1.x : b0.x, ( k & 2u ) != 0u ? b1.y : b0.y, ( k & 4u ) != 0u ? b1.z : b0.z );
+			any_ = giDynHas( b );
+		}
+		if ( !any_ ) return giStaticBand();
+	}
+	const float3 base = floor( q );
+	const float3 f = q - base;
+	const int3 first = int3( base ) - giDynBase();
+	float sum = 0.0;
+	[unroll] for ( uint k = 0; k < 8u; ++k ) {
+		const int3 offset = int3( int( k & 1u ), int( ( k >> 1 ) & 1u ), int( ( k >> 2 ) & 1u ) );
+		const float3 w = lerp( 1.0 - f, f, float3( offset ) );
+		sum += w.x * w.y * w.z * giDynVoxelDistance( first + offset );
+	}
+	return sum;
+}
+
+// the static world's distance at a point, from the eight voxels about it (a voxel that has none counts as the width of the band)
+float giStaticWorldDistance( float3 p ) {
 	const float voxelSize = giStaticVoxelSize();
 	const float3 q = p / voxelSize - 0.5;
 	const float3 base = floor( q );
 	const float3 f = q - base;
+	const int3 first = int3( base ), l = first & 7;
 	float sum = 0.0;
+	if ( all( l < 7 ) ) {
+		// (the eight voxels are in one brick, as most are: it is looked for once, and only the distance of each voxel is read, which is the first word of its three)
+		const uint brick = giStaticBrickAt( first >> 3 );
+		if ( brick == GI_STATIC_NO_BRICK ) return giStaticBand();
+		const uint at = brick * 512u + uint( l.x ) + 8u * ( uint( l.y ) + 8u * uint( l.z ) );
+		[unroll] for ( uint k = 0; k < 8u; ++k ) {
+			const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
+			const float3 w = lerp( 1.0 - f, f, corner );
+			sum += w.x * w.y * w.z * giStaticWordDistance( at + ( k & 1u ) + 8u * ( ( k >> 1 ) & 1u ) + 64u * ( ( k >> 2 ) & 1u ) );
+		}
+		return sum;
+	}
 	[unroll] for ( uint k = 0; k < 8u; ++k ) {
 		const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
 		const float3 w = lerp( 1.0 - f, f, corner );
-		sum += w.x * w.y * w.z * giStaticAt( ( base + corner + 0.5 ) * voxelSize ).distance;
+		sum += w.x * w.y * w.z * giStaticWorldAt( ( base + corner + 0.5 ) * voxelSize ).distance;
 	}
 	return sum;
 }
@@ -99,39 +271,66 @@ GIStaticHit giStaticTraceN( float3 origin, float3 direction, float tMax, uint it
 	hit.hit = false;
 	hit.t = tMax;
 	hit.steps = 0;
-	hit.voxel.known = false; hit.voxel.distance = 0; hit.voxel.material = 0; hit.voxel.normal = float3( 0, 1, 0 );
+	hit.voxel.known = false; hit.voxel.distance = 0; hit.voxel.material = 0; hit.voxel.normal = float3( 0, 1, 0 ); hit.voxel.field = 0;
 	if ( !giStaticPresent() ) return hit;
 
 	const float brickSize = giStaticBrickSize(), voxelSize = giStaticVoxelSize(), band = giStaticBand();
 	const float3 d = float3( abs( direction.x ) < 1.0e-6 ? 1.0e-6 : direction.x, abs( direction.y ) < 1.0e-6 ? 1.0e-6 : direction.y, abs( direction.z ) < 1.0e-6 ? 1.0e-6 : direction.z );
+	// (whether the ray goes within the band of what is in the volume of what moves at all: if it does not, the field is the static world's alone, and the volume is not read)
+	bool moving = false;
+	if ( giDynPresent() ) {
+		const float3 inv = 1.0 / d, t1 = ( giDynLoWorld - band - origin ) * inv, t2 = ( giDynHiWorld + band - origin ) * inv;
+		const float tNear = max( max( min( t1.x, t2.x ), min( t1.y, t2.y ) ), min( t1.z, t2.z) ), tFar = min( min( max( t1.x, t2.x ), max( t1.y, t2.y ) ), max( t1.z, t2.z ) );
+		moving = tFar >= max( tNear, 0.0 ) && tNear <= tMax;
+	}
 	float t = 0.0;
+	// (the brick a step is in is looked for when the ray comes to another: the steps are a voxel or less, so the most of them are in the one the step before was, and the read is of a table that the voxel's read waits for)
+	int3 seen = int3( 0x7FFFFFFF );
+	uint brick = GI_STATIC_NO_BRICK;
+	bool here = false;
 	for ( uint i = 0; i < iterations && t < tMax; ++i ) {
 		hit.steps = i;
 		const float3 p = origin + direction * t;
 		const int3 cell = int3( floor( p / brickSize ) );
-		if ( giStaticBrickAt( cell ) == GI_STATIC_NO_BRICK ) {
+		if ( any( cell != seen ) ) {
+			seen = cell;
+			brick = giStaticBrickAt( cell );
+			here = moving && giDynBrickOccupied( cell );
+		}
+		if ( brick == GI_STATIC_NO_BRICK && !here ) {
 			const float3 next = ( float3( cell ) + float3( d.x > 0 ? 1.0 : 0.0, d.y > 0 ? 1.0 : 0.0, d.z > 0 ? 1.0 : 0.0 ) ) * brickSize;
 			const float3 toNext = ( next - p ) / d;
 			t += max( min( toNext.x, min( toNext.y, toNext.z ) ), 1.0e-4 ) + voxelSize * 0.01;
 			continue;
 		}
-		const GIStaticVoxel v = giStaticAt( p );
-		if ( !v.known ) { t += max( band - voxelSize, voxelSize ); continue; }
-		if ( v.distance <= voxelSize * 0.75 ) {
+		// (what is stepped by is the distance of the voxel the point is in: the voxel itself, with its normal and its material, is only read where the trace ends)
+		bool known; float distance;
+		if ( here ) {
+			const GIStaticVoxel v = giStaticAt( p );
+			known = v.known; distance = v.distance;
+		} else {
+			const int3 local = clamp( int3( floor( p / voxelSize ) ) - cell * 8, int3( 0 ), int3( 7 ) );
+			const int word = int( giVoxels[( brick * 512u + uint( local.x ) + 8u * ( uint( local.y ) + 8u * uint( local.z ) ) ) * 3u] << 16 ) >> 16;
+			known = word != 32767;
+			distance = known ? float( word ) / 32766.0 * band : band;
+		}
+		if ( !known ) { t += max( band - voxelSize, voxelSize ); continue; }
+		if ( distance <= voxelSize * 0.75 ) {
+			const GIStaticVoxel v = here ? giStaticAt( p ) : giStaticWorldAt( p );
 			// (near it: from here to where the interpolated field is 0, which a voxel of the nearest alone is too coarse for)
 			float refined = t;
 			for ( uint k = 0; k < refinements; ++k ) {
-				const float d = giStaticDistance( origin + direction * refined );
+				const float d = moving ? giStaticDistance( origin + direction * refined ) : giStaticWorldDistance( origin + direction * refined ); // (near it the distance looks at the volume itself)
 				if ( abs( d ) < voxelSize * 0.02 ) break;
 				refined += clamp( d, -voxelSize, voxelSize );
 			}
 			hit.hit = true;
 			hit.t = refined;
-			hit.voxel = giStaticAt( origin + direction * refined );
+			hit.voxel = moving ? giStaticAt( origin + direction * refined ) : giStaticWorldAt( origin + direction * refined );
 			if ( !hit.voxel.known ) hit.voxel = v;
 			return hit;
 		}
-		t += max( v.distance - voxelSize * 0.75, voxelSize * 0.25 );
+		t += max( distance - voxelSize * 0.75, voxelSize * 0.25 );
 	}
 	return hit;
 }

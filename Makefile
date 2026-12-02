@@ -153,7 +153,7 @@ endif
 	$(SLANGC) -target spirv -profile spirv_1_3 -O0 -preserve-params -matrix-layout-column-major -warnings-disable 41012 -I engine/inc -depfile $@.d -o $@ $<
 	@-sed -i "s#$(CURDIR)/##g" $@.d
 	@-$(SPV_LINTER) $@
-	@-$(SPV_OPTIMIZER) --preserve-bindings --preserve-spec-constants -O $@ -o $@
+	@-$(SPV_OPTIMIZER) --max-id-bound=16777215 --preserve-bindings --preserve-spec-constants -O $@ -o $@
 
 # a header that is gone (renamed, deleted) is rebuilt for, not an error about a missing prerequisite
 %.slangh: ;

@@ -194,6 +194,7 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	pages[18] = cascadesOn() ? 1u : 0u;
 	pages[19] = bits( std::max( uf::config["engine"]["scenes"]["gi"]["cascade"]["spacing"].as<float>( 1.0f ), 0.05f ) ); // (the spacing of the probes of the finest cascade, in metres: 1.0 is four voxels of the field, and a finer one has probes whose first interval is within the band of the surfaces, which read black blobs)
 	pages[20] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["feedback"].as<float>( 0.0f ), 0.0f, 1.0f ) ); // (how much of what the cones gather of the field is put back in it, as a bounce, 1 for all: 0, none, is the default, as a wall that is about a voxel thick has one radiance for both its faces, which the bounce makes a leak of several times what it was: see the suite's hall)
+	pages[22] = dynamicOn() ? 1u : 0u; // (whether what moves is voxelized: the shaders read the volume only then)
 	pages[21] = std::clamp( uf::config["engine"]["scenes"]["gi"]["spread"].as<uint32_t>( 4u ), 1u, 64u ); // (in how many frames the radiance of the voxels at the surface is all made again: a part of them a frame, as a surface that is lit by lights that do not move, and a bounce that settles, do not need all of them every frame, which is most of what the field costs in a building)
 	pages[17] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["lightmapped"].as<float>( 0.0f ), 0.0f, 1.0f ) ); // (how much of the static world's light a lightmapped surface is given as well)
 	for ( uint32_t k = 0; k < GI_LATTICE_LEVELS; ++k ) pages[12 + k] = latticeOffset[k];
@@ -233,6 +234,48 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	return false;
 #endif
 }
+bool uf::gi::dynamicActive = false;
+uint32_t uf::gi::dynamicTriangles = 0;
+
+bool uf::gi::dynamicOn() {
+	return uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && uf::config["engine"]["scenes"]["gi"]["dynamic"].as<bool>( true );
+}
+
+bool uf::gi::dynamics( pod::Graph::Storage& storage, const uf::stl::vector<uint32_t>& instances, const uf::stl::vector<uint32_t>& triangles ) {
+#if UF_USE_VULKAN
+	bool rebuild = false;
+	if ( !dynamicOn() ) return false;
+	uf::stl::vector<uint32_t> list( 4, 0 );
+	uint32_t total = 0, count = 0;
+	for ( size_t i = 0; i < instances.size() && count < GI_DYNAMIC_INSTANCES; ++i ) {
+		if ( GI_DYNAMIC_TRIANGLES < total + triangles[i] ) continue; // (what does not fit is not voxelized)
+		list.emplace_back( instances[i] ); list.emplace_back( total );
+		total += triangles[i]; ++count;
+	}
+	list[0] = count; list[1] = total;
+	if ( ( 0 < count ) != dynamicActive ) UF_MSG_DEBUG( "gi: what moves: {} instances, {} triangles", count, total );
+	rebuild = ( 0 < count ) != dynamicActive || rebuild;
+	rebuild = total != dynamicTriangles || rebuild; // (the pass that puts the triangles in is recorded with a thread for each of its lanes)
+	if ( total != dynamicTriangles ) warmFrames = std::max<uint32_t>( warmFrames, 120 ); // (what came into the volume is lit all at once, not a part of it a frame: see engine.scenes.gi.spread)
+	dynamicActive = 0 < count;
+	dynamicTriangles = total;
+	rebuild = storage.buffers.giDynDraws.update( (const void*) list.data(), list.size() * sizeof(uint32_t) ) || rebuild;
+	// (the volume and what it sends are made whole every frame: they start as none, once)
+	static uf::stl::vector<uint32_t> field;
+	if ( storage.buffers.giDynamic.allocationInfo.size < GI_DYNAMIC_FIELD_WORDS * sizeof(uint32_t) ) {
+		field.assign( GI_DYNAMIC_FIELD_WORDS, 0u );
+		std::fill( field.begin(), field.begin() + GI_DYNAMIC_VOXELS, 0xFFFFFFFFu ); // (the keys are none but while the volume is made, and the passes leave them so)
+		rebuild = storage.buffers.giDynamic.update( (const void*) field.data(), field.size() * sizeof(uint32_t) ) || rebuild;
+		field.assign( GI_DYNAMIC_RADIANCE * 2u, 0u );
+		rebuild = storage.buffers.giDynRadiance.update( (const void*) field.data(), field.size() * sizeof(uint32_t) ) || rebuild;
+		field.clear(); field.shrink_to_fit();
+	}
+	return rebuild;
+#else
+	return false;
+#endif
+}
+
 uint32_t uf::gi::gatherProxies( pod::Vector4f* center, pod::Vector4f* extent, pod::Vector4f* rotation, pod::Vector4f* albedo, uint32_t maxCount, const pod::Vector3f& eye ) {
 	struct Proxy { pod::Vector4f center, extent, rotation, albedo; float distance; };
 	STATIC_THREAD_LOCAL(uf::stl::vector<Proxy>, list);

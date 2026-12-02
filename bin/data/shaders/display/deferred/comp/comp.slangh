@@ -101,6 +101,10 @@ typealias Joint = column_major float4x4;
 [[vk::binding(32, 0)]] StructuredBuffer<uint> giSurface;
 // the radiance cascades (common/giradiance.slangh), made every frame when `engine.scenes.gi.cascades` is set
 [[vk::binding(33, 0)]] RWStructuredBuffer<uint2> giCascades;
+// what moves, voxelized every frame (uf::gi::dynamics; common/giradiance.slangh): the instances and their triangles, the volume (a key and the 3 words of a voxel, then which bricks have any), and what it sends
+[[vk::binding(34, 0)]] StructuredBuffer<uint> giDynDraws;
+[[vk::binding(35, 0)]] RWStructuredBuffer<uint> giDynamic;
+[[vk::binding(36, 0)]] RWStructuredBuffer<uint2> giDynRadiance;
 
 // vertex data is read through physical pointers (`buffer_reference` in GLSL), see populateSurface in functions.slangh
 
@@ -129,6 +133,7 @@ static bool USE_SKYBOX_ON_DIVERGENCE = false;
 void postProcess() {
 	// (the view of the reflections is made here, after the shading: it traces a ray that shades what it hits, which the shading cannot be asked to do for itself)
 	if ( ubo.settings.mode.type == UBO_RENDER_MODE_GI_STATIC && int( ubo.settings.mode.parameters.x ) == 8 ) giReflectionDebug();
+	if ( ubo.settings.mode.type == UBO_RENDER_MODE_GI_STATIC && int( ubo.settings.mode.parameters.x ) == 12 ) giDynDebug();
 #if !MULTISAMPLING
 	if ( USE_SKYBOX_ON_DIVERGENCE ) {
 		if ( 0 <= ubo.settings.lighting.indexSkybox && ubo.settings.lighting.indexSkybox < CUBEMAPS ) {
