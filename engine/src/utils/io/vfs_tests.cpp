@@ -1,6 +1,13 @@
 // The virtual file system's directories (`test Vfs`)
 #include <uf/utils/io/file.h>
 #include <uf/utils/tests/tests.h>
+
+TEST(Io_DirectoryOfAName, {
+	EXPECT_EQ( uf::io::directory( "player.json" ), uf::stl::string( "" ) );
+	EXPECT_EQ( uf::io::directory( "ent://player.json" ), uf::stl::string( "ent://" ) );
+	EXPECT_EQ( uf::io::directory( "scene://dev/player.json" ), uf::stl::string( "scene://dev/" ) );
+	EXPECT_EQ( uf::io::directory( "a/b/c.json" ), uf::stl::string( "a/b/" ) );
+})
 #if UF_ENV_LINUX
 #include <filesystem>
 

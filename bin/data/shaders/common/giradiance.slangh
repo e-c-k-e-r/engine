@@ -1,0 +1,1392 @@
+#pragma once
+
+#include "lambert.slangh" // (the deferred shading is not lambert's, but the radiance a voxel sends is a diffuse surface's)
+
+// radiance of the static grid: voxels at the surface, then the levels above them for wide cones
+
+static const uint GI_PASS_WIDTH = 4096;
+static const uint GI_ENTRIES = 585; // of a brick: 512 + 64 + 8 + 1
+static const uint GI_LEVEL1 = 512, GI_LEVEL2 = 576, GI_LEVEL3 = 584;
+static const float GI_MAX_RADIANCE = 64.0;
+
+float4 giUnpack( uint2 packed ) { return float4( f16tof32( packed.x & 0xFFFFu ), f16tof32( packed.x >> 16 ), f16tof32( packed.y & 0xFFFFu ), f16tof32( packed.y >> 16 ) ); }
+uint2 giPack( float4 v ) { return uint2( f32tof16( v.r ) | ( f32tof16( v.g ) << 16 ), f32tof16( v.b ) | ( f32tof16( v.a ) << 16 ) ); }
+
+int3 giBrickCell( uint brick ) {
+	const uint at = giPages[16] + brick * 3u;
+	return int3( asint( giPages[at] ), asint( giPages[at + 1] ), asint( giPages[at + 2] ) );
+}
+
+// radiance at a point: 0 voxels, 1-3 brick levels, 4-7 lattice levels
+float4 giRadianceAt( float3 p, uint level ) {
+	const float4 s = giStaticRadianceAt( p, level );
+	if ( !giDynPresent() ) return s;
+	const float4 d = giDynRadianceAt( p, level );
+	if ( d.a <= 0.0 ) return s;
+	if ( s.a <= 0.0 ) return d;
+	return float4( ( s.rgb * s.a + d.rgb * d.a ) / ( s.a + d.a ), max( s.a, d.a ) );
+}
+
+// whether a cell of a level is within the box about what is in it
+bool giDynCellNear( int3 c, uint level ) {
+	const float vs = giStaticVoxelSize();
+	const float3 lo = float3( giDynBase() + ( c << int( level ) ) ) * vs, hi = float3( giDynBase() + ( ( c + 1 ) << int( level ) ) ) * vs;
+	return giDynPresent() && all( hi >= giDynLoWorld ) && all( lo <= giDynHiWorld );
+}
+
+// radiance of a cell by level (0 voxels, 1-3 brick levels), bricks stored one after another
+uint giDynCellIndex( int3 c, uint level ) {
+	const int3 w = ( ( c << int( level ) ) + giDynBase() ) & int( GI_DYN_N - 1u );
+	const int3 b = w >> 3, l = ( w & 7 ) >> int( level );
+	const uint m = 8u >> level;
+	return GI_DYN_LEVEL[level] + ( uint( b.x ) + GI_DYN_BRICKS * ( uint( b.y ) + GI_DYN_BRICKS * uint( b.z ) ) ) * m * m * m + uint( l.x ) + m * ( uint( l.y ) + m * uint( l.z ) );
+}
+
+// dynamic radiance at a level: 0 is voxels, 1 to 6 are 2 to 64 voxels across, like the static levels
+float4 giDynRadianceAt( float3 p, uint level ) {
+	if ( level > 6u ) return float4( 0 );
+	const int3 c = ( int3( floor( p / giStaticVoxelSize() ) ) - giDynBase() ) >> int( level );
+	const uint n = GI_DYN_N >> level;
+	if ( any( c < 0 ) || any( c >= int( n ) ) ) return float4( 0 );
+	if ( level <= 3u ) {
+		if ( !giDynHas( ( c << int( level ) ) >> 3 ) ) return float4( 0 ); // a brick that has no voxel was not made
+		return giUnpack( giDynRadiance[giDynCellIndex( c, level )] );
+	}
+	if ( !giDynCellNear( c, level ) ) return float4( 0 ); // what is not near any of it was not made
+	return giUnpack( giDynRadiance[GI_DYN_LEVEL[level] + uint( c.x ) + n * ( uint( c.y ) + n * uint( c.z ) )] );
+}
+
+// the static world's radiance at a point, at a level
+float4 giStaticRadianceAt( float3 p, uint level ) {
+	const float brickSize = giStaticBrickSize(), voxelSize = giStaticVoxelSize();
+	const int3 cell = int3( floor( p / brickSize ) );
+	if ( level <= 3u ) {
+		const uint brick = giStaticBrickAt( cell );
+		if ( brick == GI_STATIC_NO_BRICK ) return float4( 0 );
+		const uint n = 8u >> level;
+		const int3 local = clamp( int3( floor( ( p - float3( cell ) * brickSize ) / ( voxelSize * float( 1u << level ) ) ) ), int3( 0 ), int3( int( n ) - 1 ) );
+		const uint base = level == 0u ? 0u : ( level == 1u ? GI_LEVEL1 : ( level == 2u ? GI_LEVEL2 : GI_LEVEL3 ) );
+		return giUnpack( giRadiance[brick * GI_ENTRIES + base + uint( local.x ) + n * ( uint( local.y ) + n * uint( local.z ) )] );
+	}
+	const uint k = min( level - 3u, 4u );
+	const int3 rel = cell - giStaticCellMin();
+	const uint3 dims = giStaticDims();
+	if ( any( rel < 0 ) || any( uint3( rel ) >= dims ) ) return float4( 0 );
+	const uint3 d = ( dims + ( 1u << k ) - 1u ) >> k;
+	const uint3 c = uint3( rel ) >> k;
+	return giUnpack( giLattice[giPages[12 + k - 1u] + c.x + d.x * ( c.y + d.y * c.z )] );
+}
+
+// mean of four cones about the normal, one copy of the trace in a loop to keep shaders small
+float3 giBounceCones( float3 origin, float3 normal ) {
+	const float3 right = normalize( orthogonal( normal ) );
+	const float3 up = normalize( cross( right, normal ) );
+	float3 incoming = float3( 0 );
+	[loop] for ( uint i = 0u; i < 4u; ++i ) incoming += giConeTrace( origin, normalize( normal + right * ( ( i & 1u ) == 0u ? 1.0 : -1.0 ) + up * ( ( i & 2u ) == 0u ? 1.0 : -1.0 ) ), 1.1547, 96.0, normal, true ).rgb * 0.25;
+	return incoming;
+}
+
+
+// lights a surface sample: kind 0 static voxel, 1 moving voxel, 2 face of a moving shape
+void giLitPass( uint index, uint kind, uint tick ) {
+	float3 world = float3( 0 ), normal = float3( 0, 1, 0 );
+	float3 albedo = float3( 0.7 ), emissive = float3( 0 );
+	float metallic = 0.0, roughness = 1.0;
+	uint material = 0xFFFFFFFFu, lightmap = 0u, brick = 0u, local = 0u;
+	float2 st = float2( 0 );
+	const float voxelSize = giStaticVoxelSize();
+	if ( kind == 0u ) {
+		if ( index >= giPages[11] ) return;
+		// a part of the voxels each frame, in runs of 64 so a whole wave does or doesn't
+		if ( tick != 0xFFFFFFFFu && ( ( index >> 6u ) + tick ) % max( giPages[21], 1u ) != 0u ) return;
+		const uint voxelIndex = giSurface[index];
+		brick = voxelIndex / 512u; local = voxelIndex % 512u;
+		const uint3 packed = giVoxelWords( voxelIndex );
+		const float distance = float( int( packed.x << 16 ) >> 16 ) / 32766.0 * giStaticBand();
+		material = packed.x >> 16;
+		normal = giStaticDecodeNormal( packed.y & 0xFFFFu );
+		lightmap = packed.y >> 16; // the index of its texture plus one
+		st = float2( float( packed.z & 0xFFFFu ), float( packed.z >> 16 ) ) / 65535.0;
+		const int3 cell = giBrickCell( brick );
+		const int3 l = int3( int( local & 7u ), int( ( local >> 3 ) & 7u ), int( local >> 6 ) );
+		world = ( float3( cell * 8 + l ) + 0.5 ) * voxelSize - normal * distance; // the voxel's centre, put on the surface
+	} else if ( kind == 1u ) {
+		if ( !giDynLive() ) return;
+		const uint w0 = giDynamic[GI_DYN_W0 + index];
+		const int distance = int( w0 << 16 ) >> 16;
+		if ( ( w0 >> 16 ) != giDynEpochValue || abs( distance ) > int( round( 0.75 * voxelSize / giStaticBand() * 32766.0 ) ) ) { giDynRadiance[index] = uint2( 0u, 0u ); return; }
+		// a part of the surface voxels per frame, in runs of 64, each every `spread` frames
+		if ( tick != 0xFFFFFFFFu && ( ( index >> 6u ) + tick ) % max( giPages[21], 1u ) != 0u ) return;
+		const uint w1 = giDynamic[GI_DYN_W1 + index];
+		material = w1 >> 16;
+		normal = giStaticDecodeNormal( w1 & 0xFFFFu );
+		const int3 c = giDynFromIndex( index );
+		world = ( float3( giDynBase() + c ) + 0.5 ) * voxelSize - normal * ( float( distance ) / 32766.0 * giStaticBand() );
+	} else {
+		const uint n = min( ubo.settings.proxies.count, uint( GI_PROXIES ) );
+		if ( index >= n * 6u * GI_PROXY_FACE ) return;
+		const uint i = index / ( 6u * GI_PROXY_FACE ), face = ( index / GI_PROXY_FACE ) % 6u, cell = index % GI_PROXY_FACE;
+		const float4 c = ubo.settings.proxies.center[i];
+		const float4 e = ubo.settings.proxies.extent[i];
+		const uint shape = uint( c.w + 0.5 );
+		const uint a = face / 2u, b = ( a + 1u ) % 3u, d = ( a + 2u ) % 3u;
+		float3 axis = float3( 0 );
+		axis[a] = face % 2u == 0u ? 1.0 : -1.0;
+		normal = giProxyWorld( i, axis );
+		float3 point = axis * e.x;
+		if ( shape == 2u ) {
+			point[a] = axis[a] * e[a];
+			point[b] = ( float( cell % 5u ) - 2.0 ) * 0.45 * e[b];
+			point[d] = ( float( cell / 5u ) - 2.0 ) * 0.45 * e[d];
+		} else if ( shape == 3u && a == 1u ) point.y = axis.y * ( e.y + e.x );
+		world = c.xyz + giProxyWorld( i, point );
+		albedo = ubo.settings.proxies.albedo[i].rgb;
+	}
+	if ( material < ubo.settings.lengths.materials ) {
+		const Material m = materials[material];
+		albedo = m.colorBase.rgb;
+		if ( validTextureIndex( m.indexAlbedo ) ) albedo *= sampleTexture( uint( m.indexAlbedo ), float2( 0.5 ), 16.0 ).rgb;
+		emissive = m.colorEmissive.rgb;
+		metallic = m.factorMetallic;
+		roughness = m.factorRoughness;
+	}
+	// a rough metal sends back most of what it is given, share is roughness squared
+	metallic *= 1.0 - roughness * roughness;
+
+	surface.pass = 0;
+	surface.subID = 0;
+	surface.fragment = float4( 0 );
+	surface.light = float4( 0 );
+	surface.motion = float2( 0 );
+	surface.fragCoord = float2( float( index % GI_PASS_WIDTH ), float( index / GI_PASS_WIDTH ) );
+	surface.pixel = surface.fragCoord;
+	Object noObject = {};
+	surface.object = noObject;
+	surface.ray.origin = ubo.eyes[0].eyePos.xyz;
+	surface.position.world = world;
+	surface.normal.world = normal;
+	surface.position.eye = mul( ubo.eyes[0].view, float4( world, 1.0 ) ).xyz;
+	surface.normal.eye = normalize( mul( ubo.eyes[0].view, float4( normal, 0.0 ) ).xyz );
+	surface.material.albedo = float4( albedo, 1.0 );
+	surface.material.indirect = float4( 0 );
+	surface.material.metallic = metallic;
+	surface.material.roughness = 1.0;
+	surface.material.occlusion = 1.0;
+	surface.material.lightmapped = false;
+
+	// lightmap light is baked in already, so only the dynamic lights are added on top
+	float3 baked = float3( 0 );
+	const uint lightmapTexture = lightmap - 1u;
+	if ( kind == 0u && lightmap != 0u && bool( ubo.settings.lighting.useLightmaps ) && validTextureIndex( lightmapTexture ) ) {
+		surface.material.lightmapped = true;
+		baked = decodeRGBE( sampleTexture( lightmapTexture, st, 0.0 ) ).rgb;
+	}
+
+	lambert();
+	if ( surface.material.lightmapped ) {
+		const float3 F0 = lerp( float3( 0.04 ), albedo, metallic );
+		surface.light.rgb += ( float3( 1.0 ) - F0 ) * ( 1.0 - metallic ) * albedo * baked;
+	}
+	// (a surface is lit by the ambient light too, as the deferred shading has it: what a cone that is hidden from the sky by it sees of it is that light as well, or the ambient that the visibility takes from what
+	// is hidden is replaced by less than it was)
+	surface.light.rgb += albedo * ubo.settings.lighting.ambient.rgb;
+	const float feedback = asfloat( giPages[20] );
+	if ( feedback > 0.0 && metallic < 1.0 && !surface.material.lightmapped ) {
+		giConeKeepsOffSurfaces = kind == 0u;
+		surface.light.rgb += albedo * ( 1.0 - metallic ) * giBounceCones( world + normal * ( voxelSize * 1.5 ), normal ) * feedback;
+	}
+	// clamp to what the cones can use, a voxel next to a light overflows half floats
+	float3 radiance = surface.light.rgb + emissive;
+	radiance = any( isnan( radiance ) ) ? float3( 0 ) : clamp( radiance, float3( 0 ), float3( GI_MAX_RADIANCE ) );
+	if ( kind == 0u ) giRadiance[brick * GI_ENTRIES + local] = giPack( float4( radiance, 1.0 ) );
+	else if ( kind == 1u ) giDynRadiance[index] = giPack( float4( radiance, 1.0 ) );
+	else giCascades[GI_PROXY_BASE + index] = giPack( float4( radiance, 1.0 ) );
+}
+
+void giBrickLevels( uint index, uint tick ) {
+	if ( index >= giPages[10] * 73u ) return;
+	const uint brick = index / 73u, e = index % 73u;
+	if ( tick != 0xFFFFFFFFu && ( brick + tick ) % max( giPages[21], 1u ) != 0u ) return;
+	const uint n = e < 64u ? 4u : ( e < 72u ? 2u : 1u );
+	const uint at = e < 64u ? e : ( e < 72u ? e - 64u : 0u );
+	const uint base = e < 64u ? GI_LEVEL1 : ( e < 72u ? GI_LEVEL2 : GI_LEVEL3 );
+	const uint span = 8u / n;
+	const uint3 c = uint3( at % n, ( at / n ) % n, at / ( n * n ) );
+	float3 sum = float3( 0 );
+	float weight = 0.0, opacity = 0.0;
+	for ( uint z = 0; z < span; ++z ) for ( uint y = 0; y < span; ++y ) for ( uint x = 0; x < span; ++x ) {
+		const uint3 v = c * span + uint3( x, y, z );
+		const float4 r = giUnpack( giRadiance[brick * GI_ENTRIES + v.x + 8u * ( v.y + 8u * v.z )] );
+		sum += r.rgb * r.a; weight += r.a; opacity = max( opacity, r.a );
+	}
+	giRadiance[brick * GI_ENTRIES + base + at] = giPack( float4( weight > 0.0 ? sum / weight : float3( 0 ), opacity ) );
+}
+
+void giLatticeLevel( uint index, uint k ) {
+	const uint3 dims = giStaticDims();
+	const uint3 d = ( dims + ( 1u << k ) - 1u ) >> k;
+	if ( index >= d.x * d.y * d.z ) return;
+	const uint3 c = uint3( index % d.x, ( index / d.x ) % d.y, index / ( d.x * d.y ) );
+	const uint3 below = ( dims + ( 1u << ( k - 1u ) ) - 1u ) >> ( k - 1u ); // how many cells of the level under
+	float3 sum = float3( 0 );
+	float weight = 0.0, opacity = 0.0;
+	for ( uint i = 0; i < 8u; ++i ) {
+		const uint3 child = c * 2u + uint3( i & 1u, ( i >> 1 ) & 1u, ( i >> 2 ) & 1u );
+		if ( any( child >= below ) ) continue;
+		float4 r = float4( 0 );
+		if ( k == 1u ) {
+			const uint brick = giStaticBrickAt( giStaticCellMin() + int3( child ) );
+			if ( brick != GI_STATIC_NO_BRICK ) r = giUnpack( giRadiance[brick * GI_ENTRIES + GI_LEVEL3] );
+		} else {
+			r = giUnpack( giLattice[giPages[12 + k - 2u] + child.x + below.x * ( child.y + below.y * child.z )] );
+		}
+		sum += r.rgb * r.a; weight += r.a; opacity = max( opacity, r.a );
+	}
+	giLattice[giPages[12 + k - 1u] + index] = giPack( float4( weight > 0.0 ? sum / weight : float3( 0 ), opacity ) );
+}
+
+// radiance cascades: probes on a grid about the eye, each cascade has half the probes, twice the spacing, 4x the directions
+// entries are half float radiance + visibility, -1 for a probe inside solid
+static const uint GI_CASCADE_COUNT = 4u;
+static const uint GI_PROBES = 32u;
+static const uint GI_PROXY_FACE = 25u; // the samples of a face, 5 x 5
+static const uint GI_PROXY_ENTRIES = 4800u;
+static const uint GI_CASCADE_BASE[4] = { 4800u, 524288u + 4800u, 786432u + 4800u, 917504u + 4800u };
+static const uint GI_PROBE_BASE[4] = { 0u, 32768u, 36864u, 37376u };
+static const uint GI_PROBE_WORDS = 983040u + 4800u;
+
+bool giCascadesOn() { return giPages[18] != 0u; }
+uint giCascadeProbes( uint c ) { return GI_PROBES >> c; }
+uint giCascadeDirs( uint c ) { return 16u << ( 2u * c ); }
+uint giCascadeRes( uint c ) { return 4u << c; }
+float giCascadeSpacing( uint c ) { return asfloat( giPages[19] ) * float( 1u << c ); }
+float giCascadeStart( uint c ) { return c == 0u ? 0.0 : asfloat( giPages[19] ) * float( 1u << ( 2u * ( c - 1u ) ) ); }
+float3 giCascadeOrigin() {
+	const float coarse = giCascadeSpacing( GI_CASCADE_COUNT - 1u );
+	return floor( ubo.eyes[0].eyePos.xyz / coarse ) * coarse - 0.5 * float( GI_PROBES ) * giCascadeSpacing( 0u );
+}
+
+float3 giOctahedral( uint2 cell, uint res ) {
+	const float2 e = ( ( float2( cell ) + 0.5 ) / float( res ) ) * 2.0 - 1.0;
+	float3 n = float3( e.x, e.y, 1.0 - abs( e.x ) - abs( e.y ) );
+	if ( n.z < 0.0 ) n.xy = ( 1.0 - abs( n.yx ) ) * float2( e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0 );
+	return normalize( n );
+}
+
+// what the next cascade has in this cell's direction: 8 trilinear probes, solid ones left out
+float4 giCascadeParent( uint c, float3 x, uint2 cell, uint reach ) {
+	const uint pc = c + 1u;
+	const float s = giCascadeSpacing( pc );
+	const float3 q = ( x - giCascadeOrigin() ) / s - 0.5;
+	const float3 base = floor( q );
+	const float3 f = q - base;
+	const uint probes = giCascadeProbes( pc ), res = giCascadeRes( pc ), dirs = giCascadeDirs( pc );
+	float3 sum = float3( 0 );
+	float visibility = 0.0, weight = 0.0;
+	GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
+		const int3 corner = int3( int( k & 1u ), int( ( k >> 1 ) & 1u ), int( ( k >> 2 ) & 1u ) );
+		const int3 idx = clamp( int3( base ) + corner, int3( 0 ), int3( int( probes ) - 1 ) );
+		const float3 w3 = lerp( 1.0 - f, f, float3( corner ) );
+		const float w = w3.x * w3.y * w3.z;
+		if ( ( reach & ( 1u << k ) ) == 0u ) continue;
+		const uint probe = uint( idx.x ) + probes * ( uint( idx.y ) + probes * uint( idx.z ) );
+		float4 mean = float4( 0 );
+		bool valid = true;
+		for ( uint j = 0; j < 4u; ++j ) {
+			const uint2 child = cell * 2u + uint2( j & 1u, j >> 1 );
+			const float4 entry = giUnpack( giCascades[GI_CASCADE_BASE[pc] + probe * dirs + child.x + child.y * res] );
+			if ( entry.a < 0.0 ) { valid = false; break; }
+			mean += entry * 0.25;
+		}
+		if ( !valid || w <= 0.0 ) continue;
+		sum += mean.rgb * w; visibility += mean.a * w; weight += w;
+	}
+	if ( weight <= 0.0 ) return float4( 0, 0, 0, -1 );
+	return float4( sum / weight, visibility / weight );
+}
+
+// is a probe in the air: six axis rays, nearest surface must be seen from its front
+uint3 giProbeVotes( float3 x, float spacing ) {
+	const float3 axes[6] = { float3( 1, 0, 0 ), float3( -1, 0, 0 ), float3( 0, 1, 0 ), float3( 0, -1, 0 ), float3( 0, 0, 1 ), float3( 0, 0, -1 ) };
+	uint3 votes = uint3( 0 );
+	for ( uint i = 0; i < 6u; ++i ) {
+		const GIStaticHit hit = giStaticTraceN( x, axes[i], max( spacing * 4.0, 6.0 ), 96u, 2u );
+		if ( !hit.hit ) { ++votes.z; continue; }
+		// face from the voxel in front of the hit, the one at the hit may be behind a thin wall
+		GIStaticVoxel front = giStaticAt( x + axes[i] * max( hit.t - giStaticVoxelSize() * 0.5, 0.0 ) );
+		const float3 facing = front.known ? front.normal : hit.voxel.normal;
+		if ( dot( facing, axes[i] ) > 0.0 ) ++votes.x; else ++votes.y;
+	}
+	return votes;
+}
+bool giProbeInAir( float3 x, float spacing ) {
+	const uint3 votes = giProbeVotes( x, spacing );
+	return votes.x <= votes.y;
+}
+
+float4 giRadianceFacing( float3 p, float3 face ) {
+	const float width = giStaticVoxelSize();
+	const float3 q = p / width - 0.5;
+	const float3 base = floor( q );
+	const float3 f = q - base;
+	float4 sum = float4( 0 );
+	GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
+		const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
+		const float3 w3 = lerp( 1.0 - f, f, corner );
+		const float3 at = ( base + corner + 0.5 ) * width;
+		const float4 s = giStaticRadianceAt( at, 0u );
+		if ( s.a <= 0.0 ) continue;
+		const float facing = smoothstep( -0.7, 0.0, dot( giStaticWorldAt( at ).normal, face ) );
+		sum += float4( s.rgb * s.a, s.a ) * ( w3.x * w3.y * w3.z * facing );
+	}
+	return float4( sum.a > 0.0 ? sum.rgb / sum.a : float3( 0 ), sum.a );
+}
+
+// the same of what moves
+float4 giDynRadianceFacing( float3 p, float3 face ) {
+	const float width = giStaticVoxelSize();
+	const float3 q = p / width - 0.5;
+	const float3 base = floor( q );
+	const float3 f = q - base;
+	float4 sum = float4( 0 );
+	GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
+		const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
+		const float3 w3 = lerp( 1.0 - f, f, corner );
+		const float3 at = ( base + corner + 0.5 ) * width;
+		const float4 s = giDynRadianceAt( at, 0u );
+		if ( s.a <= 0.0 ) continue;
+		const float facing = smoothstep( -0.7, 0.0, dot( giDynAt( at ).normal, face ) );
+		sum += float4( s.rgb * s.a, s.a ) * ( w3.x * w3.y * w3.z * facing );
+	}
+	return float4( sum.a > 0.0 ? sum.rgb / sum.a : float3( 0 ), sum.a );
+}
+
+// radiance at a probe ray's hit, read a little off the surface; no opaque voxel in reach (corner, thin wall) retries closer in
+float3 giCascadeHitRadiance( float3 hit, float3 face, uint field ) {
+	const float voxel = giStaticVoxelSize();
+	float3 radiance = float3( 0 );
+	[loop] for ( uint i = 0; i < 3u; ++i ) {
+		const float3 at = hit + face * ( voxel * ( 0.75 - 0.375 * float( i ) ) );
+		const float4 lit = field == 1u ? giDynRadianceFacing( at, face ) : giRadianceFacing( at, face );
+		radiance = lit.rgb;
+		if ( lit.a > 0.05 ) break;
+	}
+	return radiance;
+}
+
+// moving geometry is voxelized every frame: clear, triangles into the band, make voxels, light them
+static const uint GI_DYN_LEVEL[7] = { 0u, 2097152u, 2359296u, 2392064u, 2396160u, 2396672u, 2396736u };
+static const uint GI_DYN_TRIANGLES = 131072u;
+
+void giDynClear( uint index ) {
+	if ( !giDynEnabled() ) return;
+	if ( index < GI_DYN_BRICKS * GI_DYN_BRICKS * GI_DYN_BRICKS ) giDynamic[GI_DYN_FLAGS + index] = 0u;
+	if ( index < 12u ) giDynamic[GI_DYN_BOX + index] = ( index % 6u ) < 3u ? 0xFFFFFFFFu : 0u;
+	if ( index == 0u ) {
+		giDynamic[GI_DYN_COUNT] = 0u;
+		const uint epoch = giDynamic[GI_DYN_EPOCH] + 1u;
+		giDynamic[GI_DYN_EPOCH] = epoch >= 0xFFFFu ? 1u : epoch;
+	}
+}
+
+// brick has a triangle voxel: list it once and grow the box, flag it if it moved
+void giDynList( int3 b, bool moved ) {
+	const uint flag = giDynFlagIndex( b );
+	uint had = 0u;
+	InterlockedOr( giDynamic[flag], moved ? 6u : 4u, had );
+	if ( ( had & 4u ) == 0u ) {
+		uint slot = 0u;
+		InterlockedAdd( giDynamic[GI_DYN_COUNT], 1u, slot );
+		giDynamic[GI_DYN_LIST + slot] = flag - GI_DYN_FLAGS;
+		InterlockedMin( giDynamic[GI_DYN_BOX + 0u], uint( b.x * 8 ) ); InterlockedMin( giDynamic[GI_DYN_BOX + 1u], uint( b.y * 8 ) ); InterlockedMin( giDynamic[GI_DYN_BOX + 2u], uint( b.z * 8 ) );
+		InterlockedMax( giDynamic[GI_DYN_BOX + 3u], uint( b.x * 8 + 7 ) ); InterlockedMax( giDynamic[GI_DYN_BOX + 4u], uint( b.y * 8 + 7 ) ); InterlockedMax( giDynamic[GI_DYN_BOX + 5u], uint( b.z * 8 + 7 ) );
+	}
+	if ( moved && ( had & 2u ) == 0u ) {
+		InterlockedMin( giDynamic[GI_DYN_BOX + 6u], uint( b.x * 8 ) ); InterlockedMin( giDynamic[GI_DYN_BOX + 7u], uint( b.y * 8 ) ); InterlockedMin( giDynamic[GI_DYN_BOX + 8u], uint( b.z * 8 ) );
+		InterlockedMax( giDynamic[GI_DYN_BOX + 9u], uint( b.x * 8 + 7 ) ); InterlockedMax( giDynamic[GI_DYN_BOX + 10u], uint( b.y * 8 + 7 ) ); InterlockedMax( giDynamic[GI_DYN_BOX + 11u], uint( b.z * 8 + 7 ) );
+	}
+}
+
+// how many bricks are in the list, passes step by GI_DYN_POOL for the rest
+uint giDynListed() { return min( giDynamic[GI_DYN_COUNT], GI_DYN_BRICKS * GI_DYN_BRICKS * GI_DYN_BRICKS ); }
+
+struct GIDynTriangle {
+	bool valid;
+	bool moved;
+	float3 p[3]; // in the world
+	float3 n;
+	uint material;
+};
+
+// triangle T of what moves, its instance is found by the triangles before each
+GIDynTriangle giDynTriangle( uint T ) {
+	GIDynTriangle t;
+	t.valid = false; t.moved = false; t.p[0] = t.p[1] = t.p[2] = float3( 0 ); t.n = float3( 0, 1, 0 ); t.material = 0u;
+	const uint count = giDynDraws[0];
+	if ( count == 0u || T >= giDynDraws[1] ) return t;
+	uint lo = 0u, hi = count;
+	while ( hi - lo > 1u ) { const uint mid = ( lo + hi ) >> 1; if ( giDynDraws[4u + mid * 2u + 1u] <= T ) lo = mid; else hi = mid; }
+	const uint instanceID = giDynDraws[4u + lo * 2u];
+	const uint local = T - giDynDraws[4u + lo * 2u + 1u];
+	const Instance instance = instances[instanceID];
+	const Object object = objects[instance.objectID];
+	const InstanceAddresses ia = addresses[instanceID];
+	if ( !isValidAddress( ia.index ) || !isValidAddress( ia.position ) || !isValidAddress( ia.indirect ) ) return t;
+	const DrawCommand drawCommand = ( (DrawCommand*) ia.indirect )[ia.drawID];
+	const uint triangleID = local + drawCommand.indexID / 3u;
+	uint* indexBuffer = (uint*) ia.index;
+	const uint3 indices = uint3( indexBuffer[triangleID * 3u + 0u], indexBuffer[triangleID * 3u + 1u], indexBuffer[triangleID * 3u + 2u] ) + drawCommand.vertexID;
+	float* positions = (float*) ia.position;
+	float3 p[3], n[3];
+	[unroll] for ( uint k = 0u; k < 3u; ++k ) p[k] = float3( positions[indices[k] * 3u + 0u], positions[indices[k] * 3u + 1u], positions[indices[k] * 3u + 2u] );
+	const float3 facing = cross( p[1] - p[0], p[2] - p[0] );
+	[unroll] for ( uint k = 0u; k < 3u; ++k ) n[k] = facing;
+	if ( isValidAddress( ia.normal ) ) {
+		float* normals = (float*) ia.normal;
+		[unroll] for ( uint k = 0u; k < 3u; ++k ) n[k] = float3( normals[indices[k] * 3u + 0u], normals[indices[k] * 3u + 1u], normals[indices[k] * 3u + 2u] );
+	}
+#if SKIN_VERTICES
+	if ( instance.jointID >= 0 && joints.getCount() > 0 && isValidAddress( ia.joints ) && isValidAddress( ia.weights ) ) {
+		uint* jointBuf = (uint*) ia.joints; // 4 16-bit indices a vertex
+		float* weightBuf = (float*) ia.weights;
+		[unroll] for ( uint k = 0u; k < 3u; ++k ) {
+			const uint word0 = jointBuf[indices[k] * 2u + 0u], word1 = jointBuf[indices[k] * 2u + 1u];
+			const int4 j = int4( word0 & 0xFFFF, word0 >> 16, word1 & 0xFFFF, word1 >> 16 );
+			const float4 w = float4( weightBuf[indices[k] * 4u + 0u], weightBuf[indices[k] * 4u + 1u], weightBuf[indices[k] * 4u + 2u], weightBuf[indices[k] * 4u + 3u] );
+			const float4x4 skin = w.x * joints[instance.jointID + j.x] + w.y * joints[instance.jointID + j.y] + w.z * joints[instance.jointID + j.z] + w.w * joints[instance.jointID + j.w];
+			p[k] = mul( skin, float4( p[k], 1.0 ) ).xyz;
+			n[k] = mul( skin, float4( n[k], 0.0 ) ).xyz;
+		}
+	}
+#endif
+	float3 sum = float3( 0 );
+	[unroll] for ( uint k = 0u; k < 3u; ++k ) {
+		t.p[k] = mul( object.model, float4( p[k], 1.0 ) ).xyz;
+		sum += mul( object.model, float4( n[k], 0.0 ) ).xyz;
+	}
+	t.n = length( sum ) > 1.0e-8 ? normalize( sum ) : float3( 0, 1, 0 );
+	t.material = instance.materialID;
+	t.valid = true;
+	t.moved = instance.jointID >= 0 || !( all( object.model[0] == object.previous[0] ) && all( object.model[1] == object.previous[1] ) && all( object.model[2] == object.previous[2] ) && all( object.model[3] == object.previous[3] ) );
+	return t;
+}
+
+// nearest point of a triangle to a point (Ericson 5.1.5)
+float3 giClosestOnTriangle( float3 p, float3 a, float3 b, float3 c ) {
+	const float3 ab = b - a, ac = c - a, ap = p - a;
+	const float d1 = dot( ab, ap ), d2 = dot( ac, ap );
+	if ( d1 <= 0.0 && d2 <= 0.0 ) return a;
+	const float3 bp = p - b;
+	const float d3 = dot( ab, bp ), d4 = dot( ac, bp );
+	if ( d3 >= 0.0 && d4 <= d3 ) return b;
+	const float vc = d1 * d4 - d3 * d2;
+	if ( vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 ) return a + ab * ( d1 / ( d1 - d3 ) );
+	const float3 cp = p - c;
+	const float d5 = dot( ab, cp ), d6 = dot( ac, cp );
+	if ( d6 >= 0.0 && d5 <= d6 ) return c;
+	const float vb = d5 * d2 - d1 * d6;
+	if ( vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 ) return a + ac * ( d2 / ( d2 - d6 ) );
+	const float va = d3 * d6 - d5 * d4;
+	if ( va <= 0.0 && ( d4 - d3 ) >= 0.0 && ( d5 - d6 ) >= 0.0 ) return b + ( c - b ) * ( ( d4 - d3 ) / ( ( d4 - d3 ) + ( d5 - d6 ) ) );
+	const float denom = 1.0 / ( va + vb + vc );
+	return a + ab * ( vb * denom ) + ac * ( vc * denom );
+}
+
+// a normal in 16 bits, octahedral (as uf::gi::packNormal)
+uint giDynPackNormal( float3 n ) {
+	const float l1 = abs( n.x ) + abs( n.y ) + abs( n.z );
+	float x = l1 > 0.0 ? n.x / l1 : 0.0, y = l1 > 0.0 ? n.y / l1 : 1.0, z = l1 > 0.0 ? n.z / l1 : 0.0;
+	if ( z < 0.0 ) {
+		const float ox = x, oy = y;
+		x = ( 1.0 - abs( oy ) ) * ( ox >= 0.0 ? 1.0 : -1.0 );
+		y = ( 1.0 - abs( ox ) ) * ( oy >= 0.0 ? 1.0 : -1.0 );
+	}
+	return uint( round( clamp( x * 0.5 + 0.5, 0.0, 1.0 ) * 255.0 ) ) | ( uint( round( clamp( y * 0.5 + 0.5, 0.0, 1.0 ) * 255.0 ) ) << 8 );
+}
+
+// triangles into the volume, GI_DYN_LANES threads each
+static const uint GI_DYN_LANES = 16u;
+void giDynVoxelize( uint index ) {
+	const uint T = index / GI_DYN_LANES, lane = index % GI_DYN_LANES;
+	if ( !giDynLive() || T >= min( giDynDraws[1], GI_DYN_TRIANGLES ) ) return;
+	const GIDynTriangle t = giDynTriangle( T );
+	if ( !t.valid ) return;
+	const float vs = giStaticVoxelSize(), band = giStaticBand(), band2 = band * band;
+	const int3 base = giDynBase();
+	const float3 boxLo = min( min( t.p[0], t.p[1] ), t.p[2] ), boxHi = max( max( t.p[0], t.p[1] ), t.p[2] );
+	const int3 first = max( int3( floor( ( boxLo - band ) / vs - 0.5 ) ) - base, int3( 0 ) );
+	const int3 last = min( int3( ceil( ( boxHi + band ) / vs - 0.5 ) ) - base, int3( int( GI_DYN_N ) - 1 ) );
+	if ( any( last < first ) || any( ( last - first ) > 80 ) ) return;
+	const int3 dims = last - first + 1;
+	const uint count = uint( dims.x * dims.y * dims.z );
+	const float3 cut = cross( t.p[1] - t.p[0], t.p[2] - t.p[0] );
+	const float cutLength = length( cut );
+	const bool plane = cutLength > 1.0e-10;
+	const float3 up = plane ? cut / cutLength : float3( 0, 1, 0 );
+	int3 marked = int3( -1 );
+	for ( uint i = lane; i < count; i += GI_DYN_LANES ) {
+		const int3 v = first + int3( int( i % uint( dims.x ) ), int( ( i / uint( dims.x ) ) % uint( dims.y ) ), int( i / uint( dims.x * dims.y ) ) );
+		const float3 p = ( float3( base + v ) + 0.5 ) * vs;
+		const float height = plane ? dot( up, p - t.p[0] ) : 0.0;
+		const float3 outside = max( max( boxLo - p, p - boxHi ), float3( 0 ) );
+		const float least2 = max( height * height, dot( outside, outside ) );
+		if ( least2 > band2 ) continue;
+		const uint at = GI_DYN_KEYS + giDynIndex( v );
+		const uint had = giDynamic[at];
+		if ( had != 0xFFFFFFFFu && sqrt( least2 ) / band * 32766.0 - 0.5 > float( had >> 17u ) ) continue;
+		const float3 away = p - giClosestOnTriangle( p, t.p[0], t.p[1], t.p[2] );
+		const float d2 = dot( away, away );
+		if ( d2 > band2 ) continue;
+		const uint q = uint( round( sqrt( d2 ) / band * 32766.0 ) );
+		if ( any( ( v >> 3 ) != marked ) ) {
+			marked = v >> 3;
+			giDynList( marked, t.moved );
+		}
+		InterlockedMin( giDynamic[at], ( q << 17u ) | T );
+	}
+}
+
+void giDynResolve( uint index ) {
+	if ( !giDynLive() ) return;
+	const uint count = giDynListed();
+	for ( uint listed = index >> 9u; listed < count; listed += GI_DYN_POOL ) {
+		const uint at = ( giDynamic[GI_DYN_LIST + listed] << 9u ) | ( index & 511u );
+		const uint key = giDynamic[GI_DYN_KEYS + at];
+		if ( key == 0xFFFFFFFFu ) continue;
+		giDynamic[GI_DYN_KEYS + at] = 0xFFFFFFFFu;
+		const GIDynTriangle t = giDynTriangle( key & 0x1FFFFu );
+		if ( !t.valid ) continue;
+		const int3 c = giDynFromIndex( at );
+		const float vs = giStaticVoxelSize(), band = giStaticBand();
+		const float3 p = ( float3( giDynBase() + c ) + 0.5 ) * vs;
+		const float3 away = p - giClosestOnTriangle( p, t.p[0], t.p[1], t.p[2] );
+		const float d = length( away );
+		const int q = int( round( ( dot( t.n, away ) >= 0.0 ? d : -d ) / band * 32766.0 ) );
+		giDynamic[GI_DYN_W0 + at] = ( uint( q ) & 0xFFFFu ) | ( giDynEpochValue << 16u );
+		giDynamic[GI_DYN_W1 + at] = giDynPackNormal( t.n ) | ( min( t.material, 0xFFFFu ) << 16u );
+		const uint flag = giDynFlagIndex( c >> 3 );
+		if ( ( giDynamic[flag] & 1u ) == 0u ) InterlockedOr( giDynamic[flag], 1u );
+	}
+}
+
+void giDynDebug() {
+	const float3 P = surface.position.world, N = surface.normal.world;
+	float3 color = float3( 0, 0, 1 );
+	if ( giDynEnabled() ) {
+		const float vs = giStaticVoxelSize();
+		color = float3( 0.05 );
+		if ( !giDynInside( int3( floor( P / vs ) ) - giDynBase() ) ) color = float3( 1, 0, 1 );
+		else {
+			GIStaticVoxel v = giDynAt( P - N * ( vs * 0.5 ) );
+			if ( !v.known ) v = giDynAt( P + N * ( vs * 0.5 ) );
+			if ( !v.known ) v = giDynAt( P );
+			if ( v.known ) color = v.normal * 0.5 + 0.5;
+			if ( int( ubo.settings.mode.parameters.y ) == 1 ) {
+				float4 r = giDynRadianceAt( P - N * ( vs * 0.5 ), 0u );
+				if ( r.a <= 0.0 ) r = giDynRadianceAt( P + N * ( vs * 0.5 ), 0u );
+				color = r.a > 0.0 ? r.rgb : float3( 0.3, 0, 0 );
+			}
+		}
+	}
+	surface.material.albedo.rgb = color;
+	surface.material.indirect.rgb = float3( 0 );
+	surface.fragment.rgb = color;
+	surface.fragment.a = 1;
+}
+
+
+// the levels above the voxels of what moves (2, 4, 8, 16, 32 and 64 voxels across), each made of the eight under it: the opacity the greatest of them, the radiance the mean of what has any weighted by it
+void giDynBrickLevels( uint index ) {
+	if ( !giDynLive() ) return;
+	const uint count = giDynListed(), e = index % 73u;
+	const uint level = e < 64u ? 1u : ( e < 72u ? 2u : 3u ), n = e < 64u ? 4u : ( e < 72u ? 2u : 1u ), at = e < 64u ? e : ( e < 72u ? e - 64u : 0u ), span = 8u / n;
+	const uint3 c = uint3( at % n, ( at / n ) % n, at / ( n * n ) );
+	for ( uint listed = index / 73u; listed < count; listed += GI_DYN_POOL ) {
+		const uint brick = giDynamic[GI_DYN_LIST + listed];
+		float3 sum = float3( 0 );
+		float weight = 0.0, opacity = 0.0;
+		for ( uint z = 0; z < span; ++z ) for ( uint y = 0; y < span; ++y ) for ( uint x = 0; x < span; ++x ) {
+			const uint3 v = c * span + uint3( x, y, z );
+			const float4 r = giUnpack( giDynRadiance[brick * 512u + v.x + 8u * ( v.y + 8u * v.z )] );
+			sum += r.rgb * r.a; weight += r.a; opacity = max( opacity, r.a );
+		}
+		giDynRadiance[GI_DYN_LEVEL[level] + brick * n * n * n + at] = giPack( float4( weight > 0.0 ? sum / weight : float3( 0 ), opacity ) );
+	}
+}
+
+// the levels above the bricks of what moves (16, 32 and 64 voxels across: 4 to 6), each made of the eight under it: the opacity the greatest of them, the radiance the mean of what has any weighted by it. They are all made,
+// every frame: there are few
+void giDynLevel( uint index, uint level ) {
+	if ( !giDynEnabled() ) return;
+	const uint n = GI_DYN_N >> level;
+	if ( index >= n * n * n ) return;
+	const uint3 c = uint3( index % n, ( index / n ) % n, index / ( n * n ) );
+	const uint below = n * 2u;
+	float3 sum = float3( 0 );
+	float weight = 0.0, opacity = 0.0;
+	for ( uint i = 0u; i < 8u; ++i ) {
+		const uint3 child = c * 2u + uint3( i & 1u, ( i >> 1 ) & 1u, ( i >> 2 ) & 1u );
+		float4 r = float4( 0 );
+		if ( level == 4u ) {
+			if ( giDynHas( int3( child ) ) ) r = giUnpack( giDynRadiance[GI_DYN_LEVEL[3] + giDynFlagIndex( int3( child ) ) - GI_DYN_FLAGS] ); // a brick's last level: it has one entry
+		} else r = giUnpack( giDynRadiance[GI_DYN_LEVEL[level - 1u] + child.x + below * ( child.y + below * child.z )] );
+		sum += r.rgb * r.a; weight += r.a; opacity = max( opacity, r.a );
+	}
+	giDynRadiance[GI_DYN_LEVEL[level] + index] = giPack( float4( weight > 0.0 ? sum / weight : float3( 0 ), opacity ) );
+}
+
+// lights the voxels of what moves, one thread per voxel of GI_DYN_POOL bricks
+void giDynLit( uint index, uint tick ) {
+	if ( !giDynLive() ) return;
+	const uint count = giDynListed();
+	for ( uint listed = index >> 9u; listed < count; listed += GI_DYN_POOL ) giLitPass( ( giDynamic[GI_DYN_LIST + listed] << 9u ) | ( index & 511u ), 1u, tick );
+}
+
+// physics shapes lit by their own faces, traced by probe rays like the field
+static const uint GI_PROXY_BASE = 0u; // of the entries of the cascades' buffer
+
+struct GIProxyHit {
+	bool hit;
+	float t;
+	uint index;
+	float3 normal;
+};
+
+float3 giProxyLocal( uint i, float3 v ) {
+	const float4 q = ubo.settings.proxies.rotation[i];
+	const float3 u = -q.xyz;
+	return v + 2.0 * cross( u, cross( u, v ) + q.w * v );
+}
+float3 giProxyWorld( uint i, float3 v ) {
+	const float4 q = ubo.settings.proxies.rotation[i];
+	const float3 u = q.xyz;
+	return v + 2.0 * cross( u, cross( u, v ) + q.w * v );
+}
+
+// how far a point is from the shape `i` (negative inside)
+float giProxyDistance( uint i, float3 p ) {
+	const float4 c = ubo.settings.proxies.center[i];
+	const float4 e = ubo.settings.proxies.extent[i];
+	const float3 local = giProxyLocal( i, p - c.xyz );
+	const uint shape = uint( c.w + 0.5 );
+	if ( shape == 1u ) return length( local ) - e.x;
+	if ( shape == 3u ) return length( local - float3( 0.0, clamp( local.y, -e.y, e.y ), 0.0 ) ) - e.x;
+	const float3 d = abs( local ) - e.xyz;
+	return length( max( d, float3( 0 ) ) ) + min( max( d.x, max( d.y, d.z ) ), 0.0 );
+}
+bool giProxyInside( float3 p, float margin ) {
+	const uint n = min( ubo.settings.proxies.count, uint( GI_PROXIES ) );
+	for ( uint i = 0u; i < n; ++i ) {
+		const float4 c = ubo.settings.proxies.center[i];
+		if ( length( p - c.xyz ) > ubo.settings.proxies.extent[i].w + margin ) continue;
+		if ( giProxyDistance( i, p ) < margin ) return true;
+	}
+	return false;
+}
+
+// nearest shape entered within `tMax`, one the ray starts in is not entered
+GIProxyHit giProxyTrace( float3 origin, float3 dir, float tMax ) {
+	GIProxyHit best;
+	best.hit = false; best.t = tMax; best.index = 0u; best.normal = float3( 0 );
+	const uint n = min( ubo.settings.proxies.count, uint( GI_PROXIES ) );
+	for ( uint i = 0u; i < n; ++i ) {
+		const float4 c = ubo.settings.proxies.center[i];
+		const float4 e = ubo.settings.proxies.extent[i];
+		const float3 oc = origin - c.xyz;
+		const float b = dot( oc, dir ), cc = dot( oc, oc ) - e.w * e.w;
+		if ( cc > 0.0 && b > 0.0 ) continue;
+		const float disc = b * b - cc;
+		if ( disc < 0.0 ) continue;
+		const float root = sqrt( disc );
+		if ( -b - root > best.t || -b + root < 0.0 ) continue;
+		const uint shape = uint( c.w + 0.5 );
+		const float3 o = giProxyLocal( i, oc ), d = giProxyLocal( i, dir );
+		float t = -1.0;
+		float3 n_local = float3( 0, 1, 0 );
+		if ( shape == 1u ) {
+			if ( cc <= 0.0 ) continue;
+			t = -b - root;
+			n_local = normalize( o + d * t );
+		} else if ( shape == 3u ) {
+			const float3 pa = float3( 0.0, -e.y, 0.0 ), ba = float3( 0.0, 2.0 * e.y, 0.0 );
+			const float3 oa = o - pa;
+			const float baba = dot( ba, ba ), bard = dot( ba, d ), baoa = dot( ba, oa ), rdoa = dot( d, oa ), oaoa = dot( oa, oa );
+			const float a = baba - bard * bard;
+			float tb = baba * rdoa - baoa * bard;
+			float tc = baba * oaoa - baoa * baoa - e.x * e.x * baba;
+			float h = tb * tb - a * tc;
+			if ( h >= 0.0 ) {
+				const float ta = a > 1.0e-6 ? ( -tb - sqrt( h ) ) / a : -1.0;
+				const float y = baoa + ta * bard;
+				if ( a > 1.0e-6 && y > 0.0 && y < baba ) t = ta;
+				else {
+					const float3 oca = y <= 0.0 ? oa : o - ( pa + ba );
+					tb = dot( d, oca ); tc = dot( oca, oca ) - e.x * e.x; h = tb * tb - tc;
+					if ( h > 0.0 && tc > 0.0 ) t = -tb - sqrt( h );
+				}
+			}
+			if ( t > 0.0 ) { const float3 p = o + d * t; n_local = normalize( p - float3( 0.0, clamp( p.y, -e.y, e.y ), 0.0 ) ); }
+		} else {
+			const float3 id = 1.0 / ( abs( d ) > 1.0e-8 ? d : float3( 1.0e-8 ) );
+			const float3 t1 = ( -e.xyz - o ) * id, t2 = ( e.xyz - o ) * id;
+			const float3 tmin = min( t1, t2 ), tmax = max( t1, t2 );
+			const float tN = max( tmin.x, max( tmin.y, tmin.z ) ), tF = min( tmax.x, min( tmax.y, tmax.z ) );
+			if ( tN > tF || tN <= 0.0 ) continue;
+			t = tN;
+			n_local = -sign( d ) * step( tmin.yzx, tmin.xyz ) * step( tmin.zxy, tmin.xyz );
+		}
+		if ( t > 0.0 && t < best.t ) { best.hit = true; best.t = t; best.index = i; best.normal = giProxyWorld( i, n_local ); }
+	}
+	return best;
+}
+
+// light a ray brings from shape `i` at a point: per-face grid on boxes, one value on the rest
+float3 giProxyRadiance( uint i, float3 worldNormal, float3 worldPoint ) {
+	const float4 c = ubo.settings.proxies.center[i];
+	const float3 n = giProxyLocal( i, worldNormal );
+	const float3 an = abs( n );
+	const uint a = an.x >= an.y && an.x >= an.z ? 0u : ( an.y >= an.z ? 1u : 2u );
+	const uint face = a * 2u + ( n[a] < 0.0 ? 1u : 0u );
+	const uint base = GI_PROXY_BASE + ( i * 6u + face ) * GI_PROXY_FACE;
+	if ( uint( c.w + 0.5 ) != 2u ) return giUnpack( giCascades[base + 12u] ).rgb;
+	const float3 q = giProxyLocal( i, worldPoint - c.xyz );
+	const float3 e = ubo.settings.proxies.extent[i].xyz;
+	const uint b = ( a + 1u ) % 3u, d = ( a + 2u ) % 3u;
+	const float2 uv = clamp( float2( q[b] / max( e[b], 1.0e-4 ), q[d] / max( e[d], 1.0e-4 ) ) / 0.9 * 2.0 + 2.0, float2( 0 ), float2( 4 ) );
+	const uint2 lo = min( uint2( floor( uv ) ), uint2( 3 ) );
+	const float2 f = uv - float2( lo );
+	return giUnpack( giCascades[base + lo.x + 5u * lo.y] ).rgb * ( ( 1.0 - f.x ) * ( 1.0 - f.y ) ) + giUnpack( giCascades[base + lo.x + 1u + 5u * lo.y] ).rgb * ( f.x * ( 1.0 - f.y ) )
+		+ giUnpack( giCascades[base + lo.x + 5u * ( lo.y + 1u )] ).rgb * ( ( 1.0 - f.x ) * f.y ) + giUnpack( giCascades[base + lo.x + 1u + 5u * ( lo.y + 1u )] ).rgb * ( f.x * f.y );
+}
+
+
+// which grid the probe words are of: eye cell, 8 bits an axis, in the high bits
+uint giCascadeStamp() {
+	const int3 cell = int3( round( giCascadeOrigin() / giCascadeSpacing( GI_CASCADE_COUNT - 1u ) ) );
+	return uint( cell.x & 0xFF ) | ( uint( cell.y & 0xFF ) << 8 ) | ( uint( cell.z & 0xFF ) << 16 );
+}
+
+// whether a probe is near enough to what moved this tick to see it
+bool giProbeNearMoving( float3 x, uint c ) {
+	if ( !giDynMovedActive ) return false;
+	const float margin = 2.0 * giCascadeSpacing( min( c + 1u, GI_CASCADE_COUNT - 1u ) ) + giStaticBand();
+	if ( !( all( x >= giDynMovedLoWorld - margin ) && all( x <= giDynMovedHiWorld + margin ) ) ) return false;
+	const int3 b = int3( floor( x / giStaticBrickSize() ) ) - ( giDynBase() >> 3 );
+	[loop] for ( int k = 0; k < 27; ++k ) {
+		const int3 n = b + int3( k % 3 - 1, ( k / 3 ) % 3 - 1, k / 9 - 1 );
+		if ( all( n >= 0 ) && all( n < int( GI_DYN_BRICKS ) ) && ( giDynamic[giDynFlagIndex( n )] & 2u ) != 0u ) return true;
+	}
+	return false;
+}
+
+// probe pass: a thread per probe; redone on its turn, when the grid moves, near movers, or while filling
+void giProbePass( uint index, uint tick ) {
+	if ( index >= 37440u ) return;
+	uint c = 3u;
+	if ( index < 32768u ) c = 0u; else if ( index < 36864u ) c = 1u; else if ( index < 37376u ) c = 2u;
+	const uint probes = giCascadeProbes( c ), probe = index - GI_PROBE_BASE[c];
+	const uint3 p = uint3( probe % probes, ( probe / probes ) % probes, probe / ( probes * probes ) );
+	const float s = giCascadeSpacing( c );
+	const float3 x = giCascadeOrigin() + ( float3( p ) + 0.5 ) * s;
+	const uint stamp = giCascadeStamp();
+	if ( tick != 0xFFFFFFFFu && ubo.settings.proxies.count == 0u && ( giCascades[GI_PROBE_WORDS + index].y >> 8u ) == stamp && ( ( index >> 6u ) + tick ) % max( giPages[21], 1u ) != 0u && !giProbeNearMoving( x, c ) ) {
+		const uint before = giCascades[GI_PROBE_WORDS + index].x;
+		if ( ( before & 2u ) != 0u ) giCascades[GI_PROBE_WORDS + index].x = before & 1u;
+		return;
+	}
+	uint reach = 0u;
+	if ( c + 1u < GI_CASCADE_COUNT ) {
+		const float ps = giCascadeSpacing( c + 1u );
+		const float3 q = ( x - giCascadeOrigin() ) / ps - 0.5;
+		const float3 base = floor( q );
+		const int last = int( giCascadeProbes( c + 1u ) ) - 1;
+		for ( uint k = 0; k < 8u; ++k ) {
+			const int3 corner = int3( int( k & 1u ), int( ( k >> 1 ) & 1u ), int( ( k >> 2 ) & 1u ) );
+			const float3 at = giCascadeOrigin() + ( float3( clamp( int3( base ) + corner, int3( 0 ), int3( last ) ) ) + 0.5 ) * ps;
+			const float distance = length( at - x );
+			bool seen = true;
+			if ( distance > 1.0e-4 ) {
+				const GIStaticHit between = giStaticTraceN( x, ( at - x ) / distance, distance, 24u, 1u );
+				seen = !( between.hit && between.t < distance - giStaticVoxelSize() );
+			}
+			if ( seen ) reach |= 1u << k;
+		}
+	}
+	giCascades[GI_PROBE_WORDS + index] = uint2( ( giProbeInAir( x, s ) ? 1u : 0u ) | 2u, reach | ( stamp << 8u ) );
+}
+
+// the pass of a cascade: a thread is a direction of a probe
+void giCascadePass( uint index, uint c, uint tick ) {
+	const uint probes = giCascadeProbes( c ), dirs = giCascadeDirs( c ), res = giCascadeRes( c );
+	if ( index >= probes * probes * probes * dirs ) return;
+	const uint direction = index % dirs, probe = index / dirs;
+	const uint3 p = uint3( probe % probes, ( probe / probes ) % probes, probe / ( probes * probes ) );
+	const float s = giCascadeSpacing( c );
+	const float3 x = giCascadeOrigin() + ( float3( p ) + 0.5 ) * s;
+	float4 result = float4( 0, 0, 0, -1 ); // a probe in what is solid
+	const uint2 word = giCascades[GI_PROBE_WORDS + GI_PROBE_BASE[c] + probe];
+	if ( tick != 0xFFFFFFFFu && ( word.x & 2u ) == 0u ) return;
+	const uint2 probeWord = uint2( word.x & 1u, word.y & 0xFFu );
+	if ( probeWord.x != 0u && giStaticDistance( x ) >= 0.15 && !giProxyInside( x, 0.15 ) ) {
+		const float3 w = giOctahedral( uint2( direction % res, direction / res ), res );
+		const float t0 = giCascadeStart( c ), t1 = giCascadeStart( c + 1u );
+		// the ray's interval, then the rest of it if the next cascade has nothing
+		float3 base = x + w * t0;
+		float length = t1 - t0;
+		uint iterations = 48u;
+		bool hitSomething = false;
+		float3 hitAt = float3( 0 ), hitFace = float3( 0, 1, 0 );
+		uint hitField = 0u;
+		[loop] for ( uint phase = 0u; phase < 2u; ++phase ) {
+			const GIStaticHit hit = giStaticTraceN( base, w, length, iterations, 2u );
+			const GIProxyHit moving = giProxyTrace( base, w, hit.hit ? hit.t : length );
+			if ( moving.hit ) {
+				result = float4( giProxyRadiance( moving.index, moving.normal, base + w * moving.t ), 0.0 );
+				break;
+			}
+			if ( hit.hit ) {
+				hitSomething = true;
+				hitAt = base + w * hit.t;
+				hitFace = dot( hit.voxel.normal, w ) > 0.0 ? -hit.voxel.normal : hit.voxel.normal;
+				hitField = hit.voxel.field;
+				break;
+			}
+			if ( phase != 0u ) break;
+			if ( c + 1u >= GI_CASCADE_COUNT ) { result = float4( 0, 0, 0, 1 ); break; }
+			const float4 parent = giCascadeParent( c, x, uint2( direction % res, direction / res ), probeWord.y );
+			result = parent;
+			if ( parent.a >= 0.0 ) break;
+			result = float4( 0, 0, 0, 1 );
+			base = x + w * t1;
+			length = giCascadeStart( GI_CASCADE_COUNT ) - t1;
+			iterations = 64u;
+		}
+		if ( hitSomething ) result = float4( giCascadeHitRadiance( hitAt, hitFace, hitField ), 0.0 );
+	}
+	giCascades[GI_CASCADE_BASE[c] + index] = giPack( result );
+}
+
+// trace target for a probe to a surface, offset off it and away from nearby thin walls
+float3 giCascadeTarget( float3 P, float3 N ) {
+	const float voxel = giStaticVoxelSize(), e = voxel * 0.5;
+	const float3 target = P + N * ( voxel * 1.5 );
+	const float f = giStaticDistance( target );
+	if ( f >= voxel ) return target;
+	float3 gradient = float3( 0 );
+	[loop] for ( uint a = 0u; a < 3u; ++a ) {
+		float3 step = float3( 0 );
+		step[a] = e;
+		gradient[a] = giStaticDistance( target + step ) - giStaticDistance( target - step );
+	}
+	const float length_ = length( gradient );
+	if ( length_ < 1.0e-4 ) return target;
+	return target + gradient / length_ * min( voxel - f, voxel );
+}
+
+// how much a probe counts for a surface, 0-1, fading behind it or when something is in between
+float giCascadeProbeWeight( float3 P, float3 N, float3 target, float3 at ) {
+	const float s = giCascadeSpacing( 0u );
+	float vis = smoothstep( -0.5 * s, 0.1 * s, dot( at - P, N ) );
+	if ( vis <= 0.0 ) return 0.0;
+	const float voxel = giStaticVoxelSize(), e = voxel * 0.5;
+	const float3 way = target - at;
+	const float len = length( way );
+	if ( len > 0.05 ) {
+		const float3 dir = way / len;
+		float t = 0.0, blocked = 0.0;
+		for ( int k = 0; k < 3 && t < len && blocked < 1.0; ++k ) {
+			const GIStaticHit hit = giStaticTraceN( at + dir * t, dir, len - t, 24u, 1u );
+			if ( !hit.hit ) break;
+			const float3 where = at + dir * ( t + hit.t );
+			const float f = giStaticDistance( where );
+			float3 rise = float3( 0 );
+			[loop] for ( uint a = 0u; a < 3u; ++a ) {
+				float3 step = float3( 0 );
+				step[a] = e;
+				rise[a] = giStaticDistance( where + step ) - f;
+			}
+			const float rises = length( rise );
+			if ( rises > 1.0e-3 ) {
+				const float3 away = rise / rises;
+				blocked = max( blocked, smoothstep( 0.02, 0.12, dot( where - target, away ) - f ) );
+			}
+			t += hit.t + voxel * 0.5;
+		}
+		const GIProxyHit between = giProxyTrace( at, dir, len );
+		if ( between.hit ) blocked = max( blocked, smoothstep( 0.02, 0.12, len - between.t ) );
+		vis *= 1.0 - blocked;
+	}
+	return vis;
+}
+
+// finest cascade at a place for normal `N`: cosine-weighted radiance and visibility, -1 where no probes
+float4 giCascadeGather( float3 P, float3 N, out float coverage ) {
+	coverage = 0.0;
+	const float s = giCascadeSpacing( 0u );
+	const float3 q = ( P + N * ( s * 0.5 ) - giCascadeOrigin() ) / s - 0.5;
+	const float3 base = floor( q );
+	const float3 f = q - base;
+	const float3 target = giCascadeTarget( P, N );
+	float3 sum = float3( 0 );
+	float visibility = 0.0, weight = 0.0;
+	GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
+		const int3 corner = int3( int( k & 1u ), int( ( k >> 1 ) & 1u ), int( ( k >> 2 ) & 1u ) );
+		const int3 idx = int3( base ) + corner;
+		if ( any( idx < 0 ) || any( idx >= int( GI_PROBES ) ) ) continue;
+		const float3 w3 = lerp( 1.0 - f, f, float3( corner ) );
+		float w = w3.x * w3.y * w3.z;
+		w *= smoothstep( 0.0, 0.04, w );
+		if ( w <= 0.0 ) continue;
+		const uint probe = uint( idx.x ) + GI_PROBES * ( uint( idx.y ) + GI_PROBES * uint( idx.z ) );
+		{
+			const float3 at = giCascadeOrigin() + ( float3( idx ) + 0.5 ) * s;
+			w *= giCascadeProbeWeight( P, N, target, at );
+			if ( w <= 0.0 ) continue;
+		}
+		float3 radiance = float3( 0 );
+		float seen = 0.0, total = 0.0;
+		bool valid = true;
+		for ( uint d = 0; d < 16u; ++d ) {
+			const float4 entry = giUnpack( giCascades[GI_CASCADE_BASE[0] + probe * 16u + d] );
+			if ( entry.a < 0.0 ) { valid = false; break; }
+			const float c = max( dot( N, giOctahedral( uint2( d & 3u, d >> 2 ), 4u ) ), 0.0 );
+			radiance += entry.rgb * c; seen += entry.a * c; total += c;
+		}
+		if ( !valid || total <= 0.0 || w <= 0.0 ) continue;
+		sum += radiance / total * w; visibility += seen / total * w; weight += w;
+	}
+	if ( weight <= 0.0 ) return float4( 0, 0, 0, -1 );
+	coverage = weight;
+	return float4( sum / weight, visibility / weight );
+}
+
+// debug colours per probe: blue outside grid, red invalid, yellow behind a surface, grey no weight
+float3 giCascadeCornerDebug( float3 P, float3 N, uint k ) {
+	const float s = giCascadeSpacing( 0u );
+	const float3 q = ( P + N * ( s * 0.5 ) - giCascadeOrigin() ) / s - 0.5;
+	const float3 base = floor( q ), f = q - base;
+	const int3 corner = int3( int( k & 1u ), int( ( k >> 1 ) & 1u ), int( ( k >> 2 ) & 1u ) );
+	const int3 idx = int3( base ) + corner;
+	if ( any( idx < 0 ) || any( idx >= int( GI_PROBES ) ) ) return float3( 0, 0, 1 );
+	const float3 w3 = lerp( 1.0 - f, f, float3( corner ) );
+	if ( w3.x * w3.y * w3.z <= 0.0 ) return float3( 0.2 );
+	const uint probe = uint( idx.x ) + GI_PROBES * ( uint( idx.y ) + GI_PROBES * uint( idx.z ) );
+	const float3 at = giCascadeOrigin() + ( float3( idx ) + 0.5 ) * s;
+	const float weight = giCascadeProbeWeight( P, N, giCascadeTarget( P, N ), at );
+	if ( weight < 0.02 ) return float3( 1, 1, 0 );
+	float3 radiance = float3( 0 );
+	float total = 0.0;
+	for ( uint d = 0; d < 16u; ++d ) {
+		const float4 entry = giUnpack( giCascades[GI_CASCADE_BASE[0] + probe * 16u + d] );
+		if ( entry.a < 0.0 ) return float3( 1, 0, 0 );
+		const float c = max( dot( N, giOctahedral( uint2( d & 3u, d >> 2 ), 4u ) ), 0.0 );
+		radiance += entry.rgb * c; total += c;
+	}
+	return total > 0.0 ? radiance / total * ( 0.4 + 0.6 * weight ) : float3( 0.2 );
+}
+
+// first of the 8 probes about a place that giCascadeGather counts: index and position, 0xFFFFFFFF for none
+uint giCascadeCountedProbe( float3 P, float3 N, out float3 at ) {
+	at = float3( 0 );
+	const float s = giCascadeSpacing( 0u );
+	const float3 q = ( P + N * ( s * 0.5 ) - giCascadeOrigin() ) / s - 0.5;
+	const float3 base = floor( q ), f = q - base;
+	for ( uint k = 0; k < 8u; ++k ) {
+		const int3 corner = int3( int( k & 1u ), int( ( k >> 1 ) & 1u ), int( ( k >> 2 ) & 1u ) );
+		const int3 idx = int3( base ) + corner;
+		if ( any( idx < 0 ) || any( idx >= int( GI_PROBES ) ) ) continue;
+		const float3 w3 = lerp( 1.0 - f, f, float3( corner ) );
+		if ( w3.x * w3.y * w3.z <= 0.0 ) continue;
+		const uint probe = uint( idx.x ) + GI_PROBES * ( uint( idx.y ) + GI_PROBES * uint( idx.z ) );
+		at = giCascadeOrigin() + ( float3( idx ) + 0.5 ) * s;
+		if ( giCascadeProbeWeight( P, N, giCascadeTarget( P, N ), at ) < 0.02 ) continue;
+		if ( giUnpack( giCascades[GI_CASCADE_BASE[0] + probe * 16u] ).a < 0.0 ) continue;
+		return probe;
+	}
+	return 0xFFFFFFFFu;
+}
+
+void giCascadeDebug() {
+	const float3 P = surface.position.world, N = surface.normal.world;
+	float coverage = 0.0;
+	const float4 rc = giCascadeGather( P, N, coverage );
+	const int what = int( ubo.settings.mode.parameters.y );
+	float3 color = float3( 0 );
+	if ( rc.a < 0.0 && ( what < 3 || what > 10 ) ) color = float3( 1, 0, 1 );
+	else if ( what == 1 ) color = float3( rc.a );
+	else if ( what == 2 ) {
+		const float s = giCascadeSpacing( 0u );
+		const float3 q = ( P + N * ( s * 0.5 ) - giCascadeOrigin() ) / s - 0.5;
+		const float3 base = floor( q ), f = q - base;
+		float counted = 0.0;
+		for ( uint k = 0; k < 8u; ++k ) {
+			const int3 corner = int3( int( k & 1u ), int( ( k >> 1 ) & 1u ), int( ( k >> 2 ) & 1u ) );
+			const int3 idx = int3( base ) + corner;
+			if ( any( idx < 0 ) || any( idx >= int( GI_PROBES ) ) ) continue;
+			const uint probe = uint( idx.x ) + GI_PROBES * ( uint( idx.y ) + GI_PROBES * uint( idx.z ) );
+			if ( ( giCascades[GI_PROBE_WORDS + probe].x & 1u ) != 0u ) counted += 1.0;
+		}
+		color = float3( counted / 8.0 );
+	} else if ( what == 9 ) {
+		color = float3( coverage );
+	} else if ( what == 10 ) {
+		const uint3 v = giProbeVotes( P + N * 0.5, 1.0 );
+		color = float3( float( v.x ), float( v.y ), float( v.z ) ) / 6.0;
+	} else if ( what == 7 ) {
+		// debug colours: red solid, yellow near a surface, green valid, cyan not in cascade
+		const float s = giCascadeSpacing( 0u );
+		const int3 idx = int3( floor( ( P + N * ( s * 0.5 ) - giCascadeOrigin() ) / s ) );
+		color = float3( 0, 1, 1 );
+		if ( all( idx >= 0 ) && all( idx < int( GI_PROBES ) ) ) {
+			const uint probe = uint( idx.x ) + GI_PROBES * ( uint( idx.y ) + GI_PROBES * uint( idx.z ) );
+			const float3 x = giCascadeOrigin() + ( float3( idx ) + 0.5 ) * s;
+			if ( ( giCascades[GI_PROBE_WORDS + probe].x & 1u ) == 0u ) color = float3( 1, 0, 0 );
+			else if ( giStaticDistance( x ) < 0.15 ) color = float3( 1, 1, 0 );
+			else color = float3( 0, 1, 0 );
+		}
+	} else if ( what >= 3 && what <= 6 ) {
+		const uint c = uint( what - 3 );
+		const float s = giCascadeSpacing( c );
+		const int3 idx = int3( floor( ( P + N * ( s * 0.5 ) - giCascadeOrigin() ) / s ) );
+		const uint probes = giCascadeProbes( c ), dirs = giCascadeDirs( c );
+		color = float3( 0, 1, 1 );
+		if ( all( idx >= 0 ) && all( idx < int( probes ) ) ) {
+			const uint probe = uint( idx.x ) + probes * ( uint( idx.y ) + probes * uint( idx.z ) );
+			float3 sum = float3( 0 );
+			bool valid = true;
+			for ( uint d = 0; d < dirs; ++d ) {
+				const float4 entry = giUnpack( giCascades[GI_CASCADE_BASE[c] + probe * dirs + d] );
+				if ( entry.a < 0.0 ) { valid = false; break; }
+				sum += entry.rgb;
+			}
+			color = valid ? sum / float( dirs ) : float3( 1, 0, 1 );
+		}
+	} else color = rc.rgb;
+	if ( what == 8 ) {
+		// probe inspector overlay: nearest probe of each cascade, radiance and visibility
+		const int2 size = int2( imageSizeXY( imageColor ) ), px = int2( globalInvocationID.xy ), mid = size / 2;
+		if ( ( abs( px.x - mid.x ) < 2 && abs( px.y - mid.y ) < 12 ) || ( abs( px.y - mid.y ) < 2 && abs( px.x - mid.x ) < 12 ) ) color = float3( 0, 0.6, 1 );
+		if ( px.y >= size.y - 104 && px.y < size.y - 8 && px.x < 8 + 5 * 144 + 192 ) {
+			const uint3 savedID = globalInvocationID;
+			const Surface savedSurface = surface;
+			globalInvocationID = uint3( uint2( mid ), savedID.z );
+			populateSurface();
+			const float3 at = surface.position.world, face = surface.normal.world;
+			surface = savedSurface;
+			globalInvocationID = savedID;
+			if ( px.y < size.y - 80 && px.x >= 8 && px.x < 8 + 8 * 28 && ( px.x - 8 ) % 28 < 24 ) color = giCascadeCornerDebug( at, face, uint( ( px.x - 8 ) / 28 ) );
+			// debug: directions of the first counted probe, right of the cascades
+			if ( px.y >= size.y - 72 && px.x >= 8 + 4 * 144 && px.x < 8 + 4 * 144 + 128 ) {
+				float3 where;
+				const uint probe = giCascadeCountedProbe( at, face, where );
+				color = float3( 0.1, 0.1, 0.3 );
+				if ( probe != 0xFFFFFFFFu ) {
+					const int local = px.x - ( 8 + 4 * 144 );
+					const uint2 cell = uint2( uint( ( local % 64 ) / 16 ), uint( ( px.y - ( size.y - 72 ) ) / 16 ) );
+					const float4 entry = giUnpack( giCascades[GI_CASCADE_BASE[0] + probe * 16u + cell.x + cell.y * 4u] );
+					color = local < 64 ? entry.rgb : float3( entry.a );
+				}
+			}
+			if ( px.y >= size.y - 72 && px.x >= 8 + 5 * 144 && px.x < 8 + 5 * 144 + 192 ) {
+				float3 where;
+				const uint probe = giCascadeCountedProbe( at, face, where );
+				color = float3( 0.1, 0.1, 0.3 );
+				if ( probe != 0xFFFFFFFFu ) {
+					const int local = px.x - ( 8 + 5 * 144 ), panel = local / 64;
+					const uint2 cell = uint2( uint( ( local % 64 ) / 16 ), uint( ( px.y - ( size.y - 72 ) ) / 16 ) );
+					const float3 w = giOctahedral( cell, 4u );
+					const float t1 = giCascadeStart( 1u );
+					const GIStaticHit hit = giStaticTraceN( where, w, t1, 48u, 2u );
+					if ( !hit.hit ) color = float3( 1 );
+					else if ( panel == 0 ) color = float3( hit.t / t1 );
+					else if ( panel == 1 ) color = ( dot( hit.voxel.normal, w ) > 0.0 ? -hit.voxel.normal : hit.voxel.normal ) * 0.5 + 0.5;
+					else color = giCascadeHitRadiance( where + w * hit.t, dot( hit.voxel.normal, w ) > 0.0 ? -hit.voxel.normal : hit.voxel.normal, hit.voxel.field ) * 3.0;
+				}
+			}
+			for ( uint c = 0; c < GI_CASCADE_COUNT && px.y >= size.y - 72; ++c ) {
+				const int x0 = 8 + int( c ) * 144;
+				if ( px.x < x0 || px.x >= x0 + 128 ) continue;
+				const float s = giCascadeSpacing( c );
+				const int3 idx = int3( floor( ( at + face * ( s * 0.5 ) - giCascadeOrigin() ) / s ) );
+				const uint probes = giCascadeProbes( c ), res = giCascadeRes( c ), dirs = giCascadeDirs( c );
+				color = float3( 0.1, 0.1, 0.3 );
+				if ( all( idx >= 0 ) && all( idx < int( probes ) ) ) {
+					const uint probe = uint( idx.x ) + probes * ( uint( idx.y ) + probes * uint( idx.z ) );
+					const int local = px.x - x0, scale = 64 / int( res );
+					const uint2 cell = uint2( uint( ( local % 64 ) / scale ), uint( ( px.y - ( size.y - 72 ) ) / scale ) );
+					const float4 entry = giUnpack( giCascades[GI_CASCADE_BASE[c] + probe * dirs + cell.x + cell.y * res] );
+					if ( entry.a < 0.0 ) color = float3( 1, 0, 0 );
+					else color = local < 64 ? entry.rgb : float3( entry.a );
+				}
+			}
+		}
+	}
+	surface.material.albedo.rgb = color;
+	surface.material.indirect.rgb = float3( 0 );
+	surface.fragment.rgb = color;
+	surface.fragment.a = 1;
+}
+
+// pass by aux: 1 surface voxels, 2 brick levels, 3-6 lattice levels, 7-10 cascades (coarsest first)
+bool giPass( uint3 id ) {
+	const uint pass = PushConstant.aux;
+	giDynBegin();
+	if ( pass == 0u || pass > 20u ) return false;
+	const uint index = id.x + id.y * GI_PASS_WIDTH;
+	if ( !giStaticPresent() ) return true;
+	if ( pass == 1u ) giDynClear( index );
+	else if ( pass == 2u ) giDynVoxelize( index );
+	else if ( pass == 3u ) giDynResolve( index );
+	else if ( pass == 4u ) giLitPass( index, 0u, ubo.settings.mode.frameNumber );
+	else if ( pass == 5u ) giDynLit( index, ubo.settings.mode.frameNumber );
+	else if ( pass == 6u ) giBrickLevels( index, ubo.settings.mode.frameNumber );
+	else if ( pass <= 10u ) giLatticeLevel( index, pass - 6u );
+	else if ( pass == 11u ) giDynBrickLevels( index );
+	else if ( pass <= 14u ) giDynLevel( index, pass - 8u );
+	else if ( pass == 15u ) giLitPass( index, 2u, 0u );
+	else if ( giCascadesOn() ) { if ( pass == 16u ) giProbePass( index, ubo.settings.mode.frameNumber ); else giCascadePass( index, 20u - pass, ubo.settings.mode.frameNumber ); }
+	return true;
+}
+
+// smooth across the eight cells about the point, colours weighted by opacity so empty cells don't dim
+float4 giRadianceSmooth( float3 p, uint level ) {
+	const float width = level <= 3u ? giStaticVoxelSize() * float( 1u << level ) : giStaticBrickSize() * float( 1u << ( level - 3u ) );
+	const float3 q = p / width - 0.5;
+	const float3 base = floor( q );
+	const float3 f = q - base;
+	float4 sum = float4( 0 );
+	GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
+		const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
+		const float3 w3 = lerp( 1.0 - f, f, corner );
+		const float4 s = giStaticRadianceAt( ( base + corner + 0.5 ) * width, level );
+		sum += float4( s.rgb * s.a, s.a ) * ( w3.x * w3.y * w3.z );
+	}
+	if ( giDynPresent() && level <= 6u ) {
+		float4 moving = float4( 0 );
+		GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
+			const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
+			const float3 w3 = lerp( 1.0 - f, f, corner );
+			const float4 s = giDynRadianceAt( ( base + corner + 0.5 ) * width, level );
+			moving += float4( s.rgb * s.a, s.a ) * ( w3.x * w3.y * w3.z );
+		}
+		const float all = sum.a + moving.a;
+		return all > 0.0 ? float4( ( sum.rgb + moving.rgb ) / all, max( sum.a, moving.a ) ) : float4( 0 );
+	}
+	return float4( sum.a > 0.0 ? sum.rgb / sum.a : float3( 0 ), sum.a );
+}
+
+// what moves, as a cone sees it: coverage of the cone's cell and the face radiance
+float4 giProxyCone( float3 p, float width ) {
+	const uint n = min( ubo.settings.proxies.count, uint( GI_PROXIES ) );
+	float3 sum = float3( 0 );
+	float alpha = 0.0;
+	for ( uint i = 0u; i < n && alpha < 0.99; ++i ) {
+		if ( length( p - ubo.settings.proxies.center[i].xyz ) > ubo.settings.proxies.extent[i].w + width ) continue;
+		const float d = giProxyDistance( i, p );
+		const float cover = saturate( 0.5 - d / width );
+		if ( cover <= 0.0 ) continue;
+		const float e = 0.03;
+		const float3 rise = float3( giProxyDistance( i, p + float3( e, 0, 0 ) ), giProxyDistance( i, p + float3( 0, e, 0 ) ), giProxyDistance( i, p + float3( 0, 0, e ) ) ) - d;
+		const float3 normal = length( rise ) > 1.0e-5 ? normalize( rise ) : float3( 0, 1, 0 );
+		sum += ( 1.0 - alpha ) * giProxyRadiance( i, normal, p - normal * d ) * cover;
+		alpha += ( 1.0 - alpha ) * cover;
+	}
+	return float4( alpha > 0.0 ? sum / alpha : float3( 0 ), alpha );
+}
+
+// cone through the grid front to back, level matches the cone width
+static bool giConeKeepsOffSurfaces = false;
+static bool giConeSeesShapes = true;
+float4 giConeTrace( float3 origin, float3 direction, float aperture, float maxDistance, float3 normal, bool staticWorld ) {
+	if ( !staticWorld && !( giConeSeesShapes && ubo.settings.proxies.count != 0u ) ) return float4( 0 );
+	const float voxelSize = giStaticVoxelSize(), brickSize = giStaticBrickSize();
+	const float3 lo = float3( giStaticCellMin() ) * brickSize, hi = float3( giStaticCellMin() + int3( giStaticDims() ) ) * brickSize;
+	const float coefficient = 2.0 * tan( aperture * 0.5 );
+	float t = voxelSize * 1.5 + voxelSize * 0.25 * interleavedGradientNoise( float2( globalInvocationID.xy ) );
+	float3 color = float3( 0 );
+	float alpha = 0.0;
+	for ( uint i = 0; i < 64u && alpha < 0.95 && t < maxDistance; ++i ) {
+		const float3 p = origin + direction * t;
+		if ( any( p < lo ) || any( p > hi ) ) break;
+		const float diameter = max( coefficient * t, voxelSize );
+		// cell no wider than half the sample height above the surface, or it lights itself
+		const float height = max( dot( p - origin, normal ), 0.0 ) + voxelSize * 1.5;
+		float limit = max( height * 0.5, voxelSize );
+		// keep light cones within half the distance to the nearest surface, or a cell holds both sides of a wall
+		if ( giConeKeepsOffSurfaces && staticWorld ) { const GIStaticVoxel near = giStaticAt( p ); if ( near.known ) limit = min( limit, max( abs( near.distance ) * 0.5, voxelSize ) ); }
+		const float width = min( diameter, limit );
+		const float exact = clamp( log2( width / voxelSize ), 0.0, 7.0 );
+		const uint level = min( uint( floor( exact ) ), 6u );
+		const float blend = exact - float( level );
+		if ( staticWorld || giConeSeesShapes ) {
+			const float4 shapes = giProxyCone( p, width );
+			color += ( 1.0 - alpha ) * shapes.rgb * shapes.a;
+			alpha += ( 1.0 - alpha ) * shapes.a;
+		}
+		if ( staticWorld ) {
+			float4 s = giRadianceSmooth( p, level );
+			if ( blend > 0.25 ) {
+				const float4 above = giRadianceSmooth( p, level + 1u );
+				const float a = lerp( s.a, above.a, blend );
+				s = float4( a > 0.0 ? lerp( s.rgb * s.a, above.rgb * above.a, blend ) / a : float3( 0 ), a );
+			}
+			color += ( 1.0 - alpha ) * s.rgb * s.a;
+			alpha += ( 1.0 - alpha ) * s.a;
+		}
+		t += max( width * 0.7, voxelSize * 0.5 );
+	}
+	return float4( color, alpha );
+}
+
+float4 giTraceRadiance( float3 origin, float3 direction, float maxDistance ) {
+	const GIStaticHit hit = giStaticTraceN( origin, direction, maxDistance, 128u, 3u );
+	const float tEnd = hit.hit ? hit.t : maxDistance;
+	float3 color = float3( 0 );
+	float alpha = 0.0;
+	const GIProxyHit shape = giProxyTrace( origin, direction, tEnd );
+	if ( shape.hit && alpha < 0.95 ) {
+		color += ( 1.0 - alpha ) * giProxyRadiance( shape.index, shape.normal, origin + direction * shape.t );
+		return float4( color, 1.0 );
+	}
+	if ( hit.hit && alpha < 0.95 ) {
+		// (read on the side the ray came to it by: a thin wall's one voxel has a normal that may face away, and a read off the surface along it is on the far side of the wall, which is black)
+		const float3 face = dot( hit.voxel.normal, direction ) > 0.0 ? -hit.voxel.normal : hit.voxel.normal;
+		color += ( 1.0 - alpha ) * giCascadeHitRadiance( origin + direction * hit.t, face, hit.voxel.field );
+		alpha = 1.0;
+	}
+	return float4( color, alpha );
+}
+
+// radiance along the reflection: a ray for a mirror, a cone for rough, blended between
+float3 giReflectedRadiance( float3 origin, float3 R, float3 N, float roughness ) {
+	const float blend = smoothstep( 0.2, 0.45, roughness ); // 0 for a ray, 1 for a cone
+	float3 traced = float3( 0 ), cone = float3( 0 );
+	if ( blend < 1.0 ) {
+		const float4 ray = giTraceRadiance( origin, R, 96.0 );
+		traced = ray.rgb + ( 1.0 - ray.a ) * giSkyRadiance( R, roughness );
+	}
+	if ( blend > 0.0 ) {
+		const float4 c = giConeTrace( origin, R, clamp( tan( PI * 0.5 * roughness ), 0.0174533, PI ), 96.0, N, true );
+		cone = c.rgb + ( 1.0 - c.a ) * giSkyRadiance( R, roughness );
+	}
+	return lerp( traced, cone, blend );
+}
+
+// whether the lattice of the grid has the point
+bool giStaticCovers( float3 p ) {
+	const float brickSize = giStaticBrickSize();
+	return giStaticPresent() && all( p >= float3( giStaticCellMin() ) * brickSize ) && all( p <= float3( giStaticCellMin() + int3( giStaticDims() ) ) * brickSize );
+}
+
+// sky for a ray that leaves the grid, blurred by roughness
+float3 giSkyRadiance( float3 direction, float roughness ) {
+	const int index = ubo.settings.lighting.indexSkybox;
+	if ( index < 0 || index >= CUBEMAPS ) return float3( 0 );
+	return samplerCubemaps[index].SampleLevel( direction, roughness * 7.0 ).rgb;
+}
+
+// mode 12 param 8: radiance along the reflection, by ray or by cone
+void giReflectionDebug() {
+	const float3 P = surface.position.world;
+	const float3 N = surface.normal.world;
+	const float3 R = reflect( -normalize( surface.ray.origin - P ), N );
+	float3 color = float3( 0 );
+	if ( surface.material.roughness < 1.0 ) {
+	#if RT
+		Ray ray;
+		ray.origin = P;
+		ray.direction = R;
+		giDebugSuppressed = true;
+		color = traceStep( ray ).rgb;
+		giDebugSuppressed = false;
+	#else
+		const float3 origin = P + N * ( giStaticVoxelSize() * 1.5 );
+		const int method = int( ubo.settings.mode.parameters.y );
+		if ( method == 1 ) {
+			const float4 ray = giTraceRadiance( origin, R, 96.0 );
+			color = ray.rgb + ( 1.0 - ray.a ) * giSkyRadiance( R, surface.material.roughness );
+		} else if ( method == 2 ) {
+			color = giReflectedRadiance( origin, R, N, surface.material.roughness );
+		} else {
+			const float4 cone = giConeTrace( origin, R, clamp( tan( PI * 0.5 * surface.material.roughness ), 0.0174533, PI ), 96.0, N, true );
+			color = cone.rgb + ( 1.0 - cone.a ) * giSkyRadiance( R, surface.material.roughness );
+		}
+	#endif
+	}
+	surface.material.albedo.rgb = color;
+	surface.material.indirect.rgb = float3( 0 );
+	surface.fragment.rgb = color;
+	surface.fragment.a = 1;
+}
+
+// What the grid says of the world about a surface (see common/gi.slangh): the light that comes to it from the lit voxels in four cones about its normal, and what it is hidden from, and the mirror-like part
+// from a cone along the way the eye is reflected.
+GIResult giStaticGI() {
+	GIResult gi = giNothing();
+	const float3 P = surface.position.world;
+	const float3 N = surface.normal.world;
+	if ( !giStaticCovers( P ) ) return gi;
+	gi.weight = 1.0;
+	// lightmaps already hold the static world's light, so only what moves is added
+	if ( surface.material.lightmapped ) {
+		// third mode parameter over half: split screen, right half gets all the static light
+		const float strength = ( ubo.settings.mode.parameters.z > 0.5 && surface.fragCoord.x > 0.0 ) ? 1.0 : asfloat( giPages[17] );
+		const float3 lit = normalize( orthogonal( surface.normal.world ) );
+		const float3 across = normalize( cross( lit, surface.normal.world ) );
+		const float3 LM_CONES[4] = { normalize( surface.normal.world + lit + across ), normalize( surface.normal.world - lit + across ), normalize( surface.normal.world + lit - across ), normalize( surface.normal.world - lit - across ) };
+		const float3 start = surface.position.world + surface.normal.world * ( giStaticVoxelSize() * 1.5 );
+		float4 bounce = float4( 0 );
+		for ( uint k = 0; k < 4u; ++k ) bounce += giConeTrace( start, LM_CONES[k], 1.1547, strength > 0.0 ? 96.0 : 24.0, surface.normal.world, strength > 0.0 ) * 0.25;
+		const float3 F0 = lerp( float3( 0.04 ), surface.material.albedo.rgb, surface.material.metallic );
+		gi.diffuse = bounce.rgb * ( float3( 1.0 ) - fresnelSchlick( F0, max( dot( surface.normal.world, normalize( surface.ray.origin - surface.position.world ) ), 0.0 ) ) ) * ( 1.0 - surface.material.metallic ) * surface.material.albedo.rgb * ( strength > 0.0 ? strength : 1.0 );
+		if ( surface.material.roughness >= 1.0 ) return gi;
+	}
+	const float3 V = normalize( surface.ray.origin - P );
+	const float3 origin = P + N * ( giStaticVoxelSize() * 1.5 );
+
+	const float3 right = normalize( orthogonal( N ) );
+	const float3 up = normalize( cross( right, N ) );
+	const float3 CONES[4] = { normalize( N + right + up ), normalize( N - right + up ), normalize( N + right - up ), normalize( N - right - up ) };
+
+	float4 indirectDiffuse = float4( 0 );
+	if ( !surface.material.lightmapped ) {
+		bool cascaded = false;
+		// (the radiance cascades, when they are made and have probes about the place: the static world's light by their cosine of the directions, and the visibility they have; what moves is not in them, and its bounce is
+		// given by cones that read only it, as it is to what is lightmapped)
+		if ( giCascadesOn() ) {
+			float coverage = 0.0;
+			const float4 rc = giCascadeGather( P, N, coverage );
+			const float trust = rc.a >= 0.0 ? 1.0 : 0.0;
+			if ( trust > 0.0 ) {
+				indirectDiffuse = float4( rc.rgb, 1.0 - rc.a );
+				cascaded = trust >= 1.0;
+			}
+			if ( !cascaded ) {
+				float4 coned = float4( 0 );
+				for ( uint i = 0; i < 4u; ++i ) coned += giConeTrace( origin, CONES[i], 1.1547, 96.0, N, true ) * 0.25;
+				indirectDiffuse = trust > 0.0 ? lerp( coned, indirectDiffuse, trust ) : coned;
+				cascaded = true;
+			}
+		}
+		if ( !cascaded ) for ( uint i = 0; i < 4u; ++i ) indirectDiffuse += giConeTrace( origin, CONES[i], 1.1547, 96.0, N, true ) * 0.25;
+		gi.visibility = 1.0 - clamp( indirectDiffuse.a, 0.0, 1.0 );
+	}
+
+	float4 indirectSpecular = float4( 0 );
+	const float specFactor = lerp( 1.0 - surface.material.roughness, 1.0, surface.material.metallic );
+	if ( specFactor > 0.0 ) {
+		float3 R = reflect( -V, N );
+		if ( dot( R, N ) < 0.0 ) R = normalize( R - 2.0 * dot( R, N ) * N );
+		indirectSpecular = float4( giReflectedRadiance( origin, R, N, surface.material.roughness ), 0.0 );
+	}
+
+	const float NdotV = max( dot( N, V ), 0.0 );
+	const float3 F0 = lerp( float3( 0.04 ), surface.material.albedo.rgb, surface.material.metallic );
+	const float3 F = fresnelSchlick( F0, NdotV );
+	const float3 kD = ( float3( 1.0 ) - F ) * ( 1.0 - surface.material.metallic );
+	if ( !surface.material.lightmapped ) gi.diffuse = indirectDiffuse.rgb * kD * surface.material.albedo.rgb;
+	// split sum lobe, plus what a rough one loses to multiple scattering
+	const float2 envAB = envBRDFApprox( surface.material.roughness, NdotV );
+	gi.specular = indirectSpecular.rgb * ( F0 * envAB.x + envAB.y ) * specularEnergyCompensation( F0, envAB );
+	return gi;
+}

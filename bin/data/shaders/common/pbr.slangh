@@ -2,6 +2,10 @@
 
 #include "spot.slangh"
 
+// radius in metres for lights with no size of their own, the sun is half a degree across
+static const float LIGHT_SOURCE_RADIUS = 0.1;
+static const float SUN_ANGULAR_RADIUS = 0.0047;
+
 void pbr() {
 #if LIGHTING_IN_WORLD_SPACE
 	const float3 POSITION = surface.position.world;
@@ -19,7 +23,14 @@ void pbr() {
 	// angle of outcoming light
 	const float cosLo = DOT(NORMAL, Lo);
 
+#if BAKING
 	const float Rs = 4.0;
+#else
+	// what the lobe of the surface lacks for what scatters more than once, per surface, not per light
+	const float2 envAB = envBRDFApprox( surface.material.roughness, saturate( cosLo ) );
+	const float3 energy = specularEnergyCompensation( F0, envAB );
+	const float alpha = max( surface.material.roughness * surface.material.roughness, 0.002 );
+#endif
 	for ( uint i = 0, shadows = 0; i < MAX_LIGHTS; ++i ) {
 	#if BAKING
 		// skip if surface is a dynamic light, we aren't baking dynamic lights
@@ -78,17 +89,23 @@ void pbr() {
 	
 		// Fresnel term for direct lighting
 		const float3 F = fresnelSchlick(F0, DOT(Lh, Lo));
+	#if BAKING
 		// Distribution for specular lighting
 		const float D = ndfGGX( cosLh, surface.material.roughness * Rs);
 		// Geometric attenuation for specular lighting
 		const float G = gaSchlickGGX(cosLi, cosLo, surface.material.roughness * Rs);
+	#endif
 
 		// final lighting
 		const float3 diffuse = lerp(float3(1.0) - F, float3(0), surface.material.metallic) * surface.material.albedo.rgb;
 	#if BAKING
 		const float3 specular = (F * D * G) / max(EPSILON, 4.0 * cosLi * cosLo);
 	#else
-		const float3 specular = float3(0);
+		// widen the lobe by the light's angular size, keep it as strong as it was
+		const float widen = isDirectional( lights[i] ) ? SUN_ANGULAR_RADIUS * 0.5 : LIGHT_SOURCE_RADIUS / ( 2.0 * max( Ldistance, 0.01 ) );
+		const float alphaLight = saturate( alpha + widen );
+		const float D = ndfGGXAlpha( cosLh, alphaLight ) * ( alpha * alpha ) / ( alphaLight * alphaLight );
+		const float3 specular = F * ( D * visSmithGGXCorrelated( max( cosLi, 0.0 ), max( cosLo, 0.0 ), alpha ) * PI ) * energy;
 	#endif
 
 		surface.light.rgb += (diffuse + specular) * Lr * cosLi;

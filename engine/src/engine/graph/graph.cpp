@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/gi/static.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/material.h>
@@ -18,7 +19,6 @@
 #include <uf/utils/math/physics/broadphase/bvh.h>
 
 #include <uf/engine/ext.h>
-#include "../ext/voxelizer/behavior.h" // yucky
 
 #if UF_ENV_DREAMCAST
 	#define UF_DEBUG_TIMER_MULTITRACE_START(...) UF_TIMER_MULTITRACE_START(__VA_ARGS__)
@@ -240,7 +240,21 @@ void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements
 	if ( !storage.buffers.material.buffer ) storage.buffers.material.initialize( (const void*) nullptr, sizeof(pod::Material) * initialElements, uf::renderer::enums::Buffer::STORAGE );
 	if ( !storage.buffers.texture.buffer ) storage.buffers.texture.initialize( (const void*) nullptr, sizeof(pod::Texture) * initialElements, uf::renderer::enums::Buffer::STORAGE );
 	if ( !storage.buffers.light.buffer ) storage.buffers.light.initialize( (const void*) nullptr, sizeof(pod::Light) * initialElements, uf::renderer::enums::Buffer::STORAGE );
-	if ( !storage.buffers.region.buffer ) storage.buffers.region.initialize( (const void*) nullptr, sizeof(pod::Region) * initialElements, uf::renderer::enums::Buffer::STORAGE );
+#if UF_USE_VULKAN
+	// (what is read of the static grid when there is none says so: the first word, 0, is that there is no grid)
+	{
+		static const uint32_t nothing[32] = {};
+		if ( !storage.buffers.giPages.buffer ) storage.buffers.giPages.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giVoxels.buffer ) storage.buffers.giVoxels.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giRadiance.buffer ) storage.buffers.giRadiance.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giLattice.buffer ) storage.buffers.giLattice.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giSurface.buffer ) storage.buffers.giSurface.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giCascades.buffer ) storage.buffers.giCascades.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giDynDraws.buffer ) storage.buffers.giDynDraws.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giDynamic.buffer ) storage.buffers.giDynamic.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giDynRadiance.buffer ) storage.buffers.giDynRadiance.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+	}
+#endif
 }
 
 void uf::graph::initialize( pod::Graph& graph ) {
@@ -421,6 +435,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 
 	if ( storage.stale ) {
 		storage.flattenedPrimitives.clear();
+		uf::stl::vector<uint32_t> dynamicInstances, dynamicTriangles;
 
 		for ( auto& key : storage.primitives.keys ) {
 			auto& primitives = storage.primitives.map[key];
@@ -451,6 +466,19 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 
 				for ( size_t i = 0; i < count; ++i ) {
 					size_t strideIndex = (i * primitives.size()) + drawID;
+
+				#if !UF_ENV_DREAMCAST
+					if ( 3 <= primitive.drawCommand.indices ) {
+						auto entityIt = storage.entities.map.find( keyedID( grouped[strideIndex].objectID ) );
+						if ( entityIt != storage.entities.map.end() && entityIt->second ) {
+							auto& entity = *entityIt->second;
+							if ( !( entity.getName() == "worldspawn" || entity.getName() == "skybox" || entity.getComponent<uf::Serializer>()["gi"]["static"].as<bool>( false ) ) ) {
+								dynamicInstances.emplace_back( uint32_t( instances.size() ) );
+								dynamicTriangles.emplace_back( primitive.drawCommand.indices / 3 );
+							}
+						}
+					}
+				#endif
 
 					auto& p = storage.flattenedPrimitives.emplace_back( primitive );
 					p.instance = instances.emplace_back( grouped[strideIndex] );
@@ -490,7 +518,10 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 		rebuild = storage.buffers.lodMetadata.update( (const void*) lodMetadata.data(), lodMetadata.size() * sizeof(pod::LODMetadata) ) || rebuild;
 		rebuild = storage.buffers.material.update( (const void*) materials.data(), materials.size() * sizeof(pod::Material) ) || rebuild;
 		rebuild = storage.buffers.texture.update( (const void*) textures.data(), textures.size() * sizeof(pod::Texture) ) || rebuild;
-//		rebuild = storage.buffers.region.update( (const void*) storage.regions.data(), storage.regions.size() * sizeof(pod::Region) ) || rebuild;
+#if !UF_ENV_DREAMCAST
+		rebuild = uf::gi::upload( storage ) || rebuild;
+		rebuild = uf::gi::dynamics( storage, dynamicInstances, dynamicTriangles ) || rebuild;
+#endif
 
 		storage.stale = false;
 	}
@@ -504,8 +535,8 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 		if ( uf::renderer::hasRenderMode("", true) ) {
 			auto& renderMode = uf::renderer::getRenderMode("", true);
 			auto& blitter = renderMode.getBlitter();
-			if ( blitter.material.hasShader("compute", "deferred") || blitter.material.hasShader("fragment", "deferred") ) {
-				auto& shader = blitter.material.getShader(blitter.material.hasShader("compute", "deferred") ? "compute" : "fragment", "deferred");
+			for ( const char* shaderName : { "deferred", "deferred-gi", "gi" } ) if ( blitter.material.hasShader("compute", shaderName) || blitter.material.hasShader("fragment", shaderName) ) {
+				auto& shader = blitter.material.getShader(blitter.material.hasShader("compute", shaderName) ? "compute" : "fragment", shaderName);
 
 				shader.metadata.aliases.buffers.clear();
 
@@ -516,10 +547,18 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 				shader.aliasBuffer( "material", storage.buffers.material );
 				shader.aliasBuffer( "texture", storage.buffers.texture );
 				shader.aliasBuffer( "light", storage.buffers.light );
-				// (buffers are matched to bindings by order: a shader gets the ones it declares, in the order of their bindings: the regions are 24, the joints 26 and the previous joints 27)
-				if ( shader.hasStorageAt( 24 ) ) shader.aliasBuffer( "region", storage.buffers.region );
+				// (buffers are matched to bindings by order: a shader gets the ones it declares, in the order of their bindings: the joints 26 and the previous joints 27)
 				if ( shader.hasStorageAt( 26 ) ) shader.aliasBuffer( "joint", storage.buffers.joint );
 				if ( shader.hasStorageAt( 27 ) ) shader.aliasBuffer( "jointPrevious", storage.buffers.jointPrevious );
+				if ( shader.hasStorageAt( 28 ) ) shader.aliasBuffer( "giPages", storage.buffers.giPages );
+				if ( shader.hasStorageAt( 29 ) ) shader.aliasBuffer( "giVoxels", storage.buffers.giVoxels );
+				if ( shader.hasStorageAt( 30 ) ) shader.aliasBuffer( "giRadiance", storage.buffers.giRadiance );
+				if ( shader.hasStorageAt( 31 ) ) shader.aliasBuffer( "giLattice", storage.buffers.giLattice );
+				if ( shader.hasStorageAt( 32 ) ) shader.aliasBuffer( "giSurface", storage.buffers.giSurface );
+				if ( shader.hasStorageAt( 33 ) ) shader.aliasBuffer( "giCascades", storage.buffers.giCascades );
+				if ( shader.hasStorageAt( 34 ) ) shader.aliasBuffer( "giDynDraws", storage.buffers.giDynDraws );
+				if ( shader.hasStorageAt( 35 ) ) shader.aliasBuffer( "giDynamic", storage.buffers.giDynamic );
+				if ( shader.hasStorageAt( 36 ) ) shader.aliasBuffer( "giDynRadiance", storage.buffers.giDynRadiance );
 			}
 		}
 	#endif
@@ -733,7 +772,15 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 		storage.buffers.material.destroy(true);
 		storage.buffers.texture.destroy(true);
 		storage.buffers.light.destroy(true);
-		storage.buffers.region.destroy(true);
+		storage.buffers.giPages.destroy(true);
+		storage.buffers.giVoxels.destroy(true);
+		storage.buffers.giRadiance.destroy(true);
+		storage.buffers.giLattice.destroy(true);
+		storage.buffers.giSurface.destroy(true);
+		storage.buffers.giCascades.destroy(true);
+		storage.buffers.giDynDraws.destroy(true);
+		storage.buffers.giDynamic.destroy(true);
+		storage.buffers.giDynRadiance.destroy(true);
 		storage.buffers.depthPyramid.destroy(true);
 	}
 

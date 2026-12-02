@@ -15,9 +15,6 @@
 
 [[vk::constant_id(0)]] const uint TEXTURES = 512;
 [[vk::constant_id(1)]] const uint CUBEMAPS = 128;
-#if VXGI
-	[[vk::constant_id(2)]] const uint REGIONS = 16;
-#endif
 
 #if !MULTISAMPLING
 	[[vk::binding(0, 0)]] Texture2DArray<uint4> samplerId;
@@ -81,10 +78,6 @@ struct UBO {
 [[vk::binding(20, 1)]] Sampler2D samplerTextures[TEXTURES];
 [[vk::binding(21, 1)]] SamplerCube samplerCubemaps[CUBEMAPS];
 [[vk::binding(22, 0)]] Sampler3D samplerNoise;
-#if VXGI
-	[[vk::binding(23, 0)]] Sampler3D voxelOutput[REGIONS];
-	[[vk::binding(24, 0)]] StructuredBuffer<Region, Std140DataLayout> regions;
-#endif
 #if RT
 	[[vk::binding(25, 0)]] RaytracingAccelerationStructure tlas;
 #endif
@@ -92,14 +85,50 @@ struct UBO {
 typealias Joint = column_major float4x4;
 [[vk::binding(26, 0)]] StructuredBuffer<Joint, Std140DataLayout> joints;
 [[vk::binding(27, 0)]] StructuredBuffer<Joint, Std140DataLayout> jointsPrevious;
+// GI debug views are only compiled with `make shaders GI_DEBUG=1`, they make the driver's compile ten times the work
+#ifndef GI_DEBUG
+	#define GI_DEBUG 0
+#endif
+
+// GI_UNROLL=0 keeps the voxel loops rolled: half the compile time, ~10% slower GI
+#ifndef GI_UNROLL
+	#define GI_UNROLL 1
+#endif
+#if GI_UNROLL
+	#define GI_UNROLL8 [unroll]
+#else
+	#define GI_UNROLL8 [loop]
+#endif
+
+// GI code and bindings only exist in the gi.*comp builds
+#if GI
+[[vk::binding(28, 0)]] StructuredBuffer<uint> giPages;
+[[vk::binding(29, 0)]] StructuredBuffer<uint> giVoxels; // 3 words a voxel: see giVoxelWords
+// what the grid sends (common/giradiance.slangh), and the voxels at the surface that it is made for
+[[vk::binding(30, 0)]] RWStructuredBuffer<uint2> giRadiance;
+[[vk::binding(31, 0)]] RWStructuredBuffer<uint2> giLattice;
+[[vk::binding(32, 0)]] StructuredBuffer<uint> giSurface;
+// radiance cascades, made every frame when engine.scenes.gi.cascades is set
+[[vk::binding(33, 0)]] RWStructuredBuffer<uint2> giCascades;
+// what moves, voxelized every frame: instances, triangles, volume and its radiance
+[[vk::binding(34, 0)]] StructuredBuffer<uint> giDynDraws;
+[[vk::binding(35, 0)]] RWStructuredBuffer<uint> giDynamic;
+[[vk::binding(36, 0)]] RWStructuredBuffer<uint2> giDynRadiance;
+#endif
 
 
 #include "../../../common/functions.slangh"
 #include "../../../common/fog.slangh"
 #include "../../../common/light.slangh"
 #include "../../../common/shadows.slangh"
-#if VXGI
-	#include "../../../common/vxgi.slangh"
+#if GI
+	#include "../../../common/gistatic.slangh"
+	#include "../../../common/giradiance.slangh"
+#else
+	static bool giDebugSuppressed = false;
+	bool giStaticPresent() { return false; }
+	bool giStaticCovers( float3 p ) { return false; }
+	void giDynBegin() {}
 #endif
 #if RT
 	#include "../../../common/rt.slangh"
@@ -115,6 +144,10 @@ typealias Joint = column_major float4x4;
 static bool USE_SKYBOX_ON_DIVERGENCE = false;
 
 void postProcess() {
+#if GI && GI_DEBUG
+	if ( ubo.settings.mode.type == UBO_RENDER_MODE_GI_STATIC && int( ubo.settings.mode.parameters.x ) == 8 ) giReflectionDebug();
+	if ( ubo.settings.mode.type == UBO_RENDER_MODE_GI_STATIC && int( ubo.settings.mode.parameters.x ) == 12 ) giDynDebug();
+#endif
 #if !MULTISAMPLING
 	if ( USE_SKYBOX_ON_DIVERGENCE ) {
 		if ( 0 <= ubo.settings.lighting.indexSkybox && ubo.settings.lighting.indexSkybox < CUBEMAPS ) {
@@ -138,7 +171,7 @@ void postProcess() {
 		//	if ( ubo.settings.mode.type == 0x0001 ) outFragColor = float4(surface.barycentric.rgb, 1);
 			if ( ubo.settings.mode.type == 0x0001 ) outFragColor = float4(surface.material.albedo.rgb, 1);
 			else if ( ubo.settings.mode.type == 0x0002 ) outFragColor = float4(surface.light.rgb, 1);
-			else if ( ubo.settings.mode.type == 0x0003 ) outFragColor = float4(float3(surface.material.indirect.rgb), 1);
+			else if ( ubo.settings.mode.type == 0x0003 ) outFragColor = float4(float3(surface.material.indirect.rgb) * ( ubo.settings.mode.parameters.y > 0.0 ? ubo.settings.mode.parameters.y : 1.0 ), 1);
 			else if ( ubo.settings.mode.type == 0x0004 ) outFragColor = float4(surface.normal.eye.rgb, 1);
 			else if ( ubo.settings.mode.type == 0x0005 ) outFragColor = float4(surface.uv.xy, 0, 1);
 			else if ( ubo.settings.mode.type == 0x0006 ) outFragColor = float4(surface.st.xy, 0, 1);
@@ -185,7 +218,9 @@ void populateSurface() {
 	const uint2 renderSize = uint2(imageSizeXY(imageColor));
 	if ( globalInvocationID.x >= renderSize.x || globalInvocationID.y >= renderSize.y /*|| globalInvocationID.z > PushConstant.pass*/ ) return;
 
-	surface.fragCoord = (float2(globalInvocationID.xy) / float2(renderSize)) * 2.0f - 1.0f;
+	// pixel centre is where its depth is: from the corner the point is off the surface and shadows itself
+	surface.fragCoord = ((float2(globalInvocationID.xy) + 0.5f) / float2(renderSize)) * 2.0f - 1.0f;
+	surface.pixel = float2(globalInvocationID.xy);
 	surface.pass = globalInvocationID.z;
 	surface.fragment = float4(0);
 	surface.light = float4(0);
@@ -294,27 +329,16 @@ void populateSurface() {
 #include "../../../common/ambient.slangh"
 
 void directLighting() {
-#if VXGI
-	// to-do: proper "visual" of the VXGI maps (directly pick the pixel instead of just rawdog tracing for it)
-	if ( ubo.settings.mode.type == 0x000A ) {
-		Ray ray;
-		ray.direction = surface.ray.direction;
-		ray.origin = surface.position.world;
-		ray.origin -= ray.direction * 0.001;
 
-		float4 radiance = voxelConeTrace( ray, 0 );
-
-		surface.material.albedo.rgb = radiance.rgb;
-		surface.material.indirect.rgb = float3(0);
-		surface.fragment.rgb = radiance.rgb;
-		surface.fragment.a = 1; // radiance.a;
+#if GI && GI_DEBUG
+	if ( ubo.settings.mode.type == UBO_RENDER_MODE_GI_STATIC && !giDebugSuppressed ) {
+		giStaticDebug();
 		return;
 	}
 #endif
 
 	surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
-	// (what is lightmapped has the world's light in its lightmap)
-	if ( !surface.material.lightmapped ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
+	if ( !surface.material.lightmapped && !giStaticCovers( surface.position.world ) ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
 	surface.light.rgb += surface.material.indirect.rgb; // add indirect lighting
 #if PBR
 	pbr();
@@ -337,17 +361,14 @@ void directLighting() {
 void indirectLighting() {
 	// (the voxels and the rays are of the world, and what is of the sky is not in it)
 	if ( surface.object.flags.x != 0 ) return;
-	uint scale = 0;
+	GIResult gi = giSum();
 #if RT
-	++scale;
-	indirectLightingRT();
+	giAccumulate( gi, giRT() );
 #endif
-#if VXGI
-	++scale;
-	indirectLightingVXGI();
+#if GI
+	if ( giStaticPresent() ) giAccumulate( gi, giStaticGI() );
 #endif
-
-//	if ( scale > 1 ) surface.material.indirect.rgb /= scale;
+	giApply( gi );
 }
 
 #if MULTISAMPLING
@@ -382,9 +403,7 @@ void resolveSurfaceFragment() {
 					surface.fragment.a = 1.0;
 				}
 			} else {
-			#if VXGI || RT
 				indirectLighting();
-			#endif
 				directLighting();
 			}
 		}

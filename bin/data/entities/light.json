@@ -8,10 +8,10 @@
 	},
 	"system": {
 		"renderer": {
-			"limiter": 128
-		//	"mode": "round robin"
+		//	"mode": "in-range"      // the nearest lights (lights.shadows.update of them), drawn every frame
+		//	"mode": "round robin"   // one light a frame
 		//	"mode": "once"
-		//	"mode": "in-range"
+		//	"mode": "occlusion"
 		},
 		"hot reload": {
 			"enabled": true

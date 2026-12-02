@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/gi/static.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/material.h>
@@ -18,7 +19,6 @@
 #include <uf/utils/math/physics/broadphase/bvh.h>
 
 #include <uf/engine/ext.h>
-#include "../ext/voxelizer/behavior.h" // yucky
 
 #if UF_ENV_DREAMCAST
 	#define UF_DEBUG_TIMER_MULTITRACE_START(...) UF_TIMER_MULTITRACE_START(__VA_ARGS__)
@@ -60,6 +60,7 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 	if ( entityName == "skybox" || metadataValve["skyboxed"].as<bool>(false) ) {
 		graphic.descriptor.aux = 1; // to-do: some global enums for this shit
 	}
+	if ( entityName == "worldspawn" || metadataJson["gi"]["static"].as<bool>(false) ) graphic.material.metadata.json["gi"]["static"] = true;
 
 	auto tag = metadataJson["graph"];
 	if ( !ext::json::isObject( tag ) ) {
@@ -396,8 +397,15 @@ void uf::graph::process( pod::Graph& graph ) {
 		if ( spawnID == -1 && !spawns.empty() ) spawnID = uf::stl::random( spawns );
 		
 		auto& node = spawnID == -1 ? graph.root : graph.nodes[spawnID];
-		// (the graph says which, `player`, when it has one of its own that is not what is found next to it: a scene whose world is not at the scale the stock one is made for)
-		const uf::stl::string playerFilename = graph.metadata["player"].is<uf::stl::string>() ? graph.metadata["player"].as<uf::stl::string>() : uf::stl::string( "./player.json" );
+		// graph's `player`, else the one next to the scene, else stock (a bare path hits every mount's cache)
+		uf::stl::string playerFilename = "ent://player.json";
+		if ( graph.metadata["player"].is<uf::stl::string>() ) {
+			playerFilename = graph.metadata["player"].as<uf::stl::string>();
+		} else {
+			const uf::stl::string sceneRoot = scene.getComponent<uf::ObjectBehavior::Metadata>().system.root;
+			const uf::stl::string own = sceneRoot.empty() ? uf::stl::string() : uf::io::resolveURI( "./player.json", sceneRoot );
+			if ( !own.empty() && uf::io::exists( own ) ) playerFilename = own;
+		}
 		auto& child = /*graph.root.entity->*/node.entity->loadChild( playerFilename, false );
 		auto& childTransform = child.getComponent<pod::Transform<>>();
 
@@ -542,6 +550,12 @@ void uf::graph::process( pod::Graph& graph ) {
 	UF_DEBUG_TIMER_MULTITRACE("Remapping material -> texture IDs");
 	for ( auto& name : graph.materials ) {
 		auto& material = storage.materials[name];
+		// test bench: `engine.scenes.gi.debug.glossy` gives materials matching a name a roughness and metallic
+		ext::json::forEach( uf::config["engine"]["scenes"]["gi"]["debug"]["glossy"], [&]( const ext::json::Value& rule ) {
+			if ( !rule["match"].is<uf::stl::string>() || name.find( rule["match"].as<uf::stl::string>() ) == uf::stl::string::npos ) return;
+			material.factorRoughness = rule["roughness"].as<float>( material.factorRoughness );
+			material.factorMetallic = rule["metallic"].as<float>( material.factorMetallic );
+		});
 		auto& keys = storage.textures.keys;
 		auto& indices = storage.textures.indices;
 		int32_t* IDs[] = { &material.indexAlbedo, &material.indexNormal, &material.indexEmissive, &material.indexOcclusion, &material.indexMetallicRoughness, &material.indexCubemap };
@@ -604,6 +618,12 @@ void uf::graph::process( pod::Graph& graph ) {
 			}
 		}
 	}
+
+#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+	// static world as a signed distance, meshes loaded so far, later ones come in as they load
+	UF_DEBUG_TIMER_MULTITRACE("Making the static distance bricks");
+	uf::gi::meshChanged( graph );
+#endif
 
 	UF_DEBUG_TIMER_MULTITRACE("Updating master graph");
 	uf::graph::reload( graph );

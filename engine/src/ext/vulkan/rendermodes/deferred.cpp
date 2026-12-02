@@ -1,6 +1,8 @@
 #if UF_USE_VULKAN
 
+#include <thread>
 #include <uf/ext/vulkan/vulkan.h>
+#include <uf/ext/vulkan/async.h>
 #include <uf/ext/vulkan/rendermodes/deferred.h>
 #include <uf/ext/vulkan/rendermodes/rendertarget.h>
 #include <uf/ext/vulkan/initializers.h>
@@ -14,6 +16,7 @@
 
 #include <uf/ext/vulkan/graphic.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/gi/static.h>
 #include <uf/engine/ext.h>
 #include <uf/ext/ffx/fsr.h>
 #include <uf/ext/openvr/openvr.h>
@@ -321,15 +324,17 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 		}
 
 		if ( settings::pipelines::deferred ) {
-			uf::stl::string computeShaderFilename = "comp.spv"; {
+			const auto shadingFile = [&]( bool gi ) {
+				uf::stl::string filename = "comp.spv";
 				std::pair<bool, uf::stl::string> settings[] = {
+					{ gi, "gi.comp" },
 					{ uf::renderer::settings::pipelines::rt, "rt.comp" },
-					{ uf::renderer::settings::pipelines::vxgi, "vxgi.comp" },
 					{ msaa > 1, "msaa.comp" },
 				};
-				FOR_ARRAY( settings ) if ( settings[i].first ) computeShaderFilename = uf::string::replace( computeShaderFilename, "comp", settings[i].second );
-			}
-			computeShaderFilename = uf::io::root+"/shaders/display/deferred/comp/" + computeShaderFilename;
+				FOR_ARRAY( settings ) if ( settings[i].first ) filename = uf::string::replace( filename, "comp", settings[i].second );
+				return uf::io::root+"/shaders/display/deferred/comp/" + filename;
+			};
+			uf::stl::string computeShaderFilename = shadingFile( false );
 			blitter.material.attachShader(uf::io::resolveURI(computeShaderFilename), uf::renderer::enums::Shader::COMPUTE, "deferred");
 			UF_MSG_DEBUG_IN(Render, "Using deferred shader: {}", computeShaderFilename);
 
@@ -339,20 +344,14 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			size_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(512);
 			size_t maxTexturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(128);
 			size_t maxTextures3D = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as<size_t>(128);
-			size_t maxRegions = uf::config["engine"]["scenes"]["vxgi"]["regions"].as<size_t>(64);
 
 			shader.setSpecializationConstants({
 				{ "TEXTURES", maxTextures2D },
 				{ "CUBEMAPS", maxTexturesCube },
-				{ "REGIONS", maxRegions },
 			});
 			shader.setDescriptorCounts({
 				{ "samplerTextures", maxTextures2D },
 				{ "samplerCubemaps", maxTexturesCube },
-				{ "voxelId", maxRegions },
-				{ "voxelNormal", maxRegions },
-				{ "voxelRadiance", maxRegions },
-				{ "voxelOutput", maxRegions },
 			});
 
 			// the shader is built for the modes in deferred_defines.h as they were then: one built for the other has other attachments at these bindings (1 is the barycentrics or the UVs, 2 the
@@ -380,6 +379,43 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
 			shader.aliasAttachment("motion", this, VK_IMAGE_LAYOUT_GENERAL);
 			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+
+			// the GI passes are a shader of their own, not the shading shader with a push constant
+			if ( uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) {
+			const struct { const char* name; uf::stl::string filename; } giShaders[] = {
+				{ "deferred-gi", shadingFile( true ) },
+				{ "gi", uf::io::root+"/shaders/display/gi/comp.spv" }, // the passes that make the field
+			};
+			for ( const auto& entry : giShaders ) {
+				blitter.material.attachShader( uf::io::resolveURI( entry.filename ), uf::renderer::enums::Shader::COMPUTE, entry.name );
+				auto& giShader = blitter.material.getShader("compute", entry.name);
+
+				giShader.setSpecializationConstants({
+					{ "TEXTURES", maxTextures2D },
+					{ "CUBEMAPS", maxTexturesCube },
+				});
+				giShader.setDescriptorCounts({
+					{ "samplerTextures", maxTextures2D },
+					{ "samplerCubemaps", maxTexturesCube },
+				});
+
+				giShader.aliasAttachment("id", this);
+			#if BARYCENTRIC
+				#if !BARYCENTRIC_CALCULATE
+					giShader.aliasAttachment("bary", this);
+				#endif
+			#else
+				giShader.aliasAttachment("uv", this);
+				giShader.aliasAttachment("normal", this);
+			#endif
+				giShader.aliasAttachment("depth", this, VK_IMAGE_LAYOUT_GENERAL);
+
+				giShader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
+				giShader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
+				giShader.aliasAttachment("motion", this, VK_IMAGE_LAYOUT_GENERAL);
+				giShader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+			}
+			}
 		}
 		
 		if ( settings::pipelines::bloom ) {
@@ -548,9 +584,8 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		}
 	}
 
-	// (re)bind aliases
-	if ( blitter.material.hasShader("compute", "deferred") ) {
-		auto& shader = blitter.material.getShader("compute", "deferred");
+	for ( const char* shaderName : { "deferred", "deferred-gi", "gi" } ) if ( blitter.material.hasShader("compute", shaderName) ) {
+		auto& shader = blitter.material.getShader("compute", shaderName);
 
 		shader.metadata.aliases.buffers.clear();
 		shader.aliasBuffer( "camera", storage.buffers.camera );
@@ -563,9 +598,17 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		shader.aliasBuffer( "texture", storage.buffers.texture );
 		shader.aliasBuffer( "light", storage.buffers.light );
 		// (buffers are matched to bindings by order: a shader gets the ones it declares, in the order of their bindings: the regions are 24, the joints 26 and the previous joints 27)
-		if ( shader.hasStorageAt( 24 ) ) shader.aliasBuffer( "region", storage.buffers.region );
 		if ( shader.hasStorageAt( 26 ) ) shader.aliasBuffer( "joint", storage.buffers.joint );
 		if ( shader.hasStorageAt( 27 ) ) shader.aliasBuffer( "jointPrevious", storage.buffers.jointPrevious );
+		if ( shader.hasStorageAt( 28 ) ) shader.aliasBuffer( "giPages", storage.buffers.giPages );
+		if ( shader.hasStorageAt( 29 ) ) shader.aliasBuffer( "giVoxels", storage.buffers.giVoxels );
+		if ( shader.hasStorageAt( 30 ) ) shader.aliasBuffer( "giRadiance", storage.buffers.giRadiance );
+		if ( shader.hasStorageAt( 31 ) ) shader.aliasBuffer( "giLattice", storage.buffers.giLattice );
+		if ( shader.hasStorageAt( 32 ) ) shader.aliasBuffer( "giSurface", storage.buffers.giSurface );
+		if ( shader.hasStorageAt( 33 ) ) shader.aliasBuffer( "giCascades", storage.buffers.giCascades );
+		if ( shader.hasStorageAt( 34 ) ) shader.aliasBuffer( "giDynDraws", storage.buffers.giDynDraws );
+		if ( shader.hasStorageAt( 35 ) ) shader.aliasBuffer( "giDynamic", storage.buffers.giDynamic );
+		if ( shader.hasStorageAt( 36 ) ) shader.aliasBuffer( "giDynRadiance", storage.buffers.giDynRadiance );
 	}
 
 	// (re)initialize pipelines
@@ -584,6 +627,20 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 			descriptor.subpass = 0;
 			descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
 			blitter.update( descriptor );
+			// shading with the GI and the passes that make its field are compiled on workers together
+			if ( blitter.material.hasShader("compute", "gi") && blitter.material.hasShader("compute", "deferred-gi") ) {
+				ext::vulkan::GraphicDescriptor shading = descriptor, passes = descriptor;
+				shading.pipeline = "deferred-gi";
+				passes.pipeline = "gi";
+				if ( !giReady && !giPending && !giFailed ) {
+					this->giStart( shading, passes );
+					if ( ext::vulkan::async::wait( this, 80 ) ) ext::vulkan::async::poll();
+				}
+				if ( giReady ) {
+					blitter.update( shading );
+					blitter.update( passes );
+				}
+			}
 		}
 
 		if ( settings::pipelines::bloom ) {
@@ -637,8 +694,40 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		}
 	#endif
 	}
+	// write the pipeline cache now, not only on close, a start given up on never does
+	if ( this->device ) this->device->savePipelineCacheAsync();
 }
+void ext::vulkan::DeferredRenderMode::giStart( const GraphicDescriptor& shading, const GraphicDescriptor& passes ) {
+	giPending = true;
+	giFailed = false;
+	giTasks = 2;
+	giStarted = std::chrono::steady_clock::now();
+	// `engine.scenes.gi.debug.compile delay` in ms: a slow compile, to see the frame before the swap
+	const size_t delay = uf::config["engine"]["scenes"]["gi"]["debug"]["compile delay"].as<size_t>( 0 );
+	for ( const auto& descriptor : { shading, passes } ) {
+		ext::vulkan::async::schedule( this, FMT_FORMAT("pipeline {}", descriptor.pipeline ), [this, descriptor, delay]{
+			if ( delay > 0 ) std::this_thread::sleep_for( std::chrono::milliseconds( delay ) );
+			return blitter.initializePipeline( descriptor ).pipeline != VK_NULL_HANDLE;
+		}, [this]( bool succeeded ){ this->giDone( succeeded ); } );
+	}
+}
+void ext::vulkan::DeferredRenderMode::giDone( bool succeeded ) {
+	if ( !succeeded ) giFailed = true;
+	if ( giTasks > 0 && --giTasks > 0 ) return;
+	giPending = false;
+	if ( giFailed ) {
+		UF_MSG_ERROR("The GI's pipelines could not be made: it is not drawn with");
+		return;
+	}
+	giReady = true;
+	if ( this->device ) this->device->savePipelineCacheAsync();
+	this->rebuild = true;
+	uf::gi::warmFrames = std::max<uint32_t>( uf::gi::warmFrames, 300 );
+	UF_MSG_DEBUG_IN(Render, "The GI's pipelines are compiled ({} ms): it is drawn with", std::chrono::duration_cast<std::chrono::milliseconds>( std::chrono::steady_clock::now() - giStarted ).count());
+}
+
 void ext::vulkan::DeferredRenderMode::tick() {
+	ext::vulkan::async::poll();
 	ext::vulkan::RenderMode::tick();
 	
 	bool resized = (this->width == 0 && this->height == 0 && ext::vulkan::states::resized) || this->resized;
@@ -695,6 +784,8 @@ void ext::vulkan::DeferredRenderMode::render() {
 	this->executed = true;
 }
 void ext::vulkan::DeferredRenderMode::destroy() {
+	ext::vulkan::async::cancel( this );
+	giPending = giReady = giFailed = false;
 	forwardRenderTarget.destroy();
 
 	// cleanup
@@ -751,6 +842,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 	
 	auto& scene = uf::scene::getCurrentScene();
 	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
+	auto& storage = uf::graph::getStorage( scene );
 
 	auto& commands = getCommands();
 
@@ -920,10 +1012,11 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				computeBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 				vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &computeBarrier, 0, nullptr, 0, nullptr );
 
-				auto& shader = blitter.material.getShader("compute", "deferred");
+				const char* shadingName = giReady ? "deferred-gi" : "deferred";
+				auto& shader = blitter.material.getShader("compute", shadingName);
 				ext::vulkan::GraphicDescriptor descriptor = blitter.descriptor;
 				descriptor.renderMode = "";
-				descriptor.pipeline = "deferred";
+				descriptor.pipeline = shadingName;
 				descriptor.bind.width = width;
 				descriptor.bind.height = height;
 				descriptor.bind.depth = metadata.eyes;
@@ -934,9 +1027,64 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
 				::transitionAttachmentsTo( this, shader, commandBuffer, frame );
 
+				// radiance of the world's grid for this frame's lights and shadow maps
+				if ( giReady && uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && storage.giPass.surface > 0 ) {
+					const uint32_t P = uf::gi::GI_CASCADE_PROBES;
+					const bool dynamicNow = uf::gi::dynamicOn() && uf::gi::dynamicActive;
+					// dynamic bricks with any voxels, passes take GI_DYNAMIC_POOL threads and step on
+					const uint32_t dynamicBricks = dynamicNow ? uf::gi::GI_DYNAMIC_POOL * 512 : 1, dynamicTriangles = dynamicNow ? std::max( 1u, std::min( uf::gi::dynamicTriangles, uf::gi::GI_DYNAMIC_TRIANGLES ) ) * uf::gi::GI_DYNAMIC_LANES : 1;
+					const auto dynamicLevel = [&]( uint32_t level ) { return dynamicNow ? ( uf::gi::GI_DYNAMIC_VOXELS >> ( 3 * level ) ) : 1u; };
+					const uint32_t threads[uf::gi::GI_PASSES + uf::gi::GI_CASCADE_PASSES] = { dynamicNow ? uf::gi::GI_DYNAMIC_BRICKS : 1, dynamicTriangles, dynamicBricks, storage.giPass.surface, dynamicBricks, storage.giPass.bricks * 73, storage.giPass.lattice[0], storage.giPass.lattice[1], storage.giPass.lattice[2], storage.giPass.lattice[3], dynamicNow ? uf::gi::GI_DYNAMIC_POOL * 73 : 1, dynamicLevel( 4 ), dynamicLevel( 5 ), dynamicLevel( 6 ), uf::gi::PROXIES * 6 * uf::gi::GI_PROXY_FACE, uf::gi::GI_CASCADE_PROBE_COUNT, ( P >> 3 ) * ( P >> 3 ) * ( P >> 3 ) * 1024, ( P >> 2 ) * ( P >> 2 ) * ( P >> 2 ) * 256, ( P >> 1 ) * ( P >> 1 ) * ( P >> 1 ) * 64, P * P * P * 16 };
+					// passes in groups with no reads of another's writes: one barrier per group, may overlap
+					// 1 to 3 voxelize, 4 light static, 5 + 16 moving and probes, 15 shapes, 6 to 10 static levels, 11 to 14 dynamic, 17 to 20 cascades
+					static const uint32_t groups[][3] = { { 1, 0, 0 }, { 2, 0, 0 }, { 3, 0, 0 }, { 4, 0, 0 }, { 5, 16, 0 }, { 15, 0, 0 }, { 6, 11, 17 }, { 7, 12, 18 }, { 8, 13, 19 }, { 9, 14, 20 }, { 10, 0, 0 } };
+					const uint32_t last = uf::gi::GI_PASSES + ( uf::gi::cascadesOn() ? uf::gi::GI_CASCADE_PASSES : 0 );
+					for ( const auto& group : groups ) {
+						uint32_t recorded[3] = { 0, 0, 0 }, count = 0;
+						for ( uint32_t pass : group ) {
+							if ( pass == 0 || last < pass ) continue;
+							if ( !dynamicNow && ( pass <= 3 || pass == 5 || ( 11 <= pass && pass <= 14 ) ) ) continue;
+							if ( pass == 15 && !uf::config["engine"]["scenes"]["gi"]["debug"]["proxies"].as<bool>( false ) ) continue;
+							recorded[count++] = pass;
+						}
+						if ( count == 0 ) continue;
+						VkMemoryBarrier giBarrier = {};
+						giBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+						giBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+						giBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+						vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &giBarrier, 0, nullptr, 0, nullptr );
+						for ( uint32_t k = 0; k < count; ++k ) {
+							const uint32_t pass = recorded[k];
+							ext::vulkan::GraphicDescriptor giDescriptor = descriptor;
+							giDescriptor.pipeline = "gi";
+							giDescriptor.constant = pass;
+							giDescriptor.bind.width = uf::gi::GI_PASS_WIDTH;
+							giDescriptor.bind.height = std::max<uint32_t>( 1, ( threads[pass - 1] + uf::gi::GI_PASS_WIDTH - 1 ) / uf::gi::GI_PASS_WIDTH );
+							giDescriptor.bind.depth = 1;
+							device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "gi" );
+							blitter.record(commandBuffer, giDescriptor, 0, 0, frame);
+						}
+						// `profile summary` zones: what moves voxelized (1 to 3), static voxels lit (4), what moves with the probes (5), levels with cascades (6 to 14, 17 to 20)
+						switch ( recorded[0] ) {
+							case 1: this->gpuMark( commandBuffer, frame, "gi dynamic clear" ); break;
+							case 2: this->gpuMark( commandBuffer, frame, "gi dynamic triangles" ); break;
+							case 3: this->gpuMark( commandBuffer, frame, "gi dynamic resolve" ); break;
+							case 4: this->gpuMark( commandBuffer, frame, "gi static radiance" ); break;
+							case 5: case 16: this->gpuMark( commandBuffer, frame, "gi dynamic radiance and probes" ); break;
+							case 10: this->gpuMark( commandBuffer, frame, "gi levels and cascades" ); break;
+						}
+					}
+					VkMemoryBarrier giDone = {};
+					giDone.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+					giDone.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+					giDone.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+					vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &giDone, 0, nullptr, 0, nullptr );
+				}
+
 				// dispatch compute shader				
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "deferred" );
 				blitter.record(commandBuffer, descriptor, 0, 0, frame);
+				this->gpuMark( commandBuffer, frame, "deferred shading" );
 
 				// transition attachments back to shader read layouts
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );

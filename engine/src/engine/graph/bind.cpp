@@ -18,7 +18,6 @@
 #include <uf/utils/math/physics/broadphase/bvh.h>
 
 #include <uf/engine/ext.h>
-#include "../ext/voxelizer/behavior.h" // yucky
 
 #if UF_ENV_DREAMCAST
 	#define UF_DEBUG_TIMER_MULTITRACE_START(...) UF_TIMER_MULTITRACE_START(__VA_ARGS__)
@@ -192,17 +191,14 @@ namespace graphdetail {
 				size_t maxTextures = storage.textures.map.size();
 				size_t maxCubemaps = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(128);
 				size_t maxTextures3D = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as<size_t>(128);
-				uint32_t maxRegions = sceneTextures.voxels.id.size();
 
 				shader.setSpecializationConstants({
 					{ "TEXTURES", maxTextures },
 					{ "CUBEMAPS", maxCubemaps },
-					{ "REGIONS", maxRegions },
 				});
 				shader.setDescriptorCounts({
 					{ "samplerTextures", maxTextures },
 					{ "samplerCubemaps", maxCubemaps },
-					{ "voxelOutput", maxRegions },
 				});
 			#endif
 			}
@@ -245,46 +241,6 @@ namespace graphdetail {
 
 			// compute shader
 			auto& shader = graphic.material.getShader("compute", uf::renderer::settings::pipelines::names::culling);
-		}
-		// vxgi pipeline
-		if ( uf::renderer::settings::pipelines::vxgi ) {
-			uf::stl::string geometryShaderFilename = graphMetadataJson["shaders"][uf::renderer::settings::pipelines::names::vxgi]["geometry"].as<uf::stl::string>("/graph/voxelize/geom.spv"); {
-				geometryShaderFilename = entity.resolveURI( geometryShaderFilename, root );
-			}
-			uf::stl::string fragmentShaderFilename = graphMetadataJson["shaders"][uf::renderer::settings::pipelines::names::vxgi]["fragment"].as<uf::stl::string>("/graph/voxelize/frag.spv"); if ( geometryShaderFilename != "" ) {
-				fragmentShaderFilename = entity.resolveURI( fragmentShaderFilename, root );
-			}
-
-			graphic.material.metadata.autoInitializeUniformBuffers = false;
-			graphic.material.attachShader(fragmentShaderFilename, uf::renderer::enums::Shader::FRAGMENT, uf::renderer::settings::pipelines::names::vxgi);
-			graphic.material.metadata.autoInitializeUniformBuffers = true;
-			if ( geometryShaderFilename != "" && uf::renderer::device.enabledFeatures.geometryShader ) { // to-do: should cram in the attachShader itself
-				graphic.material.attachShader(geometryShaderFilename, uf::renderer::enums::Shader::GEOMETRY, uf::renderer::settings::pipelines::names::vxgi);
-			}
-
-			uint32_t maxTextures = texture2Ds;
-			uint32_t maxRegions = sceneTextures.voxels.id.size();
-
-			// fragment shader
-			{
-				auto& shader = graphic.material.getShader("fragment", uf::renderer::settings::pipelines::names::vxgi);
-				shader.setSpecializationConstants({
-					{ "TEXTURES", maxTextures },
-					{ "REGIONS", maxRegions },
-				});
-				shader.setDescriptorCounts({
-					{ "samplerTextures", maxTextures },
-					{ "voxelId", maxRegions },
-					{ "voxelNormal", maxRegions },
-					{ "voxelRadiance", maxRegions },
-					{ "voxelOutput", maxRegions },
-				});
-
-				for ( auto& t : sceneTextures.voxels.id ) shader.textures.emplace_back().aliasTexture(t);
-				for ( auto& t : sceneTextures.voxels.normal ) shader.textures.emplace_back().aliasTexture(t);
-				for ( auto& t : sceneTextures.voxels.radiance ) shader.textures.emplace_back().aliasTexture(t);
-				for ( auto& t : sceneTextures.voxels.output ) shader.textures.emplace_back().aliasTexture(t);
-			}
 		}
 		// baking pipeline
 		if ( graphMetadataJson["baking"]["enabled"].as<bool>() ) {
@@ -484,30 +440,6 @@ namespace graphdetail {
 			shader.textures.emplace_back().aliasTexture( storage.buffers.depthPyramid );
 		}
 
-		// vxgi pipeline
-		if ( uf::renderer::settings::pipelines::vxgi ) {	
-			// geom
-			{
-				auto& shader = graphic.material.getShader("geometry", uf::renderer::settings::pipelines::names::vxgi);
-
-				resetBuffers( shader );
-				shader.aliasBuffer( "region", storage.buffers.region );
-			}
-			// fragment shader
-			{
-				auto& shader = graphic.material.getShader("fragment", uf::renderer::settings::pipelines::names::vxgi);
-				
-				// bind buffers
-				resetBuffers( shader );
-				shader.aliasBuffer( "drawCommands", storage.buffers.drawCommands );
-				shader.aliasBuffer( "instance", storage.buffers.instance );
-				shader.aliasBuffer( "addresses", storage.buffers.addresses );
-				shader.aliasBuffer( "material", storage.buffers.material );
-				shader.aliasBuffer( "texture", storage.buffers.texture );
-				shader.aliasBuffer( "light", storage.buffers.light );
-				shader.aliasBuffer( "region", storage.buffers.region );
-			}
-		}
 		// baking pipeline
 		if ( graphic.material.hasShader("vertex", "baking") ) {
 			// vertex shader

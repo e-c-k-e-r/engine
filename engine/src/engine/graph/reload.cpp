@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/gi/static.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/material.h>
@@ -18,7 +19,6 @@
 #include <uf/utils/math/physics/broadphase/bvh.h>
 
 #include <uf/engine/ext.h>
-#include "../ext/voxelizer/behavior.h" // yucky
 
 #if UF_ENV_DREAMCAST
 	#define UF_DEBUG_TIMER_MULTITRACE_START(...) UF_TIMER_MULTITRACE_START(__VA_ARGS__)
@@ -441,6 +441,9 @@ void uf::graph::reload( pod::Graph& graph ) {
 			if ( bvhValid && !rebuildBvh ) uf::bvh::flagAsActive( bvh, ctx->updatedCommands );
 
 			mesh.updateDescriptor();
+		#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+			uf::gi::meshChanged( graph, ctx->meshID );
+		#endif
 			if ( rebuildBvh ) {
 				uf::bvh::build( bvh, mesh );
 			}
@@ -473,6 +476,10 @@ void uf::graph::reload( pod::Graph& graph ) {
 				ctx->bvhRawBuffer.clear();
 				ctx->bvhRawBuffer.shrink_to_fit();
 			}
+
+		#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+			uf::gi::meshChanged( graph, ctx->meshID );
+		#endif
 
 			for ( auto nodeID : ctx->deps ) {
 				uf::graph::reload( graph, graph.nodes[nodeID] );
@@ -707,86 +714,6 @@ void uf::graph::reload( pod::Graph& graph ) {
 	if ( !readQueue.empty() ) {
 		executing = true;
 	}
-/*
-	// to-do: finish implementing
-	if ( uf::renderer::settings::pipelines::vxgi ) {
-		auto& scene = uf::scene::getCurrentScene();
-	//	auto& metadataVxgi = // to-do: bind settings properly, can probably just fill it out with a dummy struct to test with for the moment
-		struct {
-			pod::Vector3f voxelSize = { 64, 64, 64 };
-			size_t cascades = 256;
-		} metadataVxgi;
-
-		storage.regions.clear();
-		struct RegionBounds {
-			pod::Vector3f min = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
-			pod::Vector3f max = {-std::numeric_limits<float>::max(),-std::numeric_limits<float>::max(),-std::numeric_limits<float>::max() };
-			bool initialized = false; // could probably just check if min/max are not max/-max'd
-		};
-		uf::stl::unordered_map<int32_t, RegionBounds> sectors;
-		uf::stl::unordered_map<int32_t, uint32_t> indexMap;
-
-		for ( auto& node : graph.nodes ) {
-			if ( !(0 <= node.mesh && node.mesh < graph.meshes.size()) ) continue;
-			if ( !node.entity ) continue;
-
-			auto& entity = node.entity->as<uf::Object>();
-			auto& transform = entity.getComponent<pod::Transform<>>();
-			auto worldTransform = uf::transform::flatten( transform );
-			auto model = uf::transform::model( transform );
-
-			auto& key = graph.primitives[node.mesh];
-			auto& primitives = storage.primitives.map[key];
-
-			for ( auto& primitive : primitives ) {
-				int32_t regionID = primitive.instance.lightmapID;
-				if ( regionID < 0 ) continue;
-
-				auto& bounds = primitive.instance.bounds;
-				auto& sector = sectors[regionID];
-
-				pod::Vector3f corners[8] = {
-					{bounds.min.x, bounds.min.y, bounds.min.z},
-					{bounds.max.x, bounds.min.y, bounds.min.z},
-					{bounds.min.x, bounds.max.y, bounds.min.z},
-					{bounds.max.x, bounds.max.y, bounds.min.z},
-					{bounds.min.x, bounds.min.y, bounds.max.z},
-					{bounds.max.x, bounds.min.y, bounds.max.z},
-					{bounds.min.x, bounds.max.y, bounds.max.z},
-					{bounds.max.x, bounds.max.y, bounds.max.z}
-				};
-
-				for ( int c = 0; c < 8; ++c ) {
-					pod::Vector3f transformed = uf::matrix::multiply( model, corners[c], 1.0f );
-					sector.min = uf::vector::min( sector.min, transformed );
-					sector.max = uf::vector::max( sector.max, transformed );
-				}
-				sector.initialized = true;
-			}
-		}
-
-		for ( auto& [regionID, sector] : sectors ) {
-			if ( !sector.initialized ) continue;
-			if ( indexMap.count(regionID) == 0 ) {
-				uint32_t nextIndex = storage.regions.size();
-				if ( nextIndex >= metadataVxgi.cascades ) continue;
-				indexMap[regionID] = nextIndex;
-			}
-
-			float padding = 2.0f;
-			pod::Region region = {};
-			region.minBounds = sector.min - padding;
-			region.maxBounds = sector.max + padding;
-			region.size = metadataVxgi.voxelSize.x;
-			region.index = indexMap[regionID];
-
-			storage.regions.emplace_back( region );
-			if ( storage.regions.size() >= metadataVxgi.cascades ) break;
-		}
-
-		storage.stale = true;
-	}
-*/
 
 	uf::asset::processIO( readQueue, true, false ); // async, wait
 }

@@ -170,46 +170,28 @@ void ext::LightBehavior::tick( uf::Object& self ) {
 	const uint32_t token = this->wakeToken();
 	auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
 	auto& metadataJson = this->getComponent<uf::Serializer>();
-	if ( this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
-		auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
-		renderMode.setTarget("");
-	}
 	// limit updating our shadow map
 #if UF_USE_VULKAN
 	if ( this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
 		auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
-		// enable renderer every X seconds
-		if ( metadata.renderer.limiter > 0 ) {
-			UF_MSG_DEBUG_IN(Scene, "limiter={}, timer={}, execute={}", metadata.renderer.limiter, metadata.renderer.timer, renderMode.execute );
-			if ( metadata.renderer.timer > metadata.renderer.limiter ) {
-				metadata.renderer.timer = 0;
-				renderMode.execute = true;
-				renderMode.metadata.limiter.execute = true;
-			} else {
-				metadata.renderer.timer = metadata.renderer.timer + uf::physics::time::delta;
-				renderMode.execute = false;
-				renderMode.metadata.limiter.execute = false;
+		// round robin, enable if it's the light's current turn
+		if ( metadata.renderer.mode == "round robin" ) {
+			if ( ::roundRobin.current < ::roundRobin.lights.size() ) {
+				renderMode.execute = ::roundRobin.lights[::roundRobin.current] == this;
+				renderMode.metadata.limiter.execute = ::roundRobin.lights[::roundRobin.current] == this;
 			}
-		} else {
-			// round robin, enable if it's the light's current turn
-			if ( metadata.renderer.mode == "round robin" ) {
-				if ( ::roundRobin.current < ::roundRobin.lights.size() ) {
-					renderMode.execute = ::roundRobin.lights[::roundRobin.current] == this;
-					renderMode.metadata.limiter.execute = ::roundRobin.lights[::roundRobin.current] == this;
-				}
-			// render only if the light is used
-			} else if ( metadata.renderer.mode == "occlusion" ) {
-				renderMode.execute = metadata.renderer.rendered;
-				renderMode.metadata.limiter.execute = metadata.renderer.rendered;
-			// light baking, but sadly re-bakes every time the command buffer is recorded
-			} else if ( metadata.renderer.mode == "once" ) {
-				renderMode.execute = !metadata.renderer.rendered;
-				renderMode.metadata.limiter.execute = !metadata.renderer.rendered;
-				
-				metadata.renderer.rendered = true;
-			} else if ( metadata.renderer.mode == "in-range" ) {
-				metadata.renderer.rendered = false;
-			}
+		// render only if the light is used
+		} else if ( metadata.renderer.mode == "occlusion" ) {
+			renderMode.execute = metadata.renderer.rendered;
+			renderMode.metadata.limiter.execute = metadata.renderer.rendered;
+		// light baking, but sadly re-bakes every time the command buffer is recorded
+		} else if ( metadata.renderer.mode == "once" ) {
+			renderMode.execute = !metadata.renderer.rendered;
+			renderMode.metadata.limiter.execute = !metadata.renderer.rendered;
+			
+			metadata.renderer.rendered = true;
+		} else if ( metadata.renderer.mode == "in-range" ) {
+			metadata.renderer.rendered = false;
 		}
 		// skip if we're handling the camera view matrix position ourselves
 		if ( /*renderMode.execute*/ renderMode.metadata.limiter.execute && !metadata.renderer.external ) {
@@ -267,7 +249,6 @@ void ext::LightBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& 
 	serializer["light"]["global"] = /*this->*/global;
 	serializer["system"]["renderer"]["mode"] = /*this->*/renderer.mode;
 	serializer["light"]["external update"] = /*this->*/renderer.external;
-//	serializer["system"]["renderer"]["timer"] = /*this->*/renderer.limiter;
 	switch ( abs(/*this->*/type) ) {
 		case 0: serializer["light"]["type"] = "point"; break;
 		case 1: serializer["light"]["type"] = "point"; break;
@@ -298,7 +279,6 @@ void ext::LightBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer
 	/*this->*/renderer.mode = serializer["system"]["renderer"]["mode"].as(/*this->*/renderer.mode);
 //	/*this->*/renderer.rendered = false;
 	/*this->*/renderer.external = serializer["light"]["external update"].as(/*this->*/renderer.external);
-//	/*this->*/renderer.limiter = serializer["system"]["renderer"]["timer"].as<float>(/*this->*/renderer.limiter);
 
 	if ( serializer["light"]["type"].is<int32_t>() ) {
 		/*this->*/type = serializer["light"]["type"].as(/*this->*/type);

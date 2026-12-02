@@ -149,11 +149,20 @@ endif
 # matrices are column major so they line up with what the engine uploads (note that Slang indexes them as [row][column])
 # every shader's `.spv.d` is what Slang says it read (the headers it includes), so a change to a `.slangh` rebuilds what includes it: the dependency lists are made with the shader, with
 # the paths relative to here (Slang writes them absolute, which breaks when the tree moves)
+# (the deferred shading is one entry point with the shading and every pass of the GI in it, and what the optimizer does to a call of a function is put the function there: 2.2 MB of it from 0.3, which a driver spends a
+# minute or more compiling where it spends under half that for what Slang made, for the same frames at the same speed. So it is left as Slang made it; the shaders that are small keep the optimizer)
+SPV_OPTIMIZE ?= 1
+# (the shaders are made with the views of the GI that a developer looks at only when asked: `make shaders GI_DEBUG=1`, after the ones that were made without are removed)
+GI_DEBUG ?= 0
+# (and how the GI is given to a driver, see comp.slangh: loops that are not unrolled)
+GI_UNROLL ?= 1
+bin/data/shaders/display/deferred/comp/%.spv: SPV_OPTIMIZE :=
+bin/data/shaders/display/gi/%.spv: SPV_OPTIMIZE :=
 %.spv: %.slang
-	$(SLANGC) -target spirv -profile spirv_1_3 -O0 -preserve-params -matrix-layout-column-major -warnings-disable 41012 -I engine/inc -depfile $@.d -o $@ $<
+	$(SLANGC) -target spirv -profile spirv_1_3 -O0 -preserve-params -matrix-layout-column-major -warnings-disable 41012 -DGI_DEBUG=$(GI_DEBUG) -DGI_UNROLL=$(GI_UNROLL) -I engine/inc -depfile $@.d -o $@ $<
 	@-sed -i "s#$(CURDIR)/##g" $@.d
 	@-$(SPV_LINTER) $@
-	@-$(SPV_OPTIMIZER) --preserve-bindings --preserve-spec-constants -O $@ -o $@
+	@-$(if $(SPV_OPTIMIZE),$(SPV_OPTIMIZER) --max-id-bound=16777215 --preserve-bindings --preserve-spec-constants -O $@ -o $@)
 
 # a header that is gone (renamed, deleted) is rebuilt for, not an error about a missing prerequisite
 %.slangh: ;

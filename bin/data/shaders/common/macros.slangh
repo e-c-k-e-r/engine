@@ -1,9 +1,6 @@
 #pragma once
 
 // shader features default to off unless the including shader enabled them
-#ifndef VXGI
-	#define VXGI 0
-#endif
 #ifndef RT
 	#define RT 0
 #endif
@@ -91,7 +88,7 @@
 	#define USE_CAMERA_VIEWPORT 0
 #endif
 #ifndef VIEW_MATRIX
-#if VXGI || !USE_CAMERA_VIEWPORT
+#if !USE_CAMERA_VIEWPORT
 	#define VIEW_MATRIX ubo.eyes[surface.pass].view
 #else
 	#define VIEW_MATRIX camera.viewport[surface.pass].view
@@ -104,10 +101,6 @@
 #endif
 #ifndef USE_LIGHTMAP
 	#define USE_LIGHTMAP 1
-#endif
-#if VXGI
-	#define VXGI_NDC 1
-	#define VXGI_SHADOWS 0
 #endif
 
 /*
@@ -213,5 +206,5 @@ static const float LIGHTMAP_GAMMA = 1.0;
 #define UBO_RENDER_MODE_METALLIC 0x0007
 #define UBO_RENDER_MODE_ROUGHNESS 0x0008
 #define UBO_RENDER_MODE_OCCLUSION 0x0009
-#define UBO_RENDER_MODE_VXGI 0x000A
 #define UBO_RENDER_MODE_MOTION 0x000B
+#define UBO_RENDER_MODE_GI_STATIC 0x000C

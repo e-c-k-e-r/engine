@@ -1,6 +1,7 @@
 #pragma once
 
 #include <uf/ext/vulkan/rendermode.h>
+#include <chrono>
 
 namespace ext {
 	namespace vulkan {
@@ -18,6 +19,13 @@ namespace ext {
 			virtual void tick();
 			virtual void render();
 			virtual void destroy();
+
+			// GI pipelines compile on workers and are swapped in when done
+			bool giPending = false, giReady = false, giFailed = false;
+			size_t giTasks = 0;
+			std::chrono::steady_clock::time_point giStarted;
+			void giStart( const GraphicDescriptor& shading, const GraphicDescriptor& passes );
+			void giDone( bool succeeded );
 		};
 	}
 }

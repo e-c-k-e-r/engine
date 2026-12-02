@@ -1,0 +1,335 @@
+#include <uf/engine/gi/static.h>
+
+#if !UF_ENV_DREAMCAST
+#include <uf/utils/mesh/mesh.h>
+#include <uf/utils/math/transform.h>
+#include <uf/utils/math/matrix.h>
+#include <uf/utils/renderer/renderer.h>
+#include <uf/engine/ext.h>
+#include <uf/utils/serialize/serializer.h>
+#include <uf/engine/object/object.h>
+#include <uf/utils/math/physics.h>
+#include <cstring>
+#include <climits>
+#include <cmath>
+#include <algorithm>
+#include <chrono>
+
+namespace {
+	pod::Matrix4f worldOf( const pod::Graph& graph, const pod::Node& node ) {
+		pod::Matrix4f model = uf::matrix::identity();
+		int32_t at = node.index;
+		for ( size_t depth = 0; 0 <= at && at < (int32_t) graph.nodes.size() && depth < 64; ++depth, at = graph.nodes[at].parent ) model = uf::matrix::multiply( uf::transform::model( graph.nodes[at].transform ), model );
+		return model;
+	}
+
+	// the triangles of a draw of a mesh, in the world, into `grid`: how many
+	size_t addDraw( uf::gi::BrickGrid& grid, const uf::Mesh::View& view, const pod::Matrix4f& model, uint32_t material, int32_t lightmap ) {
+		const auto& positions = view["position"]; const auto& indices = view["index"];
+		const bool hasNormals = view.has( "normal" ) && view["normal"].valid();
+		const bool hasSt = lightmap >= 0 && view.has( "st" ) && view["st"].valid();
+		size_t added = 0;
+		const size_t triangles = view.index.count / 3;
+		for ( size_t t = 0; t < triangles; ++t ) {
+			uf::gi::Triangle triangle;
+			pod::Vector3f shading = {};
+			for ( size_t i = 0; i < 3; ++i ) {
+				const size_t index = uf::mesh::fetchIndex( view, indices, t * 3 + i );
+				triangle.points[i] = uf::matrix::multiply<float>( model, uf::mesh::fetchVertex( view, positions, index ), 1.0f );
+				if ( hasNormals ) shading += uf::mesh::fetchVertex( view, view["normal"], index );
+				if ( hasSt ) triangle.st[i] = uf::mesh::fetchVertexAttribute<pod::Vector2f>( view, view["st"], index );
+			}
+			const pod::Vector3f geometric = uf::vector::cross( triangle.points[1] - triangle.points[0], triangle.points[2] - triangle.points[0] );
+			if ( uf::vector::dot( geometric, geometric ) < 1.0e-12f ) continue; // a sliver: it is no surface
+			shading = uf::matrix::multiply<float>( model, shading, 0.0f );
+			triangle.normal = uf::vector::dot( shading, shading ) > 1.0e-8f ? uf::vector::normalize( shading ) : uf::vector::normalize( geometric );
+			triangle.material = material;
+			triangle.lightmap = hasSt ? lightmap : -1;
+			grid.add( triangle );
+			++added;
+		}
+		return added;
+	}
+}
+
+size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
+#if UF_USE_VULKAN
+	if ( !uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) return 0;
+	auto& storage = uf::graph::getStorage( graph );
+	const float voxelSize = uf::config["engine"]["scenes"]["gi"]["voxel"].as<float>( 0.25f );
+	const uint32_t band = uf::config["engine"]["scenes"]["gi"]["band"].as<uint32_t>( 3 );
+	if ( !storage.giWorld ) storage.giWorld = std::make_shared<StaticWorld>();
+	auto& world = *storage.giWorld;
+	std::lock_guard<std::mutex> lock( world.mutex );
+
+	size_t rebuilt = 0;
+	for ( auto& node : graph.nodes ) {
+		if ( !( 0 <= node.mesh && node.mesh < (int32_t) graph.meshes.size() ) ) continue;
+		if ( 0 <= meshID && node.mesh != meshID ) continue;
+		if ( !( node.name == "worldspawn" || node.metadata["gi"]["static"].as<bool>( false ) ) ) continue;
+
+		auto meshIt = storage.meshes.map.find( graph.meshes[node.mesh] );
+		auto primitivesIt = storage.primitives.map.find( graph.primitives[node.mesh] );
+		if ( meshIt == storage.meshes.map.end() ) continue;
+		auto& mesh = meshIt->second;
+		mesh.updateDescriptor();
+		const uf::stl::vector<pod::Primitive>* primitives = primitivesIt == storage.primitives.map.end() ? NULL : &primitivesIt->second;
+		const pod::Matrix4f model = worldOf( graph, node );
+
+		// the draws that are loaded, by the slice they are of
+		uf::stl::unordered_map<uint32_t, uf::stl::vector<uint32_t>> draws;
+		for ( size_t viewID = 0; viewID < mesh.buffer_views.size(); ++viewID ) {
+			const auto& view = mesh.buffer_views[viewID];
+			if ( !view.has( "position" ) || !view.has( "index" ) || !view["position"].valid() || !view["index"].valid() || view.index.count < 3 ) continue; // what is not loaded: a graph that streams
+			draws[primitives && viewID < primitives->size() ? (*primitives)[viewID].instance.auxID : 0].emplace_back( (uint32_t) viewID );
+		}
+
+		const uf::stl::string prefix = FMT_FORMAT( "{}:", node.index );
+		for ( auto& [slice, ids] : draws ) {
+			const uf::stl::string key = FMT_FORMAT( "{}{}", prefix, slice );
+			uint64_t signature = 1469598103934665603ull;
+			for ( uint32_t id : ids ) for ( uint32_t word : { id, (uint32_t) mesh.buffer_views[id].index.count, (uint32_t) mesh.buffer_views[id].index.first } ) signature = ( signature ^ word ) * 1099511628211ull;
+			auto it = world.slices.find( key );
+			if ( it != world.slices.end() && it->second.signature == signature ) continue;
+
+			auto& made = world.slices[key];
+			made.grid = BrickGrid( voxelSize, band );
+			made.grid.owner = [slice]( const pod::Vector3f& ) { return (uint32_t) slice; };
+			made.triangles = 0;
+			for ( uint32_t id : ids ) made.triangles += addDraw( made.grid, mesh.buffer_views[id], model, primitives && id < primitives->size() && 0 <= (*primitives)[id].instance.materialID ? (uint32_t) (*primitives)[id].instance.materialID : 0, primitives && id < primitives->size() ? (*primitives)[id].instance.lightmapID : -1 );
+			made.signature = signature;
+			++rebuilt;
+		}
+		uf::stl::vector<uf::stl::string> gone;
+		for ( auto& [key, slice] : world.slices ) {
+			if ( !key.starts_with( prefix ) ) continue;
+			if ( draws.find( (uint32_t) std::strtoul( key.c_str() + prefix.size(), NULL, 10 ) ) == draws.end() ) gone.emplace_back( key );
+		}
+		for ( auto& key : gone ) { world.slices.erase( key ); ++rebuilt; }
+	}
+	if ( rebuilt > 0 ) storage.giStaticDirty = true;
+	return rebuilt;
+#else
+	return 0;
+#endif
+}
+
+bool uf::gi::cascadesOn() {
+#if UF_USE_VULKAN
+	return uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && uf::config["engine"]["scenes"]["gi"]["cascades"].as<bool>( false );
+#else
+	return false;
+#endif
+}
+
+uint32_t uf::gi::warmFrames = 0;
+
+bool uf::gi::upload( pod::Graph::Storage& storage ) {
+#if UF_USE_VULKAN
+	if ( !storage.giStaticDirty || !storage.giWorld ) return false;
+	storage.giStaticDirty = false;
+	// what the shaders read is the slices merged (one grid: a brick two share is one)
+	const auto started = std::chrono::steady_clock::now();
+	{
+		std::lock_guard<std::mutex> lock( storage.giWorld->mutex );
+		auto merged = std::make_shared<BrickGrid>( uf::config["engine"]["scenes"]["gi"]["voxel"].as<float>( 0.25f ), uf::config["engine"]["scenes"]["gi"]["band"].as<uint32_t>( 3 ) );
+		for ( auto& [key, slice] : storage.giWorld->slices ) merged->merge( slice.grid );
+		storage.giStatic = merged;
+	}
+	const double mergeMs = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - started ).count();
+	const auto& grid = *storage.giStatic;
+	const auto& bricks = grid.bricks();
+	if ( bricks.empty() ) {
+		static const uint32_t nothing[GI_HEADER_WORDS] = {};
+		const bool changed = storage.giPass.surface != 0 || storage.giPass.bricks != 0;
+		storage.giPass = {};
+		return storage.buffers.giPages.update( (const void*) nothing, sizeof(nothing) ) || changed;
+	}
+
+	pod::Vector3i lo = { INT_MAX, INT_MAX, INT_MAX }, hi = { INT_MIN, INT_MIN, INT_MIN };
+	for ( const auto& brick : bricks ) for ( size_t k = 0; k < 3; ++k ) { lo[k] = std::min( lo[k], brick.cell[k] ); hi[k] = std::max( hi[k], brick.cell[k] ); }
+	const pod::Vector3ui dims = { uint32_t( hi.x - lo.x + 1 ), uint32_t( hi.y - lo.y + 1 ), uint32_t( hi.z - lo.z + 1 ) };
+	const uint64_t cells = uint64_t( dims.x ) * dims.y * dims.z;
+	const uint64_t voxelBytes = uint64_t( bricks.size() ) * BRICK_VOXELS * sizeof(Voxel);
+	const uint64_t radianceBytes = uint64_t( bricks.size() ) * GI_ENTRIES_PER_BRICK * 8;
+	const uint64_t limit = uf::renderer::device.properties.limits.maxStorageBufferRange;
+	// a cell for every lattice point suits a building, go sparse when huge
+	if ( cells > 0x4000000ull || ( cells + GI_HEADER_WORDS + bricks.size() * 3 ) * sizeof(uint32_t) > limit || voxelBytes > limit || radianceBytes > limit ) {
+		UF_MSG_ERROR( "GI static: {} bricks in {} x {} x {} cells ({} MiB of voxels) do not fit the buffers (the largest a shader can read is {} MiB): not uploaded", bricks.size(), dims.x, dims.y, dims.z, voxelBytes >> 20, limit >> 20 );
+		return false;
+	}
+
+	// coarser lattice levels (cells of 2, 4, 8, 16 bricks), each a radiance level for cones too wide for the bricks
+	uint32_t latticeOffset[GI_LATTICE_LEVELS] = {}; uint32_t latticeCells[GI_LATTICE_LEVELS] = {}; uint64_t latticeEntries = 0;
+	for ( uint32_t k = 0; k < GI_LATTICE_LEVELS; ++k ) {
+		const uint64_t n = uint64_t( ( dims.x + ( 1u << ( k + 1 ) ) - 1 ) >> ( k + 1 ) ) * uint64_t( ( dims.y + ( 1u << ( k + 1 ) ) - 1 ) >> ( k + 1 ) ) * uint64_t( ( dims.z + ( 1u << ( k + 1 ) ) - 1 ) >> ( k + 1 ) );
+		latticeOffset[k] = uint32_t( latticeEntries ); latticeCells[k] = uint32_t( n ); latticeEntries += n;
+	}
+
+	// voxels at the surface bounce light, a radiance is made for them every frame
+	const int16_t surfaceLimit = int16_t( std::lround( 0.75f * grid.voxelSize() / grid.bandSize() * 32766.0f ) );
+	uf::stl::vector<uint32_t> surface;
+	uf::stl::vector<Voxel> voxels( bricks.size() * BRICK_VOXELS );
+	for ( size_t b = 0; b < bricks.size(); ++b ) {
+		std::memcpy( &voxels[b * BRICK_VOXELS], bricks[b].voxels, BRICK_VOXELS * sizeof(Voxel) );
+		for ( uint32_t v = 0; v < BRICK_VOXELS; ++v ) {
+			const int16_t d = bricks[b].voxels[v].distance;
+			if ( d != VOXEL_UNKNOWN && std::abs( d ) <= surfaceLimit ) surface.emplace_back( uint32_t( b * BRICK_VOXELS + v ) );
+		}
+	}
+
+	uf::gi::warmFrames = 300;
+	uf::stl::vector<uint32_t> pages( GI_HEADER_WORDS + cells + bricks.size() * 3, 0xFFFFFFFFu );
+	auto bits = []( auto value ) { uint32_t out; static_assert( sizeof(out) == sizeof(value) ); std::memcpy( &out, &value, sizeof(out) ); return out; };
+	for ( uint32_t i = 0; i < GI_HEADER_WORDS; ++i ) pages[i] = 0;
+	pages[0] = 1;
+	pages[1] = bits( lo.x ); pages[2] = bits( lo.y ); pages[3] = bits( lo.z );
+	pages[4] = dims.x; pages[5] = dims.y; pages[6] = dims.z;
+	pages[7] = bits( grid.voxelSize() ); pages[8] = bits( grid.brickSize() ); pages[9] = bits( grid.bandSize() );
+	pages[10] = uint32_t( bricks.size() );
+	pages[11] = uint32_t( surface.size() );
+	pages[18] = cascadesOn() ? 1u : 0u;
+	pages[19] = bits( std::max( uf::config["engine"]["scenes"]["gi"]["cascade"]["spacing"].as<float>( 1.0f ), 0.05f ) );
+	pages[20] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["feedback"].as<float>( 0.0f ), 0.0f, 1.0f ) );
+	pages[22] = dynamicOn() ? 1u : 0u;
+	pages[21] = std::clamp( uf::config["engine"]["scenes"]["gi"]["spread"].as<uint32_t>( 4u ), 1u, 64u );
+	pages[17] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["lightmapped"].as<float>( 0.0f ), 0.0f, 1.0f ) );
+	for ( uint32_t k = 0; k < GI_LATTICE_LEVELS; ++k ) pages[12 + k] = latticeOffset[k];
+	pages[16] = uint32_t( GI_HEADER_WORDS + cells );
+	for ( size_t b = 0; b < bricks.size(); ++b ) {
+		const auto& brick = bricks[b];
+		pages[GI_HEADER_WORDS + uint64_t( brick.cell.x - lo.x ) + uint64_t( dims.x ) * ( uint64_t( brick.cell.y - lo.y ) + uint64_t( dims.y ) * uint64_t( brick.cell.z - lo.z ) )] = uint32_t( b );
+		pages[GI_HEADER_WORDS + cells + b * 3 + 0] = bits( brick.cell.x ); pages[GI_HEADER_WORDS + cells + b * 3 + 1] = bits( brick.cell.y ); pages[GI_HEADER_WORDS + cells + b * 3 + 2] = bits( brick.cell.z );
+	}
+
+	uf::stl::vector<uint64_t> radiance( bricks.size() * GI_ENTRIES_PER_BRICK, 0 ), lattice( latticeEntries, 0 );
+	if ( surface.empty() ) surface.emplace_back( 0 );
+
+	bool rebuild = false;
+	rebuild = storage.buffers.giPages.update( (const void*) pages.data(), pages.size() * sizeof(uint32_t) ) || rebuild;
+	rebuild = storage.buffers.giVoxels.update( (const void*) voxels.data(), voxels.size() * sizeof(Voxel) ) || rebuild;
+	rebuild = storage.buffers.giRadiance.update( (const void*) radiance.data(), radiance.size() * sizeof(uint64_t) ) || rebuild;
+	rebuild = storage.buffers.giLattice.update( (const void*) lattice.data(), lattice.size() * sizeof(uint64_t) ) || rebuild;
+	rebuild = storage.buffers.giSurface.update( (const void*) surface.data(), surface.size() * sizeof(uint32_t) ) || rebuild;
+	{
+		uf::stl::vector<uint64_t> cascades( cascadesOn() ? GI_CASCADE_ENTRIES : GI_PROXY_ENTRIES, 0 );
+		rebuild = storage.buffers.giCascades.update( (const void*) cascades.data(), cascades.size() * sizeof(uint64_t) ) || rebuild;
+	}
+
+	pod::Graph::Storage::GIPass pass;
+	pass.surface = pages[11]; pass.bricks = uint32_t( bricks.size() );
+	for ( uint32_t k = 0; k < GI_LATTICE_LEVELS; ++k ) pass.lattice[k] = latticeCells[k];
+	rebuild = std::memcmp( &pass, &storage.giPass, sizeof(pass) ) != 0 || rebuild;
+	storage.giPass = pass;
+
+	UF_MSG_INFO( "GI static: {} slices, {} bricks, {} known voxels ({} at the surface), a lattice of {} x {} x {} cells, {:.1f} MiB of voxels and {:.1f} MiB of radiance (merged in {:.0f} ms)", storage.giWorld->slices.size(), bricks.size(), grid.known(), pages[11], dims.x, dims.y, dims.z, voxelBytes / 1048576.0, radianceBytes / 1048576.0, mergeMs );
+	return rebuild;
+#else
+	return false;
+#endif
+}
+bool uf::gi::dynamicActive = false;
+uint32_t uf::gi::dynamicTriangles = 0;
+
+bool uf::gi::dynamicOn() {
+	return uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && uf::config["engine"]["scenes"]["gi"]["dynamic"].as<bool>( true );
+}
+
+bool uf::gi::dynamics( pod::Graph::Storage& storage, const uf::stl::vector<uint32_t>& instances, const uf::stl::vector<uint32_t>& triangles ) {
+#if UF_USE_VULKAN
+	bool rebuild = false;
+	if ( !dynamicOn() ) return false;
+	uf::stl::vector<uint32_t> list( 4, 0 );
+	uint32_t total = 0, count = 0;
+	for ( size_t i = 0; i < instances.size() && count < GI_DYNAMIC_INSTANCES; ++i ) {
+		if ( GI_DYNAMIC_TRIANGLES < total + triangles[i] ) continue; // what does not fit is not voxelized
+		list.emplace_back( instances[i] ); list.emplace_back( total );
+		total += triangles[i]; ++count;
+	}
+	list[0] = count; list[1] = total;
+	if ( ( 0 < count ) != dynamicActive ) UF_MSG_DEBUG( "gi: what moves: {} instances, {} triangles", count, total );
+	rebuild = ( 0 < count ) != dynamicActive || rebuild;
+	rebuild = total != dynamicTriangles || rebuild;
+	if ( total != dynamicTriangles ) warmFrames = std::max<uint32_t>( warmFrames, 120 );
+	dynamicActive = 0 < count;
+	dynamicTriangles = total;
+	rebuild = storage.buffers.giDynDraws.update( (const void*) list.data(), list.size() * sizeof(uint32_t) ) || rebuild;
+	static uf::stl::vector<uint32_t> field;
+	if ( storage.buffers.giDynamic.allocationInfo.size < GI_DYNAMIC_FIELD_WORDS * sizeof(uint32_t) ) {
+		field.assign( GI_DYNAMIC_FIELD_WORDS, 0u );
+		std::fill( field.begin(), field.begin() + GI_DYNAMIC_VOXELS, 0xFFFFFFFFu );
+		rebuild = storage.buffers.giDynamic.update( (const void*) field.data(), field.size() * sizeof(uint32_t) ) || rebuild;
+		field.assign( GI_DYNAMIC_RADIANCE * 2u, 0u );
+		rebuild = storage.buffers.giDynRadiance.update( (const void*) field.data(), field.size() * sizeof(uint32_t) ) || rebuild;
+		field.clear(); field.shrink_to_fit();
+	}
+	return rebuild;
+#else
+	return false;
+#endif
+}
+
+uint32_t uf::gi::gatherProxies( pod::Vector4f* center, pod::Vector4f* extent, pod::Vector4f* rotation, pod::Vector4f* albedo, uint32_t maxCount, const pod::Vector3f& eye ) {
+	struct Proxy { pod::Vector4f center, extent, rotation, albedo; float distance; };
+	STATIC_THREAD_LOCAL(uf::stl::vector<Proxy>, list);
+	if ( !uf::config["engine"]["scenes"]["gi"]["debug"]["proxies"].as<bool>( false ) ) return 0;
+	const auto& world = uf::physics::getWorld();
+	for ( const pod::PhysicsBody* body : world.bodies ) {
+		if ( !body || !body->entityTransform ) continue;
+		// movers: simulated or driven bodies, not the world, triggers or the player
+		const auto category = body->collider.category;
+		if ( ( category & ( pod::Collider::CATEGORY_STATIC | pod::Collider::CATEGORY_TRIGGER | pod::Collider::CATEGORY_PLAYER ) ) && !( category & pod::Collider::CATEGORY_RAGDOLL ) ) continue;
+		if ( body->inverseMass <= 0.0f && !body->activity.kinematic ) continue;
+		pod::Transform<> t = { .position = body->offsetPosition, .orientation = body->offsetOrientation, .scale = { 1, 1, 1 }, .reference = body->entityTransform };
+		t = uf::transform::flatten( t );
+		Proxy p;
+		switch ( body->collider.type ) {
+			case pod::ShapeType::SPHERE: {
+				const float r = body->collider.sphere.radius;
+				p.center = { t.position.x, t.position.y, t.position.z, 1.0f };
+				p.extent = { r, r, r, r };
+				p.rotation = { t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w };
+			} break;
+			case pod::ShapeType::CAPSULE: {
+				const auto& capsule = body->collider.capsule;
+				const pod::Vector3f up = uf::quaternion::rotate( t.orientation, capsule.up );
+				const float half = std::sqrt( uf::vector::magnitude( up ) );
+				if ( half < 1.0e-5f ) continue;
+				const pod::Vector3f axis = up / half;
+				// the shortest turn from y to the axis: the quaternion (cross( y, axis ), 1 + dot( y, axis ))
+				pod::Quaternion<> q = { axis.z, 0.0f, -axis.x, 1.0f + axis.y };
+				const float n = std::sqrt( q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w );
+				if ( n < 1.0e-5f ) q = { 1.0f, 0.0f, 0.0f, 0.0f }; else q = { q.x / n, q.y / n, q.z / n, q.w / n };
+				p.center = { t.position.x, t.position.y, t.position.z, 3.0f };
+				p.extent = { capsule.radius, half, capsule.radius, half + capsule.radius };
+				p.rotation = { q.x, q.y, q.z, q.w };
+			} break;
+			case pod::ShapeType::OBB: {
+				const auto& obb = body->collider.obb;
+				const pod::Vector3f c = uf::transform::apply( t, obb.center );
+				p.center = { c.x, c.y, c.z, 2.0f };
+				p.extent = { obb.extent.x, obb.extent.y, obb.extent.z, std::sqrt( uf::vector::magnitude( obb.extent ) ) };
+				p.rotation = { t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w };
+			} break;
+			default: {
+				const pod::Vector3f c = ( body->bounds.min + body->bounds.max ) * 0.5f, e = ( body->bounds.max - body->bounds.min ) * 0.5f;
+				p.center = { c.x, c.y, c.z, 2.0f };
+				p.extent = { e.x, e.y, e.z, std::sqrt( uf::vector::magnitude( e ) ) };
+				p.rotation = { 0.0f, 0.0f, 0.0f, 1.0f };
+			} break;
+		}
+		p.albedo = { 0.5f, 0.5f, 0.5f, 1.0f };
+		if ( body->object ) {
+			auto& json = body->object->getComponent<uf::Serializer>();
+			if ( ext::json::isArray( json["gi"]["albedo"] ) ) p.albedo = { json["gi"]["albedo"][0].as<float>( 0.5f ), json["gi"]["albedo"][1].as<float>( 0.5f ), json["gi"]["albedo"][2].as<float>( 0.5f ), 1.0f };
+		}
+		const pod::Vector3f d = { p.center.x - eye.x, p.center.y - eye.y, p.center.z - eye.z };
+		p.distance = d.x * d.x + d.y * d.y + d.z * d.z;
+		list.emplace_back( p );
+	}
+	std::stable_sort( list.begin(), list.end(), []( const Proxy& a, const Proxy& b ) { return a.distance < b.distance; } );
+	const uint32_t count = (uint32_t) std::min<size_t>( list.size(), maxCount );
+	for ( uint32_t i = 0; i < count; ++i ) { center[i] = list[i].center; extent[i] = list[i].extent; rotation[i] = list[i].rotation; albedo[i] = list[i].albedo; }
+	return count;
+}
+#endif

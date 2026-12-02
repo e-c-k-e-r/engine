@@ -1,0 +1,380 @@
+#pragma once
+
+// static surfaces as a signed distance in bricks of voxels, see uf/engine/gi/static.h
+
+static const uint GI_STATIC_NO_BRICK = 0xFFFFFFFFu;
+static const uint GI_STATIC_HEADER = 32; // words, before the table of the cells
+
+static bool giDebugSuppressed = false;
+
+struct GIStaticVoxel {
+	bool known;
+	uint lightmap;
+	float2 st;
+	float distance;
+	uint material;
+	float3 normal; // of the nearest surface
+	uint field; // 0 of the static world, 1 of what moves
+};
+
+struct GIStaticHit {
+	bool hit;
+	float t;
+	uint steps;
+	GIStaticVoxel voxel;
+};
+
+bool giStaticPresent() { return giPages[0] != 0; }
+int3 giStaticCellMin() { return int3( asint( giPages[1] ), asint( giPages[2] ), asint( giPages[3] ) ); }
+uint3 giStaticDims() { return uint3( giPages[4], giPages[5], giPages[6] ); }
+float giStaticVoxelSize() { return asfloat( giPages[7] ); }
+float giStaticBrickSize() { return asfloat( giPages[8] ); }
+float giStaticBand() { return asfloat( giPages[9] ); }
+
+uint giStaticBrickAt( int3 cell ) {
+	const int3 c = cell - giStaticCellMin();
+	const uint3 dims = giStaticDims();
+	if ( any( c < 0 ) || any( uint3( c ) >= dims ) ) return GI_STATIC_NO_BRICK;
+	return giPages[GI_STATIC_HEADER + uint( c.x ) + dims.x * ( uint( c.y ) + dims.y * uint( c.z ) )];
+}
+
+float3 giStaticDecodeNormal( uint packed ) {
+	const float2 e = float2( float( packed & 0xFFu ), float( ( packed >> 8 ) & 0xFFu ) ) / 255.0 * 2.0 - 1.0;
+	float3 n = float3( e.x, e.y, 1.0 - abs( e.x ) - abs( e.y ) );
+	if ( n.z < 0.0 ) n.xy = ( 1.0 - abs( n.yx ) ) * float2( e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0 );
+	return normalize( n );
+}
+
+// voxel is 12 bytes: distance (low half, signed, 32767 none) + material, octahedral normal + lightmap, lightmap uv
+uint3 giVoxelWords( uint voxelIndex ) {
+	return uint3( giVoxels[voxelIndex * 3u], giVoxels[voxelIndex * 3u + 1u], giVoxels[voxelIndex * 3u + 2u] );
+}
+
+// moving geometry voxelized every frame, see giradiance.slangh
+static const uint GI_DYN_N = 128u;
+static const uint GI_DYN_VOXELS = GI_DYN_N * GI_DYN_N * GI_DYN_N;
+static const uint GI_DYN_BRICKS = 16u; // along a side
+// moving buffer layout: voxel keys, distance + frame, normal + material
+static const uint GI_DYN_KEYS = 0u;
+static const uint GI_DYN_W0 = GI_DYN_VOXELS;
+static const uint GI_DYN_W1 = GI_DYN_VOXELS * 2u;
+static const uint GI_DYN_FLAGS = GI_DYN_VOXELS * 3u;
+static const uint GI_DYN_BOX = GI_DYN_FLAGS + GI_DYN_BRICKS * GI_DYN_BRICKS * GI_DYN_BRICKS;
+static const uint GI_DYN_COUNT = GI_DYN_BOX + 12u;
+static const uint GI_DYN_EPOCH = GI_DYN_BOX + 13u;
+static const uint GI_DYN_LIST = GI_DYN_BOX + 16u;
+static const uint GI_DYN_POOL = 512u;
+bool giDynEnabled() { return giPages[0] != 0u && giPages[22] != 0u; }
+// whether there is anything dynamic to voxelize, and where the volume is, read once per thread
+static bool giDynActive = false;
+static int3 giDynBaseValue = int3( 0 );
+static float3 giDynLoWorld = float3( 0 ), giDynHiWorld = float3( 0 );
+static uint giDynEpochValue = 0u;
+static bool giDynMovedActive = false;
+static float3 giDynMovedLoWorld = float3( 0 ), giDynMovedHiWorld = float3( 0 );
+bool giDynLive() { return giDynEnabled() && giDynDraws[0] != 0u; }
+void giDynBegin() {
+	giDynActive = false;
+	giDynMovedActive = false;
+	if ( !giDynEnabled() ) return;
+	const float step = giStaticVoxelSize() * 16.0;
+	giDynBaseValue = int3( floor( ubo.eyes[0].eyePos.xyz / step ) ) * 16 - int3( int( GI_DYN_N / 2u ) );
+	if ( giDynDraws[0] == 0u ) return;
+	giDynEpochValue = giDynamic[GI_DYN_EPOCH];
+	const uint at = GI_DYN_BOX;
+	const uint3 lo = uint3( giDynamic[at], giDynamic[at + 1u], giDynamic[at + 2u] ), hi = uint3( giDynamic[at + 3u], giDynamic[at + 4u], giDynamic[at + 5u] );
+	if ( any( lo > hi ) ) return;
+	const float vs = giStaticVoxelSize();
+	giDynLoWorld = float3( giDynBaseValue + int3( lo ) ) * vs - vs;
+	giDynHiWorld = float3( giDynBaseValue + int3( hi ) + 1 ) * vs + vs;
+	giDynActive = true;
+	const uint3 movedLo = uint3( giDynamic[at + 6u], giDynamic[at + 7u], giDynamic[at + 8u] ), movedHi = uint3( giDynamic[at + 9u], giDynamic[at + 10u], giDynamic[at + 11u] );
+	if ( all( movedLo <= movedHi ) ) {
+		giDynMovedLoWorld = float3( giDynBaseValue + int3( movedLo ) ) * vs - vs;
+		giDynMovedHiWorld = float3( giDynBaseValue + int3( movedHi ) + 1 ) * vs + vs;
+		giDynMovedActive = true;
+	}
+}
+bool giDynPresent() { return giDynActive; }
+int3 giDynBase() { return giDynBaseValue; }
+// voxels in 8x8x8 bricks for locality, `c` from the corner, wrapped about the volume
+uint giDynIndex( int3 c ) {
+	const int3 w = ( c + giDynBaseValue ) & int( GI_DYN_N - 1u );
+	const int3 b = w >> 3, l = w & 7;
+	return ( uint( b.x ) + GI_DYN_BRICKS * ( uint( b.y ) + GI_DYN_BRICKS * uint( b.z ) ) ) * 512u + uint( l.x ) + 8u * ( uint( l.y ) + 8u * uint( l.z ) );
+}
+int3 giDynFromIndex( uint t ) {
+	const uint brick = t >> 9u, local = t & 511u;
+	const int3 w = int3( int( brick % GI_DYN_BRICKS ) * 8 + int( local & 7u ), int( ( brick / GI_DYN_BRICKS ) % GI_DYN_BRICKS ) * 8 + int( ( local >> 3u ) & 7u ), int( brick / ( GI_DYN_BRICKS * GI_DYN_BRICKS ) ) * 8 + int( local >> 6u ) );
+	return ( w - giDynBaseValue ) & int( GI_DYN_N - 1u );
+}
+// brick word by its place in bricks: bit 0 any voxel reached, bit 1 something moved in it this tick
+uint giDynFlagIndex( int3 b ) {
+	const int3 w = ( b + ( giDynBaseValue >> 3 ) ) & int( GI_DYN_BRICKS - 1u );
+	return GI_DYN_FLAGS + uint( w.x ) + GI_DYN_BRICKS * ( uint( w.y ) + GI_DYN_BRICKS * uint( w.z ) );
+}
+bool giDynHas( int3 b ) { return ( giDynamic[giDynFlagIndex( b )] & 1u ) != 0u; }
+bool giDynInside( int3 c ) { return all( c >= 0 ) && all( c < int( GI_DYN_N ) ); }
+
+float giDynVoxelDistance( int3 c ) {
+	if ( !giDynInside( c ) ) return giStaticBand();
+	const uint w0 = giDynamic[GI_DYN_W0 + giDynIndex( c )];
+	return ( w0 >> 16 ) == giDynEpochValue ? float( int( w0 << 16 ) >> 16 ) / 32766.0 * giStaticBand() : giStaticBand();
+}
+
+// dynamic voxel at a point: bricks first, then the voxel key
+GIStaticVoxel giDynAt( float3 p ) {
+	GIStaticVoxel v;
+	v.known = false; v.lightmap = 0; v.st = float2( 0 ); v.distance = giStaticBand(); v.material = 0; v.normal = float3( 0, 1, 0 ); v.field = 1;
+	if ( any( p < giDynLoWorld ) || any( p > giDynHiWorld ) ) return v;
+	const int3 c = int3( floor( p / giStaticVoxelSize() ) ) - giDynBase();
+	if ( !giDynInside( c ) ) return v;
+	const uint at = giDynIndex( c );
+	const uint w0 = giDynamic[GI_DYN_W0 + at];
+	if ( ( w0 >> 16 ) != giDynEpochValue ) return v; // made this frame, or not there
+	const uint w1 = giDynamic[GI_DYN_W1 + at];
+	const int distance = int( w0 << 16 ) >> 16;
+	v.known = true;
+	v.distance = float( distance ) / 32766.0 * giStaticBand();
+	v.material = w1 >> 16;
+	v.normal = giStaticDecodeNormal( w1 & 0xFFFFu );
+	return v;
+}
+
+// whether a brick of the static lattice is in the volume of what moves and has any voxel of it
+bool giDynBrickOccupied( int3 cell ) {
+	const float brickSize = giStaticBrickSize();
+	if ( any( float3( cell ) * brickSize + brickSize < giDynLoWorld ) || any( float3( cell ) * brickSize > giDynHiWorld ) ) return false; // not near any of it
+	const int3 c = cell - giDynBase() / 8;
+	if ( any( c < 0 ) || any( c >= int( GI_DYN_BRICKS ) ) ) return false;
+	return giDynHas( c );
+}
+
+// the voxel a point is in: the static world's, or what moves where it has a nearer surface
+GIStaticVoxel giStaticAt( float3 p ) {
+	GIStaticVoxel v = giStaticWorldAt( p );
+	if ( giDynPresent() ) {
+		const GIStaticVoxel d = giDynAt( p );
+		if ( d.known && ( !v.known || abs( d.distance ) < abs( v.distance ) ) ) return d;
+	}
+	return v;
+}
+
+// the voxel of the static world a point is in
+GIStaticVoxel giStaticWorldAt( float3 p ) {
+	GIStaticVoxel v;
+	v.field = 0;
+	v.known = false;
+	v.lightmap = 0;
+	v.st = float2( 0 );
+	v.distance = giStaticBand();
+	v.material = 0;
+	v.normal = float3( 0, 1, 0 );
+	const float brickSize = giStaticBrickSize(), voxelSize = giStaticVoxelSize();
+	const int3 cell = int3( floor( p / brickSize ) );
+	const uint brick = giStaticBrickAt( cell );
+	if ( brick == GI_STATIC_NO_BRICK ) return v;
+	const int3 local = clamp( int3( floor( p / voxelSize ) ) - cell * 8, int3( 0 ), int3( 7 ) );
+	const uint3 packed = giVoxelWords( brick * 512u + uint( local.x ) + 8u * ( uint( local.y ) + 8u * uint( local.z ) ) );
+	const int distance = int( packed.x << 16 ) >> 16; // the low half, with its sign
+	if ( distance == 32767 ) return v;
+	v.known = true;
+	v.distance = float( distance ) / 32766.0 * giStaticBand();
+	v.material = packed.x >> 16;
+	v.normal = giStaticDecodeNormal( packed.y & 0xFFFFu );
+	v.lightmap = packed.y >> 16;
+	v.st = float2( float( packed.z & 0xFFFFu ), float( packed.z >> 16 ) ) / 65535.0;
+	return v;
+}
+
+// distance of a static voxel by its place in the bricks, only first word is read
+float giStaticWordDistance( uint voxelIndex ) {
+	const int distance = int( giVoxels[voxelIndex * 3u] << 16 ) >> 16;
+	return distance == 32767 ? giStaticBand() : float( distance ) / 32766.0 * giStaticBand();
+}
+
+// distance at a point: nearer of the static world and what moves
+float giStaticDistance( float3 p ) {
+	float d = giStaticWorldDistance( p );
+	if ( giDynPresent() && all( p >= giDynLoWorld - giStaticBand() ) && all( p <= giDynHiWorld + giStaticBand() ) ) d = min( d, giDynDistance( p ) ); // only near what is in the volume
+	return d;
+}
+
+// the distance of what moves at a point, from the eight voxels about it
+float giDynDistance( float3 p ) {
+	const float voxelSize = giStaticVoxelSize();
+	const float3 q = p / voxelSize - 0.5;
+	{
+		const int3 c0 = int3( floor( q ) ) - giDynBase();
+		const int3 b0 = clamp( c0 >> 3, int3( 0 ), int3( int( GI_DYN_BRICKS ) - 1 ) ), b1 = clamp( ( c0 + 1 ) >> 3, int3( 0 ), int3( int( GI_DYN_BRICKS ) - 1 ) );
+		bool any_ = false;
+		for ( uint k = 0; k < 8u && !any_; ++k ) {
+			const int3 b = int3( ( k & 1u ) != 0u ? b1.x : b0.x, ( k & 2u ) != 0u ? b1.y : b0.y, ( k & 4u ) != 0u ? b1.z : b0.z );
+			any_ = giDynHas( b );
+		}
+		if ( !any_ ) return giStaticBand();
+	}
+	const float3 base = floor( q );
+	const float3 f = q - base;
+	const int3 first = int3( base ) - giDynBase();
+	float sum = 0.0;
+	[loop] for ( uint k = 0; k < 8u; ++k ) {
+		const int3 offset = int3( int( k & 1u ), int( ( k >> 1 ) & 1u ), int( ( k >> 2 ) & 1u ) );
+		const float3 w = lerp( 1.0 - f, f, float3( offset ) );
+		sum += w.x * w.y * w.z * giDynVoxelDistance( first + offset );
+	}
+	return sum;
+}
+
+float giStaticWorldDistance( float3 p ) {
+	const float voxelSize = giStaticVoxelSize();
+	const float3 q = p / voxelSize - 0.5;
+	const float3 base = floor( q );
+	const float3 f = q - base;
+	const int3 first = int3( base ), l = first & 7;
+	float sum = 0.0;
+	if ( all( l < 7 ) ) {
+		const uint brick = giStaticBrickAt( first >> 3 );
+		if ( brick == GI_STATIC_NO_BRICK ) return giStaticBand();
+		const uint at = brick * 512u + uint( l.x ) + 8u * ( uint( l.y ) + 8u * uint( l.z ) );
+		GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
+			const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
+			const float3 w = lerp( 1.0 - f, f, corner );
+			sum += w.x * w.y * w.z * giStaticWordDistance( at + ( k & 1u ) + 8u * ( ( k >> 1 ) & 1u ) + 64u * ( ( k >> 2 ) & 1u ) );
+		}
+		return sum;
+	}
+	[loop] for ( uint k = 0; k < 8u; ++k ) {
+		const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
+		const float3 w = lerp( 1.0 - f, f, corner );
+		sum += w.x * w.y * w.z * giStaticWorldAt( ( base + corner + 0.5 ) * voxelSize ).distance;
+	}
+	return sum;
+}
+
+// sphere trace, crossing missing bricks a brick at a time
+GIStaticHit giStaticTraceN( float3 origin, float3 direction, float tMax, uint iterations, uint refinements ) {
+	GIStaticHit hit;
+	hit.hit = false;
+	hit.t = tMax;
+	hit.steps = 0;
+	hit.voxel.known = false; hit.voxel.distance = 0; hit.voxel.material = 0; hit.voxel.normal = float3( 0, 1, 0 ); hit.voxel.field = 0;
+	if ( !giStaticPresent() ) return hit;
+
+	const float brickSize = giStaticBrickSize(), voxelSize = giStaticVoxelSize(), band = giStaticBand();
+	const float3 d = float3( abs( direction.x ) < 1.0e-6 ? 1.0e-6 : direction.x, abs( direction.y ) < 1.0e-6 ? 1.0e-6 : direction.y, abs( direction.z ) < 1.0e-6 ? 1.0e-6 : direction.z );
+	bool moving = false;
+	if ( giDynPresent() ) {
+		const float3 inv = 1.0 / d, t1 = ( giDynLoWorld - band - origin ) * inv, t2 = ( giDynHiWorld + band - origin ) * inv;
+		const float tNear = max( max( min( t1.x, t2.x ), min( t1.y, t2.y ) ), min( t1.z, t2.z) ), tFar = min( min( max( t1.x, t2.x ), max( t1.y, t2.y ) ), max( t1.z, t2.z ) );
+		moving = tFar >= max( tNear, 0.0 ) && tNear <= tMax;
+	}
+	float t = 0.0;
+	int3 seen = int3( 0x7FFFFFFF );
+	uint brick = GI_STATIC_NO_BRICK;
+	bool here = false;
+	for ( uint i = 0; i < iterations && t < tMax; ++i ) {
+		hit.steps = i;
+		const float3 p = origin + direction * t;
+		const int3 cell = int3( floor( p / brickSize ) );
+		if ( any( cell != seen ) ) {
+			seen = cell;
+			brick = giStaticBrickAt( cell );
+			here = moving && giDynBrickOccupied( cell );
+		}
+		if ( brick == GI_STATIC_NO_BRICK && !here ) {
+			const float3 next = ( float3( cell ) + float3( d.x > 0 ? 1.0 : 0.0, d.y > 0 ? 1.0 : 0.0, d.z > 0 ? 1.0 : 0.0 ) ) * brickSize;
+			const float3 toNext = ( next - p ) / d;
+			t += max( min( toNext.x, min( toNext.y, toNext.z ) ), 1.0e-4 ) + voxelSize * 0.01;
+			continue;
+		}
+		// (what is stepped by is the distance of the voxel the point is in: the voxel itself, with its normal and its material, is only read where the trace ends)
+		bool known; float distance;
+		if ( here ) {
+			const GIStaticVoxel v = giStaticAt( p );
+			known = v.known; distance = v.distance;
+		} else {
+			const int3 local = clamp( int3( floor( p / voxelSize ) ) - cell * 8, int3( 0 ), int3( 7 ) );
+			const int word = int( giVoxels[( brick * 512u + uint( local.x ) + 8u * ( uint( local.y ) + 8u * uint( local.z ) ) ) * 3u] << 16 ) >> 16;
+			known = word != 32767;
+			distance = known ? float( word ) / 32766.0 * band : band;
+		}
+		if ( !known ) { t += max( band - voxelSize, voxelSize ); continue; }
+		if ( distance <= voxelSize * 0.75 ) {
+			const GIStaticVoxel v = giStaticAt( p );
+			// refine to where the interpolated field is 0, nearest voxels are too coarse
+			float refined = t;
+			for ( uint k = 0; k < refinements; ++k ) {
+				const float d = giStaticDistance( origin + direction * refined );
+				if ( abs( d ) < voxelSize * 0.02 ) break;
+				refined += clamp( d, -voxelSize, voxelSize );
+			}
+			hit.hit = true;
+			hit.t = refined;
+			hit.voxel = giStaticAt( origin + direction * refined );
+			if ( !hit.voxel.known ) hit.voxel = v;
+			return hit;
+		}
+		t += max( distance - voxelSize * 0.75, voxelSize * 0.25 );
+	}
+	return hit;
+}
+
+// debug view, first parameter picks: 0 albedo, 1 normal, 2 steps, 3 distance to drawn surface
+GIStaticHit giStaticTrace( float3 origin, float3 direction, float tMax ) { return giStaticTraceN( origin, direction, tMax, 768u, 10u ); }
+
+void giProviderDebug() {
+	const GIResult gi = giStaticGI();
+	const bool badDiffuse = any( isnan( gi.diffuse ) ) || any( isinf( gi.diffuse ) );
+	const bool badSpecular = any( isnan( gi.specular ) ) || any( isinf( gi.specular ) );
+	const bool badVisibility = isnan( gi.visibility ) || isinf( gi.visibility );
+	const bool badNormal = any( isnan( surface.normal.world ) ) || any( isinf( surface.normal.world ) );
+	const bool badPosition = any( isnan( surface.position.world ) ) || any( isinf( surface.position.world ) );
+	float3 color = float3( 0.05 + luma( gi.diffuse ) );
+	if ( badDiffuse || badSpecular || badVisibility ) color = float3( badDiffuse ? 1.0 : 0.0, badSpecular ? 1.0 : 0.0, badVisibility ? 1.0 : 0.0 );
+	if ( badNormal ) color = float3( 1, 1, 0 );
+	if ( badPosition ) color = float3( 1, 0, 1 ); // magenta: its position
+	surface.material.albedo.rgb = color;
+	surface.material.indirect.rgb = float3( 0 );
+	surface.fragment.rgb = color;
+	surface.fragment.a = 1;
+}
+
+void giStaticDebug() {
+	if ( int( ubo.settings.mode.parameters.x ) == 7 ) { giProviderDebug(); return; }
+	if ( int( ubo.settings.mode.parameters.x ) == 9 ) { giCascadeDebug(); return; }
+	const float3 origin = surface.ray.origin, direction = normalize( surface.ray.direction );
+	const float drawn = length( surface.position.world - origin );
+	const GIStaticHit hit = giStaticTrace( origin, direction, 4096.0 );
+	const int mode = int( ubo.settings.mode.parameters.x );
+	float3 color = float3( 0.0 );
+	if ( hit.hit ) {
+		if ( mode == 1 ) {
+			color = hit.voxel.normal * 0.5 + 0.5;
+		} else if ( mode == 2 ) {
+			color = float3( float( hit.steps ) / 128.0 );
+		} else if ( mode == 5 ) {
+			color = giRadianceAt( origin + direction * hit.t, uint( ubo.settings.mode.parameters.y ) ).rgb;
+		} else if ( mode == 4 ) {
+			const uint m = hit.voxel.material;
+			color = float3( frac( float( m ) * 0.61803 ), frac( float( m ) * 0.38197 + 0.3 ), frac( float( m ) * 0.7548 + 0.6 ) );
+		} else if ( mode == 3 ) {
+			const float off = ( hit.t - drawn ) / giStaticVoxelSize();
+			color = float3( saturate( off * 0.5 ), saturate( 1.0 - abs( off ) * 0.5 ), saturate( -off * 0.5 ) );
+		} else {
+			float3 albedo = float3( 0.7 );
+			if ( hit.voxel.material < MAX_TEXTURES ) {
+				const Material material = materials[hit.voxel.material];
+				albedo = material.colorBase.rgb;
+				if ( validTextureIndex( material.indexAlbedo ) ) albedo *= sampleTexture( uint( material.indexAlbedo ), float2( 0.5 ), 16.0 ).rgb;
+			}
+			color = albedo * ( 0.25 + 0.75 * saturate( dot( hit.voxel.normal, -direction ) ) );
+		}
+	} else if ( mode == 2 ) {
+		color = float3( float( hit.steps ) / 128.0, 0.0, 0.0 );
+	}
+	surface.material.albedo.rgb = color;
+	surface.material.indirect.rgb = float3( 0 );
+	surface.fragment.rgb = color;
+	surface.fragment.a = 1;
+}

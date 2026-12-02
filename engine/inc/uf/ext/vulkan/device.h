@@ -94,6 +94,9 @@ namespace ext {
 			} extensions;
 			
 			VkPipelineCache pipelineCache;
+			size_t pipelineCacheSaved = 0;
+			void savePipelineCache();
+			void savePipelineCacheAsync();
 			DescriptorAllocator descriptorAllocator;
 
 			uf::stl::vector<VkQueueFamilyProperties> queueFamilyProperties;

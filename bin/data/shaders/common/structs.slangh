@@ -219,6 +219,7 @@ struct Surface {
 	float4 light;
 	float4 fragment;
 	float2 fragCoord;
+	float2 pixel;
 };
 static Surface surface;
 
@@ -277,12 +278,6 @@ struct SettingsBloom {
 	float threshold;
 	uint padding;
 };
-struct SettingsVxgi {
-	float granularity;
-	float occlusionFalloff;
-	float traceStartOffsetFactor;
-	uint shadows;
-};
 struct SettingsRayTrace {
 	float2 defaultRayBounds;
 	float alphaTestOffset;
@@ -294,33 +289,28 @@ struct SettingsRayTrace {
 	uint padding2;
 };
 
+// shapes of the dynamic bodies for the grid: centre, shape (1 sphere, 2 box, 3 capsule along y), half extents
+#define GI_PROXIES 32
+struct SettingsProxies {
+	float4 center[GI_PROXIES];
+	float4 extent[GI_PROXIES];
+	float4 rotation[GI_PROXIES];
+	float4 albedo[GI_PROXIES];
+	uint count;
+	uint padding1;
+	uint padding2;
+	uint padding3;
+};
+
 struct Settings {
 	SettingsLengths lengths;
 	SettingsMode mode;
 	SettingsLighting lighting;
 	SettingsFog fog;
 	SettingsBloom bloom;
-	SettingsVxgi vxgi;
 	SettingsRayTrace rt;
+	SettingsProxies proxies;
 };
-struct Voxel {
-	uint2 id;
-	float3 position;
-	float3 normal;
-	float2 uv;
-	float4 color;
-};
-struct VoxelInfo {
-	float3 min;
-	float3 max;
-
-	float mipmapLevels;
-	float radianceSize;
-	float radianceSizeRecip;
-	uint state; // yuck
-};
-static VoxelInfo voxelInfo;
-
 // Raytrace stuff
 
 struct Vertex {
@@ -348,11 +338,4 @@ struct RayTracePayload {
 	uint primitiveID;
 	float2 attributes;
 //	Triangle triangle;
-};
-
-struct Region {
-	float3 minBounds;
-	uint index;
-	float3 maxBounds;
-	uint resolution;
 };

@@ -1,0 +1,52 @@
+#pragma once
+
+// indirect light is a provider's job (rt, giradiance): reads `surface`, returns a GIResult
+struct GIResult {
+	float3 diffuse;
+	float3 specular; // the same, of the mirror-like part
+	float visibility;
+	float3 transmitted;
+	bool hasTransmitted;
+	float weight;
+};
+
+// what a provider starts from: it says nothing, and covers nothing until it says it does (`weight`)
+GIResult giNothing() {
+	GIResult gi;
+	gi.diffuse = float3(0);
+	gi.specular = float3(0);
+	gi.visibility = 1.0;
+	gi.transmitted = float3(0);
+	gi.hasTransmitted = false;
+	gi.weight = 0.0;
+	return gi;
+}
+
+GIResult giSum() {
+	GIResult total = giNothing();
+	total.visibility = 0.0;
+	return total;
+}
+
+// providers covering the same light are averaged by coverage, not summed
+void giAccumulate( inout GIResult total, GIResult gi ) {
+	total.diffuse += gi.diffuse * gi.weight;
+	total.specular += gi.specular * gi.weight;
+	total.visibility += gi.visibility * gi.weight;
+	total.weight += gi.weight;
+	if ( !total.hasTransmitted && gi.hasTransmitted ) {
+		total.transmitted = gi.transmitted;
+		total.hasTransmitted = true;
+	}
+}
+
+void giApply( GIResult sum ) {
+	const float normal = 1.0 / max( sum.weight, 1.0 );
+	surface.material.indirect.rgb += ( sum.diffuse + sum.specular ) * normal;
+	surface.material.occlusion *= ( sum.visibility + max( 1.0 - sum.weight, 0.0 ) ) * normal;
+	if ( sum.hasTransmitted ) surface.fragment.rgb += sum.transmitted;
+}
+
+float giShadow( Light light, float def ) {
+	return 1.0;
+}

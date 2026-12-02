@@ -250,7 +250,6 @@ uf::Scene& uf::scene::loadScene( const uf::stl::string& name, const uf::stl::str
 
 #if UF_USE_VULKAN
 	if ( uf::renderer::settings::pipelines::rt ) uf::instantiator::bind( "RayTraceSceneBehavior", *scene );
-	if ( uf::renderer::settings::pipelines::vxgi ) uf::instantiator::bind( "VoxelizerSceneBehavior", *scene );
 #endif
 	scene->initialize();
 
@@ -265,7 +264,6 @@ uf::Scene& uf::scene::loadScene( const uf::stl::string& name, const uf::Serializ
 	metadataJson["system"]["scene"] = name;
 #if UF_USE_VULKAN
 	if ( uf::renderer::settings::pipelines::rt ) uf::instantiator::bind( "RayTraceSceneBehavior", *scene );
-	if ( uf::renderer::settings::pipelines::vxgi ) uf::instantiator::bind( "VoxelizerSceneBehavior", *scene );
 #endif
 	scene->initialize();
 

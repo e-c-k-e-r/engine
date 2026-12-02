@@ -8,8 +8,10 @@
 #include <uf/utils/memory/unordered_map.h>
 #include <uf/utils/memory/key_map.h>
 #include <uf/utils/memory/queue.h>
+#include <uf/engine/gi/brick.h>
 
 #include <queue>
+#include <memory>
 
 #define UF_GRAPH_VARYING_MESH 1
 #define UF_GRAPH_INDIRECT_DRAW 1
@@ -136,7 +138,14 @@ namespace pod {
 			
 			uf::stl::vector<uf::renderer::Texture2D> shadow2Ds;
 			uf::stl::vector<uf::renderer::TextureCube> shadowCubes;
-			uf::stl::vector<pod::Region> regions;
+#if !UF_ENV_DREAMCAST
+			// static surfaces as signed distance bricks (uf/engine/gi/brick.h), uploaded to the shaders when changed
+			std::shared_ptr<uf::gi::BrickGrid> giStatic;
+			std::shared_ptr<uf::gi::StaticWorld> giWorld; // the slices, by what streams together
+			bool giStaticDirty = false;
+			// threads the radiance passes take
+			struct GIPass { uint32_t surface = 0, bricks = 0; uint32_t lattice[4] = {}; } giPass;
+#endif
 
 			// lights that change lightmaps (Source styles, Dark animated lights) and their brightness
 			pod::LightLayers lightLayers;
@@ -160,7 +169,15 @@ namespace pod {
 				uf::renderer::Buffer material;
 				uf::renderer::Buffer texture;
 				uf::renderer::Buffer light;
-				uf::renderer::Buffer region;
+				uf::renderer::Buffer giPages; // see uf::gi::upload
+				uf::renderer::Buffer giVoxels;
+				uf::renderer::Buffer giRadiance;
+				uf::renderer::Buffer giLattice; // the levels of it above the bricks
+				uf::renderer::Buffer giSurface;
+				uf::renderer::Buffer giCascades;
+				uf::renderer::Buffer giDynDraws;
+				uf::renderer::Buffer giDynamic;
+				uf::renderer::Buffer giDynRadiance;
 
 				uf::renderer::Texture2D depthPyramid;
 			} buffers;

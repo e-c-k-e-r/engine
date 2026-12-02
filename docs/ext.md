@@ -113,14 +113,6 @@ The `ext::ExtSceneBehavior` behavior extends a scene's behavior to handle everyt
 * processing light information to shader buffers, and enabling/disabling used/unused lights
 * gamma correction, ambient light, fog color, volume levels, and shader modes
 
-#### `ext/behavior/voxelizer/`
-
-The `ext::VoxelizerSceneBehavior` behavior extends the scene's behavior to handle everything to implement VXGI (voxel global illumination).
-
-The scene's graph gets an additional pipeline `vxgi` to "voxelize" all geometry into a voxel map (atomically to integer buffers). This voxel map is then processed accordingly and lit to output a radiance map, which is then mipmapped and bound to the deferred render pass for VXGI queries.
-
-Voxel cascades are centered around the player, where additional cascades are scaled to a specified power at reduced LOD, but a consistent resolution.
-
 ## Behaviors
 
 A behavior can easily be implemented and registered through macros.

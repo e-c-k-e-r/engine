@@ -7,6 +7,7 @@ namespace {
 }
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/device.h>
+#include <uf/ext/vulkan/async.h>
 #include <uf/ext/vulkan/graphic.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/utils/window/window.h>
@@ -1640,6 +1641,33 @@ void ext::vulkan::Device::chooseDepthFormat() {
 	}
 }
 
+namespace {
+	std::mutex pipelineCacheMutex;
+}
+void ext::vulkan::Device::savePipelineCache() {
+	if ( !this->pipelineCache ) return;
+	std::lock_guard<std::mutex> lock( pipelineCacheMutex );
+	const auto started = std::chrono::steady_clock::now();
+	size_t size{};
+	VK_CHECK_RESULT(vkGetPipelineCacheData(this->logicalDevice, this->pipelineCache, &size, NULL));
+	if ( size == 0 || size == this->pipelineCacheSaved ) return;
+
+	uf::stl::vector<uint8_t> data(size);
+	VK_CHECK_RESULT(vkGetPipelineCacheData(this->logicalDevice, this->pipelineCache, &size, data.data()));
+	data.resize( size );
+
+	uf::io::write( uf::io::root + "/cache/vulkan/cache.bin", data );
+	this->pipelineCacheSaved = size;
+	UF_MSG_DEBUG_IN(Render, "Saved the pipeline cache: {} MiB in {} ms", size >> 20, std::chrono::duration_cast<std::chrono::milliseconds>( std::chrono::steady_clock::now() - started ).count());
+}
+void ext::vulkan::Device::savePipelineCacheAsync() {
+	if ( !this->pipelineCache ) return;
+	ext::vulkan::async::schedule( this, "pipeline cache", [this]{
+		this->savePipelineCache();
+		return true;
+	} );
+}
+
 void ext::vulkan::Device::createPipelineCache() {
 	[[maybe_unused]] auto& device = *this;
 	VkPipelineCacheCreateInfo pipelineCacheCreateInfo = {};
@@ -1792,16 +1820,8 @@ void ext::vulkan::Device::destroy() {
 		}
 	}
 	if ( this->pipelineCache ) {
-		// write cache on disk
-		{
-			size_t size{};
-			VK_CHECK_RESULT(vkGetPipelineCacheData(this->logicalDevice, this->pipelineCache, &size, NULL));
-
-			uf::stl::vector<uint8_t> data(size);
-			VK_CHECK_RESULT(vkGetPipelineCacheData(this->logicalDevice, this->pipelineCache, &size, data.data()));
-
-			uf::io::write( uf::io::root + "/cache/vulkan/cache.bin", data );
-		}
+		ext::vulkan::async::cancel( this );
+		this->savePipelineCache();
 
 		vkDestroyPipelineCache( this->logicalDevice, this->pipelineCache, nullptr );
 		VK_UNREGISTER_HANDLE( this->pipelineCache );

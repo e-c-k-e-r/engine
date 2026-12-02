@@ -11,9 +11,6 @@
 [[vk::binding(6, 1)]] Sampler2D samplerTextures[TEXTURES];
 [[vk::binding(7, 1)]] SamplerCube samplerCubemaps[CUBEMAPS];
 [[vk::binding(8, 0)]] Sampler3D samplerNoise;
-#if VXGI
-	[[vk::binding(9, 0)]] Sampler3D voxelOutput[REGIONS];
-#endif
 #if RT
 	[[vk::binding(10, 0)]] RaytracingAccelerationStructure tlas;
 #endif

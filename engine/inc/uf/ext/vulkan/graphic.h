@@ -31,7 +31,7 @@ namespace ext {
 
 			void initialize( const Graphic& graphic );
 			void initialize( const Graphic& graphic, const GraphicDescriptor& descriptor );
-			void record( const Graphic& graphic, VkCommandBuffer, size_t = 0, size_t = 0, size_t = 0 ) const;
+			void record( const Graphic& graphic, VkCommandBuffer, size_t = 0, size_t = 0, size_t = 0, uint32_t constant = 0xFFFFFFFFu ) const;
 			void destroy();
 		};
 
@@ -149,6 +149,7 @@ namespace ext {
 			const DescriptorSets& getDescriptorSet() const;
 			DescriptorSets& getDescriptorSet( const GraphicDescriptor& descriptor );
 			const DescriptorSets& getDescriptorSet( const GraphicDescriptor& descriptor ) const;
+			size_t updateDescriptorSets( const uf::stl::string& pipeline, const uf::stl::vector<Shader::Metadata::Definition>& filter = {} );
 			
 			void record( VkCommandBuffer commandBuffer, size_t pass = 0, size_t draw = 0, size_t offset = 0 ) const;
 			void record( VkCommandBuffer commandBuffer, const GraphicDescriptor& descriptor, size_t pass = 0, size_t draw = 0, size_t offset = 0 ) const;

@@ -2,6 +2,7 @@
 #include <optional>
 
 #include <uf/utils/time/time.h>
+#include <uf/engine/gi/static.h>
 #include <uf/utils/debug/profile.h>
 #include <uf/utils/io/iostream.h>
 #include <uf/utils/math/vector.h>
@@ -33,7 +34,6 @@
 #include <uf/ext/openvr/openvr.h>
 
 #include "../light/behavior.h"
-#include "../voxelizer/behavior.h"
 #include "../raytrace/behavior.h"
 
 #include <uf/engine/ext.h>
@@ -525,27 +525,29 @@ namespace {
 		int32_t shadowCount = metadata.shadow.max; // how many shadow maps we should pass, based on range
 		if ( shadowCount <= 0 ) shadowCount = std::numeric_limits<int32_t>::max();
 
-		// iterate over sorted indices
+		// the lights that keep a shadow map and are drawn as they come in range
+		uf::stl::vector<size_t> updates;
 		for ( auto idx : indices ) {
 			auto& info = entities[idx];
 			if ( !info.shadows ) continue;
 			// outside of top-k, disable
 			if ( shadowCount-- <= 0 ) info.shadows = false;
-			else {
-				// enable if also in-range
-				auto* entity = info.entity;
-				if ( entity->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
-					auto& lightMetadata = entity->getComponent<ext::LightBehavior::Metadata>();
-
-					if ( lightMetadata.renderer.mode == "in-range" && shadowUpdateThreshold-- > 0 ) {
-						auto& renderMode = entity->getComponent<uf::renderer::RenderTargetRenderMode>();
-						renderMode.execute = true;
-						renderMode.metadata.limiter.execute = true;
-					}
-				}
-			}
+			else if ( info.entity->hasComponent<uf::renderer::RenderTargetRenderMode>() && info.entity->getComponent<ext::LightBehavior::Metadata>().renderer.mode == "in-range" ) updates.emplace_back( idx );
 		}
-
+		// as many are drawn a frame as `update` says, nearest first, but a map that was never drawn goes before the ones that were: until it is drawn its light has no shadow
+		std::stable_partition( updates.begin(), updates.end(), [&]( size_t idx ){ return !entities[idx].entity->getComponent<uf::renderer::RenderTargetRenderMode>().executed; } );
+		for ( auto idx : updates ) {
+			if ( shadowUpdateThreshold-- <= 0 ) break;
+			auto& renderMode = entities[idx].entity->getComponent<uf::renderer::RenderTargetRenderMode>();
+			renderMode.execute = true;
+			renderMode.metadata.limiter.execute = true;
+		}
+		// a map not drawn yet holds garbage, do not read it
+		for ( auto& info : entities ) {
+			if ( !info.shadows || !info.entity->hasComponent<uf::renderer::RenderTargetRenderMode>() ) continue;
+			auto& renderMode = info.entity->getComponent<uf::renderer::RenderTargetRenderMode>();
+			if ( !renderMode.executed && !( renderMode.execute && renderMode.metadata.limiter.execute ) ) info.shadows = false;
+		}
 	}
 
 	// the light buffer: every light, and the shadow maps they ended up with
@@ -696,7 +698,6 @@ namespace {
 			auto& controllerMetadata = controller.getComponent<uf::Serializer>();
 			auto& controllerTransform = controller.getComponent<pod::Transform<>>();
 			auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
-			auto& metadataVxgi = this->getComponent<ext::VoxelizerSceneBehavior::Metadata>();
 			auto& metadataJson = this->getComponent<uf::Serializer>();
 
 			struct LightInfo {
@@ -766,7 +767,7 @@ namespace {
 
 #if UF_USE_VULKAN
 	void rebindDeferredBuffers( uf::Object& self ) {
-		if ( uf::renderer::settings::pipelines::deferred && !uf::renderer::settings::pipelines::vxgi ) {
+		if ( uf::renderer::settings::pipelines::deferred ) {
 			auto& renderMode = this->hasComponent<uf::renderer::DeferredRenderMode>() ? this->getComponent<uf::renderer::DeferredRenderMode>() : uf::renderer::getRenderMode("", true);
 			auto& deferredBlitter = renderMode.getBlitter();
 			if ( deferredBlitter.material.hasShader("compute", "deferred") ) {
@@ -841,15 +842,7 @@ void ext::ExtSceneBehavior::destroy( uf::Object& self ) {
 	}
 	if ( this->hasComponent<pod::SceneTextures>() ) {
 		auto& sceneTextures = this->getComponent<pod::SceneTextures>();
-		for ( auto& t : sceneTextures.voxels.id ) t.destroy();
-		for ( auto& t : sceneTextures.voxels.normal ) t.destroy();
-		for ( auto& t : sceneTextures.voxels.radiance ) t.destroy();
-		for ( auto& t : sceneTextures.voxels.output ) t.destroy();
 		
-		sceneTextures.voxels.id.clear();
-		sceneTextures.voxels.normal.clear();
-		sceneTextures.voxels.radiance.clear();
-		sceneTextures.voxels.output.clear();
 
 		sceneTextures.noise.destroy();
 		sceneTextures.skybox.destroy();
@@ -1035,7 +1028,6 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	auto& controllerMetadata = controller.getComponent<uf::Serializer>();
 	auto& controllerTransform = controller.getComponent<pod::Transform<>>();
 	auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
-	auto& metadataVxgi = this->getComponent<ext::VoxelizerSceneBehavior::Metadata>();
 	auto& metadataRt = this->getComponent<ext::RayTraceSceneBehavior::Metadata>();
 	auto& metadataJson = this->getComponent<uf::Serializer>();
 
@@ -1177,13 +1169,6 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 				alignas(4) uint32_t padding2;
 			} bloom;
 
-			struct VXGI {
-				alignas(4)  float granularity;
-				alignas(4)  float occlusionFalloff;
-				alignas(4)  float traceStartOffsetFactor;
-				alignas(4)  uint32_t shadows;
-			} vxgi;
-
 			struct RT {
 				alignas(8) pod::Vector2f defaultRayBounds;
 				alignas(4) float alphaTestOffset;
@@ -1194,10 +1179,21 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 				alignas(4) uint frameAccumulationMinimum;
 				alignas(4) uint padding2;
 			} rt;
+
+			struct Proxies {
+				alignas(16) pod::Vector4f center[uf::gi::PROXIES];
+				alignas(16) pod::Vector4f extent[uf::gi::PROXIES];
+				alignas(16) pod::Vector4f rotation[uf::gi::PROXIES];
+				alignas(16) pod::Vector4f albedo[uf::gi::PROXIES];
+				alignas(4) uint32_t count;
+				alignas(4) uint32_t padding1;
+				alignas(4) uint32_t padding2;
+				alignas(4) uint32_t padding3;
+			} proxies;
 		} settings;
 	};
 
-	// struct that contains our skybox cubemap, noise texture, and VXGI voxels
+	// struct that contains our skybox cubemap, and noise texture
 	auto& sceneTextures = this->getComponent<pod::SceneTextures>();
 	auto& storage = uf::graph::getStorage( *this );
 	// bound: 2D, then cube, then 3D textures, each group padded to its maximum with the empty one
@@ -1261,10 +1257,6 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		indexNoise = slot - volumeStart;
 		put( sceneTextures.noise );
 	}
-	// attach VXGI voxels
-	if ( uf::renderer::settings::pipelines::vxgi ) {
-		for ( auto& t : sceneTextures.voxels.output ) put( t );
-	}
 	while ( slot - volumeStart < metadata.max.textures3D ) put( uf::renderer::Texture3D::empty );
 	if ( bound.size() > slot ) { bound.erase( bound.begin() + slot, bound.end() ); changed = true; } // fewer than before
 
@@ -1303,6 +1295,8 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.textures = MIN( storage.textures.keys.size(), metadata.max.textures2D ),
 			.drawCommands = MIN( 0, metadata.max.textures2D ),
 		};
+		uint32_t frameTick = metadata.shader.frameAccumulate;
+		if ( uf::gi::warmFrames > 0 ) { --uf::gi::warmFrames; frameTick = 0xFFFFFFFFu; }
 		uniforms.settings.mode = UniformDescriptor::Settings::Mode{
 			.parameters = metadata.shader.parameters,
 			
@@ -1310,7 +1304,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.scalar = metadata.shader.scalar,
 			
 			.msaa = ext::vulkan::settings::msaa,
-			.frameAccumulate = metadata.shader.frameAccumulate,
+			.frameAccumulate = frameTick,
 		};
 		uniforms.settings.lighting = UniformDescriptor::Settings::Lighting{
 			.ambient = metadata.light.ambient,
@@ -1338,12 +1332,6 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.gamma = metadata.light.gamma,
 			.threshold = metadata.bloom.threshold,
 		};
-		uniforms.settings.vxgi = UniformDescriptor::Settings::VXGI{
-			.granularity = metadataVxgi.granularity,
-			.occlusionFalloff = metadataVxgi.occlusionFalloff,
-			.traceStartOffsetFactor = metadataVxgi.traceStartOffsetFactor,
-			.shadows = metadataVxgi.shadows,
-		};
 		uniforms.settings.rt = UniformDescriptor::Settings::RT{
 			.defaultRayBounds = metadataRt.settings.defaultRayBounds, // { 0.001, 4096.0 },
 			.alphaTestOffset = metadataRt.settings.alphaTestOffset, //0.001,
@@ -1352,6 +1340,8 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.paths = metadataRt.settings.paths, // 1,
 			.frameAccumulationMinimum = metadataRt.settings.frameAccumulationMinimum, // 0,
 		};
+		uniforms.settings.proxies = {};
+		uniforms.settings.proxies.count = uf::gi::gatherProxies( uniforms.settings.proxies.center, uniforms.settings.proxies.extent, uniforms.settings.proxies.rotation, uniforms.settings.proxies.albedo, uf::gi::PROXIES, camera.getEye( 0 ) );
 	}
 
 	// rewrite the descriptor sets only when what they point at changed (a different count, view, sampler or layout in any slot: `changed`, above).
@@ -1373,9 +1363,12 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	if ( shouldUpdate ) {
 		auto samplerTexturesDefinition = shader.getDefinition("samplerTextures");
 		auto samplerCubemapsDefinition = shader.getDefinition("samplerCubemaps");
-		auto descriptor = graphic.descriptor;
-		auto& descriptorSets = graphic.getDescriptorSet( descriptor );
-		descriptorSets.update( graphic, descriptor, { samplerTexturesDefinition, samplerCubemapsDefinition } );
+		const uf::stl::vector<uf::renderer::Shader::Metadata::Definition> filter = { samplerTexturesDefinition, samplerCubemapsDefinition };
+		if ( graphic.updateDescriptorSets( shaderPipeline, filter ) == 0 ) {
+			auto descriptor = graphic.descriptor;
+			graphic.getDescriptorSet( descriptor ).update( graphic, descriptor, filter );
+		}
+		if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi" } ) if ( graphic.material.hasShader( shaderType, name ) ) graphic.updateDescriptorSets( name, filter );
 	}
 
 	if ( !shader.hasUniform("UBO") ) return;
@@ -1384,6 +1377,10 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 //	if ( controller.getName() == "Player" ) UF_MSG_DEBUG("frame={}, camera={}", uf::time::frame, uf::matrix::toString( uniforms.matrices[0].view ));
 
 	shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
+	if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi" } ) if ( graphic.material.hasShader( shaderType, name ) ) {
+		auto& giShader = graphic.material.getShader( shaderType, name );
+		if ( giShader.hasUniform("UBO") ) giShader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), giShader.getUniformBuffer("UBO") );
+	}
 
 	bool shouldUpdate2 = !uf::matrix::equals( uniforms.matrices[0].view, previousUniforms.matrices[0].view, 0.0001f );
 	if ( shouldUpdate || shouldUpdate2 ) {

@@ -19,28 +19,17 @@
 					"threshold": 1.0
 				}
 			},
+			"gi": {
+				"static": true,     // the signed distance field of the static world and the radiance of its surfaces, read by cones (SDF-SVOGI)
+				"cascades": true,   // radiance cascades about the eye give the light that comes to a surface (the cones of the grid are then for what moves)
+				"feedback": 1,      // the bounce: what a surface is lit by is put back in the field each frame (0 to 1), so that it settles at what the light does to a closed room
+				"spread": 4         // in how many frames the radiance of the voxels at the surface is all made again (a part of them a frame, all of them for the first seconds after the grid is made): what the bounce costs in a building, which a static one that has settled does not need
+			},
 			"textures": {
 				"max": {
 					"2D": 512,
 					"cube": 128,
 					"3D": 128
-				}
-			},
-			"vxgi": {
-				"limiter": 0,
-			//	"limiter": 0.0125,
-			//	"limiter": 1,
-				"size": 256,
-				"dispatch": 16,
-				"regions": 3,
-				"granularity": 1,
-				"occlusionFalloff": 1,
-				"traceStartOffsetFactor": 1,
-				"filtering": "LINEAR",
-				"shadows": 0,
-				"extents": {
-					"min": [ -16, -4, -16 ],
-					"max": [  16,  4,  16 ]
 				}
 			},
 			"rt": {
@@ -115,7 +104,6 @@
 					"gui": true,
 					"vsync": true, // vsync on vulkan side rather than engine-side
 					"hdr": true,
-					"vxgi": true, // to-do: fix issues
 					"culling": false,
 					"bloom": true,
 					"dof": true,

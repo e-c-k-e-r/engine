@@ -207,7 +207,6 @@ void ext::RayTraceSceneBehavior::tick( uf::Object& self ) {
 				size_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(512);
 				size_t maxTexturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(128);
 				size_t maxTextures3D = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as<size_t>(1);
-				size_t maxRegions = uf::config["engine"]["scenes"]["vxgi"]["regions"].as<size_t>(64);
 
 				shader.aliasBuffer( "instance", storage.buffers.instance );
 				shader.aliasBuffer( "addresses", storage.buffers.addresses );
@@ -219,15 +218,10 @@ void ext::RayTraceSceneBehavior::tick( uf::Object& self ) {
 				shader.setSpecializationConstants({
 					{ "TEXTURES", maxTextures2D },
 					{ "CUBEMAPS", maxTexturesCube },
-					{ "REGIONS", maxRegions },
 				});
 				shader.setDescriptorCounts({
 					{ "samplerTextures", maxTextures2D },
 					{ "samplerCubemaps", maxTexturesCube },
-					{ "voxelId", maxRegions },
-					{ "voxelNormal", maxRegions },
-					{ "voxelRadiance", maxRegions },
-					{ "voxelOutput", maxRegions },
 				});
 			}
 		}
@@ -310,7 +304,7 @@ void ext::RayTraceSceneBehavior::Metadata::serialize( uf::Object& self, uf::Seri
 
 }
 void ext::RayTraceSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	// merge vxgi settings with global settings
+	// merge rt settings with global settings
 	{
 		const auto& globalSettings = uf::config["engine"]["scenes"]["rt"];
 		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){

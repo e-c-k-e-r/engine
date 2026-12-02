@@ -2,6 +2,7 @@
 
 #include <uf/utils/debug/profile.h>
 #include <uf/ext/vulkan/vulkan.h>
+#include <uf/ext/vulkan/async.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/ext/vulkan/graphic.h>
 #include <uf/ext/vulkan/rendermode.h>
@@ -85,7 +86,6 @@ bool ext::vulkan::settings::invariant::multiview = true;
 bool ext::vulkan::settings::pipelines::deferred = true;
 bool ext::vulkan::settings::pipelines::vsync = true;
 bool ext::vulkan::settings::pipelines::hdr = true;
-bool ext::vulkan::settings::pipelines::vxgi = true;
 bool ext::vulkan::settings::pipelines::culling = false;
 bool ext::vulkan::settings::pipelines::bloom = false;
 bool ext::vulkan::settings::pipelines::dof = false;
@@ -96,7 +96,6 @@ bool ext::vulkan::settings::pipelines::fsr = false;
 uf::stl::string ext::vulkan::settings::pipelines::names::deferred = "deferred";
 uf::stl::string ext::vulkan::settings::pipelines::names::vsync = "vsync";
 uf::stl::string ext::vulkan::settings::pipelines::names::hdr = "hdr";
-uf::stl::string ext::vulkan::settings::pipelines::names::vxgi = "vxgi";
 uf::stl::string ext::vulkan::settings::pipelines::names::culling = "culling";
 uf::stl::string ext::vulkan::settings::pipelines::names::bloom = "bloom";
 uf::stl::string ext::vulkan::settings::pipelines::names::dof = "dof";
@@ -662,7 +661,6 @@ void ext::vulkan::render() {
 			if ( renderMode->getType() != "Swapchain" ) {
 				uf::scene::render();
 			}
-			renderMode->render();
 			ext::vulkan::setCurrentRenderMode(NULL);
 		}
 
@@ -687,6 +685,14 @@ void ext::vulkan::render() {
 				auto lock = device.lockQueue( queue );
 				VK_CHECK_RESULT(vkQueueSubmit(queue, submitsGraphics.size(), submitsGraphics.data(), ::auxFences.graphics[states::currentBuffer]));
 			}
+		}
+
+		// lighting is submitted after the passes it reads, it read last frame's before
+		for ( auto renderMode : specialRenderModes ) {
+			if ( renderMode == swapchainRenderMode ) continue;
+			ext::vulkan::setCurrentRenderMode(renderMode);
+			renderMode->render();
+			ext::vulkan::setCurrentRenderMode(NULL);
 		}
 
 		// submit swapchain (record + submit + present) last
@@ -812,6 +818,7 @@ void ext::vulkan::destroy( bool soft ) {
 
 	// uf::graph::destroy();
 
+	ext::vulkan::async::shutdown();
 	ext::vulkan::scratchBuffer.destroy();
 	ext::vulkan::Pipeline::destroyShared();
 
