@@ -133,12 +133,6 @@ namespace pod {
 		uf::renderer::Texture2D handle;
 	};
 
-	struct UF_API Region {
-		pod::Vector3f minBounds = {};
-		alignas(4) uint32_t index = 0;
-		pod::Vector3f maxBounds = {};
-		alignas(4) uint32_t resolution = 64;
-	};
 }
 
 namespace pod {

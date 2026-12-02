@@ -9,6 +9,9 @@ uf::stl::unordered_map<size_t, ext::vulkan::Pipeline> ext::vulkan::Pipeline::pip
 namespace {
 	// guards creation in / lookups of Pipeline::pipelines (held across vkCreate*Pipelines, which is rare: once per distinct pipeline)
 	std::mutex sharedPipelineMutex;
+	// (a lock for each of the shared pipelines, made as it is wanted: the one above is for the map alone, which is a moment, and the compile of a pipeline is the driver's, seconds of it for a big shader, which only
+	// what wants that same pipeline waits for. The entries are nodes of a map, so they stay where they are)
+	uf::stl::unordered_map<size_t, std::mutex> sharedPipelineEntryMutexes;
 
 	// Everything Pipeline::initialize reads, so that two graphics that hash alike really would build the same VkPipeline. GraphicDescriptor::hash() is not enough:
 	// it leaves out the vertex layout, depth bounds, blend state and the shaders' specialization constants (some behaviours set those per graphic)
@@ -252,7 +255,11 @@ void ext::vulkan::Pipeline::initialize( const Graphic& graphic, const GraphicDes
 			0
 		);
 		computePipelineCreateInfo.stage = shader->descriptor;
+		// (the driver compiles the shader here, and a big one is minutes of it and gigabytes: a line before and after says whether that is where a start is waiting)
+		const auto createStarted = std::chrono::steady_clock::now();
+		UF_MSG_DEBUG_IN(Render, "Creating compute pipeline: {}", shader->filename);
 		VK_CHECK_RESULT(vkCreateComputePipelines(device, device.pipelineCache, 1, &computePipelineCreateInfo, nullptr, &pipeline));
+		UF_MSG_DEBUG_IN(Render, "Created compute pipeline: {} in {} ms", shader->filename, std::chrono::duration_cast<std::chrono::milliseconds>( std::chrono::steady_clock::now() - createStarted ).count());
 		VK_REGISTER_HANDLE( pipeline );
 	
 		return;
@@ -397,7 +404,9 @@ void ext::vulkan::Pipeline::initialize( const Graphic& graphic, const GraphicDes
 
 		pipelineCreateInfo.subpass = descriptor.subpass;
 
+		const auto createStarted = std::chrono::steady_clock::now();
 		VK_CHECK_RESULT(vkCreateGraphicsPipelines( device, device.pipelineCache, 1, &pipelineCreateInfo, nullptr, &pipeline));
+		if ( const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>( std::chrono::steady_clock::now() - createStarted ).count(); 250 < ms ) UF_MSG_DEBUG_IN(Render, "Created graphics pipeline: {} / {} in {} ms", descriptor.renderMode, descriptor.pipeline, ms);
 		VK_REGISTER_HANDLE( pipeline );
 	}
 	return;
@@ -409,7 +418,7 @@ PIPELINE_INITIALIZATION_INVALID:
 	});
 	return;
 }
-void ext::vulkan::Pipeline::record( const Graphic& graphic, VkCommandBuffer commandBuffer, size_t pass, size_t draw, size_t offset ) const {
+void ext::vulkan::Pipeline::record( const Graphic& graphic, VkCommandBuffer commandBuffer, size_t pass, size_t draw, size_t offset, uint32_t constant ) const {
 	STATIC_THREAD_LOCAL(uf::stl::vector<const Shader*>, shaders);
 	graphic.material.getShaders( descriptor.pipeline, shaders );
 
@@ -461,7 +470,7 @@ void ext::vulkan::Pipeline::record( const Graphic& graphic, VkCommandBuffer comm
 				uint32_t pass;
 				uint32_t draw;
 				uint32_t aux;
-			} pushConstant = { pass, draw, descriptor.aux };
+			} pushConstant = { pass, draw, constant != 0xFFFFFFFFu ? constant : descriptor.aux }; // (the pipeline's own `aux`, unless the record is given another: the descriptor here is the one the pipeline was made with)
 			vkCmdPushConstants( commandBuffer, pipelineLayout, shader->descriptor.stage, 0, sizeof(pushConstant), &pushConstant );
 		} else if ( !shader->pushConstants.empty() ) {
 			auto& pushConstant = shader->pushConstants.front();
@@ -525,8 +534,15 @@ ext::vulkan::Pipeline& ext::vulkan::Graphic::initializePipeline( const GraphicDe
 	if ( pipeline.pipeline == VK_NULL_HANDLE ) {
 		// build the real pipeline once (the first graphic to need it), then keep an aliased copy of it: same handles, never destroyed by this graphic
 		size_t key = sharedPipelineKey( *this, descriptor );
-		std::lock_guard<std::mutex> lock( ::sharedPipelineMutex );
-		auto& shared = Pipeline::pipelines[key];
+		Pipeline* sharedPointer = nullptr;
+		std::mutex* entryMutex = nullptr;
+		{
+			std::lock_guard<std::mutex> lock( ::sharedPipelineMutex );
+			sharedPointer = &Pipeline::pipelines[key];
+			entryMutex = &::sharedPipelineEntryMutexes[key];
+		}
+		auto& shared = *sharedPointer;
+		std::lock_guard<std::mutex> entryLock( *entryMutex );
 		shared.initialize( *this, descriptor );
 		pipeline = shared;
 		pipeline.aliased = true;

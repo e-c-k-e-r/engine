@@ -34,7 +34,6 @@
 #include <uf/ext/openvr/openvr.h>
 
 #include "../light/behavior.h"
-#include "../voxelizer/behavior.h"
 #include "../raytrace/behavior.h"
 
 #include <uf/engine/ext.h>
@@ -701,7 +700,6 @@ namespace {
 			auto& controllerMetadata = controller.getComponent<uf::Serializer>();
 			auto& controllerTransform = controller.getComponent<pod::Transform<>>();
 			auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
-			auto& metadataVxgi = this->getComponent<ext::VoxelizerSceneBehavior::Metadata>();
 			auto& metadataJson = this->getComponent<uf::Serializer>();
 
 			struct LightInfo {
@@ -771,7 +769,7 @@ namespace {
 
 #if UF_USE_VULKAN
 	void rebindDeferredBuffers( uf::Object& self ) {
-		if ( uf::renderer::settings::pipelines::deferred && !uf::renderer::settings::pipelines::vxgi ) {
+		if ( uf::renderer::settings::pipelines::deferred ) {
 			auto& renderMode = this->hasComponent<uf::renderer::DeferredRenderMode>() ? this->getComponent<uf::renderer::DeferredRenderMode>() : uf::renderer::getRenderMode("", true);
 			auto& deferredBlitter = renderMode.getBlitter();
 			if ( deferredBlitter.material.hasShader("compute", "deferred") ) {
@@ -846,15 +844,7 @@ void ext::ExtSceneBehavior::destroy( uf::Object& self ) {
 	}
 	if ( this->hasComponent<pod::SceneTextures>() ) {
 		auto& sceneTextures = this->getComponent<pod::SceneTextures>();
-		for ( auto& t : sceneTextures.voxels.id ) t.destroy();
-		for ( auto& t : sceneTextures.voxels.normal ) t.destroy();
-		for ( auto& t : sceneTextures.voxels.radiance ) t.destroy();
-		for ( auto& t : sceneTextures.voxels.output ) t.destroy();
 		
-		sceneTextures.voxels.id.clear();
-		sceneTextures.voxels.normal.clear();
-		sceneTextures.voxels.radiance.clear();
-		sceneTextures.voxels.output.clear();
 
 		sceneTextures.noise.destroy();
 		sceneTextures.skybox.destroy();
@@ -1040,7 +1030,6 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	auto& controllerMetadata = controller.getComponent<uf::Serializer>();
 	auto& controllerTransform = controller.getComponent<pod::Transform<>>();
 	auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
-	auto& metadataVxgi = this->getComponent<ext::VoxelizerSceneBehavior::Metadata>();
 	auto& metadataRt = this->getComponent<ext::RayTraceSceneBehavior::Metadata>();
 	auto& metadataJson = this->getComponent<uf::Serializer>();
 
@@ -1182,13 +1171,6 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 				alignas(4) uint32_t padding2;
 			} bloom;
 
-			struct VXGI {
-				alignas(4)  float granularity;
-				alignas(4)  float occlusionFalloff;
-				alignas(4)  float traceStartOffsetFactor;
-				alignas(4)  uint32_t shadows;
-			} vxgi;
-
 			struct RT {
 				alignas(8) pod::Vector2f defaultRayBounds;
 				alignas(4) float alphaTestOffset;
@@ -1213,7 +1195,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		} settings;
 	};
 
-	// struct that contains our skybox cubemap, noise texture, and VXGI voxels
+	// struct that contains our skybox cubemap, and noise texture
 	auto& sceneTextures = this->getComponent<pod::SceneTextures>();
 	auto& storage = uf::graph::getStorage( *this );
 	// What is bound is the 2D textures, then the cube maps, then the 3D ones, each group padded to its maximum with the empty one, in the graphic's own list: a slot is only
@@ -1278,10 +1260,6 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		// bind noise texture
 		indexNoise = slot - volumeStart;
 		put( sceneTextures.noise );
-	}
-	// attach VXGI voxels
-	if ( uf::renderer::settings::pipelines::vxgi ) {
-		for ( auto& t : sceneTextures.voxels.output ) put( t );
 	}
 	while ( slot - volumeStart < metadata.max.textures3D ) put( uf::renderer::Texture3D::empty );
 	if ( bound.size() > slot ) { bound.erase( bound.begin() + slot, bound.end() ); changed = true; } // (fewer than before)
@@ -1359,12 +1337,6 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.gamma = metadata.light.gamma,
 			.threshold = metadata.bloom.threshold,
 		};
-		uniforms.settings.vxgi = UniformDescriptor::Settings::VXGI{
-			.granularity = metadataVxgi.granularity,
-			.occlusionFalloff = metadataVxgi.occlusionFalloff,
-			.traceStartOffsetFactor = metadataVxgi.traceStartOffsetFactor,
-			.shadows = metadataVxgi.shadows,
-		};
 		uniforms.settings.rt = UniformDescriptor::Settings::RT{
 			.defaultRayBounds = metadataRt.settings.defaultRayBounds, // { 0.001, 4096.0 },
 			.alphaTestOffset = metadataRt.settings.alphaTestOffset, //0.001,
@@ -1404,6 +1376,8 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			auto descriptor = graphic.descriptor;
 			graphic.getDescriptorSet( descriptor ).update( graphic, descriptor, filter );
 		}
+		// (the shader of the GI's passes reads the same textures, in the same list: its sets are written when the shading's are)
+		if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi" } ) if ( graphic.material.hasShader( shaderType, name ) ) graphic.updateDescriptorSets( name, filter );
 	}
 
 	if ( !shader.hasUniform("UBO") ) return;
@@ -1412,6 +1386,11 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 //	if ( controller.getName() == "Player" ) UF_MSG_DEBUG("frame={}, camera={}", uf::time::frame, uf::matrix::toString( uniforms.matrices[0].view ));
 
 	shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
+	// (and the shader of the GI's passes has the same uniforms)
+	if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi" } ) if ( graphic.material.hasShader( shaderType, name ) ) {
+		auto& giShader = graphic.material.getShader( shaderType, name );
+		if ( giShader.hasUniform("UBO") ) giShader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), giShader.getUniformBuffer("UBO") );
+	}
 
 	bool shouldUpdate2 = !uf::matrix::equals( uniforms.matrices[0].view, previousUniforms.matrices[0].view, 0.0001f );
 	if ( shouldUpdate || shouldUpdate2 ) {

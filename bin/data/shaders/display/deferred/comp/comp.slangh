@@ -15,9 +15,6 @@
 
 [[vk::constant_id(0)]] const uint TEXTURES = 512;
 [[vk::constant_id(1)]] const uint CUBEMAPS = 128;
-#if VXGI
-	[[vk::constant_id(2)]] const uint REGIONS = 16;
-#endif
 
 #if !MULTISAMPLING
 	[[vk::binding(0, 0)]] Texture2DArray<uint4> samplerId;
@@ -81,10 +78,6 @@ struct UBO {
 [[vk::binding(20, 1)]] Sampler2D samplerTextures[TEXTURES];
 [[vk::binding(21, 1)]] SamplerCube samplerCubemaps[CUBEMAPS];
 [[vk::binding(22, 0)]] Sampler3D samplerNoise;
-#if VXGI
-	[[vk::binding(23, 0)]] Sampler3D voxelOutput[REGIONS];
-	[[vk::binding(24, 0)]] StructuredBuffer<Region, Std140DataLayout> regions;
-#endif
 #if RT
 	[[vk::binding(25, 0)]] RaytracingAccelerationStructure tlas;
 #endif
@@ -92,6 +85,27 @@ struct UBO {
 typealias Joint = column_major float4x4;
 [[vk::binding(26, 0)]] StructuredBuffer<Joint, Std140DataLayout> joints;
 [[vk::binding(27, 0)]] StructuredBuffer<Joint, Std140DataLayout> jointsPrevious; // (the tick before's, for the motion vectors)
+// The views of the GI for a developer (`UBO_RENDER_MODE_GI_STATIC`: the field, the probes, the reflections, what moves) are compiled in only when they are asked for, `make shaders GI_DEBUG=1`: with them the
+// shader that a driver compiles is ten times the work, for what is only looked at by whoever is working on the GI
+#ifndef GI_DEBUG
+	#define GI_DEBUG 0
+#endif
+
+// How the GI is given to a driver (`make shaders GI_UNROLL=0`, after the shaders that were made are removed): the loops over the eight voxels about a point are unrolled, which is eight copies of a body with branches in it
+// for a driver to compile, or left as loops, which compile in about half the time and cost about a tenth of the frame in the GI. (Functions that are not inlined, `[noinline]`, were tried: on an Nvidia driver the compile
+// took nine times as long and the device was lost on the first frame.)
+#ifndef GI_UNROLL
+	#define GI_UNROLL 1
+#endif
+#if GI_UNROLL
+	#define GI_UNROLL8 [unroll]
+#else
+	#define GI_UNROLL8 [loop]
+#endif
+
+// The GI of the static world (the grid, its radiance, the cascades, what moves: common/gistatic.slangh and common/giradiance.slangh) is in the builds that are made with `GI` (the files named gi.*comp), and only in them: with
+// it off none of its code and none of its bindings are in the module. The passes that make it are a shader of their own (display/gi/comp.slang)
+#if GI
 // the static surfaces of the world as a signed distance (uf::gi::upload; see common/gistatic.slangh)
 [[vk::binding(28, 0)]] StructuredBuffer<uint> giPages;
 [[vk::binding(29, 0)]] StructuredBuffer<uint> giVoxels; // (3 words a voxel: see giVoxelWords)
@@ -105,6 +119,7 @@ typealias Joint = column_major float4x4;
 [[vk::binding(34, 0)]] StructuredBuffer<uint> giDynDraws;
 [[vk::binding(35, 0)]] RWStructuredBuffer<uint> giDynamic;
 [[vk::binding(36, 0)]] RWStructuredBuffer<uint2> giDynRadiance;
+#endif
 
 // vertex data is read through physical pointers (`buffer_reference` in GLSL), see populateSurface in functions.slangh
 
@@ -112,10 +127,15 @@ typealias Joint = column_major float4x4;
 #include "../../../common/fog.slangh"
 #include "../../../common/light.slangh"
 #include "../../../common/shadows.slangh"
-#include "../../../common/gistatic.slangh"
-#include "../../../common/giradiance.slangh"
-#if VXGI
-	#include "../../../common/vxgi.slangh"
+#if GI
+	#include "../../../common/gistatic.slangh"
+	#include "../../../common/giradiance.slangh"
+#else
+	// (there is no grid: nothing covers a point, and there is nothing of what moves to begin)
+	static bool giDebugSuppressed = false;
+	bool giStaticPresent() { return false; }
+	bool giStaticCovers( float3 p ) { return false; }
+	void giDynBegin() {}
 #endif
 #if RT
 	#include "../../../common/rt.slangh"
@@ -131,9 +151,11 @@ typealias Joint = column_major float4x4;
 static bool USE_SKYBOX_ON_DIVERGENCE = false;
 
 void postProcess() {
+#if GI && GI_DEBUG
 	// (the view of the reflections is made here, after the shading: it traces a ray that shades what it hits, which the shading cannot be asked to do for itself)
 	if ( ubo.settings.mode.type == UBO_RENDER_MODE_GI_STATIC && int( ubo.settings.mode.parameters.x ) == 8 ) giReflectionDebug();
 	if ( ubo.settings.mode.type == UBO_RENDER_MODE_GI_STATIC && int( ubo.settings.mode.parameters.x ) == 12 ) giDynDebug();
+#endif
 #if !MULTISAMPLING
 	if ( USE_SKYBOX_ON_DIVERGENCE ) {
 		if ( 0 <= ubo.settings.lighting.indexSkybox && ubo.settings.lighting.indexSkybox < CUBEMAPS ) {
@@ -317,28 +339,13 @@ void populateSurface() {
 #include "../../../common/ambient.slangh"
 
 void directLighting() {
-#if VXGI
-	// to-do: proper "visual" of the VXGI maps (directly pick the pixel instead of just rawdog tracing for it)
-	if ( ubo.settings.mode.type == 0x000A ) {
-		Ray ray;
-		ray.direction = surface.ray.direction;
-		ray.origin = surface.position.world;
-		ray.origin -= ray.direction * 0.001;
 
-		float4 radiance = voxelConeTrace( ray, 0 );
-
-		surface.material.albedo.rgb = radiance.rgb;
-		surface.material.indirect.rgb = float3(0);
-		surface.fragment.rgb = radiance.rgb;
-		surface.fragment.a = 1; // radiance.a;
-		return;
-	}
-#endif
-
+#if GI && GI_DEBUG
 	if ( ubo.settings.mode.type == UBO_RENDER_MODE_GI_STATIC && !giDebugSuppressed ) {
 		giStaticDebug();
 		return;
 	}
+#endif
 
 	surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
 	// (what is lightmapped has the world's light in its lightmap)
@@ -372,11 +379,10 @@ void indirectLighting() {
 #if RT
 	giAccumulate( gi, giRT() );
 #endif
-#if VXGI
-	giAccumulate( gi, giVXGI() );
-#endif
 	// (the grid of the static world, when there is one: what its lit voxels send, read by cones)
+#if GI
 	if ( giStaticPresent() ) giAccumulate( gi, giStaticGI() );
+#endif
 	giApply( gi );
 }
 

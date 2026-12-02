@@ -2,6 +2,7 @@
 
 #include <uf/utils/debug/profile.h>
 #include <uf/ext/vulkan/vulkan.h>
+#include <uf/ext/vulkan/async.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/ext/vulkan/graphic.h>
 #include <uf/ext/vulkan/rendermode.h>
@@ -85,7 +86,6 @@ bool ext::vulkan::settings::invariant::multiview = true;
 bool ext::vulkan::settings::pipelines::deferred = true;
 bool ext::vulkan::settings::pipelines::vsync = true;
 bool ext::vulkan::settings::pipelines::hdr = true;
-bool ext::vulkan::settings::pipelines::vxgi = true;
 bool ext::vulkan::settings::pipelines::culling = false;
 bool ext::vulkan::settings::pipelines::bloom = false;
 bool ext::vulkan::settings::pipelines::dof = false;
@@ -96,7 +96,6 @@ bool ext::vulkan::settings::pipelines::fsr = false;
 uf::stl::string ext::vulkan::settings::pipelines::names::deferred = "deferred";
 uf::stl::string ext::vulkan::settings::pipelines::names::vsync = "vsync";
 uf::stl::string ext::vulkan::settings::pipelines::names::hdr = "hdr";
-uf::stl::string ext::vulkan::settings::pipelines::names::vxgi = "vxgi";
 uf::stl::string ext::vulkan::settings::pipelines::names::culling = "culling";
 uf::stl::string ext::vulkan::settings::pipelines::names::bloom = "bloom";
 uf::stl::string ext::vulkan::settings::pipelines::names::dof = "dof";
@@ -823,6 +822,7 @@ void ext::vulkan::destroy( bool soft ) {
 
 	// uf::graph::destroy();
 
+	ext::vulkan::async::shutdown(); // (the workers do not outlive what they were compiling for)
 	ext::vulkan::scratchBuffer.destroy();
 	ext::vulkan::Pipeline::destroyShared(); // the graphics' aliased copies never destroy them (USE_SHARED_PIPELINES)
 

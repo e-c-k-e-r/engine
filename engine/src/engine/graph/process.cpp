@@ -19,7 +19,6 @@
 #include <uf/utils/math/physics/broadphase/bvh.h>
 
 #include <uf/engine/ext.h>
-#include "../ext/voxelizer/behavior.h" // yucky
 
 #if UF_ENV_DREAMCAST
 	#define UF_DEBUG_TIMER_MULTITRACE_START(...) UF_TIMER_MULTITRACE_START(__VA_ARGS__)
@@ -403,7 +402,16 @@ void uf::graph::process( pod::Graph& graph ) {
 		
 		auto& node = spawnID == -1 ? graph.root : graph.nodes[spawnID];
 		// (the graph says which, `player`, when it has one of its own that is not what is found next to it: a scene whose world is not at the scale the stock one is made for)
-		const uf::stl::string playerFilename = graph.metadata["player"].is<uf::stl::string>() ? graph.metadata["player"].as<uf::stl::string>() : uf::stl::string( "./player.json" );
+		// (else the scene's own, next to its file, and the stock one when it has none. A bare `./player.json` was looked for in every mount, and the cache of a file with no scheme is one for every file of that name, so a scene was
+		// given the player of another, or the stock one with a root that is the name of the file)
+		uf::stl::string playerFilename = "ent://player.json";
+		if ( graph.metadata["player"].is<uf::stl::string>() ) {
+			playerFilename = graph.metadata["player"].as<uf::stl::string>();
+		} else {
+			const uf::stl::string sceneRoot = scene.getComponent<uf::ObjectBehavior::Metadata>().system.root;
+			const uf::stl::string own = sceneRoot.empty() ? uf::stl::string() : uf::io::resolveURI( "./player.json", sceneRoot );
+			if ( !own.empty() && uf::io::exists( own ) ) playerFilename = own;
+		}
 		auto& child = /*graph.root.entity->*/node.entity->loadChild( playerFilename, false );
 		auto& childTransform = child.getComponent<pod::Transform<>>();
 

@@ -37,7 +37,7 @@ float2 shadowTap( int i, float2 rotation ) {
 	#define SHADOW_SAMPLES ubo.settings.lighting.shadowSamples
 #endif
 
-// the voxelizer and gui define CUBEMAPS as a macro to disable omni-directional shadows; elsewhere it is a specialization constant
+// the gui defines CUBEMAPS as a macro to disable omni-directional shadows; elsewhere it is a specialization constant
 #if defined(CUBEMAPS)
 	#define OMNI_SHADOWS_DISABLED CUBEMAPS
 #else

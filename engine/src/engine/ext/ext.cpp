@@ -110,7 +110,6 @@ namespace {
 	} config;
 
 	bool requestDedicatedRenderThread = false;
-	bool requestDeferredCommandBufferSubmit = false;
 
 	struct {
 		int phase = -1;
@@ -664,7 +663,6 @@ void UF_API uf::initialize() {
 	#if UF_USE_VULKAN
 		uf::renderer::settings::pipelines::deferred = configRenderPipelinesJson["deferred"].as( uf::renderer::settings::pipelines::deferred );
 		uf::renderer::settings::pipelines::hdr = configRenderPipelinesJson["hdr"].as( uf::renderer::settings::pipelines::hdr );
-		uf::renderer::settings::pipelines::vxgi = configRenderPipelinesJson["vxgi"].as( uf::renderer::settings::pipelines::vxgi );
 		uf::renderer::settings::pipelines::bloom = configRenderPipelinesJson["bloom"].as( uf::renderer::settings::pipelines::bloom );
 		uf::renderer::settings::pipelines::dof = configRenderPipelinesJson["dof"].as( uf::renderer::settings::pipelines::dof );
 		uf::renderer::settings::pipelines::rt = configRenderPipelinesJson["rt"].as( uf::renderer::settings::pipelines::rt );
@@ -807,12 +805,6 @@ void UF_API uf::tick() {
 			::requestDedicatedRenderThread = true;
 			uf::renderer::settings::experimental::dedicatedThread = !uf::renderer::settings::experimental::dedicatedThread;
 		}
-	#if UF_USE_VULKAN
-		if ( !uf::renderer::settings::defaultCommandBufferImmediate ) {
-			::requestDeferredCommandBufferSubmit = true;
-			uf::renderer::settings::defaultCommandBufferImmediate = !uf::renderer::settings::defaultCommandBufferImmediate;
-		}
-	#endif
 
 		uf::scene::unloadScene();
 		uf::scene::loadScene( target );
@@ -930,13 +922,6 @@ void UF_API uf::tick() {
 		uf::renderer::settings::experimental::dedicatedThread = true;
 		UF_MSG_DEBUG_IN(Render, "Dedicated render requested");
 	}
-#if UF_USE_VULKAN
-	if ( ::requestDeferredCommandBufferSubmit && controller.getName() == "Player" ) {
-		::requestDeferredCommandBufferSubmit = false;
-		uf::renderer::settings::defaultCommandBufferImmediate = false;
-		UF_MSG_DEBUG_IN(Render, "Defer command buffer submit requested");
-	}
-#endif
 #endif
 
 #if UF_THREAD_METRICS

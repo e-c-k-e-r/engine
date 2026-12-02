@@ -529,6 +529,7 @@ namespace ext {
 			uint32_t renderTarget = 0;
 			uint32_t subpass = 0;
 			uint32_t aux = 0;
+			uint32_t constant = 0xFFFFFFFFu; // (what a shader is given as `aux` when it is not the pipeline's: `aux` is of the pipeline's key, so a value that only the shader reads makes a pipeline, and a compile, of its own for each)
 			
 			struct {
 				size_t width = 1;

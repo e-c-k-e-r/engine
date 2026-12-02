@@ -306,7 +306,7 @@ float4 giCascadeParent( uint c, float3 x, uint2 cell, uint reach ) {
 	const uint probes = giCascadeProbes( pc ), res = giCascadeRes( pc ), dirs = giCascadeDirs( pc );
 	float3 sum = float3( 0 );
 	float visibility = 0.0, weight = 0.0;
-	[unroll] for ( uint k = 0; k < 8u; ++k ) {
+	GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
 		const int3 corner = int3( int( k & 1u ), int( ( k >> 1 ) & 1u ), int( ( k >> 2 ) & 1u ) );
 		const int3 idx = clamp( int3( base ) + corner, int3( 0 ), int3( int( probes ) - 1 ) );
 		const float3 w3 = lerp( 1.0 - f, f, float3( corner ) );
@@ -356,7 +356,7 @@ float4 giRadianceFacing( float3 p, float3 face ) {
 	const float3 base = floor( q );
 	const float3 f = q - base;
 	float4 sum = float4( 0 );
-	[unroll] for ( uint k = 0; k < 8u; ++k ) {
+	GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
 		const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
 		const float3 w3 = lerp( 1.0 - f, f, corner );
 		const float3 at = ( base + corner + 0.5 ) * width;
@@ -375,7 +375,7 @@ float4 giDynRadianceFacing( float3 p, float3 face ) {
 	const float3 base = floor( q );
 	const float3 f = q - base;
 	float4 sum = float4( 0 );
-	[unroll] for ( uint k = 0; k < 8u; ++k ) {
+	GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
 		const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
 		const float3 w3 = lerp( 1.0 - f, f, corner );
 		const float3 at = ( base + corner + 0.5 ) * width;
@@ -392,7 +392,7 @@ float4 giDynRadianceFacing( float3 p, float3 face ) {
 float3 giCascadeHitRadiance( float3 hit, float3 face, uint field ) {
 	const float voxel = giStaticVoxelSize();
 	float3 radiance = float3( 0 );
-	[unroll] for ( uint i = 0; i < 3u; ++i ) {
+	[loop] for ( uint i = 0; i < 3u; ++i ) {
 		const float3 at = hit + face * ( voxel * ( 0.75 - 0.375 * float( i ) ) );
 		const float4 lit = field == 1u ? giDynRadianceFacing( at, face ) : giRadianceFacing( at, face );
 		radiance = lit.rgb;
@@ -872,30 +872,41 @@ void giCascadePass( uint index, uint c, uint tick ) {
 	if ( probeWord.x != 0u && giStaticDistance( x ) >= 0.15 && !giProxyInside( x, 0.15 ) ) {
 		const float3 w = giOctahedral( uint2( direction % res, direction / res ), res );
 		const float t0 = giCascadeStart( c ), t1 = giCascadeStart( c + 1u );
-		const float3 origin = x + w * t0;
-		const GIStaticHit hit = giStaticTraceN( origin, w, t1 - t0, 48u, 2u );
-		// (what moves is hit as the field is, the nearer of the two: the shapes the physics has of it)
-		const GIProxyHit moving = giProxyTrace( origin, w, hit.hit ? hit.t : t1 - t0 );
-		if ( moving.hit ) {
-			result = float4( giProxyRadiance( moving.index, moving.normal, origin + w * moving.t ), 0.0 );
-		} else if ( hit.hit ) {
-			const float3 face = dot( hit.voxel.normal, w ) > 0.0 ? -hit.voxel.normal : hit.voxel.normal; // (the side the ray came from: a thin wall's one voxel has a normal that may face away)
-			result = float4( giCascadeHitRadiance( origin + w * hit.t, face, hit.voxel.field ), 0.0 );
-		} else if ( c + 1u < GI_CASCADE_COUNT ) {
+		// (the ray's own interval first, then, when there is nothing in the next cascade to take, the rest of it from where the interval ends: the same code twice over, in a loop, and not a copy of the trace, of the shapes and of
+		// the read of what it hit for each, which is what a driver compiles)
+		float3 base = x + w * t0;
+		float length = t1 - t0;
+		uint iterations = 48u;
+		bool hitSomething = false;
+		float3 hitAt = float3( 0 ), hitFace = float3( 0, 1, 0 );
+		uint hitField = 0u;
+		[loop] for ( uint phase = 0u; phase < 2u; ++phase ) {
+			const GIStaticHit hit = giStaticTraceN( base, w, length, iterations, 2u );
+			// (what moves is hit as the field is, the nearer of the two: the shapes the physics has of it)
+			const GIProxyHit moving = giProxyTrace( base, w, hit.hit ? hit.t : length );
+			if ( moving.hit ) {
+				result = float4( giProxyRadiance( moving.index, moving.normal, base + w * moving.t ), 0.0 );
+				break;
+			}
+			if ( hit.hit ) {
+				hitSomething = true;
+				hitAt = base + w * hit.t;
+				hitFace = dot( hit.voxel.normal, w ) > 0.0 ? -hit.voxel.normal : hit.voxel.normal; // (the side the ray came from: a thin wall's one voxel has a normal that may face away)
+				hitField = hit.voxel.field;
+				break;
+			}
+			if ( phase != 0u ) break; // (the rest met nothing: it is the sky's, `result` is that)
+			if ( c + 1u >= GI_CASCADE_COUNT ) { result = float4( 0, 0, 0, 1 ); break; }
 			const float4 parent = giCascadeParent( c, x, uint2( direction % res, direction / res ), probeWord.y );
 			result = parent;
-			if ( parent.a < 0.0 ) {
-				// (there is nothing in the next to take: the rest of the ray is traced from here, which is what the cascades are to spare, and is only what could not be merged)
-				const float far = giCascadeStart( GI_CASCADE_COUNT );
-				const GIStaticHit rest = giStaticTraceN( x + w * t1, w, far - t1, 64u, 2u );
-				result = float4( 0, 0, 0, 1 );
-				if ( rest.hit ) result = float4( giCascadeHitRadiance( x + w * ( t1 + rest.t ), dot( rest.voxel.normal, w ) > 0.0 ? -rest.voxel.normal : rest.voxel.normal, rest.voxel.field ), 0.0 );
-				const GIProxyHit movingRest = giProxyTrace( x + w * t1, w, rest.hit ? rest.t : far - t1 );
-				if ( movingRest.hit ) result = float4( giProxyRadiance( movingRest.index, movingRest.normal, x + w * ( t1 + movingRest.t ) ), 0.0 );
-			}
-		} else {
+			if ( parent.a >= 0.0 ) break;
+			// (there is nothing in the next to take: the rest of the ray is traced from here, which is what the cascades are to spare, and is only what could not be merged)
 			result = float4( 0, 0, 0, 1 );
+			base = x + w * t1;
+			length = giCascadeStart( GI_CASCADE_COUNT ) - t1;
+			iterations = 64u;
 		}
+		if ( hitSomething ) result = float4( giCascadeHitRadiance( hitAt, hitFace, hitField ), 0.0 );
 	}
 	giCascades[GI_CASCADE_BASE[c] + index] = giPack( result );
 }
@@ -908,9 +919,12 @@ float3 giCascadeTarget( float3 P, float3 N ) {
 	const float3 target = P + N * ( voxel * 1.5 );
 	const float f = giStaticDistance( target );
 	if ( f >= voxel ) return target;
-	const float3 gradient = float3( giStaticDistance( target + float3( e, 0, 0 ) ) - giStaticDistance( target - float3( e, 0, 0 ) ),
-		giStaticDistance( target + float3( 0, e, 0 ) ) - giStaticDistance( target - float3( 0, e, 0 ) ),
-		giStaticDistance( target + float3( 0, 0, e ) ) - giStaticDistance( target - float3( 0, 0, e ) ) );
+	float3 gradient = float3( 0 );
+	[loop] for ( uint a = 0u; a < 3u; ++a ) {
+		float3 step = float3( 0 );
+		step[a] = e;
+		gradient[a] = giStaticDistance( target + step ) - giStaticDistance( target - step );
+	}
 	const float length_ = length( gradient );
 	if ( length_ < 1.0e-4 ) return target;
 	return target + gradient / length_ * min( voxel - f, voxel );
@@ -939,7 +953,12 @@ float giCascadeProbeWeight( float3 P, float3 N, float3 target, float3 at ) {
 			if ( !hit.hit ) break;
 			const float3 where = at + dir * ( t + hit.t );
 			const float f = giStaticDistance( where );
-			const float3 rise = float3( giStaticDistance( where + float3( e, 0, 0 ) ), giStaticDistance( where + float3( 0, e, 0 ) ), giStaticDistance( where + float3( 0, 0, e ) ) ) - f;
+			float3 rise = float3( 0 );
+			[loop] for ( uint a = 0u; a < 3u; ++a ) {
+				float3 step = float3( 0 );
+				step[a] = e;
+				rise[a] = giStaticDistance( where + step ) - f;
+			}
 			const float rises = length( rise );
 			if ( rises > 1.0e-3 ) {
 				const float3 away = rise / rises;
@@ -967,7 +986,7 @@ float4 giCascadeGather( float3 P, float3 N, out float coverage ) {
 	const float3 target = giCascadeTarget( P, N );
 	float3 sum = float3( 0 );
 	float visibility = 0.0, weight = 0.0;
-	[unroll] for ( uint k = 0; k < 8u; ++k ) {
+	GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
 		const int3 corner = int3( int( k & 1u ), int( ( k >> 1 ) & 1u ), int( ( k >> 2 ) & 1u ) );
 		const int3 idx = int3( base ) + corner;
 		if ( any( idx < 0 ) || any( idx >= int( GI_PROBES ) ) ) continue;
@@ -1206,7 +1225,7 @@ float4 giRadianceSmooth( float3 p, uint level ) {
 	const float3 base = floor( q );
 	const float3 f = q - base;
 	float4 sum = float4( 0 );
-	[unroll] for ( uint k = 0; k < 8u; ++k ) {
+	GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
 		const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
 		const float3 w3 = lerp( 1.0 - f, f, corner );
 		const float4 s = giStaticRadianceAt( ( base + corner + 0.5 ) * width, level );
@@ -1215,7 +1234,7 @@ float4 giRadianceSmooth( float3 p, uint level ) {
 	// (what moves, from its own levels: the colours by the opacity, and the greater of the two opacities)
 	if ( giDynPresent() && level <= 6u ) {
 		float4 moving = float4( 0 );
-		[unroll] for ( uint k = 0; k < 8u; ++k ) {
+		GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
 			const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
 			const float3 w3 = lerp( 1.0 - f, f, corner );
 			const float4 s = giDynRadianceAt( ( base + corner + 0.5 ) * width, level );
@@ -1225,23 +1244,6 @@ float4 giRadianceSmooth( float3 p, uint level ) {
 		return all > 0.0 ? float4( ( sum.rgb + moving.rgb ) / all, max( sum.a, moving.a ) ) : float4( 0 );
 	}
 	return float4( sum.a > 0.0 ? sum.rgb / sum.a : float3( 0 ), sum.a );
-}
-
-// what moves: the voxels of the dynamic layer (the voxel cone trace's volumes, with only what is not of the static world drawn into them) at a point, for a cone as wide as `width`. They are made as they always were: lit and
-// stored as 8 bits of what the display is given, so the colour is taken back from the gamma it was stored in. Nothing where there are no voxels (the variants that do not have them)
-float4 giOverlayAt( float3 p, float width ) {
-#if VXGI
-	const uint regionIdx = findRegion( p );
-	if ( regionIdx == regions.getCount() ) return float4( 0 );
-	const Region region = regions[regionIdx];
-	const float3 extent = max( region.maxBounds - region.minBounds, float3( 0.0001 ) );
-	const float voxel = extent.x / float( max( region.resolution, 1u ) );
-	const float level = log2( max( width / voxel, 1.0 ) );
-	float4 v = voxelOutput[NONUNIFORM( regionIdx )].SampleLevel( ( p - region.minBounds ) / extent, level );
-	return float4( pow( max( v.rgb, float3( 0 ) ), float3( ubo.settings.bloom.gamma ) ), v.a );
-#else
-	return float4( 0 );
-#endif
 }
 
 // What moves, as a cone sees it: the shapes at a point of a cone as wide as `width`. How much of the cone's cell a shape covers (a half at its surface, all of it half the width inside, none half the width out) and the
@@ -1271,10 +1273,8 @@ static bool giConeKeepsOffSurfaces = false;
 // (whether the cones that read only what moves are to see the shapes of the physics: not where the cascades have them already, beside those cones)
 static bool giConeSeesShapes = true;
 float4 giConeTrace( float3 origin, float3 direction, float aperture, float maxDistance, float3 normal, bool staticWorld ) {
-#if !VXGI
-	// (a cone that is not of the static world reads what the old voxel cone GI drew, which a variant without it has none of, and the shapes of the physics: with none of them it has nothing to find, and is not stepped along its length)
+	// (a cone that is not of the static world reads only the shapes of the physics: with none of them it has nothing to find, and is not stepped along its length)
 	if ( !staticWorld && !( giConeSeesShapes && ubo.settings.proxies.count != 0u ) ) return float4( 0 );
-#endif
 	const float voxelSize = giStaticVoxelSize(), brickSize = giStaticBrickSize();
 	const float3 lo = float3( giStaticCellMin() ) * brickSize, hi = float3( giStaticCellMin() + int3( giStaticDims() ) ) * brickSize;
 	const float coefficient = 2.0 * tan( aperture * 0.5 );
@@ -1298,10 +1298,6 @@ float4 giConeTrace( float3 origin, float3 direction, float aperture, float maxDi
 		const float exact = clamp( log2( width / voxelSize ), 0.0, 7.0 );
 		const uint level = min( uint( floor( exact ) ), 6u );
 		const float blend = exact - float( level );
-		// (what moves is in front of the static world where they are in the same place: the opacity of what it is made of hides the grid behind it)
-		const float4 moving = giOverlayAt( p, width );
-		color += ( 1.0 - alpha ) * moving.rgb * moving.a;
-		alpha += ( 1.0 - alpha ) * moving.a;
 		// (and what the physics has of it: its shapes, in front of the grid where they are at the same place. The cascades have them in what they hold, so the cones that are for what moves alone, beside them, do not)
 		if ( staticWorld || giConeSeesShapes ) {
 			const float4 shapes = giProxyCone( p, width );
@@ -1324,22 +1320,12 @@ float4 giConeTrace( float3 origin, float3 direction, float aperture, float maxDi
 }
 
 // A ray through the world, for a mirror: it is traced through the static world's field (see giStaticTrace) to what it hits, and the radiance of the hit is the lit radiance of its voxel, which is read from the voxels about
-// the place (a hit is where the field is 0, between the voxels), put a little off the surface to read the ones in the air in front of it. What moves is in front of it where the dynamic layer has voxels (a step a voxel along
-// the ray up to the hit), and hides it by the opacity it has. What comes back is the radiance and the opacity of what hid the rest: what the ray has not met is the sky (the caller's)
+// the place (a hit is where the field is 0, between the voxels), put a little off the surface to read the ones in the air in front of it. What comes back is the radiance and the opacity of what hid the rest: what the ray has not met is the sky (the caller's)
 float4 giTraceRadiance( float3 origin, float3 direction, float maxDistance ) {
-	const float voxelSize = giStaticVoxelSize();
 	const GIStaticHit hit = giStaticTraceN( origin, direction, maxDistance, 128u, 3u );
 	const float tEnd = hit.hit ? hit.t : maxDistance;
 	float3 color = float3( 0 );
 	float alpha = 0.0;
-	// (the voxels of what moves are a step of two of them along the ray, to the hit or a part of the way: what is far from the surface is seen by the cones, and a mirror is mostly of what is near)
-	for ( uint i = 0; i < 24u; ++i ) {
-		const float t = voxelSize * ( 1.0 + 2.0 * float( i ) );
-		if ( t >= tEnd || alpha >= 0.95 ) break;
-		const float4 moving = giOverlayAt( origin + direction * t, voxelSize );
-		color += ( 1.0 - alpha ) * moving.rgb * moving.a;
-		alpha += ( 1.0 - alpha ) * moving.a;
-	}
 	// (what moves, by the shapes the physics has of it: hit before the field is)
 	const GIProxyHit shape = giProxyTrace( origin, direction, tEnd );
 	if ( shape.hit && alpha < 0.95 ) {
@@ -1463,9 +1449,6 @@ GIResult giStaticGI() {
 			const float trust = rc.a >= 0.0 ? 1.0 : 0.0;
 			if ( trust > 0.0 ) {
 				indirectDiffuse = float4( rc.rgb, 1.0 - rc.a );
-				giConeSeesShapes = false; // (the cascades have the shapes: these cones are for what is not in them)
-				for ( uint i = 0; i < 4u; ++i ) indirectDiffuse.rgb += giConeTrace( origin, CONES[i], 1.1547, 24.0, N, false ).rgb * 0.25;
-				giConeSeesShapes = true;
 				cascaded = trust >= 1.0;
 			}
 			if ( !cascaded ) {

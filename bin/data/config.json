@@ -32,23 +32,6 @@
 					"3D": 128
 				}
 			},
-			"vxgi": {
-				"limiter": 0,
-			//	"limiter": 0.0125,
-			//	"limiter": 1,
-				"size": 256,
-				"dispatch": 16,
-				"regions": 3,
-				"granularity": 1,
-				"occlusionFalloff": 1,
-				"traceStartOffsetFactor": 1,
-				"filtering": "LINEAR",
-				"shadows": 0,
-				"extents": {
-					"min": [ -16, -4, -16 ],
-					"max": [  16,  4,  16 ]
-				}
-			},
 			"rt": {
 			//	"size": [ 1280, 720 ],
 				"full": false,
@@ -121,7 +104,6 @@
 					"gui": true,
 					"vsync": true, // vsync on vulkan side rather than engine-side
 					"hdr": true,
-					"vxgi": false, // the old voxel cone GI: off, engine.scenes.gi (the signed distance cones, the radiance cascades and the shapes of what moves) is what lights the world
 					"culling": false,
 					"bloom": true,
 					"dof": true,

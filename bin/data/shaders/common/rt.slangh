@@ -121,7 +121,6 @@ GIResult giRT() {
 	float4 indirectSpecular = float4(0);
 
 //	outFragColor.rgb = voxelConeTrace( surface.ray, 0 ).rgb; return;
-#if !VXGI
 	if ( DIFFUSE_INDIRECT_FACTOR > 0.0f ) {
 		float weight = PI * 0.25f;
 		for ( uint i = 0; i < CONES_COUNT; ++i ) {
@@ -136,7 +135,6 @@ GIResult giRT() {
 	// 	outFragColor.rgb = indirectDiffuse.rgb; return;
 	//	outFragColor.rgb = float3(surface.material.occlusion); return;
 	}
-#endif
 	if ( SPECULAR_INDIRECT_FACTOR > 0.0f ) {
 		const float3 R = reflect( normalize(P - surface.ray.origin), N );
 		Ray ray;
@@ -155,7 +153,6 @@ GIResult giRT() {
 	gi.specular = indirectSpecular.rgb;
 //	outFragColor.rgb = surface.material.indirect.rgb; return;
 	
-#if 1 || !VXGI
 	// deferred sampling doesn't have a blended albedo buffer
 	// in place we'll just cone trace behind the window
 	if ( surface.material.albedo.a < 1.0 ) {
@@ -166,6 +163,5 @@ GIResult giRT() {
 		gi.transmitted = (1.0 - surface.material.albedo.a) * radiance.rgb;
 		gi.hasTransmitted = true;
 	}
-#endif
 	return gi;
 }

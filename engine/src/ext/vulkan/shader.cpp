@@ -302,6 +302,13 @@ ext::vulkan::userdata_t ext::vulkan::jsonToUserdata( const ext::json::Value& pay
 }
 #endif
 void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl::string& filename, VkShaderStageFlagBits stage ) {
+	// (reading, the module, and what is made of its bindings: for a big shader a line before and one when it is done, so a start that is waiting says which shader it is waiting on)
+	struct LoadLog {
+		const uf::stl::string& name;
+		bool big = false;
+		std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+		~LoadLog() { if ( big ) UF_MSG_DEBUG_IN(Render, "Loaded shader {} in {} ms", name, std::chrono::duration_cast<std::chrono::milliseconds>( std::chrono::steady_clock::now() - started ).count()); }
+	} loadLog{ filename };
 	this->device = &device;
 	ext::vulkan::Buffers::initialize( device );
 	
@@ -309,6 +316,7 @@ void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl
 	uf::io::readAsString( spirv, this->filename = filename );
 	if ( spirv.empty() ) UF_EXCEPTION("Error: Could not open shader file: {}", filename);
 	UF_ASSERT(spirv.size() > 0);
+	if ( ( loadLog.big = spirv.size() > 128 * 1024 ) ) UF_MSG_DEBUG_IN(Render, "Loading shader {} ({} KiB)", filename, spirv.size() / 1024);
 	
 	{
 	

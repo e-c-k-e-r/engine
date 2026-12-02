@@ -31,7 +31,7 @@ namespace ext {
 
 			void initialize( const Graphic& graphic );
 			void initialize( const Graphic& graphic, const GraphicDescriptor& descriptor );
-			void record( const Graphic& graphic, VkCommandBuffer, size_t = 0, size_t = 0, size_t = 0 ) const;
+			void record( const Graphic& graphic, VkCommandBuffer, size_t = 0, size_t = 0, size_t = 0, uint32_t constant = 0xFFFFFFFFu ) const; // (`constant`: what the shader is given as `aux`, when it is not the one the pipeline was made with)
 			void destroy();
 		};
 

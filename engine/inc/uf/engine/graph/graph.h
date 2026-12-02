@@ -140,7 +140,6 @@ namespace pod {
 			
 			uf::stl::vector<uf::renderer::Texture2D> shadow2Ds;
 			uf::stl::vector<uf::renderer::TextureCube> shadowCubes;
-			uf::stl::vector<pod::Region> regions;
 #if !UF_ENV_DREAMCAST
 			// the static surfaces of the world as bricks of a signed distance (uf/engine/gi/brick.h): made as a graph is processed (`engine.scenes.gi.static`), and given to the shaders when it has changed (uf::gi::upload)
 			std::shared_ptr<uf::gi::BrickGrid> giStatic; // (what is uploaded: the slices of giWorld merged)
@@ -172,7 +171,6 @@ namespace pod {
 				uf::renderer::Buffer material;
 				uf::renderer::Buffer texture;
 				uf::renderer::Buffer light;
-				uf::renderer::Buffer region;
 				uf::renderer::Buffer giPages; // (see uf::gi::upload)
 				uf::renderer::Buffer giVoxels;
 				uf::renderer::Buffer giRadiance; // (what the grid sends: a radiance for every voxel of a brick and the levels above it, half floats, written by the passes of the deferred render mode)

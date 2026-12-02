@@ -19,13 +19,7 @@ const uf::stl::string ext::vulkan::RenderTargetRenderMode::getType() const {
 
 ext::vulkan::GraphicDescriptor ext::vulkan::RenderTargetRenderMode::bindGraphicDescriptor( const ext::vulkan::GraphicDescriptor& reference, size_t pass ) {
 	ext::vulkan::GraphicDescriptor descriptor = ext::vulkan::RenderMode::bindGraphicDescriptor(reference, pass);
-	if ( 0 <= pass && pass < metadata.subpasses && metadata.type == uf::renderer::settings::pipelines::names::vxgi ) {
-		descriptor.cullMode = VK_CULL_MODE_NONE;
-		descriptor.depth.test = false;
-		descriptor.depth.write = false;
-	} else if ( metadata.type == "depth" || metadata.type == uf::renderer::settings::pipelines::names::vxgi ) {
-		descriptor.cullMode = VK_CULL_MODE_NONE;
-	}
+	if ( metadata.type == "depth" ) descriptor.cullMode = VK_CULL_MODE_NONE;
 	return descriptor;
 }
 
@@ -35,9 +29,9 @@ void ext::vulkan::RenderTargetRenderMode::initialize( Device& device ) {
 	
 	ext::vulkan::RenderMode::initialize( device );
 
-	// a shadow map, or the voxels of the old cones, draw what the scene draws: the graphics that name no render mode. The light used to say so on its tick, which is before this is called in the frame the render mode is registered, and a pass
+	// a shadow map draws what the scene draws: the graphics that name no render mode. The light used to say so on its tick, which is before this is called in the frame the render mode is registered, and a pass
 	// that is recorded for a name no graphic has draws nothing (its first command buffers were that, and stayed so until something else rebuilt them)
-	this->setTarget( metadata.type == "depth" || metadata.type == uf::renderer::settings::pipelines::names::vxgi ? uf::stl::string("") : this->getName() );
+	this->setTarget( metadata.type == "depth" ? uf::stl::string("") : this->getName() );
 	uint8_t msaa = ext::vulkan::sampleCount(metadata.samples);
 	if ( metadata.subpasses == 0 ) metadata.subpasses = 1;
 	renderTarget.device = &device;
@@ -48,7 +42,7 @@ void ext::vulkan::RenderTargetRenderMode::initialize( Device& device ) {
 		this->metadata.buffers["camera"] = this->initializeBuffer( (const void*) nullptr, sizeof(pod::Camera::Viewports), uf::renderer::enums::Buffer::UNIFORM );
 	}
 
-	if ( metadata.type == "depth" || metadata.type == uf::renderer::settings::pipelines::names::vxgi ) {
+	if ( metadata.type == "depth" ) {
 		struct {
 			size_t depth;
 		} attachments = {};
@@ -191,9 +185,7 @@ void ext::vulkan::RenderTargetRenderMode::initialize( Device& device ) {
 			});
 		}
 
-		if ( metadata.type == uf::renderer::settings::pipelines::names::vxgi ) {
-			// handled by its rendermode
-		} else if ( metadata.type == uf::renderer::settings::pipelines::names::rt ) {
+		if ( metadata.type == uf::renderer::settings::pipelines::names::rt ) {
 			// handled by its rendermode
 		} else {	
 			auto& shader = blitter.material.getShader("fragment");
@@ -247,22 +239,6 @@ void ext::vulkan::RenderTargetRenderMode::build( bool resized ) {
 	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
 	auto& storage = uf::graph::getStorage( scene );
 
-	// (re)bind aliases
-	if ( metadata.type == uf::renderer::settings::pipelines::names::vxgi ) {
-		auto& shader = blitter.material.getShader("compute");
-
-	//	shader.aliasBuffer( "camera", storage.buffers.camera );
-	//	shader.aliasBuffer( "joint", storage.buffers.joint );
-		shader.aliasBuffer( "drawCommands", storage.buffers.drawCommands );
-		shader.aliasBuffer( "instance", storage.buffers.instance );
-		shader.aliasBuffer( "addresses", storage.buffers.addresses );
-		shader.aliasBuffer( "object", storage.buffers.object );
-		shader.aliasBuffer( "material", storage.buffers.material );
-		shader.aliasBuffer( "texture", storage.buffers.texture );
-		shader.aliasBuffer( "light", storage.buffers.light );
-		shader.aliasBuffer( "region", storage.buffers.region );
-	}
-
 	// (re)initialize pipelines
 	if ( blitter.process ) {
 		blitter.descriptor.bind.width = width;
@@ -271,22 +247,6 @@ void ext::vulkan::RenderTargetRenderMode::build( bool resized ) {
 		blitter.update( blitter.descriptor );
 	}
 	
-	if ( metadata.type == uf::renderer::settings::pipelines::names::vxgi ) {
-		auto descriptor = blitter.descriptor;
-		//descriptor.pipeline = "lighting";
-		descriptor.subpass = -1;
-		descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
-		blitter.update( descriptor );
-	}
-
-	if ( metadata.type == uf::renderer::settings::pipelines::names::vxgi ) {
-		auto descriptor = blitter.descriptor;
-		descriptor.pipeline = "mipmap";
-		descriptor.subpass = -1;
-		descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
-		blitter.update( descriptor );
-	}
-
 #if UF_USE_OPENVR
 	if ( ext::openvr::enabled && metadata.json["vr"].as<bool>() ) {
 		auto descriptor = blitter.descriptor;
@@ -443,7 +403,7 @@ void ext::vulkan::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 							UF_MSG_DEBUG_IN(Render, "Aux pipeline: {}", pipeline);
 						}
 						device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, FMT_FORMAT("graphic[{}]", pipeline) );
-						graphic->record( commandBuffer, descriptor, 0, metadata.type == uf::renderer::settings::pipelines::names::vxgi ? 0 : MIN(subpasses,6), frame );
+						graphic->record( commandBuffer, descriptor, 0, MIN(subpasses,6), frame );
 					}
 				}
 
@@ -455,8 +415,6 @@ void ext::vulkan::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 						size_t currentDraw = 0;
 						for ( auto graphic : graphics ) {
 							if ( graphic->descriptor.renderMode != this->getTarget() ) continue;
-							// (the voxels of this are the dynamic layer of the static grid when there is one: what is of the static world is not drawn into them, it is in the grid)
-							if ( metadata.type == uf::renderer::settings::pipelines::names::vxgi && uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && graphic->material.metadata.json["gi"]["static"].as<bool>( false ) ) continue;
 							ext::vulkan::GraphicDescriptor descriptor = bindGraphicDescriptor(graphic->descriptor, currentPass);
 							device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, FMT_FORMAT("graphic[{}]", currentDraw) );
 							graphic->record( commandBuffer, descriptor, currentPass, currentDraw++, frame );

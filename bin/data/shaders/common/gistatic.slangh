@@ -229,7 +229,8 @@ float giDynDistance( float3 p ) {
 	const float3 f = q - base;
 	const int3 first = int3( base ) - giDynBase();
 	float sum = 0.0;
-	[unroll] for ( uint k = 0; k < 8u; ++k ) {
+	// (a loop: this is only near what moves, and it is in every place that the distance is asked, which is a copy of the eight for each)
+	[loop] for ( uint k = 0; k < 8u; ++k ) {
 		const int3 offset = int3( int( k & 1u ), int( ( k >> 1 ) & 1u ), int( ( k >> 2 ) & 1u ) );
 		const float3 w = lerp( 1.0 - f, f, float3( offset ) );
 		sum += w.x * w.y * w.z * giDynVoxelDistance( first + offset );
@@ -250,14 +251,15 @@ float giStaticWorldDistance( float3 p ) {
 		const uint brick = giStaticBrickAt( first >> 3 );
 		if ( brick == GI_STATIC_NO_BRICK ) return giStaticBand();
 		const uint at = brick * 512u + uint( l.x ) + 8u * ( uint( l.y ) + 8u * uint( l.z ) );
-		[unroll] for ( uint k = 0; k < 8u; ++k ) {
+		GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
 			const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
 			const float3 w = lerp( 1.0 - f, f, corner );
 			sum += w.x * w.y * w.z * giStaticWordDistance( at + ( k & 1u ) + 8u * ( ( k >> 1 ) & 1u ) + 64u * ( ( k >> 2 ) & 1u ) );
 		}
 		return sum;
 	}
-	[unroll] for ( uint k = 0; k < 8u; ++k ) {
+	// (the eight voxels are in more than one brick, which is the one in eight or so that a point is: a loop, and not eight lookups of a brick and a voxel for each place the distance is asked)
+	[loop] for ( uint k = 0; k < 8u; ++k ) {
 		const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
 		const float3 w = lerp( 1.0 - f, f, corner );
 		sum += w.x * w.y * w.z * giStaticWorldAt( ( base + corner + 0.5 ) * voxelSize ).distance;
@@ -316,17 +318,17 @@ GIStaticHit giStaticTraceN( float3 origin, float3 direction, float tMax, uint it
 		}
 		if ( !known ) { t += max( band - voxelSize, voxelSize ); continue; }
 		if ( distance <= voxelSize * 0.75 ) {
-			const GIStaticVoxel v = here ? giStaticAt( p ) : giStaticWorldAt( p );
+			const GIStaticVoxel v = giStaticAt( p ); // (what moves is only in it where the point is in its volume, so the static world's alone is what it is for a ray that is not near it)
 			// (near it: from here to where the interpolated field is 0, which a voxel of the nearest alone is too coarse for)
 			float refined = t;
 			for ( uint k = 0; k < refinements; ++k ) {
-				const float d = moving ? giStaticDistance( origin + direction * refined ) : giStaticWorldDistance( origin + direction * refined ); // (near it the distance looks at the volume itself)
+				const float d = giStaticDistance( origin + direction * refined ); // (near it the distance looks at the volume itself, where the point is in it)
 				if ( abs( d ) < voxelSize * 0.02 ) break;
 				refined += clamp( d, -voxelSize, voxelSize );
 			}
 			hit.hit = true;
 			hit.t = refined;
-			hit.voxel = moving ? giStaticAt( origin + direction * refined ) : giStaticWorldAt( origin + direction * refined );
+			hit.voxel = giStaticAt( origin + direction * refined );
 			if ( !hit.voxel.known ) hit.voxel = v;
 			return hit;
 		}

@@ -170,7 +170,9 @@ uf::stl::string uf::io::replace_extension( const uf::stl::string& str, const uf:
 }
 uf::stl::string uf::io::directory( const uf::stl::string& str ) {
 	QUERY_CACHE( str, uf::stl::string );
-	return CACHE_QUERY(str.substr( 0, str.find_last_of('/') ) + "/");
+	const size_t at = str.find_last_of('/');
+	if ( at == uf::stl::string::npos ) return CACHE_QUERY(uf::stl::string()); // (a name with no directory has none: it was the name and a slash, a root that no file is in)
+	return CACHE_QUERY(str.substr( 0, at ) + "/");
 }
 uf::stl::vector<uf::stl::string> uf::io::list( const uf::stl::string& dir, const uf::stl::string& extension ) {
 	QUERY_CACHE( dir + extension, uf::stl::vector<uf::stl::string> );

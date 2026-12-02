@@ -8,6 +8,7 @@
 #include <uf/spec/terminal/terminal.h>
 
 #include <sstream>
+#include <mutex>
 
 #include <uf/utils/memory/vector.h>
 
@@ -35,7 +36,10 @@ namespace {
 			short last = 0;
 		} color;
 	} info;
-	void addCh( char ch ) {
+	// (what is written is a buffer and the lines before it, which any thread may add to: a worker that logs while another thread does, or the main one, was two appends to one vector at once, and the history that was
+	// copied out at exit was whatever that left)
+	std::mutex outputMutex;
+	void addChUnlocked( char ch ) {
 		if ( ch == '\r' ) ch = '\n';
 		if ( ch == '\n' ) {
 			::info.output.history.push_back(::info.output.buffer);
@@ -44,12 +48,18 @@ namespace {
 		} else if ( ch < 32 || ch > 127 ) return;
 		::info.output.buffer += ch;
 	}
+	void addCh( char ch ) {
+		std::lock_guard<std::mutex> lock( ::outputMutex );
+		addChUnlocked( ch );
+	}
 	void addStr( const uf::stl::string& str ) {
-		for ( auto x : str ) addCh(x);
+		std::lock_guard<std::mutex> lock( ::outputMutex );
+		for ( auto x : str ) addChUnlocked(x);
 	}
 #if UF_USE_DEPRECATED_STRING
 	void addUStr( const uf::String& str ) {
-		for ( auto x : str.getString() ) addCh(x);
+		std::lock_guard<std::mutex> lock( ::outputMutex );
+		for ( auto x : str.getString() ) addChUnlocked(x);
 	}
 #endif
 };
@@ -70,12 +80,15 @@ void uf::IoStream::clear(bool all) {
 	spec::terminal.clear();
 }
 uf::stl::string uf::IoStream::getBuffer() {
+	std::lock_guard<std::mutex> lock( ::outputMutex );
 	return ::info.output.buffer;
 }
 uf::stl::vector<uf::stl::string> uf::IoStream::getHistory() {
+	std::lock_guard<std::mutex> lock( ::outputMutex );
 	return ::info.output.history;
 }
 void uf::IoStream::pushHistory( const uf::stl::string& str ) {
+	std::lock_guard<std::mutex> lock( ::outputMutex );
 	::info.output.history.emplace_back(str);
 }
 void uf::IoStream::back() {

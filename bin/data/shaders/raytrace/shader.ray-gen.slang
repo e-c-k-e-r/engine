@@ -54,11 +54,6 @@ struct UBO {
 [[vk::binding(10, 0)]] Sampler2D samplerTextures[TEXTURES];
 [[vk::binding(11, 0)]] SamplerCube samplerCubemaps[CUBEMAPS];
 [[vk::binding(12, 0)]] Sampler3D samplerNoise;
-#if VXGI
-	[[vk::binding(13, 0)]] Sampler3D voxelId[CASCADES]; // usampler3D in GLSL
-	[[vk::binding(14, 0)]] Sampler3D voxelNormal[CASCADES];
-	[[vk::binding(15, 0)]] Sampler3D voxelRadiance[CASCADES];
-#endif
 
 // the payload that's traced with, shared with the closest hit, any hit and miss shaders
 static RayTracePayload payload;
@@ -68,9 +63,6 @@ static RayTracePayload payload;
 #include "../common/functions.slangh"
 #include "../common/light.slangh"
 #include "../common/fog.slangh"
-#if VXGI
-	#include "../common/vxgi.slangh"
-#endif
 
 void traceRay( uint rayFlags, uint cullMask, Ray ray, float tMin, float tMax ) {
 	RayDesc desc;
@@ -125,9 +117,6 @@ float shadowFactor( Light light, float def ) {
 }
 
 void directLighting() {
-#if VXGI
-	indirectLighting();
-#endif
 
 	surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
 	surface.light.rgb += surface.material.indirect.rgb; // add indirect lighting

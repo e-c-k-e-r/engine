@@ -145,7 +145,6 @@ namespace ext {
 				extern UF_API bool deferred;
 				extern UF_API bool vsync;
 				extern UF_API bool hdr;
-				extern UF_API bool vxgi;
 				extern UF_API bool culling;
 				extern UF_API bool bloom;
 				extern UF_API bool dof;
@@ -157,7 +156,6 @@ namespace ext {
 					extern UF_API uf::stl::string deferred;
 					extern UF_API uf::stl::string vsync;
 					extern UF_API uf::stl::string hdr;
-					extern UF_API uf::stl::string vxgi;
 					extern UF_API uf::stl::string culling;
 					extern UF_API uf::stl::string bloom;
 					extern UF_API uf::stl::string dof;

@@ -94,6 +94,9 @@ namespace ext {
 			} extensions;
 			
 			VkPipelineCache pipelineCache;
+			size_t pipelineCacheSaved = 0; // (how big what was last written to disk was)
+			void savePipelineCache(); // (writes the cache of the pipelines made so far, when it is not what was last written)
+			void savePipelineCacheAsync(); // (the same on a worker: the cache is a hundred megabytes that are copied out of the driver and written, which is not what a frame waits for)
 			DescriptorAllocator descriptorAllocator;
 
 			uf::stl::vector<VkQueueFamilyProperties> queueFamilyProperties;

@@ -1,7 +1,7 @@
 #pragma once
 
 // The light that comes to a surface from the rest of the world (what the lightmaps, the lights and the shadow maps do not have) is the business of a provider:
-// the voxels (vxgi.slangh) and the rays (rt.slangh) are two. A provider reads `surface` and answers with a GIResult, it does not write the surface:
+// the rays (rt.slangh) and the grid of the static world (giradiance.slangh) are two. A provider reads `surface` and answers with a GIResult, it does not write the surface:
 // indirectLighting() (display/deferred/comp/comp.slangh) is the one place that adds the providers up and applies the sum, so one can be swapped for another,
 // or one can answer for the diffuse and another for the specular, without the rest of the shading knowing which it was.
 struct GIResult {
@@ -54,9 +54,5 @@ void giApply( GIResult sum ) {
 
 // A shadow that is traced, for a light that has no shadow map: by the provider that has the world to trace (the voxels). The rays of the `RT` build answer for every light in shadowFactor.
 float giShadow( Light light, float def ) {
-#if VXGI
-	return shadowFactorVXGI( light, def );
-#else
 	return 1.0;
-#endif
 }

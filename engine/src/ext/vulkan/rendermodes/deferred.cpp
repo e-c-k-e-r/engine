@@ -1,6 +1,8 @@
 #if UF_USE_VULKAN
 
+#include <thread>
 #include <uf/ext/vulkan/vulkan.h>
+#include <uf/ext/vulkan/async.h>
 #include <uf/ext/vulkan/rendermodes/deferred.h>
 #include <uf/ext/vulkan/rendermodes/rendertarget.h>
 #include <uf/ext/vulkan/initializers.h>
@@ -325,15 +327,19 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 		}
 
 		if ( settings::pipelines::deferred ) {
-			uf::stl::string computeShaderFilename = "comp.spv"; {
+			// (the shading is made without the grid of the GI, which is only in the builds named gi.*, with none of its code and none of its bindings: it is what is drawn with until the GI's are compiled, which is
+			// when `engine.scenes.gi.static` is on, and all there is when it is off)
+			const auto shadingFile = [&]( bool gi ) {
+				uf::stl::string filename = "comp.spv";
 				std::pair<bool, uf::stl::string> settings[] = {
+					{ gi, "gi.comp" },
 					{ uf::renderer::settings::pipelines::rt, "rt.comp" },
-					{ uf::renderer::settings::pipelines::vxgi, "vxgi.comp" },
 					{ msaa > 1, "msaa.comp" },
 				};
-				FOR_ARRAY( settings ) if ( settings[i].first ) computeShaderFilename = uf::string::replace( computeShaderFilename, "comp", settings[i].second );
-			}
-			computeShaderFilename = uf::io::root+"/shaders/display/deferred/comp/" + computeShaderFilename;
+				FOR_ARRAY( settings ) if ( settings[i].first ) filename = uf::string::replace( filename, "comp", settings[i].second );
+				return uf::io::root+"/shaders/display/deferred/comp/" + filename;
+			};
+			uf::stl::string computeShaderFilename = shadingFile( false );
 			blitter.material.attachShader(uf::io::resolveURI(computeShaderFilename), uf::renderer::enums::Shader::COMPUTE, "deferred");
 			UF_MSG_DEBUG_IN(Render, "Using deferred shader: {}", computeShaderFilename);
 
@@ -343,20 +349,14 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			size_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(512);
 			size_t maxTexturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(128);
 			size_t maxTextures3D = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as<size_t>(128);
-			size_t maxRegions = uf::config["engine"]["scenes"]["vxgi"]["regions"].as<size_t>(64);
 
 			shader.setSpecializationConstants({
 				{ "TEXTURES", maxTextures2D },
 				{ "CUBEMAPS", maxTexturesCube },
-				{ "REGIONS", maxRegions },
 			});
 			shader.setDescriptorCounts({
 				{ "samplerTextures", maxTextures2D },
 				{ "samplerCubemaps", maxTexturesCube },
-				{ "voxelId", maxRegions },
-				{ "voxelNormal", maxRegions },
-				{ "voxelRadiance", maxRegions },
-				{ "voxelOutput", maxRegions },
 			});
 
 			// the shader is built for the modes in deferred_defines.h as they were then: one built for the other has other attachments at these bindings (1 is the barycentrics or the UVs, 2 the
@@ -384,6 +384,44 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
 			shader.aliasAttachment("motion", this, VK_IMAGE_LAYOUT_GENERAL);
 			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+
+			// the passes that make the radiance of the world's grid are a shader of their own (giPass in common/giradiance.slangh, display/gi/comp.slang), as the bloom's is: not the shading shader told which pass by its push
+			// constant, which has them all in its module for a driver to compile with the shading. It declares what the shading shader does (the same header), so it is given the same
+			if ( uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) {
+			const struct { const char* name; uf::stl::string filename; } giShaders[] = {
+				{ "deferred-gi", shadingFile( true ) }, // (the shading with the GI in it, which takes the place of "deferred" when it is compiled)
+				{ "gi", uf::io::root+"/shaders/display/gi/comp.spv" }, // (the passes that make the field)
+			};
+			for ( const auto& entry : giShaders ) {
+				blitter.material.attachShader( uf::io::resolveURI( entry.filename ), uf::renderer::enums::Shader::COMPUTE, entry.name );
+				auto& giShader = blitter.material.getShader("compute", entry.name);
+
+				giShader.setSpecializationConstants({
+					{ "TEXTURES", maxTextures2D },
+					{ "CUBEMAPS", maxTexturesCube },
+				});
+				giShader.setDescriptorCounts({
+					{ "samplerTextures", maxTextures2D },
+					{ "samplerCubemaps", maxTexturesCube },
+				});
+
+				giShader.aliasAttachment("id", this);
+			#if BARYCENTRIC
+				#if !BARYCENTRIC_CALCULATE
+					giShader.aliasAttachment("bary", this);
+				#endif
+			#else
+				giShader.aliasAttachment("uv", this);
+				giShader.aliasAttachment("normal", this);
+			#endif
+				giShader.aliasAttachment("depth", this, VK_IMAGE_LAYOUT_GENERAL);
+
+				giShader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
+				giShader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
+				giShader.aliasAttachment("motion", this, VK_IMAGE_LAYOUT_GENERAL);
+				giShader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+			}
+			}
 		}
 		
 		if ( settings::pipelines::bloom ) {
@@ -552,9 +590,9 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		}
 	}
 
-	// (re)bind aliases
-	if ( blitter.material.hasShader("compute", "deferred") ) {
-		auto& shader = blitter.material.getShader("compute", "deferred");
+	// (re)bind aliases (the shading's and the GI's: the same resources in the same order, each shader its own)
+	for ( const char* shaderName : { "deferred", "deferred-gi", "gi" } ) if ( blitter.material.hasShader("compute", shaderName) ) {
+		auto& shader = blitter.material.getShader("compute", shaderName);
 
 		shader.metadata.aliases.buffers.clear();
 		shader.aliasBuffer( "camera", storage.buffers.camera );
@@ -567,7 +605,6 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		shader.aliasBuffer( "texture", storage.buffers.texture );
 		shader.aliasBuffer( "light", storage.buffers.light );
 		// (buffers are matched to bindings by order: a shader gets the ones it declares, in the order of their bindings: the regions are 24, the joints 26 and the previous joints 27)
-		if ( shader.hasStorageAt( 24 ) ) shader.aliasBuffer( "region", storage.buffers.region );
 		if ( shader.hasStorageAt( 26 ) ) shader.aliasBuffer( "joint", storage.buffers.joint );
 		if ( shader.hasStorageAt( 27 ) ) shader.aliasBuffer( "jointPrevious", storage.buffers.jointPrevious );
 		if ( shader.hasStorageAt( 28 ) ) shader.aliasBuffer( "giPages", storage.buffers.giPages );
@@ -597,13 +634,21 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 			descriptor.subpass = 0;
 			descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
 			blitter.update( descriptor );
-			// the passes that make the radiance of the world's grid are the same shader, told which by `aux` (see giPass in common/giradiance.slangh): a pipeline of its own for each
-			if ( uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) {
-				for ( uint32_t pass = 1; pass <= uf::gi::GI_PASSES + ( uf::gi::cascadesOn() ? uf::gi::GI_CASCADE_PASSES : 0 ); ++pass ) {
-					descriptor.aux = pass;
-					blitter.update( descriptor );
+			// The shading with the GI in it, and the passes that make its field (one pipeline of a shader of their own, told which by the push constant: see giPass in common/giradiance.slangh), are compiled on workers, together,
+			// and swapped in when they are done: with no cache of them that is seconds of the driver, and what is drawn until then is drawn without the GI. With a cache of them it is a moment, which is waited for here, so that
+			// a start that has them is never drawn without
+			if ( blitter.material.hasShader("compute", "gi") && blitter.material.hasShader("compute", "deferred-gi") ) {
+				ext::vulkan::GraphicDescriptor shading = descriptor, passes = descriptor;
+				shading.pipeline = "deferred-gi";
+				passes.pipeline = "gi";
+				if ( !giReady && !giPending && !giFailed ) {
+					this->giStart( shading, passes );
+					if ( ext::vulkan::async::wait( this, 80 ) ) ext::vulkan::async::poll();
 				}
-				descriptor.aux = {};
+				if ( giReady ) {
+					blitter.update( shading );
+					blitter.update( passes );
+				}
 			}
 		}
 
@@ -658,8 +703,40 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		}
 	#endif
 	}
+	// (a pipeline is a compile, minutes of it on a driver that does not have it cached, and what a next start is spared it by is this cache: it is written now and not only when the engine is closed, which a start that was given up on never does)
+	if ( this->device ) this->device->savePipelineCacheAsync();
 }
+void ext::vulkan::DeferredRenderMode::giStart( const GraphicDescriptor& shading, const GraphicDescriptor& passes ) {
+	giPending = true;
+	giFailed = false;
+	giTasks = 2;
+	giStarted = std::chrono::steady_clock::now();
+	// (`engine.scenes.gi.debug.compile delay`, in milliseconds: a compile that is slow, to see what is drawn before the swap and to try what is done while it waits)
+	const size_t delay = uf::config["engine"]["scenes"]["gi"]["debug"]["compile delay"].as<size_t>( 0 );
+	for ( const auto& descriptor : { shading, passes } ) {
+		ext::vulkan::async::schedule( this, FMT_FORMAT("pipeline {}", descriptor.pipeline ), [this, descriptor, delay]{
+			if ( delay > 0 ) std::this_thread::sleep_for( std::chrono::milliseconds( delay ) );
+			return blitter.initializePipeline( descriptor ).pipeline != VK_NULL_HANDLE;
+		}, [this]( bool succeeded ){ this->giDone( succeeded ); } );
+	}
+}
+void ext::vulkan::DeferredRenderMode::giDone( bool succeeded ) {
+	if ( !succeeded ) giFailed = true;
+	if ( giTasks > 0 && --giTasks > 0 ) return;
+	giPending = false;
+	if ( giFailed ) {
+		UF_MSG_ERROR("The GI's pipelines could not be made: it is not drawn with");
+		return;
+	}
+	giReady = true;
+	if ( this->device ) this->device->savePipelineCacheAsync(); // (the GI's are what made the cache bigger: what a next start is spared them by)
+	this->rebuild = true; // (the pipelines are made: the sets, and the commands, that dispatch them)
+	uf::gi::warmFrames = std::max<uint32_t>( uf::gi::warmFrames, 300 ); // (the field has not been made, and is made whole, as it is after a grid is)
+	UF_MSG_DEBUG_IN(Render, "The GI's pipelines are compiled ({} ms): it is drawn with", std::chrono::duration_cast<std::chrono::milliseconds>( std::chrono::steady_clock::now() - giStarted ).count());
+}
+
 void ext::vulkan::DeferredRenderMode::tick() {
+	ext::vulkan::async::poll(); // (the pipelines that were compiled since: before what is rebuilt is known)
 	ext::vulkan::RenderMode::tick();
 	
 	bool resized = (this->width == 0 && this->height == 0 && ext::vulkan::states::resized) || this->resized;
@@ -716,6 +793,8 @@ void ext::vulkan::DeferredRenderMode::render() {
 	this->executed = true;
 }
 void ext::vulkan::DeferredRenderMode::destroy() {
+	ext::vulkan::async::cancel( this ); // (the pipelines that are being compiled are of this blitter's shaders)
+	giPending = giReady = giFailed = false;
 	forwardRenderTarget.destroy();
 
 	// cleanup
@@ -942,10 +1021,11 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				computeBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 				vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &computeBarrier, 0, nullptr, 0, nullptr );
 
-				auto& shader = blitter.material.getShader("compute", "deferred");
+				const char* shadingName = giReady ? "deferred-gi" : "deferred";
+				auto& shader = blitter.material.getShader("compute", shadingName);
 				ext::vulkan::GraphicDescriptor descriptor = blitter.descriptor;
 				descriptor.renderMode = "";
-				descriptor.pipeline = "deferred";
+				descriptor.pipeline = shadingName;
 				descriptor.bind.width = width;
 				descriptor.bind.height = height;
 				descriptor.bind.depth = metadata.eyes;
@@ -958,7 +1038,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 
 				// the radiance of the world's grid (made for what the lights and the shadow maps of this frame say): the voxels at the surface, the levels above them in the bricks, and the levels of the lattice above the bricks, each
 				// pass after the one it reads
-				if ( uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && storage.giPass.surface > 0 ) {
+				if ( giReady && uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && storage.giPass.surface > 0 ) {
 					const uint32_t P = uf::gi::GI_CASCADE_PROBES;
 					const bool dynamicNow = uf::gi::dynamicOn() && uf::gi::dynamicActive;
 					// (what moves has its bricks that have any in a list: the passes over its voxels have a thread for each of the voxels of GI_DYNAMIC_POOL of them, and step on for more)
@@ -989,7 +1069,8 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 						for ( uint32_t k = 0; k < count; ++k ) {
 							const uint32_t pass = recorded[k];
 							ext::vulkan::GraphicDescriptor giDescriptor = descriptor;
-							giDescriptor.aux = pass;
+							giDescriptor.pipeline = "gi";
+							giDescriptor.constant = pass; // (one pipeline for every pass, which is not told by `aux`: that is of the pipeline's key, and a pipeline for each is a compile of the whole shader for each)
 							giDescriptor.bind.width = uf::gi::GI_PASS_WIDTH;
 							giDescriptor.bind.height = std::max<uint32_t>( 1, ( threads[pass - 1] + uf::gi::GI_PASS_WIDTH - 1 ) / uf::gi::GI_PASS_WIDTH );
 							giDescriptor.bind.depth = 1;

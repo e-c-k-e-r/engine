@@ -19,7 +19,7 @@ To be filled.
 			* point lights are treated as a cubemap
 		* optional light map baking
 		* basic PBR shading
-		* a sovlful (sloppy) VXGI for GI and reflections
+		* GI from a signed distance field of the static world (SDF-SVOGI) and radiance cascades about the eye
 		* hardware RT support via `VK_KHR_ray_query`
 			* "full" `VK_KHR_ray_tracing` mode is partially broken
 		* bloom and additional post processing

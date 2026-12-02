@@ -19,7 +19,6 @@
 #include <uf/utils/math/physics/broadphase/bvh.h>
 
 #include <uf/engine/ext.h>
-#include "../ext/voxelizer/behavior.h" // yucky
 
 #if UF_ENV_DREAMCAST
 	#define UF_DEBUG_TIMER_MULTITRACE_START(...) UF_TIMER_MULTITRACE_START(__VA_ARGS__)
@@ -241,7 +240,6 @@ void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements
 	if ( !storage.buffers.material.buffer ) storage.buffers.material.initialize( (const void*) nullptr, sizeof(pod::Material) * initialElements, uf::renderer::enums::Buffer::STORAGE );
 	if ( !storage.buffers.texture.buffer ) storage.buffers.texture.initialize( (const void*) nullptr, sizeof(pod::Texture) * initialElements, uf::renderer::enums::Buffer::STORAGE );
 	if ( !storage.buffers.light.buffer ) storage.buffers.light.initialize( (const void*) nullptr, sizeof(pod::Light) * initialElements, uf::renderer::enums::Buffer::STORAGE );
-	if ( !storage.buffers.region.buffer ) storage.buffers.region.initialize( (const void*) nullptr, sizeof(pod::Region) * initialElements, uf::renderer::enums::Buffer::STORAGE );
 #if UF_USE_VULKAN
 	// (what is read of the static grid when there is none says so: the first word, 0, is that there is no grid)
 	{
@@ -532,7 +530,6 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 		rebuild = uf::gi::upload( storage ) || rebuild;
 		rebuild = uf::gi::dynamics( storage, dynamicInstances, dynamicTriangles ) || rebuild;
 #endif
-//		rebuild = storage.buffers.region.update( (const void*) storage.regions.data(), storage.regions.size() * sizeof(pod::Region) ) || rebuild;
 
 		storage.stale = false;
 	}
@@ -546,8 +543,8 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 		if ( uf::renderer::hasRenderMode("", true) ) {
 			auto& renderMode = uf::renderer::getRenderMode("", true);
 			auto& blitter = renderMode.getBlitter();
-			if ( blitter.material.hasShader("compute", "deferred") || blitter.material.hasShader("fragment", "deferred") ) {
-				auto& shader = blitter.material.getShader(blitter.material.hasShader("compute", "deferred") ? "compute" : "fragment", "deferred");
+			for ( const char* shaderName : { "deferred", "deferred-gi", "gi" } ) if ( blitter.material.hasShader("compute", shaderName) || blitter.material.hasShader("fragment", shaderName) ) {
+				auto& shader = blitter.material.getShader(blitter.material.hasShader("compute", shaderName) ? "compute" : "fragment", shaderName);
 
 				shader.metadata.aliases.buffers.clear();
 
@@ -558,8 +555,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 				shader.aliasBuffer( "material", storage.buffers.material );
 				shader.aliasBuffer( "texture", storage.buffers.texture );
 				shader.aliasBuffer( "light", storage.buffers.light );
-				// (buffers are matched to bindings by order: a shader gets the ones it declares, in the order of their bindings: the regions are 24, the joints 26 and the previous joints 27)
-				if ( shader.hasStorageAt( 24 ) ) shader.aliasBuffer( "region", storage.buffers.region );
+				// (buffers are matched to bindings by order: a shader gets the ones it declares, in the order of their bindings: the joints 26 and the previous joints 27)
 				if ( shader.hasStorageAt( 26 ) ) shader.aliasBuffer( "joint", storage.buffers.joint );
 				if ( shader.hasStorageAt( 27 ) ) shader.aliasBuffer( "jointPrevious", storage.buffers.jointPrevious );
 				if ( shader.hasStorageAt( 28 ) ) shader.aliasBuffer( "giPages", storage.buffers.giPages );
@@ -784,7 +780,6 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 		storage.buffers.material.destroy(true);
 		storage.buffers.texture.destroy(true);
 		storage.buffers.light.destroy(true);
-		storage.buffers.region.destroy(true);
 		storage.buffers.giPages.destroy(true);
 		storage.buffers.giVoxels.destroy(true);
 		storage.buffers.giRadiance.destroy(true);

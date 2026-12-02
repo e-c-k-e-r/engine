@@ -582,7 +582,7 @@ void ext::vulkan::Graphic::record( VkCommandBuffer commandBuffer, const GraphicD
 
 	if ( !descriptorSet.metadata.process ) return;
 	
-	pipeline.record( *this, commandBuffer, pass, draw, offset );
+	pipeline.record( *this, commandBuffer, pass, draw, offset, descriptor.constant );
 	descriptorSet.record( *this, descriptor, commandBuffer, pass, draw, offset );
 
 	STATIC_THREAD_LOCAL(uf::stl::vector<const Shader*>, shaders);
