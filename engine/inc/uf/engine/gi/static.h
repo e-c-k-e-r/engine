@@ -11,11 +11,13 @@ namespace uf {
 		constexpr uint32_t GI_HEADER_WORDS = 32; // of the buffer of pages, before the table of the cells of the lattice
 		constexpr uint32_t GI_ENTRIES_PER_BRICK = 585; // of the radiance of a brick: 8 x 8 x 8 voxels, then 4^3, 2^3 and 1 of the levels above them
 		constexpr uint32_t GI_LATTICE_LEVELS = 4; // above the bricks: cells of 2, 4, 8 and 16 bricks a side
-		constexpr uint32_t GI_PASSES = 6; // that make the radiance: the voxels at the surface (1), the levels above them in the bricks (2) and the four levels of the lattice (3 to 6)
-		constexpr uint32_t GI_CASCADE_PASSES = 5; // after those, when `engine.scenes.gi.cascades` is set: which probes are in what is solid (7), and the radiance cascades, from the coarsest (8) to the finest (11)
+		constexpr uint32_t GI_PASSES = 7; // that make the radiance: the voxels at the surface (1), the levels above them in the bricks (2), the four levels of the lattice (3 to 6) and the light of the faces of the shapes of what moves (7)
+		constexpr uint32_t GI_CASCADE_PASSES = 5; // after those, when `engine.scenes.gi.cascades` is set: which probes are in what is solid (8), and the radiance cascades, from the coarsest (9) to the finest (12)
 		constexpr uint32_t GI_CASCADE_PROBES = 32; // of the finest, along a side (and half of that for each cascade after)
+		constexpr uint32_t GI_PROXY_FACE = 25; // the samples of a face of a shape of what moves, 5 x 5
+		constexpr uint32_t GI_PROXY_ENTRIES = 32 * 6 * GI_PROXY_FACE; // the light of the faces of each of the shapes of what moves: at the start of the buffer of the cascades
 		constexpr uint32_t GI_CASCADE_PROBE_COUNT = 32768 + 4096 + 512 + 64; // the probes of all the cascades
-		constexpr uint32_t GI_CASCADE_ENTRIES = 32768 * 16 + 4096 * 64 + 512 * 256 + 64 * 1024 + GI_CASCADE_PROBE_COUNT; // what the cascades hold: the probes of each times its directions (16, 64, 256, 1024), and a word for each probe, 1 when it is in the air
+		constexpr uint32_t GI_CASCADE_ENTRIES = 32768 * 16 + 4096 * 64 + 512 * 256 + 64 * 1024 + GI_CASCADE_PROBE_COUNT + GI_PROXY_ENTRIES; // what the cascades hold: the light of the faces of the shapes of what moves first (GI_PROXY_ENTRIES: 6 faces of 25 samples for each of 32, which are there when the cascades are not), the probes of each times its directions (16, 64, 256, 1024), and a word for each probe, 1 when it is in the air
 		// how many passes there are: the cascades are an option
 		bool UF_API cascadesOn();
 		constexpr uint32_t GI_PASS_WIDTH = 4096; // the passes are over a list: the thread of an index is x + y * this
@@ -31,6 +33,14 @@ namespace uf {
 		// (the header, in words: 0 is whether there is a grid, 1-3 the lowest cell of the lattice, 4-6 how many cells of each axis, 7 8 9 the size of a voxel, a brick and the band, 10 how many bricks, 11 how many voxels
 		// are at the surface, 12-15 where the levels of the lattice start in the buffer of them, 16 where the cells of the bricks are, 17 how much of the static world's light a lightmapped surface is given: `engine.scenes.gi.lightmapped`)
 		bool UF_API upload( pod::Graph::Storage& storage );
+		// How many frames are left of the ones after a grid is made in which the radiance of its voxels at the surface is all made each frame (see `engine.scenes.gi.spread`): the field has to fill, and a part of the voxels a frame would make that take that many
+		// times longer. The scene counts it down, and gives the shaders a frame number of all ones for as long
+		extern UF_API uint32_t warmFrames;
+		// What moves, as the shapes of the bodies that are not the world (see SettingsProxies in common/structs.slangh): up to `maxCount` of the physics' dynamic bodies, the nearest to `eye` first, as the centre and the
+		// shape (1 a sphere, 2 a box, 3 a capsule along its y), the half extents with the radius of a sphere about the shape in w, the orientation and the albedo (`gi.albedo` of the entity's metadata, else a grey). Returns
+		// how many there are. The main thread's: the poses are the ones presented to the entities
+		constexpr uint32_t PROXIES = 32;
+		uint32_t UF_API gatherProxies( pod::Vector4f* center, pod::Vector4f* extent, pod::Vector4f* rotation, pod::Vector4f* albedo, uint32_t maxCount, const pod::Vector3f& eye );
 	}
 }
 #endif

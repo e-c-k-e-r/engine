@@ -957,7 +957,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				// pass after the one it reads
 				if ( uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && storage.giPass.surface > 0 ) {
 					const uint32_t P = uf::gi::GI_CASCADE_PROBES;
-					const uint32_t threads[uf::gi::GI_PASSES + uf::gi::GI_CASCADE_PASSES] = { storage.giPass.surface, storage.giPass.bricks * 73, storage.giPass.lattice[0], storage.giPass.lattice[1], storage.giPass.lattice[2], storage.giPass.lattice[3], uf::gi::GI_CASCADE_PROBE_COUNT, ( P >> 3 ) * ( P >> 3 ) * ( P >> 3 ) * 1024, ( P >> 2 ) * ( P >> 2 ) * ( P >> 2 ) * 256, ( P >> 1 ) * ( P >> 1 ) * ( P >> 1 ) * 64, P * P * P * 16 };
+					const uint32_t threads[uf::gi::GI_PASSES + uf::gi::GI_CASCADE_PASSES] = { storage.giPass.surface, storage.giPass.bricks * 73, storage.giPass.lattice[0], storage.giPass.lattice[1], storage.giPass.lattice[2], storage.giPass.lattice[3], uf::gi::PROXIES * 6 * uf::gi::GI_PROXY_FACE, uf::gi::GI_CASCADE_PROBE_COUNT, ( P >> 3 ) * ( P >> 3 ) * ( P >> 3 ) * 1024, ( P >> 2 ) * ( P >> 2 ) * ( P >> 2 ) * 256, ( P >> 1 ) * ( P >> 1 ) * ( P >> 1 ) * 64, P * P * P * 16 };
 					for ( uint32_t pass = 1; pass <= uf::gi::GI_PASSES + ( uf::gi::cascadesOn() ? uf::gi::GI_CASCADE_PASSES : 0 ); ++pass ) {
 						VkMemoryBarrier giBarrier = {};
 						giBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;

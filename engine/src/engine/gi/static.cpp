@@ -6,8 +6,13 @@
 #include <uf/utils/math/matrix.h>
 #include <uf/utils/renderer/renderer.h>
 #include <uf/engine/ext.h>
+#include <uf/utils/serialize/serializer.h>
+#include <uf/engine/object/object.h>
+#include <uf/utils/math/physics.h>
 #include <cstring>
 #include <climits>
+#include <cmath>
+#include <algorithm>
 #include <chrono>
 
 namespace {
@@ -119,6 +124,8 @@ bool uf::gi::cascadesOn() {
 #endif
 }
 
+uint32_t uf::gi::warmFrames = 0;
+
 bool uf::gi::upload( pod::Graph::Storage& storage ) {
 #if UF_USE_VULKAN
 	if ( !storage.giStaticDirty || !storage.giWorld ) return false;
@@ -174,6 +181,7 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 		}
 	}
 
+	uf::gi::warmFrames = 300;
 	uf::stl::vector<uint32_t> pages( GI_HEADER_WORDS + cells + bricks.size() * 3, 0xFFFFFFFFu );
 	auto bits = []( auto value ) { uint32_t out; static_assert( sizeof(out) == sizeof(value) ); std::memcpy( &out, &value, sizeof(out) ); return out; };
 	for ( uint32_t i = 0; i < GI_HEADER_WORDS; ++i ) pages[i] = 0;
@@ -186,6 +194,7 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	pages[18] = cascadesOn() ? 1u : 0u;
 	pages[19] = bits( std::max( uf::config["engine"]["scenes"]["gi"]["cascade"]["spacing"].as<float>( 1.0f ), 0.05f ) ); // (the spacing of the probes of the finest cascade, in metres: 1.0 is four voxels of the field, and a finer one has probes whose first interval is within the band of the surfaces, which read black blobs)
 	pages[20] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["feedback"].as<float>( 0.0f ), 0.0f, 1.0f ) ); // (how much of what the cones gather of the field is put back in it, as a bounce, 1 for all: 0, none, is the default, as a wall that is about a voxel thick has one radiance for both its faces, which the bounce makes a leak of several times what it was: see the suite's hall)
+	pages[21] = std::clamp( uf::config["engine"]["scenes"]["gi"]["spread"].as<uint32_t>( 4u ), 1u, 64u ); // (in how many frames the radiance of the voxels at the surface is all made again: a part of them a frame, as a surface that is lit by lights that do not move, and a bounce that settles, do not need all of them every frame, which is most of what the field costs in a building)
 	pages[17] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["lightmapped"].as<float>( 0.0f ), 0.0f, 1.0f ) ); // (how much of the static world's light a lightmapped surface is given as well)
 	for ( uint32_t k = 0; k < GI_LATTICE_LEVELS; ++k ) pages[12 + k] = latticeOffset[k];
 	pages[16] = uint32_t( GI_HEADER_WORDS + cells ); // (where the cells of the bricks are: 3 words each)
@@ -205,9 +214,9 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	rebuild = storage.buffers.giRadiance.update( (const void*) radiance.data(), radiance.size() * sizeof(uint64_t) ) || rebuild;
 	rebuild = storage.buffers.giLattice.update( (const void*) lattice.data(), lattice.size() * sizeof(uint64_t) ) || rebuild;
 	rebuild = storage.buffers.giSurface.update( (const void*) surface.data(), surface.size() * sizeof(uint32_t) ) || rebuild;
-	if ( cascadesOn() ) {
-		// (made every frame: it starts as none)
-		uf::stl::vector<uint64_t> cascades( GI_CASCADE_ENTRIES, 0 );
+	{
+		// (made every frame: it starts as none. Without the cascades it is the light of the shapes of what moves alone)
+		uf::stl::vector<uint64_t> cascades( cascadesOn() ? GI_CASCADE_ENTRIES : GI_PROXY_ENTRIES, 0 );
 		rebuild = storage.buffers.giCascades.update( (const void*) cascades.data(), cascades.size() * sizeof(uint64_t) ) || rebuild;
 	}
 
@@ -223,5 +232,71 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 #else
 	return false;
 #endif
+}
+uint32_t uf::gi::gatherProxies( pod::Vector4f* center, pod::Vector4f* extent, pod::Vector4f* rotation, pod::Vector4f* albedo, uint32_t maxCount, const pod::Vector3f& eye ) {
+	struct Proxy { pod::Vector4f center, extent, rotation, albedo; float distance; };
+	STATIC_THREAD_LOCAL(uf::stl::vector<Proxy>, list);
+	if ( !uf::config["engine"]["scenes"]["gi"]["debug"]["proxies"].as<bool>( false ) ) return 0; // (a debug view of what moves, as shapes: `engine.scenes.gi.debug.proxies`, off)
+	const auto& world = uf::physics::getWorld();
+	for ( const pod::PhysicsBody* body : world.bodies ) {
+		if ( !body || !body->entityTransform ) continue;
+		// (what moves: the bodies that are simulated, or are driven, and not the world, a trigger or the player, whose own body is the eye)
+		const auto category = body->collider.category;
+		if ( ( category & ( pod::Collider::CATEGORY_STATIC | pod::Collider::CATEGORY_TRIGGER | pod::Collider::CATEGORY_PLAYER ) ) && !( category & pod::Collider::CATEGORY_RAGDOLL ) ) continue;
+		if ( body->inverseMass <= 0.0f && !body->activity.kinematic ) continue;
+		// (where the shape is: the body's offset in the entity's transform, which is what is drawn, not the simulation's own that a step may be writing)
+		pod::Transform<> t = { .position = body->offsetPosition, .orientation = body->offsetOrientation, .scale = { 1, 1, 1 }, .reference = body->entityTransform };
+		t = uf::transform::flatten( t );
+		Proxy p;
+		switch ( body->collider.type ) {
+			case pod::ShapeType::SPHERE: {
+				const float r = body->collider.sphere.radius;
+				p.center = { t.position.x, t.position.y, t.position.z, 1.0f };
+				p.extent = { r, r, r, r };
+				p.rotation = { t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w };
+			} break;
+			case pod::ShapeType::CAPSULE: {
+				const auto& capsule = body->collider.capsule;
+				// (its axis is `up`, as long as half of it: the shape is along its y, turned from there to where `up` points)
+				const pod::Vector3f up = uf::quaternion::rotate( t.orientation, capsule.up );
+				const float half = std::sqrt( uf::vector::magnitude( up ) );
+				if ( half < 1.0e-5f ) continue;
+				const pod::Vector3f axis = up / half;
+				// the shortest turn from y to the axis: the quaternion (cross( y, axis ), 1 + dot( y, axis ))
+				pod::Quaternion<> q = { axis.z, 0.0f, -axis.x, 1.0f + axis.y };
+				const float n = std::sqrt( q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w );
+				if ( n < 1.0e-5f ) q = { 1.0f, 0.0f, 0.0f, 0.0f }; else q = { q.x / n, q.y / n, q.z / n, q.w / n };
+				p.center = { t.position.x, t.position.y, t.position.z, 3.0f };
+				p.extent = { capsule.radius, half, capsule.radius, half + capsule.radius };
+				p.rotation = { q.x, q.y, q.z, q.w };
+			} break;
+			case pod::ShapeType::OBB: {
+				const auto& obb = body->collider.obb;
+				const pod::Vector3f c = uf::transform::apply( t, obb.center );
+				p.center = { c.x, c.y, c.z, 2.0f };
+				p.extent = { obb.extent.x, obb.extent.y, obb.extent.z, std::sqrt( uf::vector::magnitude( obb.extent ) ) };
+				p.rotation = { t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w };
+			} break;
+			default: {
+				// (a hull or a mesh is as much as its bounds: a box about it, not turned)
+				const pod::Vector3f c = ( body->bounds.min + body->bounds.max ) * 0.5f, e = ( body->bounds.max - body->bounds.min ) * 0.5f;
+				p.center = { c.x, c.y, c.z, 2.0f };
+				p.extent = { e.x, e.y, e.z, std::sqrt( uf::vector::magnitude( e ) ) };
+				p.rotation = { 0.0f, 0.0f, 0.0f, 1.0f };
+			} break;
+		}
+		p.albedo = { 0.5f, 0.5f, 0.5f, 1.0f };
+		if ( body->object ) {
+			auto& json = body->object->getComponent<uf::Serializer>();
+			if ( ext::json::isArray( json["gi"]["albedo"] ) ) p.albedo = { json["gi"]["albedo"][0].as<float>( 0.5f ), json["gi"]["albedo"][1].as<float>( 0.5f ), json["gi"]["albedo"][2].as<float>( 0.5f ), 1.0f };
+		}
+		const pod::Vector3f d = { p.center.x - eye.x, p.center.y - eye.y, p.center.z - eye.z };
+		p.distance = d.x * d.x + d.y * d.y + d.z * d.z;
+		list.emplace_back( p );
+	}
+	std::stable_sort( list.begin(), list.end(), []( const Proxy& a, const Proxy& b ) { return a.distance < b.distance; } );
+	const uint32_t count = (uint32_t) std::min<size_t>( list.size(), maxCount );
+	for ( uint32_t i = 0; i < count; ++i ) { center[i] = list[i].center; extent[i] = list[i].extent; rotation[i] = list[i].rotation; albedo[i] = list[i].albedo; }
+	return count;
 }
 #endif

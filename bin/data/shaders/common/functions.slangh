@@ -179,11 +179,33 @@ float rnd(inout uint prev) { return (float(lcg(prev)) / float(0x01000000)); }
 static uint prngSeed;
 float rnd() { return rnd(prngSeed); }
 //
-float ndfGGX(float cosLh, float roughness) {
-	const float alpha   = roughness * roughness;
+// the GGX distribution for a lobe of width `alpha` (the roughness that is seen, which is the square of the perceptual one `roughness` is)
+float ndfGGXAlpha(float cosLh, float alpha) {
 	const float alphaSq = alpha * alpha;
 	const float denom = (cosLh * cosLh) * (alphaSq - 1.0) + 1.0;
 	return alphaSq / (PI * denom * denom);
+}
+float ndfGGX(float cosLh, float roughness) { return ndfGGXAlpha(cosLh, roughness * roughness); }
+// Smith's visibility for GGX with the heights of the two correlated: the geometry term and the 4 cosLi cosLo that the specular is divided by, in one
+float visSmithGGXCorrelated(float cosLi, float cosLo, float alpha) {
+	const float alphaSq = alpha * alpha;
+	const float lambdaV = cosLi * sqrt(cosLo * cosLo * (1.0 - alphaSq) + alphaSq);
+	const float lambdaL = cosLo * sqrt(cosLi * cosLi * (1.0 - alphaSq) + alphaSq);
+	return 0.5 / max(lambdaV + lambdaL, 1.0e-5);
+}
+// what the specular lobe of a surface sends back to the eye, for the fresnel at normal incidence `F0` and the angle the surface is seen at, as a fit to the split sum (Karis, "Physically Based Shading on Mobile"): the lobe
+// of F0 is `F0 * A + B`, and `A + B` is the share of the light that it takes in and sends back at the first scattering, with a fresnel of 1
+float2 envBRDFApprox(float roughness, float cosLo) {
+	const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+	const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+	const float4 r = roughness * c0 + c1;
+	const float a004 = min(r.x * r.x, exp2(-9.28 * saturate(cosLo))) * r.x + r.y;
+	return max(float2(-1.04, 1.04) * a004 + r.zw, float2(0.0));
+}
+// what the lobe of a rough surface lacks for the light that scatters more than once on the way out (a rough metal that sends back half of what it is given is not half as bright as it is, but as bright as its fresnel):
+// the factor that gives it back (Fdez-Aguera, "A Multiple-Scattering Microfacet Model for Real-Time Image-based Lighting")
+float3 specularEnergyCompensation(float3 F0, float2 AB) {
+	return float3(1.0) + F0 * (1.0 / max(AB.x + AB.y, 0.05) - 1.0);
 }
 float gaSchlickG1(float cosTheta, float k) { return cosTheta / (cosTheta * (1.0 - k) + k); }
 float gaSchlickGGX(float cosLi, float cosLo, float roughness) {

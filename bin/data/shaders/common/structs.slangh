@@ -297,6 +297,20 @@ struct SettingsRayTrace {
 	uint padding2;
 };
 
+// (what moves, for the grid: the shapes of the bodies that are not the world, as the physics has them. The centre and the shape (w: 1 a sphere, 2 a box, 3 a capsule along its y), the half extents (a sphere's radius in x, a
+// capsule's radius in x and half length in y) with the radius of a sphere about the shape in w, the orientation, and the albedo it is lit as)
+#define GI_PROXIES 32
+struct SettingsProxies {
+	float4 center[GI_PROXIES];
+	float4 extent[GI_PROXIES];
+	float4 rotation[GI_PROXIES];
+	float4 albedo[GI_PROXIES];
+	uint count;
+	uint padding1;
+	uint padding2;
+	uint padding3;
+};
+
 struct Settings {
 	SettingsLengths lengths;
 	SettingsMode mode;
@@ -305,6 +319,7 @@ struct Settings {
 	SettingsBloom bloom;
 	SettingsVxgi vxgi;
 	SettingsRayTrace rt;
+	SettingsProxies proxies;
 };
 struct Voxel {
 	uint2 id;

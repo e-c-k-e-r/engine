@@ -2,6 +2,7 @@
 #include <optional>
 
 #include <uf/utils/time/time.h>
+#include <uf/engine/gi/static.h>
 #include <uf/utils/debug/profile.h>
 #include <uf/utils/io/iostream.h>
 #include <uf/utils/math/vector.h>
@@ -1198,6 +1199,17 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 				alignas(4) uint frameAccumulationMinimum;
 				alignas(4) uint padding2;
 			} rt;
+
+			struct Proxies {
+				alignas(16) pod::Vector4f center[uf::gi::PROXIES];
+				alignas(16) pod::Vector4f extent[uf::gi::PROXIES];
+				alignas(16) pod::Vector4f rotation[uf::gi::PROXIES];
+				alignas(16) pod::Vector4f albedo[uf::gi::PROXIES];
+				alignas(4) uint32_t count;
+				alignas(4) uint32_t padding1;
+				alignas(4) uint32_t padding2;
+				alignas(4) uint32_t padding3;
+			} proxies;
 		} settings;
 	};
 
@@ -1309,6 +1321,9 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.textures = MIN( storage.textures.keys.size(), metadata.max.textures2D ),
 			.drawCommands = MIN( 0, metadata.max.textures2D ),
 		};
+		// (the frame, for what is made a part at a time: all ones for a while after the grid of the static world is made, see uf::gi::warmFrames)
+		uint32_t frameTick = metadata.shader.frameAccumulate;
+		if ( uf::gi::warmFrames > 0 ) { --uf::gi::warmFrames; frameTick = 0xFFFFFFFFu; }
 		uniforms.settings.mode = UniformDescriptor::Settings::Mode{
 			.parameters = metadata.shader.parameters,
 			
@@ -1316,7 +1331,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.scalar = metadata.shader.scalar,
 			
 			.msaa = ext::vulkan::settings::msaa,
-			.frameAccumulate = metadata.shader.frameAccumulate,
+			.frameAccumulate = frameTick,
 		};
 		uniforms.settings.lighting = UniformDescriptor::Settings::Lighting{
 			.ambient = metadata.light.ambient,
@@ -1358,6 +1373,9 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.paths = metadataRt.settings.paths, // 1,
 			.frameAccumulationMinimum = metadataRt.settings.frameAccumulationMinimum, // 0,
 		};
+		// (what moves, as the shapes the physics has of it: see uf::gi::gatherProxies)
+		uniforms.settings.proxies = {};
+		uniforms.settings.proxies.count = uf::gi::gatherProxies( uniforms.settings.proxies.center, uniforms.settings.proxies.extent, uniforms.settings.proxies.rotation, uniforms.settings.proxies.albedo, uf::gi::PROXIES, camera.getEye( 0 ) );
 	}
 
 	// rewrite the descriptor sets only when what they point at changed (a different count, view, sampler or layout in any slot: `changed`, above).
