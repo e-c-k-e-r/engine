@@ -616,6 +616,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		if ( shader.hasStorageAt( 34 ) ) shader.aliasBuffer( "giDynDraws", storage.buffers.giDynDraws );
 		if ( shader.hasStorageAt( 35 ) ) shader.aliasBuffer( "giDynamic", storage.buffers.giDynamic );
 		if ( shader.hasStorageAt( 36 ) ) shader.aliasBuffer( "giDynRadiance", storage.buffers.giDynRadiance );
+		if ( shader.hasStorageAt( 37 ) ) shader.aliasBuffer( "giScreen", storage.buffers.giScreen );
 	}
 
 	// (re)initialize pipelines
@@ -748,6 +749,11 @@ void ext::vulkan::DeferredRenderMode::tick() {
 
 	auto& scene = uf::scene::getCurrentScene();
 	auto& storage = uf::graph::getStorage( scene );
+
+	// (the light the grid gives a pixel is made for one in four: 16 bytes for each, as many as the frame has. A larger frame is a new buffer, which the shaders are bound to again)
+	if ( uf::gi::screenOn() && storage.buffers.giScreen.buffer ) {
+		if ( storage.buffers.giScreen.update( nullptr, VkDeviceSize( ( width + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) * VkDeviceSize( ( height + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) * 16 ) ) rebuild = true;
+	}
 
 	// rebuild rendertarget
 	if ( resized ) {
@@ -1044,17 +1050,19 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 					// (what moves has its bricks that have any in a list: the passes over its voxels have a thread for each of the voxels of GI_DYNAMIC_POOL of them, and step on for more)
 					const uint32_t dynamicBricks = dynamicNow ? uf::gi::GI_DYNAMIC_POOL * 512 : 1, dynamicTriangles = dynamicNow ? std::max( 1u, std::min( uf::gi::dynamicTriangles, uf::gi::GI_DYNAMIC_TRIANGLES ) ) * uf::gi::GI_DYNAMIC_LANES : 1;
 					const auto dynamicLevel = [&]( uint32_t level ) { return dynamicNow ? ( uf::gi::GI_DYNAMIC_VOXELS >> ( 3 * level ) ) : 1u; };
-					const uint32_t threads[uf::gi::GI_PASSES + uf::gi::GI_CASCADE_PASSES] = { dynamicNow ? uf::gi::GI_DYNAMIC_BRICKS : 1, dynamicTriangles, dynamicBricks, storage.giPass.surface, dynamicBricks, storage.giPass.bricks * 73, storage.giPass.lattice[0], storage.giPass.lattice[1], storage.giPass.lattice[2], storage.giPass.lattice[3], dynamicNow ? uf::gi::GI_DYNAMIC_POOL * 73 : 1, dynamicLevel( 4 ), dynamicLevel( 5 ), dynamicLevel( 6 ), uf::gi::PROXIES * 6 * uf::gi::GI_PROXY_FACE, uf::gi::GI_CASCADE_PROBE_COUNT, ( P >> 3 ) * ( P >> 3 ) * ( P >> 3 ) * 1024, ( P >> 2 ) * ( P >> 2 ) * ( P >> 2 ) * 256, ( P >> 1 ) * ( P >> 1 ) * ( P >> 1 ) * 64, P * P * P * 16 };
+					const uint32_t threads[uf::gi::GI_SCREEN_PASS] = { dynamicNow ? uf::gi::GI_DYNAMIC_BRICKS : 1, dynamicTriangles, dynamicBricks, storage.giPass.surface, dynamicBricks, storage.giPass.bricks * 73, storage.giPass.lattice[0], storage.giPass.lattice[1], storage.giPass.lattice[2], storage.giPass.lattice[3], dynamicNow ? uf::gi::GI_DYNAMIC_POOL * 73 : 1, dynamicLevel( 4 ), dynamicLevel( 5 ), dynamicLevel( 6 ), uf::gi::PROXIES * 6 * uf::gi::GI_PROXY_FACE, uf::gi::GI_CASCADE_PROBE_COUNT, ( P >> 3 ) * ( P >> 3 ) * ( P >> 3 ) * 1024, ( P >> 2 ) * ( P >> 2 ) * ( P >> 2 ) * 256, ( P >> 1 ) * ( P >> 1 ) * ( P >> 1 ) * 64, P * P * P * 16, ( ( width + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) * ( ( height + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) };
 					// The passes, in groups: what is in a group reads nothing that another of it writes, so there is one barrier for the group and none between them, and the passes of it may run together (they are small, and wait on
 					// their own reads more than they fill the GPU, so each after the other, with the GPU drained between, is time that is not work). What moves is voxelized by 1 to 3, the static world's voxels are lit by 4, what moves
 					// by 5 beside the probes of the cascades, 16 (which read the grids and not the radiance), the shapes of what moves are 15 (a debug view), and then the levels of the static world's radiance (6 to 10), of what moves (11 to 14)
 					// and the cascades (17 to 20: coarsest first, they read the radiance of the voxels and not the levels) go step by step together
-					static const uint32_t groups[][3] = { { 1, 0, 0 }, { 2, 0, 0 }, { 3, 0, 0 }, { 4, 0, 0 }, { 5, 16, 0 }, { 15, 0, 0 }, { 6, 11, 17 }, { 7, 12, 18 }, { 8, 13, 19 }, { 9, 14, 20 }, { 10, 0, 0 } };
+					static const uint32_t groups[][3] = { { 1, 0, 0 }, { 2, 0, 0 }, { 3, 0, 0 }, { 4, 0, 0 }, { 5, 16, 0 }, { 15, 0, 0 }, { 6, 11, 17 }, { 7, 12, 18 }, { 8, 13, 19 }, { 9, 14, 20 }, { 10, 0, 0 }, { 21, 0, 0 } };
 					const uint32_t last = uf::gi::GI_PASSES + ( uf::gi::cascadesOn() ? uf::gi::GI_CASCADE_PASSES : 0 );
 					for ( const auto& group : groups ) {
 						uint32_t recorded[3] = { 0, 0, 0 }, count = 0;
 						for ( uint32_t pass : group ) {
-							if ( pass == 0 || last < pass ) continue;
+							if ( pass == 0 ) continue;
+							if ( pass == uf::gi::GI_SCREEN_PASS ) { if ( !uf::gi::screenOn() ) continue; } // (after the cascades, which it reads)
+							else if ( last < pass ) continue;
 							// (what moves is voxelized, lit and leveled by passes 1 to 3, 5 and 11 to 14: when there is none they are not made at all. The faces of its shapes, 15, are a debug view)
 							if ( !dynamicNow && ( pass <= 3 || pass == 5 || ( 11 <= pass && pass <= 14 ) ) ) continue;
 							if ( pass == 15 && !uf::config["engine"]["scenes"]["gi"]["debug"]["proxies"].as<bool>( false ) ) continue;
@@ -1073,6 +1081,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 							giDescriptor.constant = pass; // (one pipeline for every pass, which is not told by `aux`: that is of the pipeline's key, and a pipeline for each is a compile of the whole shader for each)
 							giDescriptor.bind.width = uf::gi::GI_PASS_WIDTH;
 							giDescriptor.bind.height = std::max<uint32_t>( 1, ( threads[pass - 1] + uf::gi::GI_PASS_WIDTH - 1 ) / uf::gi::GI_PASS_WIDTH );
+							if ( pass == uf::gi::GI_SCREEN_PASS ) { giDescriptor.bind.width = ( width + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor(); giDescriptor.bind.height = ( height + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor(); } // (this one is dispatched as the frame is, in tiles)
 							giDescriptor.bind.depth = 1;
 							device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "gi" );
 							blitter.record(commandBuffer, giDescriptor, 0, 0, frame);
@@ -1085,6 +1094,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 							case 4: this->gpuMark( commandBuffer, frame, "gi static radiance" ); break;
 							case 5: case 16: this->gpuMark( commandBuffer, frame, "gi dynamic radiance and probes" ); break;
 							case 10: this->gpuMark( commandBuffer, frame, "gi levels and cascades" ); break;
+							case 21: this->gpuMark( commandBuffer, frame, "gi screen" ); break;
 						}
 					}
 					VkMemoryBarrier giDone = {};

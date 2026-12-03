@@ -2427,6 +2427,154 @@ TEST(Gjk_EpaMatchesBruteForce, {
 	EXPECT_EQ( failures, (size_t) 0 );
 })
 
+// what is under the stack pointer is filled with what is not a number, so that a member that a contact is not given a value for is not the zero that the stack happened to hold (in a build and not in another)
+__attribute__((noinline)) static void poisonTheStack() {
+	volatile uint32_t pad[4096];
+	for ( auto i = 0; i < 4096; ++i ) pad[i] = 0x7FC00000u;
+}
+// a contact that the narrowphase has just made has nothing that a step gave it: no friction directions, nothing accumulated
+static bool isFresh( const pod::Contact& c ) {
+	return c.lifetime == 0 && uf::vector::magnitude( c.tangent ) == 0.0f && uf::vector::magnitude( c.tangent2 ) == 0.0f && uf::vector::magnitude( c.localA ) == 0.0f && uf::vector::magnitude( c.localB ) == 0.0f
+		&& c.accumulatedNormalImpulse == 0.0f && c.accumulatedTangentImpulse == 0.0f && c.accumulatedTangentImpulse2 == 0.0f && c.accumulatedPseudoImpulse == 0.0f;
+}
+
+// every contact that generateManifold() makes is a number: a point, a unit normal and a depth, for shapes put anywhere, turned any way (and the ways that are a quarter turn, or a hair off one, where the faces of one lie on the faces
+// of the other), by the test written for each pair and by GJK/EPA. A NaN here is a NaN in a body's velocity the step after
+TEST(Narrowphase_ContactsAreFinite, {
+	// a wedge as a hull as well: not a box, with a face that is a triangle and an edge that is a knife (what a .phy's solids are, more than a box is)
+	struct WedgeAsset {
+		uf::Mesh mesh; pod::BVH bvh;
+		WedgeAsset() {
+			mesh.bind<pod::Vertex_3F2F, uint16_t>();
+			const pod::Vector3f p[6] = { { -0.5f, -0.3f, -0.4f }, { 0.5f, -0.3f, -0.4f }, { 0.0f, 0.5f, -0.4f }, { -0.5f, -0.3f, 0.4f }, { 0.5f, -0.3f, 0.4f }, { 0.0f, 0.5f, 0.4f } };
+			uf::stl::vector<pod::Vertex_3F2F> vertices;
+			for ( auto& v : p ) vertices.emplace_back( pod::Vertex_3F2F{ v, pod::Vector2f{} } );
+			mesh.insertVertices<pod::Vertex_3F2F>( vertices );
+			mesh.insertIndices<uint16_t>({ 0,2,1,  3,4,5,  0,1,4, 0,4,3,  1,2,5, 1,5,4,  0,3,5, 0,5,2 });
+			mesh.updateDescriptor();
+			impl::buildConvexHullBVH( bvh, mesh );
+		}
+	};
+	static WedgeAsset wedge;
+	uint32_t seed = 12345u;
+	auto random = [&]() { seed = seed * 1664525u + 1013904223u; return float( seed >> 8 ) / float( 1 << 24 ); };
+	auto quarter = [&]( float jitter ) { return float( int( random() * 4.0f ) ) * float( M_PI ) * 0.5f + ( random() - 0.5f ) * jitter; };
+	const bool useGjk = uf::physics::settings.useGjk;
+	size_t made = 0, bad = 0;
+	for ( bool general : { false, true } ) {
+		uf::physics::settings.useGjk = general;
+		for ( int caseIndex = 0; caseIndex < 25; ++caseIndex ) {
+			const int types[] = { 0, 1, 2, 3, 4, 5 }; // sphere, aabb, obb, capsule, box hull, wedge hull
+			const int a = types[caseIndex % 6], b = types[( caseIndex / 6 + caseIndex ) % 6];
+			size_t caseBad = 0;
+			for ( int n = 0; n < 600; ++n ) {
+				pod::World world;
+				uf::Object objA, objB;
+				auto build = [&]( uf::Object& object, int type ) -> pod::PhysicsBody& {
+					pod::PhysicsBody* body = NULL;
+					switch ( type ) {
+						case 0: body = &uf::physics::create( world, object, pod::Sphere{ 0.3f + random() * 0.6f }, 1.0f ); break;
+						case 1: body = &uf::physics::create( world, object, pod::AABB{ {-0.6f,-0.5f,-0.7f}, {0.6f,0.5f,0.7f} }, 1.0f ); break;
+						case 2: body = &uf::physics::create( world, object, pod::OBB{ .center = {}, .extent = { 0.2f + random() * 0.6f, 0.2f + random() * 0.6f, 0.2f + random() * 0.6f } }, 1.0f ); break;
+						case 3: body = &uf::physics::create( world, object, pod::Capsule{ 0.2f + random() * 0.3f, { 0, 0.2f + random(), 0 } }, 1.0f ); break;
+						case 4: body = &uf::physics::create( world, object, 1.0f ); uf::physics::initialize( *body, hullAsset().mesh, hullAsset().bvh, true ); break;
+						default: body = &uf::physics::create( world, object, 1.0f ); uf::physics::initialize( *body, wedge.mesh, wedge.bvh, true ); break;
+					}
+					return *body;
+				};
+				auto& bodyA = build( objA, a ); auto& bodyB = build( objB, b );
+				const bool special = n % 3 != 0; // (two thirds of them at a quarter turn about each axis, or a hair off one)
+				const float jitter = n % 3 == 1 ? 0.0f : 1.0e-4f;
+				auto orient = [&]( pod::PhysicsBody& body ) {
+					if ( special ) body.transform->orientation = uf::quaternion::multiply( uf::quaternion::axisAngle( pod::Vector3f{ 0, 1, 0 }, quarter( jitter ) ), uf::quaternion::axisAngle( pod::Vector3f{ 1, 0, 0 }, quarter( jitter ) ) );
+					else body.transform->orientation = uf::vector::normalize( pod::Quaternion<>{ random() - 0.5f, random() - 0.5f, random() - 0.5f, random() + 0.1f } );
+				};
+				orient( bodyA ); orient( bodyB );
+				bodyA.transform->position = {};
+				const float reach = 0.3f + random() * 1.8f;
+				bodyB.transform->position = special && n % 2 ? pod::Vector3f{ float( int( random() * 3.0f ) - 1 ) * reach, float( int( random() * 3.0f ) - 1 ) * reach, float( int( random() * 3.0f ) - 1 ) * reach } : pod::Vector3f{ ( random() - 0.5f ) * 2.0f * reach, ( random() - 0.5f ) * 2.0f * reach, ( random() - 0.5f ) * 2.0f * reach };
+				bodyA.bounds = impl::computeAABB( bodyA ); bodyB.bounds = impl::computeAABB( bodyB );
+				pod::Manifold manifold;
+				poisonTheStack();
+				if ( !impl::generateManifold( bodyA, bodyB, manifold, 0.016f ) ) continue;
+				++made;
+				for ( auto& c : manifold.points ) {
+					const bool ok = uf::vector::isValid( c.point ) && uf::vector::isValid( c.normal ) && std::isfinite( c.penetration ) && std::fabs( uf::vector::norm( c.normal ) - 1.0f ) < 1.0e-2f && std::fabs( c.penetration ) < 20.0f && isFresh( c );
+					if ( !ok ) {
+						++bad; ++caseBad;
+						if ( bad <= 10 ) UF_MSG_DEBUG("contact not a number, or one that begins with what it was not given ({}) types {} {} n={} normal=({},{},{}) |normal|={} depth={} point=({},{},{}) A at {} {} {} B at {} {} {}", general ? "gjk" : "specialised", a, b, n, c.normal.x, c.normal.y, c.normal.z, uf::vector::norm( c.normal ), c.penetration, c.point.x, c.point.y, c.point.z, bodyA.transform->position.x, bodyA.transform->position.y, bodyA.transform->position.z, bodyB.transform->position.x, bodyB.transform->position.y, bodyB.transform->position.z );
+						break;
+					}
+				}
+			}
+		}
+	}
+	uf::physics::settings.useGjk = useGjk;
+	UF_MSG_DEBUG("contacts made {}, not a number, not a unit normal or not fresh {}", made, bad);
+	EXPECT_EQ( bad, (size_t) 0 );
+})
+
+// A hull lying on a floor of triangles (what a ragdoll's limb does, for as long as it lies there): the contacts are numbers when the hull's face is on the triangle, to a hair above it or into it, turned a quarter or a
+// hair off a quarter about the triangle's normal, and over its middle, its edge or its corner
+TEST(Narrowphase_HullOnATriangleIsFinite, {
+	struct WedgeAsset {
+		uf::Mesh mesh; pod::BVH bvh;
+		WedgeAsset() {
+			mesh.bind<pod::Vertex_3F2F, uint16_t>();
+			const pod::Vector3f p[6] = { { -0.5f, -0.3f, -0.4f }, { 0.5f, -0.3f, -0.4f }, { 0.0f, 0.5f, -0.4f }, { -0.5f, -0.3f, 0.4f }, { 0.5f, -0.3f, 0.4f }, { 0.0f, 0.5f, 0.4f } };
+			uf::stl::vector<pod::Vertex_3F2F> vertices;
+			for ( auto& v : p ) vertices.emplace_back( pod::Vertex_3F2F{ v, pod::Vector2f{} } );
+			mesh.insertVertices<pod::Vertex_3F2F>( vertices );
+			mesh.insertIndices<uint16_t>({ 0,2,1,  3,4,5,  0,1,4, 0,4,3,  1,2,5, 1,5,4,  0,3,5, 0,5,2 });
+			mesh.updateDescriptor();
+			impl::buildConvexHullBVH( bvh, mesh );
+		}
+	};
+	static WedgeAsset wedge;
+	uint32_t seed = 777u;
+	auto random = [&]() { seed = seed * 1664525u + 1013904223u; return float( seed >> 8 ) / float( 1 << 24 ); };
+	const bool useGjk = uf::physics::settings.useGjk;
+	const pod::TriangleWithNormal floors[2] = {
+		{ { { { -8, 0, -8 }, { 8, 0, 8 }, { 8, 0, -8 } } }, { 0, 1, 0 } },
+		{ { { { -8, 0, -8 }, { -8, 0, 8 }, { 8, 0, 8 } } }, { 0, 1, 0 } },
+	};
+	size_t made = 0, bad = 0;
+	for ( bool general : { false, true } ) {
+		uf::physics::settings.useGjk = general;
+		for ( int asset = 0; asset < 2; ++asset ) for ( int n = 0; n < 4000; ++n ) {
+			pod::World world;
+			uf::Object object;
+			auto& body = uf::physics::create( world, object, 1.0f );
+			uf::physics::initialize( body, asset == 0 ? hullAsset().mesh : wedge.mesh, asset == 0 ? hullAsset().bvh : wedge.bvh, true );
+			const float jitter[3] = { 0.0f, 1.0e-5f, 1.0e-3f };
+			const float quarter = float( int( random() * 4.0f ) ) * float( M_PI ) * 0.5f + ( random() - 0.5f ) * jitter[n % 3];
+			const float tip = ( n % 5 == 0 ? float( int( random() * 4.0f ) ) * float( M_PI ) * 0.5f : 0.0f ) + ( random() - 0.5f ) * jitter[( n / 3 ) % 3];
+			body.transform->orientation = uf::quaternion::multiply( uf::quaternion::axisAngle( pod::Vector3f{ 0, 1, 0 }, quarter ), uf::quaternion::axisAngle( pod::Vector3f{ 1, 0, 0 }, tip ) );
+			const bool edge = n % 4 == 1;
+			body.transform->position = edge ? pod::Vector3f{ ( random() - 0.5f ) * 0.2f, 0.0f, ( random() - 0.5f ) * 0.2f } : pod::Vector3f{ ( random() - 0.5f ) * 6.0f, 0.0f, ( random() - 0.5f ) * 6.0f }; // (the first floor's diagonal runs through the middle, so the small offsets lie on its edge)
+			body.bounds = impl::computeAABB( body );
+			const float depths[] = { -0.05f, -0.01f, -1.0e-3f, -1.0e-5f, 0.0f, 1.0e-5f, 1.0e-3f, 0.01f };
+			body.transform->position.y = -( body.bounds.min.y ) + depths[n % 8] * -1.0f; // (its lowest point at `depth` above the floor: the sign is the other way, a depth is into it)
+			body.bounds = impl::computeAABB( body );
+			pod::Manifold manifold;
+			poisonTheStack();
+			if ( !impl::triangleHull( floors[n & 1], body, manifold ) ) continue;
+			++made;
+			for ( auto& c : manifold.points ) {
+				const bool ok = uf::vector::isValid( c.point ) && uf::vector::isValid( c.normal ) && std::isfinite( c.penetration ) && std::fabs( uf::vector::norm( c.normal ) - 1.0f ) < 1.0e-2f && std::fabs( c.penetration ) < 20.0f && isFresh( c );
+				if ( !ok ) {
+					++bad;
+					if ( bad <= 10 ) UF_MSG_DEBUG("hull on a triangle: a contact is not a number, or begins with what it was not given ({}) asset {} n={} normal=({},{},{}) |normal|={} depth={} point=({},{},{}) at {} {} {}", general ? "gjk" : "specialised", asset, n, c.normal.x, c.normal.y, c.normal.z, uf::vector::norm( c.normal ), c.penetration, c.point.x, c.point.y, c.point.z, body.transform->position.x, body.transform->position.y, body.transform->position.z );
+					break;
+				}
+			}
+		}
+	}
+	uf::physics::settings.useGjk = useGjk;
+	UF_MSG_DEBUG("hull on a triangle: {} contacts, {} not a number, not a unit normal or not fresh", made, bad);
+	EXPECT_EQ( bad, (size_t) 0 );
+})
+
 // generateManifold() reaches the right verdict for every pair, both with the test written for each pair of shapes and with GJK/EPA (physics.solver.gjk)
 TEST(Narrowphase_VerdictsMatchBruteForce, {
 	const bool useGjk = uf::physics::settings.useGjk;
@@ -2908,6 +3056,31 @@ TEST(Stacking_OffCentreBoxesComeToRest, {
 		EXPECT_TRUE( uf::vector::norm( b.velocity ) < 0.01f );
 		EXPECT_TRUE( std::fabs( b.transform->position.x ) < 3.0f ); // not wandered off
 	}
+})
+
+// a light box with a much heavier one pressed into its top, on a floor that does not move: what does not move has the last word in the position correction, so the light one is held where the floor has it
+// and the heavy one is the one that sinks into it. The correction between the two used to be taken by the light one, which was pressed down into the floor (a prop under the player's feet went through it)
+TEST(Stacking_AHeavyBodyPressedIntoALightOneDoesNotPushItThroughTheFloor, {
+	const bool ngs = uf::physics::settings.ngsPositionSolver; // (the engine's config has it on, the default is off)
+	uf::physics::settings.ngsPositionSolver = true;
+	for ( int floorType = 0; floorType < 2; ++floorType ) {
+		pod::World world;
+		uf::Object floorObj, lightObj, heavyObj;
+		if ( floorType == 0 ) uf::physics::create( world, floorObj, pod::AABB{ {-10,-1,-10}, {10,0,10} }, 0.0f );
+		else uf::physics::create( world, floorObj, pod::OBB{ .center = { 0, -0.5f, 0 }, .extent = { 10, 0.5f, 10 } }, 0.0f );
+		auto& light = uf::physics::create( world, lightObj, pod::OBB{ .center = {}, .extent = { 0.4f, 0.25f, 0.4f } }, 3.0f );
+		auto& heavy = uf::physics::create( world, heavyObj, pod::OBB{ .center = {}, .extent = { 0.4f, 0.5f, 0.4f } }, 90.0f );
+		light.transform->position = { 0, 0.25f, 0 };
+		heavy.transform->position = { 0, 0.5f + 0.5f - 0.3f, 0 }; // (0.3 m into the light one)
+		float lowest = 0.0f;
+		for ( int i = 0; i < 120; ++i ) {
+			uf::physics::step( world, 1.0f / 60.0f );
+			if ( i >= 30 ) lowest = std::min( lowest, light.transform->position.y - 0.25f ); // (after the first half second, in which the overlap that it started in is worked out)
+		}
+		EXPECT_TRUE( uf::vector::isValid( light.transform->position ) );
+		EXPECT_TRUE( lowest > -0.15f ); // (the bottom of the light box, which is on the floor at 0: it was 0.28 below it with the heavy one's correction taken by it)
+	}
+	uf::physics::settings.ngsPositionSolver = ngs;
 })
 
 // where the geometry gives no direction (axes that cross, a center on an axis) the normal still goes the geometric way: from the middle of one to the middle of the other.

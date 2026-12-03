@@ -8,6 +8,7 @@
 #include <uf/utils/math/physics/constraints.h>
 
 #include <uf/engine/scene/scene.h>
+#include <uf/engine/ext.h>
 #include <uf/engine/graph/graph.h>
 
 #include <future>
@@ -271,6 +272,12 @@ namespace {
 		}
 	}
 
+namespace {
+	// the events of a tick are those of all of the steps it made, not of the last: a tick is several steps (substeps, and a step for each fixed timestep that a slow frame spans), and what touched in an earlier of them and
+	// had stopped by the last (a body that arrived and was stopped, a knock) was gone before a script was told, whatever it was, three times in four with four substeps. Only advance() asks for it: a step on its own clears
+	// them, as it always did
+	bool keepEvents = false;
+}
 	// the simulation proper: only touches the world and its bodies' own state (sim transforms, poses, velocities, BVHs), never an entity's transform
 	void advance( pod::World& world, float dt ) {
 		std::lock_guard<std::mutex> lock( worldMutex );
@@ -284,6 +291,7 @@ namespace {
 		}
 		float timestep = uf::physics::settings.timestep;
 		world.timeAccumulator += dt;
+		keepEvents = false; // (the first step of the tick clears the events of the one before)
 		while ( world.timeAccumulator >= timestep ) {
 			UF_PROFILE_ZONE("physics: fixed step");
 			latch( world );
@@ -291,7 +299,9 @@ namespace {
 			else uf::physics::step( world, timestep );
 			capture( world );
 			world.timeAccumulator -= timestep;
+			keepEvents = true; // (and the ones after it keep what it made)
 		}
+		keepEvents = false;
 	}
 
 	struct {
@@ -364,11 +374,52 @@ void uf::physics::tick( float dt ) {
 void uf::physics::tick( uf::Object& object, float dt ) {
 	uf::physics::tick( object.getComponent<pod::World>(), dt );
 }
+namespace {
+	// a body that is not where a world can have it (not a number, or kilometres under it) is said once, with what was left of the world: it was not otherwise to be seen what became of it, only that it was gone.
+	// Looked for every few seconds, not every frame
+	void watch( pod::World& world ) {
+		static std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+		static uf::stl::unordered_set<const pod::PhysicsBody*> said;
+		const auto now = std::chrono::steady_clock::now();
+		if ( now - last < std::chrono::seconds( 4 ) ) return;
+		last = now;
+		size_t awake = 0, dynamic = 0;
+		for ( auto* body : world.bodies ) { if ( body->inverseMass == 0.0f ) continue; ++dynamic; if ( body->activity.awake ) ++awake; }
+		for ( auto* body : world.bodies ) {
+			if ( !body || body->inverseMass == 0.0f || said.count( body ) ) continue;
+			const auto& p = body->sim.position; const auto& v = body->velocity;
+			const bool finite = std::isfinite( p.x ) && std::isfinite( p.y ) && std::isfinite( p.z ) && std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+			if ( finite && p.y > -500.0f ) continue;
+			said.insert( body );
+			UF_MSG_WARNING( "Physics: `{}` is out of the world, at {:.1f} {:.1f} {:.1f} with velocity {:.1f} {:.1f} {:.1f} ({}, {} of {} dynamic bodies awake, {} bodies)", body->object ? body->object->getName() : uf::stl::string( "?" ), p.x, p.y, p.z, v.x, v.y, v.z, finite ? "finite" : "NOT A NUMBER", awake, dynamic, world.bodies.size() );
+		}
+	}
+}
+namespace {
+	// where a body's state first stops being a number: after each stage of a step the bodies are looked at, and the first that has gone (a body once, at the first stage that it is seen in) is said, with what it was at: the
+	// stage that makes a NaN is the one to look in. `engine.physics.watch` (on) turns it off
+	bool checkStage( const char* stage, const uf::stl::vector<pod::PhysicsBody*>& bodies ) {
+		static const bool on = uf::config["engine"]["physics"]["watch"].as<bool>( true );
+		if ( !on ) return true;
+		static uf::stl::unordered_set<const pod::PhysicsBody*> said;
+		bool all = true;
+		for ( auto* body : bodies ) {
+			if ( !body || body->inverseMass == 0.0f ) continue;
+			const auto& p = body->sim.position; const auto& q = body->sim.orientation; const auto& v = body->velocity; const auto& w = body->angularVelocity;
+			if ( uf::vector::isValid( p ) && uf::vector::isValid( q ) && uf::vector::isValid( v ) && uf::vector::isValid( w ) ) continue;
+			all = false;
+			if ( !said.insert( body ).second ) continue;
+			UF_MSG_WARNING( "Physics: `{}` is not a number after `{}`: position {:.3f} {:.3f} {:.3f}, orientation {:.3f} {:.3f} {:.3f} {:.3f}, velocity {:.3f} {:.3f} {:.3f}, angular velocity {:.3f} {:.3f} {:.3f}, inverse mass {}, awake {}, collider {}", body->object ? body->object->getName() : uf::stl::string( "?" ), stage, p.x, p.y, p.z, q.x, q.y, q.z, q.w, v.x, v.y, v.z, w.x, w.y, w.z, body->inverseMass, body->activity.awake, int( body->collider.type ) );
+		}
+		return all;
+	}
+}
 void uf::physics::tick( pod::World& world, float dt ) {
 	// everything on the calling thread: adopt, simulate, present
 	uf::physics::sync( world );
 	advance( world, dt );
 	uf::physics::present( world );
+	watch( world );
 }
 void uf::physics::terminate() {
 	uf::physics::terminate( uf::scene::getCurrentScene() );
@@ -406,9 +457,12 @@ void uf::physics::terminate( pod::World& world ) {
 // Implementation
 void uf::physics::substep( pod::World& world, float dt, int substeps ) {
 	float h = dt / substeps;
+	const bool kept = keepEvents;
 	for ( auto i = 0; i < substeps; ++i ) {
+		if ( i > 0 ) keepEvents = true;
 		uf::physics::step( world, h );
 	}
+	keepEvents = kept;
 }
 void uf::physics::step( pod::World& world, float dt ) {
 	Stages stage;
@@ -422,8 +476,8 @@ void uf::physics::step( pod::World& world, float dt ) {
 
 	auto& previousCollisions = world.previousCollisions;
 	std::swap( previousCollisions, activeCollisions );
-	// events describe the most recent step: scripts read them as "what is touching me right now", so a tick without a step keeps the last step's
-	collisionEvents.clear();
+	// events describe the most recent tick: scripts read them as "what is touching me right now", so a tick without a step keeps the last step's
+	if ( !keepEvents ) collisionEvents.clear();
 	world.eventIndex.valid = false;
 
 	if ( bodies.empty() ) {
@@ -440,8 +494,10 @@ void uf::physics::step( pod::World& world, float dt ) {
 	uf::profile::count( "physics: bodies", bodies.size() );
 	uf::profile::count( "physics: steps" );
 
+	checkStage( "the start of a step (what was adopted from the entities, and what the step before left)", bodies );
 	for ( auto* body : bodies ) impl::integrateKinematic( *body, dt );
 	for ( auto* body : bodies ) impl::integrate( *body, dt );
+	checkStage( "integrating the velocities", bodies );
 	// a body without mass that moves (scripts drive doors and lifts through setVelocity) would invalidate the static BVH on every step it moves, so it is kept with the
 	// dynamic bodies, which refit, for as long as it does; starting and stopping each cost one rebuild
 	bool kinematicMoving = false;
@@ -597,6 +653,7 @@ void uf::physics::step( pod::World& world, float dt ) {
 		{ UF_PROFILE_ZONE("physics: manifold cache"); impl::updateManifoldCache( island, previousCollisions, uf::physics::settings.manifoldsCache ); }
 	});
 	uf::thread::execute( tasks );
+	checkStage( "the contacts and the joints (narrowphase, the velocity and position solvers)", bodies );
 	stage.next("physics: events");
 
 	{
@@ -685,6 +742,7 @@ void uf::physics::step( pod::World& world, float dt ) {
 	stage.next("physics: snap & unflatten");
 	// snap velocities of bodies
 	for ( auto* b : bodies ) impl::snapVelocity( *b, dt );
+	checkStage( "snapping the velocities", bodies );
 
 	stage.end();
 }

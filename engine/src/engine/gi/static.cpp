@@ -124,6 +124,16 @@ bool uf::gi::cascadesOn() {
 #endif
 }
 
+uint32_t uf::gi::screenFactor() {
+#if UF_USE_VULKAN
+	if ( !cascadesOn() || ext::vulkan::settings::msaa > 1 ) return 1; // (it is the light of the cascades that is made for fewer pixels)
+	return std::clamp( uf::config["engine"]["scenes"]["gi"]["screen"].as<uint32_t>( 2u ), 1u, 8u );
+#else
+	return 1;
+#endif
+}
+bool uf::gi::screenOn() { return screenFactor() > 1; }
+
 uint32_t uf::gi::warmFrames = 0;
 
 bool uf::gi::upload( pod::Graph::Storage& storage ) {
@@ -194,6 +204,8 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	pages[18] = cascadesOn() ? 1u : 0u;
 	pages[19] = bits( std::max( uf::config["engine"]["scenes"]["gi"]["cascade"]["spacing"].as<float>( 1.0f ), 0.05f ) ); // (the spacing of the probes of the finest cascade, in metres: 1.0 is four voxels of the field, and a finer one has probes whose first interval is within the band of the surfaces, which read black blobs)
 	pages[20] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["feedback"].as<float>( 0.0f ), 0.0f, 1.0f ) ); // (how much of what the cones gather of the field is put back in it, as a bounce, 1 for all: 0, none, is the default, as a wall that is about a voxel thick has one radiance for both its faces, which the bounce makes a leak of several times what it was: see the suite's hall)
+	pages[23] = screenOn() ? screenFactor() : 0u; // (how many pixels apart the light the grid gives a pixel is made, and read from those: giScreenPass; 0 is for every pixel)
+	pages[24] = bits( std::max( uf::config["engine"]["scenes"]["gi"]["distance"].as<float>( 12.0f ), 0.0f ) ); // (the voxels farther than this from the eye are lit a quarter as often, 0 for none)
 	pages[22] = dynamicOn() ? 1u : 0u; // (whether what moves is voxelized: the shaders read the volume only then)
 	pages[21] = std::clamp( uf::config["engine"]["scenes"]["gi"]["spread"].as<uint32_t>( 4u ), 1u, 64u ); // (in how many frames the radiance of the voxels at the surface is all made again: a part of them a frame, as a surface that is lit by lights that do not move, and a bounce that settles, do not need all of them every frame, which is most of what the field costs in a building)
 	pages[17] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["lightmapped"].as<float>( 0.0f ), 0.0f, 1.0f ) ); // (how much of the static world's light a lightmapped surface is given as well)

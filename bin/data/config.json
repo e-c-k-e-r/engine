@@ -23,6 +23,8 @@
 				"static": true,     // the signed distance field of the static world and the radiance of its surfaces, read by cones (SDF-SVOGI)
 				"cascades": true,   // radiance cascades about the eye give the light that comes to a surface (the cones of the grid are then for what moves)
 				"feedback": 1,      // the bounce: what a surface is lit by is put back in the field each frame (0 to 1), so that it settles at what the light does to a closed room
+				"distance": 12,     // the voxels of the world that are farther than this (metres) from the eye are lit a quarter as often (0: none): what is seen of them is small, and they are most of the voxels of a large map
+				"screen": 2,        // the light the cascades give a pixel is made for one pixel in this many across and down (2: every other one: 1 to 8; 4 is another 2 ms at 3440 x 1440 and shows steps of four pixels along the sharpest edges of the light) and the rest read from those by their depth and the way they face
 				"spread": 4         // in how many frames the radiance of the voxels at the surface is all made again (a part of them a frame, all of them for the first seconds after the grid is made): what the bounce costs in a building, which a static one that has settled does not need
 			},
 			"textures": {

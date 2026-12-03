@@ -119,6 +119,8 @@ typealias Joint = column_major float4x4;
 [[vk::binding(34, 0)]] StructuredBuffer<uint> giDynDraws;
 [[vk::binding(35, 0)]] RWStructuredBuffer<uint> giDynamic;
 [[vk::binding(36, 0)]] RWStructuredBuffer<uint2> giDynRadiance;
+// what the grid gives a pixel, for one pixel in four (giScreenPass, common/giradiance.slangh)
+[[vk::binding(37, 0)]] RWStructuredBuffer<uint4> giScreen;
 #endif
 
 // vertex data is read through physical pointers (`buffer_reference` in GLSL), see populateSurface in functions.slangh
@@ -335,6 +337,29 @@ void populateSurface() {
 	}
 
 }
+
+#if GI && !MULTISAMPLING
+// the pass that makes the light the grid gives a pixel for one pixel in n by n (see giScreenSample): a thread for a pixel of the frame that is n across and n down (dispatched as the smaller frame is, in tiles), of the surface that is there, in the same way the shading
+// finds it. What is not made is marked by a distance of 0
+void giScreenPass( uint2 at ) {
+	const uint2 half_ = giScreenHalf();
+	if ( at.x >= half_.x || at.y >= half_.y ) return;
+	const uint index = at.x + half_.x * at.y;
+	const uint2 size = uint2( imageSizeXY( imageColor ) );
+	globalInvocationID = uint3( min( at * giScreenFactor(), size - 1u ), 0u );
+	uint4 made = uint4( 0, 0, 0, 0 );
+	giDynBegin();
+	populateSurface();
+	const uint2 id = IMAGE_LOAD(samplerId).xy;
+	if ( id.x != 0 && id.y != 0 && !surface.material.lightmapped && giStaticCovers( surface.position.world ) ) {
+		const float3 P = surface.position.world, N = surface.normal.world;
+		const float4 d = giDiffuseAt( P, N, P + N * ( giStaticVoxelSize() * 1.5 ) );
+		const float2 oct = encodeNormals( N );
+		made = uint4( giPack( d ), f32tof16( oct.x ) | ( f32tof16( oct.y ) << 16 ), asuint( max( length( surface.position.eye ), 1.0e-3 ) ) );
+	}
+	giScreen[index] = made;
+}
+#endif
 
 #include "../../../common/ambient.slangh"
 

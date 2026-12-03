@@ -54,6 +54,7 @@ namespace {
 			ImGui::SameLine();
 			filter.Draw("Filter (\"incl,-excl\") (\"error\")", 180);
 
+			std::lock_guard<std::mutex> logLock( uf::console::logMutex() ); // (the lines are read with nothing writing them)
 			if ( copyToClipboard ) {
 				ImGui::LogToClipboard();
 				for ( auto& item : uf::console::log ) {

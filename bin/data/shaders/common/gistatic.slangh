@@ -320,15 +320,23 @@ GIStaticHit giStaticTraceN( float3 origin, float3 direction, float tMax, uint it
 		if ( distance <= voxelSize * 0.75 ) {
 			const GIStaticVoxel v = giStaticAt( p ); // (what moves is only in it where the point is in its volume, so the static world's alone is what it is for a ray that is not near it)
 			// (near it: from here to where the interpolated field is 0, which a voxel of the nearest alone is too coarse for)
-			float refined = t;
+			float refined = t, before = 0.0, lowest = 1.0e9;
 			for ( uint k = 0; k < refinements; ++k ) {
 				const float d = giStaticDistance( origin + direction * refined ); // (near it the distance looks at the volume itself, where the point is in it)
+				before = d;
+				lowest = min( lowest, d );
 				if ( abs( d ) < voxelSize * 0.02 ) break;
 				refined += clamp( d, -voxelSize, voxelSize );
 			}
+			const GIStaticVoxel at = giStaticAt( origin + direction * refined );
+			// (a ray that goes by a surface within the band, the edge of a sphere, without meeting it has not hit it: the field along it did not come within half a voxel of 0, and it is rising where the refinement leaves it, away
+			// from the surface. It is marched on from there, and not read as a hit on the air by the edge, where there is nothing lit within reach of it, which was black. Half, as a wall that is thinner than a voxel is one that the
+			// field comes only near to 0 in, to half a voxel at the worst, and it is a hit for what crosses it. The field's own steps are as safe as any)
+			const float after = giStaticDistance( origin + direction * refined );
+			if ( min( lowest, after ) > voxelSize * 0.5 && after >= before ) { t = max( t + voxelSize * 0.25, refined ); continue; }
 			hit.hit = true;
 			hit.t = refined;
-			hit.voxel = giStaticAt( origin + direction * refined );
+			hit.voxel = at;
 			if ( !hit.voxel.known ) hit.voxel = v;
 			return hit;
 		}

@@ -968,10 +968,13 @@ void uf::console::terminate() {
 	uf::io::socket::stop();
 }
 
+std::mutex& uf::console::logMutex() { static std::mutex mutex; return mutex; }
 void uf::console::clear() {
+	std::lock_guard<std::mutex> lock( uf::console::logMutex() );
 	uf::console::log.clear();
 }
 void uf::console::print( const uf::stl::string& str ) {
+	std::lock_guard<std::mutex> lock( uf::console::logMutex() );
 	uf::console::log.emplace_back( str );
 }
 uf::stl::string uf::console::execute( const uf::stl::string& input ) {

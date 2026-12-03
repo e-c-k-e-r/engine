@@ -40,16 +40,18 @@ void impl::iterativeImpulseSolver( pod::PhysicsBody& a, pod::PhysicsBody& b, pod
 // pair and the second saw it already leaving and took the bounce back out, so nothing with restitution ever left a contact it had been detected in on time
 void impl::prepareRestitution( pod::PhysicsBody& a, pod::PhysicsBody& b, pod::Contact& contact, float dt ) {
 	contact.restitutionVelocity = 0.0f;
+	contact.approach = 0.0f;
 	if ( a.inverseMass == 0.0f && b.inverseMass == 0.0f ) return; // (nothing moves: and a body that meets a static one bounces off it, as one does off a floor)
-
-	float e = impl::combineMaterial( a.material.restitutionCombine, b.material.restitutionCombine, a.material.restitution, b.material.restitution );
-	if ( e <= 0.0f ) return;
 
 	auto rA = contact.point - impl::getPosition( a, true );
 	auto rB = contact.point - impl::getPosition( b, true );
 	auto vA = a.velocity + uf::vector::cross( a.angularVelocity, rA );
 	auto vB = b.velocity + uf::vector::cross( b.angularVelocity, rB );
 	float velAlongNormal = uf::vector::dot( vB - vA, contact.normal );
+	if ( velAlongNormal < 0.0f ) contact.approach = -velAlongNormal;
+
+	float e = impl::combineMaterial( a.material.restitutionCombine, b.material.restitutionCombine, a.material.restitution, b.material.restitution );
+	if ( e <= 0.0f ) return;
 
 	// what gravity gives a body in a step is not an impact, and neither is a body settling: nothing bounces that closes slower than the threshold
 	auto gA = uf::physics::getGravity( a );

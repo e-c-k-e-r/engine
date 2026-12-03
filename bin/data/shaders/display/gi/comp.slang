@@ -10,5 +10,8 @@
 [numthreads(16, 16, 1)]
 void main( uint3 dispatchThreadID : SV_DispatchThreadID ) {
 	globalInvocationID = dispatchThreadID;
+#if !MULTISAMPLING
+	if ( PushConstant.aux == 21u ) { giScreenPass( dispatchThreadID.xy ); return; } // (21: not one of the passes of giPass, which is told by `aux` too)
+#endif
 	giPass( dispatchThreadID );
 }

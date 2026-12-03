@@ -288,6 +288,12 @@ namespace binds {
 			::fmt::print("\n");
 			fflush(stdout);
 		};
+		// what a file holds, by the name the engine's file system knows it by (`valve://scripts/game_sounds_physics.txt`: what is in a mounted archive too), "" where there is none
+		uf::stl::string read( const uf::stl::string& uri ) {
+			uf::stl::string contents;
+			if ( !uf::io::readAsString( contents, uri ) ) return "";
+			return contents;
+		};
 	}
 	namespace math {
 		double clamp( double value, double min, double max ) {
@@ -418,6 +424,7 @@ void ext::lua::initialize() {
 	{
 		auto io = state["io"].get_or_create<sol::table>();
 		io.set("print", UF_LUA_C_FUN(::binds::io::print));
+		io.set("read", UF_LUA_C_FUN(::binds::io::read));
 	}
 	// `math` table
 	{

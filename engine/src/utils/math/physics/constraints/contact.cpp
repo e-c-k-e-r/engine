@@ -412,6 +412,8 @@ void impl::dispatchManifold( pod::Manifold& manifold, pod::CollisionEvent::event
 	auto pairKey = impl::makePairKey( *manifold.a, *manifold.b );
 
 	auto& contact = manifold.points[manifold.primaryContactID];
+	float approach = 0.0f;
+	for ( auto& point : manifold.points ) approach = std::max( approach, point.approach );
 	active.emplace_back(pod::PairState{ pairKey, manifold.a, manifold.b, contact.point, contact.normal, contact.featureA, contact.featureB });
 
 	auto it = std::lower_bound(previous.begin(), previous.end(), pod::PairState{pairKey, nullptr, nullptr});
@@ -424,6 +426,7 @@ void impl::dispatchManifold( pod::Manifold& manifold, pod::CollisionEvent::event
 		.point = contact.point,
 		.normal = contact.normal,
 		.impulse = contact.accumulatedNormalImpulse,
+		.approach = approach,
 		.featureA = contact.featureA,
 		.featureB = contact.featureB,
 	});

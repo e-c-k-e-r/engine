@@ -4,6 +4,7 @@
 #include <uf/utils/string/string.h>
 #include <uf/utils/math/vector.h>
 #include <uf/utils/memory/unordered_map.h>
+#include <mutex>
 
 //#define UF_INPUT_USE_ENUM_MOUSE 1
 
@@ -17,6 +18,7 @@ namespace uf {
 		};
 		extern UF_API uf::stl::unordered_map<uf::stl::string, uf::console::Command> commands;
 		extern UF_API uf::stl::vector<uf::stl::string> log;
+		UF_API std::mutex& logMutex(); // (what is written to `log` is written under it: workers log too, and what reads it, the window of the console, holds it while it does)
 		extern UF_API uf::stl::vector<uf::stl::string> history;
 
 		void UF_API initialize();

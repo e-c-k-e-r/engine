@@ -48,6 +48,23 @@ namespace impl {
 		// body on four contacts was dropped and caught again every step (a stack of boxes flew apart; with one contact per pair the block solver almost never ran)
 		pod::Vector<T,N> dLambda = uf::matrix::multiply( Kinv, rhs );
 
+		// the solve is looked at before it is used: K of the contacts of a face is nearly singular (points in a plane with one normal have as many degrees of freedom as the plane has, and what keeps the matrix from being singular is the
+		// small constant added to its diagonal: condition numbers of thousands, one eigenvalue of ten and two of a few thousandths). The exact solution of such a system is impulses of opposite signs a hundred times the velocities they are for,
+		// and the inverse is of cofactors in floats, which loses that by the condition number (a residual of a twentieth to a third of the velocities, for a limb of a ragdoll lying on a floor). K dLambda is rhs, or the sequential
+		// impulses solve the contact one point at a time, which is what a contact with no good block solution is given (and a result that is not a number is never applied)
+		{
+			float residual = 0.0f, scale = 1.0f;
+			bool finite = true;
+			for ( auto i = 0; i < N; i++ ) {
+				float row = 0.0f;
+				for ( auto j = 0; j < N; j++ ) row += K(i,j) * dLambda[j];
+				finite = finite && std::isfinite( row ) && std::isfinite( dLambda[i] );
+				residual = std::max( residual, std::fabs( row - rhs[i] ) );
+				scale = std::max( scale, std::fabs( rhs[i] ) );
+			}
+			if ( !finite || residual > 0.05f * scale ) return false;
+		}
+
 		// check if contacts are all valid
 		int invalidContactIndex = -1;
 		for ( auto i = 0; i < N; i++ ) {

@@ -21,6 +21,9 @@ namespace uf {
 		constexpr uint32_t GI_CASCADE_ENTRIES = 32768 * 16 + 4096 * 64 + 512 * 256 + 64 * 1024 + GI_CASCADE_PROBE_COUNT + GI_PROXY_ENTRIES; // what the cascades hold: the light of the faces of the shapes of what moves first (GI_PROXY_ENTRIES: 6 faces of 25 samples for each of 32, which are there when the cascades are not), the probes of each times its directions (16, 64, 256, 1024), and a word for each probe, 1 when it is in the air
 		// how many passes there are: the cascades are an option
 		bool UF_API cascadesOn();
+		constexpr uint32_t GI_SCREEN_PASS = 21; // after the cascades: the light the grid gives a pixel, for one pixel in four (`engine.scenes.gi.screen`: 2 is every second pixel across and down, 1 none)
+		uint32_t UF_API screenFactor();
+		bool UF_API screenOn();
 		constexpr uint32_t GI_PASS_WIDTH = 4096; // the passes are over a list: the thread of an index is x + y * this
 		// What moves is voxelized every frame into a volume about the eye (the same voxels, band and distance as the static world's, not bricks: GI_DYNAMIC_N along a side, from a corner that is a multiple of 16 voxels): every instance
 		// that is not of the static world, up to GI_DYNAMIC_INSTANCES of them and GI_DYNAMIC_TRIANGLES triangles in all. `engine.scenes.gi.dynamic` (default on) turns it off

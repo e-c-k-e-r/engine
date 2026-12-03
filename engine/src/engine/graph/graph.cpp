@@ -253,6 +253,7 @@ void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements
 		if ( !storage.buffers.giDynDraws.buffer ) storage.buffers.giDynDraws.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giDynamic.buffer ) storage.buffers.giDynamic.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giDynRadiance.buffer ) storage.buffers.giDynRadiance.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giScreen.buffer ) storage.buffers.giScreen.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 	}
 #endif
 }
@@ -567,6 +568,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 				if ( shader.hasStorageAt( 34 ) ) shader.aliasBuffer( "giDynDraws", storage.buffers.giDynDraws );
 				if ( shader.hasStorageAt( 35 ) ) shader.aliasBuffer( "giDynamic", storage.buffers.giDynamic );
 				if ( shader.hasStorageAt( 36 ) ) shader.aliasBuffer( "giDynRadiance", storage.buffers.giDynRadiance );
+				if ( shader.hasStorageAt( 37 ) ) shader.aliasBuffer( "giScreen", storage.buffers.giScreen );
 			}
 		}
 	#endif
@@ -788,6 +790,7 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 		storage.buffers.giCascades.destroy(true);
 		storage.buffers.giDynDraws.destroy(true);
 		storage.buffers.giDynamic.destroy(true);
+		storage.buffers.giScreen.destroy(true);
 		storage.buffers.giDynRadiance.destroy(true);
 		storage.buffers.depthPyramid.destroy(true);
 	}

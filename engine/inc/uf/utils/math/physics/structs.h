@@ -194,18 +194,20 @@ namespace pod {
 
 	// this /could/ mirror the above joint-based constraints
 	// but a lot of the code initializes contact structs as Contact{ point, normal, depth }, which would not easily align with the above structs
+	// (every member has a value: a contact that the narrowphase builds one member at a time, as the clipping of hulls does, had friction directions that were whatever the stack held, and the first
+	// step of a new contact read them: a NaN or an infinity there is a NaN direction, a NaN impulse and a body that is no longer a number, in a build whose stack held such a value and not in another)
 	struct Contact {
-		pod::Vector3f point;
-		pod::Vector3f normal;
-		float penetration;
+		pod::Vector3f point = {};
+		pod::Vector3f normal = {};
+		float penetration = 0.0f;
 
-		pod::Vector3f localA;
-		pod::Vector3f localB;
+		pod::Vector3f localA = {};
+		pod::Vector3f localB = {};
 
 		// warm-start cached values
 		int lifetime = 0;
-		pod::Vector3f tangent; // friction acts in the plane of (tangent, tangent2), two directions that stay put for as long as the contact does (see prepareFriction)
-		pod::Vector3f tangent2;
+		pod::Vector3f tangent = {}; // friction acts in the plane of (tangent, tangent2), two directions that stay put for as long as the contact does (see prepareFriction)
+		pod::Vector3f tangent2 = {};
 		float accumulatedNormalImpulse = 0.0f;
 		float accumulatedTangentImpulse = 0.0f; // along tangent
 		float accumulatedTangentImpulse2 = 0.0f; // along tangent2
@@ -213,6 +215,7 @@ namespace pod {
 		float accumulatedRollingImpulse2 = 0.0f; // ...and about tangent2
 		float accumulatedSpinImpulse = 0.0f; // angular impulse about the normal (spinning friction)
 		float accumulatedPseudoImpulse = 0.0f;
+		float approach = 0.0f; // how fast the two were closing along the normal when the step began: what an impact is (prepareRestitution), which the impulse of a contact is not (it is what the solve gave, a share of it a point)
 		float restitutionVelocity = 0.0f; // the normal velocity the pair is to leave with: set once a step from the velocity it arrived with (see prepareRestitution)
 	
 		uint32_t featureA = (uint32_t)(-1);
@@ -408,6 +411,7 @@ namespace pod {
 		pod::Vector3f point = {};
 		pod::Vector3f normal = {};
 		float impulse = 0;
+		float approach = 0; // the greatest speed any of the contact's points had towards the other body as the step began (0 for a contact that was carried through sleep)
 
 		uint32_t featureA = (uint32_t)(-1);
 		uint32_t featureB = (uint32_t)(-1);

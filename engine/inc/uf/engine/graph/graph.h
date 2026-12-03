@@ -179,6 +179,7 @@ namespace pod {
 				uf::renderer::Buffer giCascades; // (the radiance cascades: probes with a radiance for each of their directions, made every frame when `engine.scenes.gi.cascades` is set)
 				uf::renderer::Buffer giDynDraws; // (what moves: the instances that are not of the static world, and how many triangles each has: what the pass that voxelizes them reads)
 				uf::renderer::Buffer giDynamic; // (the voxels of what moves, in a volume about the eye: a key for the nearest triangle and the voxel's 3 words, 4 words a voxel, then which bricks have any. Made every frame)
+				uf::renderer::Buffer giScreen; // (what the grid gives a pixel, for one in four: 16 bytes a sample, see giScreenPass; made as large as the frame is)
 				uf::renderer::Buffer giDynRadiance; // (what they send: a radiance for each voxel and the levels above them, half floats)
 
 				uf::renderer::Texture2D depthPyramid;
