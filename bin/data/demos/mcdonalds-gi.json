@@ -1,0 +1,35 @@
+{
+	"version": 1,
+	"name": "mcdonalds-gi",
+	"scene": "sourceengine",
+	"step": 0.0166667,
+	"smooth": true,
+	"camera": [
+		{ "t": 0,  "position": [-19.7, 1.1, -2.6], "yaw": 90, "pitch": 0 },
+		{ "t": 7,  "position": [-17.3, 1.1, -2.6], "yaw": 78, "pitch": -2 },
+		{ "t": 14, "position": [-15.0, 1.1, -2.6], "yaw": 62, "pitch": 0 },
+
+		{ "t": 14, "position": [25.4, 1.27, 8.74], "yaw": 270, "pitch": 0, "cut": true },
+		{ "t": 18, "position": [24.0, 1.27, 8.74], "yaw": 262, "pitch": 0 },
+		{ "t": 22, "position": [22.6, 1.27, 8.74], "yaw": 250, "pitch": 3 },
+
+		{ "t": 22, "position": [25.4, 1.27, 8.74], "yaw": 0, "pitch": 0, "cut": true },
+		{ "t": 26, "position": [25.4, 1.27, 10.2], "yaw": 0, "pitch": 4 },
+		{ "t": 30, "position": [25.4, 1.27, 11.6], "yaw": 0, "pitch": 0 },
+
+		{ "t": 30, "position": [29.3, 1.28, -1.5], "yaw": 0, "pitch": 0, "cut": true },
+		{ "t": 34, "position": [29.3, 1.28, -1.5], "yaw": -14, "pitch": 0 },
+		{ "t": 38, "position": [29.3, 1.28, -1.5], "yaw": -35, "pitch": 0 },
+
+		{ "t": 38, "position": [40.79, 1.1, -12.06], "yaw": 180, "pitch": 0, "cut": true },
+		{ "t": 42, "position": [40.79, 1.1, -12.06], "yaw": 140, "pitch": 3 },
+		{ "t": 46, "position": [40.79, 1.1, -12.06], "yaw": 165, "pitch": 0 }
+	],
+	"marks": [
+		{ "t": 0,  "name": "yard", "settle": 6 },
+		{ "t": 14, "name": "kitchen", "settle": 3 },
+		{ "t": 22, "name": "corridor", "settle": 3 },
+		{ "t": 30, "name": "bathroom", "settle": 3 },
+		{ "t": 38, "name": "alley", "settle": 3 }
+	]
+}

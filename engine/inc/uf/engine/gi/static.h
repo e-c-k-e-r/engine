@@ -21,7 +21,7 @@ namespace uf {
 		constexpr uint32_t GI_CASCADE_ENTRIES = 32768 * 16 + 4096 * 64 + 512 * 256 + 64 * 1024 + GI_CASCADE_PROBE_COUNT + GI_PROXY_ENTRIES; // what the cascades hold: the light of the faces of the shapes of what moves first (GI_PROXY_ENTRIES: 6 faces of 25 samples for each of 32, which are there when the cascades are not), the probes of each times its directions (16, 64, 256, 1024), and a word for each probe, 1 when it is in the air
 		// how many passes there are: the cascades are an option
 		bool UF_API cascadesOn();
-		constexpr uint32_t GI_SCREEN_PASS = 21; // after the cascades: the light the grid gives a pixel, for one pixel in four (`engine.scenes.gi.screen`: 2 is every second pixel across and down, 1 none)
+		constexpr uint32_t GI_SCREEN_PASS = 21; // after the cascades: the light the grid gives a pixel, for one pixel in four (`engine.scenes.gi.screen`: 2 is every second pixel across and down, 1 every pixel)
 		uint32_t UF_API screenFactor();
 		bool UF_API screenOn();
 		constexpr uint32_t GI_PASS_WIDTH = 4096; // the passes are over a list: the thread of an index is x + y * this
@@ -42,6 +42,37 @@ namespace uf {
 		// how many triangles there are of it, and the threads each has in the pass that puts them in the volume (a triangle that reaches many voxels is shared out among them: one thread went through all of them one after another)
 		extern UF_API uint32_t dynamicTriangles;
 		constexpr uint32_t GI_DYNAMIC_LANES = 16;
+		// Whether the volume of what moves is what the frame before made of it, so that the passes that make it (1 to 3: clear, put the triangles in, make the voxels) have nothing to do and the ones that light it and make its levels
+		// go on: nothing that is drawn has moved, come or gone, and the volume is about the same cell of the eye, for `STILL_FRAMES` of the frames the uniforms were made for. `changed` is what the graph's tick said since the last
+		// frame (it comes after the uniforms are made, so what starts to move shows a frame late: the volume is a frame behind it once, and made again the frame after), `warm` that the field is being made whole (see warmFrames)
+		constexpr uint32_t STILL_FRAMES = 2;
+		struct UF_API DynamicStill {
+			uint32_t frames = 0;
+			bool valid = false;
+			pod::Vector3i cell = {};
+			bool update( bool changed, const pod::Vector3f& eye, float voxelSize, bool warm );
+		};
+		// the graph's tick says something that is drawn moved, came or went (or its buffers were made again): the volume is made again until it has been still for a while
+		void UF_API dynamicTouched();
+		// Whether the field has what it is going to have: nothing that lights it has changed for `IDLE_FRAMES` (120) of the frames the uniforms were made for (what moves, the lights, the lightmaps, the shapes of the bodies, the ambient light and
+		// the grid itself), so the passes that make it again (the lighting of the voxels, the levels above them, the probes of the cascades) are done for one part in `IDLE_SPREAD` of what they are done for in a frame, as a safety net: a
+		// change that nothing here saw is found in about a second, and what it is is a field that has settled being looked at again, not one that is made again as it is. `engine.scenes.gi.idle` is how many frames that is, 0 for never
+		constexpr uint32_t IDLE_FRAMES = 120; // (`engine.scenes.gi.idle` is how many: 0 is none)
+		constexpr uint32_t IDLE_SPREAD = 16;
+		struct UF_API FieldIdle {
+			uint32_t frames = 0;
+			bool update( bool changed, bool warm, uint32_t needed );
+		};
+		// the lights, the lightmaps or the like changed what the voxels are lit by (what moves and the grid say it by dynamicTouched)
+		void UF_API fieldTouched();
+		// a hash of the lights that does not depend on their order, on where their shadow maps are in the shader's arrays or on the matrices of the maps (a sun's cascades follow the eye by texels: what they change is the resolution of a shadow): when it differs the field has to be looked at again
+		uint64_t UF_API lightsHash( const pod::Light* lights, size_t count );
+		// a hash of the shapes of the bodies, in any order
+		uint64_t UF_API proxiesHash( const pod::Vector4f* center, const pod::Vector4f* extent, const pod::Vector4f* rotation, const pod::Vector4f* albedo, uint32_t count );
+		// whether this frame's field is one that has settled: the decision is made once a frame, by the first to ask. `inputs` is a hash of the shapes and the ambient light, `warm` that the field is being made whole
+		bool UF_API fieldIdle( uint64_t inputs, bool warm );
+		// whether this frame's volume is as the last: the decision is made once a frame (by the first to ask), for every uniform that is made
+		bool UF_API dynamicFrozen( const pod::Vector3f& eye, bool warm );
 		// The instances that are not of the static world (their index among all the instances, and how many triangles each has), as the pass that voxelizes them reads them (`storage.buffers.giDynDraws`: the count, the triangles in all, then
 		// for each the instance and the triangles before it), and the buffers of the volume: made when the instances change. True when a buffer had to be made again
 		bool UF_API dynamics( pod::Graph::Storage& storage, const uf::stl::vector<uint32_t>& instances, const uf::stl::vector<uint32_t>& triangles );

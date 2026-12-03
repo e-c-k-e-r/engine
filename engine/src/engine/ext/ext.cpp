@@ -32,6 +32,7 @@
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/scene/scene.h>
+#include <uf/engine/demo/demo.h>
 #include <uf/engine/asset/asset.h>
 
 #include <uf/utils/math/physics.h>
@@ -838,6 +839,10 @@ void UF_API uf::tick() {
 		}
 	}
 	uf::profile::frame();
+	/* A demo that is recording or playing: the player and the bodies it moves are where it says before the step */ {
+		UF_PROFILE_ZONE("demo tick");
+		uf::demo::tick();
+	}
 	/* Update physics timer */ {
 		// to-do: add setting to either run in main thread or defer to a background thread
 		UF_PROFILE_ZONE("physics tick");

@@ -1,0 +1,227 @@
+// Demos: a camera path flown through keyframes, the JSON it is kept as (made by hand or recorded) and the numbers a benchmark makes of its frames (`test Demo`)
+#include <uf/engine/demo/demo.h>
+#include <uf/utils/serialize/serializer.h>
+#include <uf/utils/tests/tests.h>
+#if !UF_ENV_DREAMCAST
+#include <filesystem>
+#include <fstream>
+#endif
+
+namespace {
+	pod::DemoPose pose( float t, float x, float y, float z, float yaw, float pitch ) { return pod::DemoPose{ t, { x, y, z }, yaw, pitch }; }
+	float distance( const pod::Vector3f& a, const pod::Vector3f& b ) { return uf::vector::norm( a - b ); }
+}
+
+TEST(Demo_TheYawAndPitchOfAnOrientationAreTheOnesItWasMadeFrom, {
+	for ( float yaw = -175.0f; yaw <= 180.0f; yaw += 25.0f ) EXPECT_NEAR( uf::demo::yawOf( uf::demo::yawOrientation( yaw ) ), yaw, 1.0e-3f );
+	for ( float pitch = -85.0f; pitch <= 85.0f; pitch += 17.0f ) EXPECT_NEAR( uf::demo::pitchOf( uf::demo::pitchOrientation( pitch ) ), pitch, 1.0e-3f );
+	// the way the harness and the console say it: yaw 0 looks towards +z, 180 towards -z, 90 towards +x; a positive pitch looks down
+	auto forward = []( const pod::Quaternion<>& q ) { return uf::quaternion::rotate( q, pod::Vector3f{ 0, 0, 1 } ); };
+	EXPECT_NEAR( forward( uf::demo::yawOrientation( 0.0f ) ).z, 1.0f, 1.0e-5f );
+	EXPECT_NEAR( forward( uf::demo::yawOrientation( 180.0f ) ).z, -1.0f, 1.0e-5f );
+	EXPECT_NEAR( forward( uf::demo::yawOrientation( 90.0f ) ).x, 1.0f, 1.0e-5f );
+	EXPECT_LT( forward( uf::demo::pitchOrientation( 30.0f ) ).y, -0.4f );
+})
+
+TEST(Demo_AKeyframePathPassesThroughItsKeyframes, {
+	pod::Demo demo;
+	demo.camera = { pose( 0, 0, 1, 0, 0, 0 ), pose( 2, 4, 1, 0, 90, 10 ), pose( 3, 4, 1, 6, 180, -5 ), pose( 7, -2, 3, 6, 270, 0 ) };
+	for ( bool smooth : { false, true } ) {
+		demo.smooth = smooth;
+		for ( auto& key : demo.camera ) {
+			auto at = uf::demo::sample( demo, key.t );
+			EXPECT_NEAR( distance( at.position, key.position ), 0.0f, 1.0e-4f );
+			EXPECT_NEAR( std::fmod( at.yaw - key.yaw + 540.0f, 360.0f ) - 180.0f, 0.0f, 1.0e-3f ); // (the same angle, whichever of its turns)
+			EXPECT_NEAR( at.pitch, key.pitch, 1.0e-3f );
+		}
+		// (before the first and after the last it stays where it is)
+		EXPECT_NEAR( distance( uf::demo::sample( demo, -5.0f ).position, demo.camera.front().position ), 0.0f, 1.0e-5f );
+		EXPECT_NEAR( distance( uf::demo::sample( demo, 100.0f ).position, demo.camera.back().position ), 0.0f, 1.0e-5f );
+	}
+	// on lines, the middle of a segment is the middle of its ends
+	demo.smooth = false;
+	EXPECT_NEAR( distance( uf::demo::sample( demo, 1.0f ).position, { 2, 1, 0 } ), 0.0f, 1.0e-4f );
+	EXPECT_NEAR( uf::demo::sample( demo, 1.0f ).yaw, 45.0f, 1.0e-3f );
+})
+
+TEST(Demo_ASmoothPathHasNoCornersAndAStraightOneHasThem, {
+	pod::Demo demo;
+	demo.camera = { pose( 0, 0, 0, 0, 0, 0 ), pose( 2, 4, 0, 0, 0, 0 ), pose( 4, 4, 0, 6, 0, 0 ), pose( 6, 8, 0, 6, 0, 0 ) };
+	// the velocity either side of the second keyframe (a corner of 90 degrees on lines)
+	auto velocity = [&]( float t ) { const float h = 1.0e-3f; return ( uf::demo::sample( demo, t + h ).position - uf::demo::sample( demo, t - h ).position ) / ( 2.0f * h ); };
+	for ( bool smooth : { false, true } ) {
+		demo.smooth = smooth;
+		const float jump = distance( velocity( 2.0f + 2.0e-3f ), velocity( 2.0f - 2.0e-3f ) );
+		if ( smooth ) { EXPECT_LT( jump, 0.05f ); } else { EXPECT_GT( jump, 2.0f ); }
+	}
+})
+
+TEST(Demo_ACutPutsTheCameraSomewhereElseAtOnceAndStartsANewCurve, {
+	// two runs of keyframes, 40 metres apart: the second begins at a cut
+	pod::Demo both, second;
+	both.camera = { pose( 0, 0, 1, 0, 0, 0 ), pose( 1, 2, 1, 0, 30, 0 ), pose( 2, 4, 1, 1, 60, 5 ), pose( 2.5f, 40, 1, 0, 90, 0 ), pose( 3.5f, 42, 1, 2, 120, 0 ), pose( 4.5f, 44, 1, 3, 150, -5 ) };
+	both.camera[3].cut = true;
+	second.camera = { both.camera[3], both.camera[4], both.camera[5] };
+	second.camera[0].cut = false;
+	for ( float t = 2.55f; t <= 4.5f; t += 0.15f ) { // (what is after the cut is what a path of its own would be: nothing of the run before it is in its curve)
+		auto a = uf::demo::sample( both, t ), b = uf::demo::sample( second, t );
+		EXPECT_NEAR( distance( a.position, b.position ), 0.0f, 1.0e-4f ); EXPECT_NEAR( a.yaw, b.yaw, 1.0e-3f );
+	}
+	// before it the camera stays where the run ended, and is never on the way between the two
+	for ( float t = 2.0f; t < 2.5f; t += 0.05f ) EXPECT_NEAR( distance( uf::demo::sample( both, t ).position, { 4, 1, 1 } ), 0.0f, 1.0e-4f );
+	EXPECT_NEAR( distance( uf::demo::sample( both, 2.5f ).position, { 40, 1, 0 } ), 0.0f, 1.0e-4f );
+	// and the run before it has no part of the one after it either
+	pod::Demo first;
+	first.camera = { both.camera[0], both.camera[1], both.camera[2] };
+	for ( float t = 0.0f; t <= 2.0f; t += 0.1f ) EXPECT_NEAR( distance( uf::demo::sample( both, t ).position, uf::demo::sample( first, t ).position ), 0.0f, 1.0e-4f );
+})
+
+TEST(Demo_AnAngleGoesTheShortWayRound, {
+	pod::Demo demo;
+	demo.smooth = false;
+	demo.camera = { pose( 0, 0, 0, 0, 350, 0 ), pose( 1, 0, 0, 0, 10, 0 ) };
+	EXPECT_NEAR( uf::demo::sample( demo, 0.5f ).yaw, 0.0f, 1.0e-3f ); // (and not 180)
+	EXPECT_NEAR( uf::demo::sample( demo, 0.25f ).yaw, -5.0f, 1.0e-3f );
+	demo.smooth = true;
+	demo.camera = { pose( 0, 0, 0, 0, 170, 0 ), pose( 1, 0, 0, 0, -170, 0 ), pose( 2, 0, 0, 0, 170, 0 ) };
+	for ( float t = 0.0f; t <= 2.0f; t += 0.1f ) EXPECT_GT( std::fabs( uf::demo::sample( demo, t ).yaw ), 150.0f ); // (it never swings through 0)
+})
+
+TEST(Demo_ABodyIsMovedAlongItsSamplesTheShortWayRound, {
+	pod::DemoEntity entity;
+	entity.samples = {
+		{ 0.0f, { 0, 0, 0 }, uf::demo::yawOrientation( 10.0f ) },
+		{ 1.0f, { 2, 4, 0 }, uf::demo::yawOrientation( 30.0f ) },
+	};
+	auto b = uf::demo::yawOrientation( 30.0f );
+	entity.samples[1].orientation = b * -1.0f; // (the same turn as b, the other sign)
+	auto mid = uf::demo::sample( entity, 0.5f );
+	EXPECT_NEAR( distance( mid.position, { 1, 2, 0 } ), 0.0f, 1.0e-5f );
+	EXPECT_NEAR( uf::demo::yawOf( mid.orientation ), 20.0f, 1.0e-2f );
+	EXPECT_NEAR( std::sqrt( uf::vector::dot( mid.orientation, mid.orientation ) ), 1.0f, 1.0e-4f );
+})
+
+TEST(Demo_AJsonOfADemoIsTheDemo, {
+	pod::Demo demo;
+	demo.name = "round trip"; demo.scene = "dev"; demo.step = 0.02f; demo.warmup = 5.5f; demo.length = 12.0f; demo.smooth = false;
+	demo.camera = { pose( 0, 1.5f, 2.25f, -3.125f, 90, 5 ), pose( 1.5f, 2, 3, 4, -45.5f, -10 ) };
+	demo.marks = { { 0.0f, "corridor" }, { 6.0f, "yard" } };
+	demo.input = { pod::DemoInput{ 0.25f, { 1, 0 }, { 0.5f, -0.25f }, 1.0f, uf::demo::KEY_JUMP | uf::demo::KEY_RUN }, pod::DemoInput{ 0.5f, { 0, -1 }, {}, 0.5f, 0 } };
+	pod::DemoEntity entity;
+	entity.uid = 206; entity.name = "prop";
+	entity.samples = { { 0.0f, { 40.4f, 0.1f, -15.6f }, uf::demo::yawOrientation( 33.0f ) }, { 0.5f, { 40.5f, 0.0f, -15.5f }, uf::demo::yawOrientation( 60.0f ) } };
+	demo.entities.emplace_back( entity );
+
+	pod::Demo back;
+	uf::stl::string error;
+	uf::Serializer text( uf::stl::string( uf::Serializer( uf::demo::toJson( demo ) ).serialize().c_str() ) ); // (through the text, as a file is)
+	EXPECT_TRUE( uf::demo::fromJson( back, text, &error ) );
+	EXPECT_EQ( back.name, demo.name ); EXPECT_EQ( back.scene, demo.scene );
+	EXPECT_NEAR( back.step, demo.step, 1.0e-6f ); EXPECT_NEAR( back.warmup, demo.warmup, 1.0e-4f ); EXPECT_NEAR( uf::demo::duration( back ), 12.0f, 1.0e-4f ); EXPECT_FALSE( back.smooth );
+	{ // (a demo with nothing in a track has `[]` for it, and not `null`)
+		pod::Demo bare; bare.camera = { pose( 0, 0, 0, 0, 0, 0 ) };
+		auto json = uf::demo::toJson( bare );
+		EXPECT_TRUE( json["input"].isArray() && json["marks"].isArray() && json["entities"].isArray() );
+	}
+	EXPECT_EQ( back.camera.size(), demo.camera.size() );
+	for ( size_t i = 0; i < std::min( back.camera.size(), demo.camera.size() ); ++i ) {
+		EXPECT_NEAR( back.camera[i].t, demo.camera[i].t, 1.0e-4f ); EXPECT_NEAR( distance( back.camera[i].position, demo.camera[i].position ), 0.0f, 1.0e-4f );
+		EXPECT_NEAR( back.camera[i].yaw, demo.camera[i].yaw, 1.0e-3f ); EXPECT_NEAR( back.camera[i].pitch, demo.camera[i].pitch, 1.0e-3f );
+	}
+	EXPECT_EQ( back.marks.size(), (size_t) 2 ); EXPECT_EQ( back.marks[1].name, uf::stl::string( "yard" ) ); EXPECT_NEAR( back.marks[1].t, 6.0f, 1.0e-4f );
+	EXPECT_EQ( back.input.size(), (size_t) 2 );
+	EXPECT_EQ( back.input[0].keys, uf::demo::KEY_JUMP | uf::demo::KEY_RUN ); EXPECT_NEAR( back.input[0].look.x, 0.5f, 1.0e-5f ); EXPECT_NEAR( back.input[0].look.y, -0.25f, 1.0e-5f ); EXPECT_NEAR( back.input[1].magnitude, 0.5f, 1.0e-3f );
+	EXPECT_EQ( back.entities.size(), (size_t) 1 );
+	if ( back.entities.size() == 1 ) {
+		EXPECT_EQ( back.entities[0].uid, (size_t) 206 ); EXPECT_EQ( back.entities[0].name, uf::stl::string( "prop" ) ); EXPECT_EQ( back.entities[0].samples.size(), (size_t) 2 );
+		if ( back.entities[0].samples.size() == 2 ) EXPECT_NEAR( uf::demo::yawOf( back.entities[0].samples[1].orientation ), 60.0f, 1.0e-2f );
+	}
+})
+
+TEST(Demo_ADemoMadeByHandNeedNotBeInOrderOrHaveDecimals, {
+	// what a person writes: whole numbers, keyframes as objects, a few rows, in the order they thought of them, no version, no step
+	const char* source = R"({
+		"name": "yard", "scene": "mcdonalds-mds", "warmup": 6,
+		"camera": [
+			{ "t": 10, "position": [30, 1, 8], "yaw": 180 },
+			{ "t": 0, "position": [25, 1, 8], "yaw": 90, "pitch": 5 },
+			[ 5, 27, 1, 9, 100, 0 ]
+		],
+		"marks": [ { "t": 5, "name": "yard" }, { "t": 0, "name": "corridor" } ]
+	})";
+	pod::Demo demo;
+	uf::stl::string error;
+	EXPECT_TRUE( uf::demo::fromJson( demo, uf::Serializer( uf::stl::string( source ) ), &error ) );
+	EXPECT_EQ( demo.camera.size(), (size_t) 3 );
+	if ( demo.camera.size() == 3 ) {
+		EXPECT_NEAR( demo.camera[0].t, 0.0f, 1.0e-6f ); EXPECT_NEAR( demo.camera[0].position.x, 25.0f, 1.0e-6f ); EXPECT_NEAR( demo.camera[0].pitch, 5.0f, 1.0e-6f );
+		EXPECT_NEAR( demo.camera[1].t, 5.0f, 1.0e-6f ); EXPECT_NEAR( demo.camera[1].yaw, 100.0f, 1.0e-6f );
+		EXPECT_NEAR( demo.camera[2].position.x, 30.0f, 1.0e-6f ); EXPECT_NEAR( demo.camera[2].pitch, 0.0f, 1.0e-6f );
+	}
+	EXPECT_EQ( demo.marks[0].name, uf::stl::string( "corridor" ) );
+	EXPECT_NEAR( demo.warmup, 6.0f, 1.0e-6f );
+	EXPECT_TRUE( demo.smooth ); // (a path of a few keyframes is flown on a curve unless it says otherwise)
+	EXPECT_NEAR( demo.step, 1.0f / 60.0f, 1.0e-6f );
+	EXPECT_NEAR( uf::demo::duration( demo ), 10.0f, 1.0e-6f );
+})
+
+TEST(Demo_ACutAndASettleSurviveTheJson, {
+	const char* source = R"({
+		"camera": [ { "t": 0, "position": [0, 1, 0] }, { "t": 1, "position": [1, 1, 0] }, { "t": 2, "position": [50, 1, 0], "cut": true }, [ 3, 51, 1, 0, 0, 0, 1 ] ],
+		"marks": [ { "t": 0, "name": "a" }, { "t": 2, "name": "b", "settle": 1.5 } ]
+	})";
+	pod::Demo demo, back;
+	EXPECT_TRUE( uf::demo::fromJson( demo, uf::Serializer( uf::stl::string( source ) ) ) );
+	EXPECT_EQ( demo.camera.size(), (size_t) 4 );
+	if ( demo.camera.size() == 4 ) { EXPECT_FALSE( demo.camera[1].cut ); EXPECT_TRUE( demo.camera[2].cut ); EXPECT_TRUE( demo.camera[3].cut ); }
+	EXPECT_NEAR( demo.marks[1].settle, 1.5f, 1.0e-6f ); EXPECT_NEAR( demo.marks[0].settle, 0.0f, 1.0e-6f );
+	uf::Serializer text( uf::stl::string( uf::Serializer( uf::demo::toJson( demo ) ).serialize().c_str() ) );
+	EXPECT_TRUE( uf::demo::fromJson( back, text ) );
+	if ( back.camera.size() == 4 ) { EXPECT_FALSE( back.camera[1].cut ); EXPECT_TRUE( back.camera[2].cut ); EXPECT_TRUE( back.camera[3].cut ); }
+	EXPECT_NEAR( back.marks[1].settle, 1.5f, 1.0e-3f );
+})
+
+TEST(Demo_ADemoThatCannotBePlayedSaysWhy, {
+	pod::Demo demo;
+	uf::stl::string error;
+	EXPECT_FALSE( uf::demo::fromJson( demo, uf::Serializer( uf::stl::string( "[1, 2]" ) ), &error ) );
+	EXPECT_FALSE( uf::demo::fromJson( demo, uf::Serializer( uf::stl::string( R"({ "name": "nothing" })" ) ), &error ) );
+	EXPECT_TRUE( error.find( "no tracks" ) != uf::stl::string::npos );
+	EXPECT_FALSE( uf::demo::fromJson( demo, uf::Serializer( uf::stl::string( R"({ "camera": [ { "t": 0, "yaw": 1 } ] })" ) ), &error ) );
+	EXPECT_TRUE( error.find( "camera[0]" ) != uf::stl::string::npos ); // (which keyframe)
+	EXPECT_FALSE( uf::demo::fromJson( demo, uf::Serializer( uf::stl::string( R"({ "camera": [ [ 0, 1 ] ] })" ) ), &error ) );
+	EXPECT_FALSE( uf::demo::fromJson( demo, uf::Serializer( uf::stl::string( R"({ "input": [ [ 0, 1 ] ] })" ) ), &error ) );
+	EXPECT_FALSE( uf::demo::load( demo, "/nonexistent/for/sure.json", &error ) );
+})
+
+#if !UF_ENV_DREAMCAST
+TEST(Demo_AFileIsWrittenAndReadBack, {
+	pod::Demo demo;
+	demo.name = "file"; demo.smooth = false;
+	demo.camera = { pose( 0, 1, 2, 3, 40, 5 ), pose( 1, 2, 3, 4, 50, 6 ) };
+	const auto path = ( std::filesystem::temp_directory_path() / "uf_demo_test" / "file.json" ).string();
+	EXPECT_TRUE( uf::demo::save( demo, path.c_str() ) ); // (the directory is made)
+	pod::Demo back;
+	uf::stl::string error;
+	EXPECT_TRUE( uf::demo::load( back, path.c_str(), &error ) );
+	EXPECT_EQ( back.camera.size(), (size_t) 2 );
+	if ( back.camera.size() == 2 ) EXPECT_NEAR( back.camera[1].yaw, 50.0f, 1.0e-3f );
+	// a file that is not JSON is refused, and does not take the engine down with it (the decoder throws, and there are no exceptions)
+	const auto broken = ( std::filesystem::temp_directory_path() / "uf_demo_test" / "broken.json" ).string();
+	{ std::ofstream file( broken.c_str() ); file << "{ not json"; }
+	EXPECT_FALSE( uf::demo::load( back, broken.c_str(), &error ) );
+	EXPECT_TRUE( error.find( "not valid JSON" ) != uf::stl::string::npos );
+	std::error_code code;
+	std::filesystem::remove_all( std::filesystem::temp_directory_path() / "uf_demo_test", code );
+})
+#endif
+
+TEST(Demo_TheStatisticsOfAFramesAreItsPercentiles, {
+	uf::stl::vector<float> frames;
+	for ( int i = 1; i <= 100; ++i ) frames.emplace_back( float( 101 - i ) ); // (out of order: 100 down to 1 ms)
+	auto s = uf::demo::statistics( frames );
+	EXPECT_EQ( s.frames, (size_t) 100 );
+	EXPECT_NEAR( s.average, 50.5f, 1.0e-3f ); EXPECT_NEAR( s.median, 50.0f, 1.0f ); EXPECT_NEAR( s.p95, 95.0f, 1.0f ); EXPECT_NEAR( s.p99, 99.0f, 1.0f ); EXPECT_NEAR( s.worst, 100.0f, 1.0e-6f );
+	auto none = uf::demo::statistics( {} );
+	EXPECT_EQ( none.frames, (size_t) 0 ); EXPECT_NEAR( none.average, 0.0f, 1.0e-9f );
+})

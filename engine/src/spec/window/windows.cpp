@@ -1194,6 +1194,10 @@ void spec::win32::Window::processEvent(UINT message, WPARAM wParam, LPARAM lPara
 				case WM_XBUTTONDOWN: 	state = -1; break;
 				default: 				state =  0; break; 
 			}
+		#if UF_USE_IMGUI
+			// a press on one of imgui's windows is imgui's, and does not go on to the GUI that is under it
+			if ( state == -1 && ext::imgui::capturingMouse ) break;
+		#endif
 			pod::payloads::windowMouseClick event{
 				{
 					"window:Mouse.Click",

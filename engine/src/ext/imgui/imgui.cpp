@@ -21,13 +21,17 @@
 #endif
 
 bool ext::imgui::focused = false;
+bool ext::imgui::capturingMouse = false;
+std::atomic<int> ext::imgui::menus{ 0 };
 
 namespace {
 #if UF_USE_VULKAN
 	uf::renderer::RenderMode* boundRenderMode = NULL;
+	VkRenderPass boundRenderPass = VK_NULL_HANDLE;
 	VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
 #endif
 	bool initialized = false;
+	bool drawn = false; // the last frame had a menu's panels in it
 
 	void initPlatform() {
 #if UF_ENV_WINDOWS
@@ -42,6 +46,7 @@ namespace {
 #if UF_USE_VULKAN
 		auto& renderMode = uf::renderer::getRenderMode("Gui", true);
 		::boundRenderMode = &renderMode;
+		::boundRenderPass = renderMode.renderTarget.renderPass;
 
 		// create descriptor pool
 		VkDescriptorPoolSize poolSizes[] = {
@@ -79,11 +84,13 @@ namespace {
 		imguiInitInfo.ImageCount = uf::renderer::swapchain.buffers;
 		imguiInitInfo.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
 		imguiInitInfo.Allocator = nullptr;
-		imguiInitInfo.CheckVkResultFn = nullptr;
+		// (what the backend's own calls say: it was told to say nothing, and without validation layers nothing else does)
+		imguiInitInfo.CheckVkResultFn = []( VkResult result ) { if ( result != VK_SUCCESS ) UF_MSG_ERROR( "ImGui Vulkan backend: {}", uf::renderer::errorString( result ) ); };
 		ImGui_ImplVulkan_Init(&imguiInitInfo, renderMode.renderTarget.renderPass);
 
-		// upload fonts
-		auto commandBuffer = uf::renderer::device.fetchCommandBuffer(uf::renderer::QueueEnum::GRAPHICS);
+		// upload fonts: the staging buffer is destroyed as soon as the upload is done, so the upload has to be done when it is destroyed. A command buffer is not waited for unless it is fetched as immediate
+		// (the default is not to: it is submitted and its fence is looked at later), and the buffer was freed under the copy that was still to run, which a driver that is strict about it (NVIDIA's) answers with a lost device
+		auto commandBuffer = uf::renderer::device.fetchCommandBuffer(uf::renderer::QueueEnum::GRAPHICS, true);
 		ImGui_ImplVulkan_CreateFontsTexture(commandBuffer.handle);
 		uf::renderer::device.flushCommandBuffer(commandBuffer);
 		ImGui_ImplVulkan_DestroyFontUploadObjects();
@@ -155,10 +162,6 @@ void ext::imgui::initialize() {
 	io.MouseDrawCursor = false;
 	io.IniFilename = nullptr;
 
-	uf::hooks.addHook("window:Mouse.CursorVisibility", [&](pod::payloads::windowMouseCursorVisibility& payload) {
-		ImGui::GetIO().MouseDrawCursor = payload.mouse.visible;
-	});
-
 	::initPlatform();
 	::initRenderer();
 
@@ -166,6 +169,11 @@ void ext::imgui::initialize() {
 }
 
 void ext::imgui::tick() {
+	// the console and the thread metrics are in a menu (the start menu, the pause menu) and nowhere else: with none open there is no frame, no GUI commands to re-record (which waits for the GPU, every frame) and
+	// imgui is not even started; the frame after the last one that had panels in it is one with none, which is what takes them off the screen
+	const bool open = ext::imgui::menus.load() > 0;
+	if ( !open && !::drawn ) { ext::imgui::focused = false; ext::imgui::capturingMouse = false; return; }
+
 	if ( !::initialized ) ext::imgui::initialize();
 	if ( !::initialized ) return;
 	// no GUI render mode found
@@ -174,7 +182,9 @@ void ext::imgui::tick() {
 
 	// check if rendermode changed
 #if UF_USE_VULKAN
-	if ( ::boundRenderMode != &renderMode ) {
+	// (a render mode that was destroyed and made again can be where the old one was and have the render pass that one had, and what imgui had bound to the old one is not on it: the callback that draws is, which a new one never has)
+	if ( ::boundRenderMode != &renderMode || ::boundRenderPass != renderMode.renderTarget.renderPass || renderMode.commandBufferCallbacks.find( 0 ) == renderMode.commandBufferCallbacks.end() ) {
+		uf::renderer::synchronize(); // (the pipeline and the buffers it is about to destroy are in command buffers that may be executing)
 		::shutdownRenderer();
 		::initRenderer();
 	}
@@ -185,14 +195,21 @@ void ext::imgui::tick() {
 	io.DisplaySize = ImVec2((float)uf::renderer::settings::width, (float)uf::renderer::settings::height);
 
 	ext::imgui::focused = io.WantCaptureKeyboard || io.WantCaptureMouse;
+	ext::imgui::capturingMouse = io.WantCaptureMouse;
+	// (a menu is open when imgui is drawing: the GUI's cursor is imgui's, which draws it into the frame)
+	io.MouseDrawCursor = open;
 
 	::newFrameRenderer();
 	::newFramePlatform();
+	// (the Windows backend has just sized imgui by the window's client area, and reads the mouse in it, which is not the size the GUI is drawn at when the renderer is told another: the layout stays in the window's pixels, where the
+	// mouse is, and what is drawn is scaled to the render target by the framebuffer scale, which the Vulkan backend puts in its viewport and clip rectangles. Where there is no platform backend, or the two are the same, it is 1)
+	if ( io.DisplaySize.x > 0.0f && io.DisplaySize.y > 0.0f ) io.DisplayFramebufferScale = ImVec2( (float) uf::renderer::settings::width / io.DisplaySize.x, (float) uf::renderer::settings::height / io.DisplaySize.y );
 	ImGui::NewFrame();
 
-	uf::hooks.call("gui:IMGUI.tick");
+	if ( open ) uf::hooks.call("gui:IMGUI.tick");
 
 	ImGui::Render();
+	::drawn = open;
 }
 
 void ext::imgui::render() {

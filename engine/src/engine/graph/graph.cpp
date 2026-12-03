@@ -348,10 +348,16 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	}
 
 	// the lightmaps that change when their lights do
+#if !UF_ENV_DREAMCAST
+	if ( uf::graph::updateLightmaps( storage ) > 0 ) uf::gi::fieldTouched(); // (what the field is lit by: see uf::gi::fieldIdle)
+#else
 	uf::graph::updateLightmaps( storage );
+#endif
 
 	auto& tickCache = storage.tickCache;
 	bool uploadObjects = false;
+	bool jointsChanged = false; // (with what moved and what came or went: whether the volume of what moves, which is made from them, is to be made again, see uf::gi::dynamicFrozen)
+	const bool wasStale = storage.stale;
 	{ UF_PROFILE_ZONE("graph tick: objects");
 		// The model of every object, from its entity's transform. It walked the keys, looked each up in two string-keyed maps and in the entity's components (three times, one of them
 		// unused), and built a matrix from the flattened transform, every frame, for objects that almost never move: the slots are found when the maps change, the transform when the
@@ -429,9 +435,11 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 			rebuild = storage.buffers.jointPrevious.update( (const void*) previous.data(), previous.size() * sizeof(pod::Matrix4f) ) || rebuild;
 			last = joints;
 			tickCache.jointsSettled = false;
+			jointsChanged = true;
 		} else if ( !tickCache.jointsSettled ) {
 			rebuild = storage.buffers.jointPrevious.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
 			tickCache.jointsSettled = true;
+			jointsChanged = true;
 		}
 	#endif
 	}
@@ -535,6 +543,9 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 		storage.stale = false;
 	}
 
+#if !UF_ENV_DREAMCAST
+	if ( uploadObjects || jointsChanged || wasStale || rebuild ) uf::gi::dynamicTouched();
+#endif
 
 	if ( rebuild ) {
 		UF_MSG_DEBUG_IN(Graph, "Graph buffers requesting renderer update");

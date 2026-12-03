@@ -137,6 +137,7 @@ typealias Joint = column_major float4x4;
 	static bool giDebugSuppressed = false;
 	bool giStaticPresent() { return false; }
 	bool giStaticCovers( float3 p ) { return false; }
+	static bool giAmbientInstead = false;
 	void giDynBegin() {}
 #endif
 #if RT
@@ -375,7 +376,7 @@ void directLighting() {
 	surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
 	// (what is lightmapped has the world's light in its lightmap)
 	// (and what the grid covers has the light about it from the grid, which the cube was a guess at: its bounce is in the field's, and would be there twice)
-	if ( !surface.material.lightmapped && !giStaticCovers( surface.position.world ) ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
+	if ( !surface.material.lightmapped && ( !giStaticCovers( surface.position.world ) || giAmbientInstead ) ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
 	surface.light.rgb += surface.material.indirect.rgb; // add indirect lighting
 #if PBR
 	pbr();

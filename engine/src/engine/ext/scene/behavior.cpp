@@ -685,6 +685,12 @@ namespace {
 		}
 		
 		storage.buffers.light.update( (const void*) storage.lights.data(), storage.lights.size() * sizeof(pod::Light) );
+		// (what the field is lit by: when the lights are not the ones of the frame before, whatever order they came in, it is looked at again, see uf::gi::fieldIdle)
+		{
+			static uint64_t before = 0;
+			const uint64_t now = uf::gi::lightsHash( storage.lights.data(), storage.lights.size() );
+			if ( now != before ) { before = now; uf::gi::fieldTouched(); }
+		}
 	}
 
 #endif
@@ -1188,8 +1194,8 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 				alignas(16) pod::Vector4f rotation[uf::gi::PROXIES];
 				alignas(16) pod::Vector4f albedo[uf::gi::PROXIES];
 				alignas(4) uint32_t count;
-				alignas(4) uint32_t padding1;
-				alignas(4) uint32_t padding2;
+				alignas(4) uint32_t dynamicFrozen; // (1 when the volume of what moves is what the frame before made of it: see uf::gi::dynamicFrozen)
+				alignas(4) uint32_t fieldIdle; // (1 when the field has settled, and is looked at a part of the time: see uf::gi::fieldIdle)
 				alignas(4) uint32_t padding3;
 			} proxies;
 		} settings;
@@ -1348,6 +1354,16 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		// (what moves, as the shapes the physics has of it: see uf::gi::gatherProxies)
 		uniforms.settings.proxies = {};
 		uniforms.settings.proxies.count = uf::gi::gatherProxies( uniforms.settings.proxies.center, uniforms.settings.proxies.extent, uniforms.settings.proxies.rotation, uniforms.settings.proxies.albedo, uf::gi::PROXIES, camera.getEye( 0 ) );
+		uniforms.settings.proxies.dynamicFrozen = uf::gi::dynamicFrozen( camera.getEye( 0 ), frameTick == 0xFFFFFFFFu ) ? 1u : 0u;
+		{
+			// (what the passes that make the field read of the frame beyond the buffers: the shapes of the bodies, and the ambient light that every surface is lit by)
+			uint64_t inputs = uf::gi::proxiesHash( uniforms.settings.proxies.center, uniforms.settings.proxies.extent, uniforms.settings.proxies.rotation, uniforms.settings.proxies.albedo, uniforms.settings.proxies.count );
+			const auto& lighting = uniforms.settings.lighting;
+			const float ambient[3] = { lighting.ambient[0], lighting.ambient[1], lighting.ambient[2] };
+			for ( float value : ambient ) { uint32_t bits; std::memcpy( &bits, &value, sizeof(bits) ); inputs = inputs * 0x100000001B3ull + bits; }
+			inputs = inputs * 0x100000001B3ull + lighting.useLightmaps; inputs = inputs * 0x100000001B3ull + lighting.maxShadows; inputs = inputs * 0x100000001B3ull + lighting.shadowSamples;
+			uniforms.settings.proxies.fieldIdle = uf::gi::fieldIdle( inputs, frameTick == 0xFFFFFFFFu ) ? 1u : 0u;
+		}
 	}
 
 	// rewrite the descriptor sets only when what they point at changed (a different count, view, sampler or layout in any slot: `changed`, above).

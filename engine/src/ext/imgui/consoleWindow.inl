@@ -15,7 +15,9 @@ namespace {
 
 		void Draw( const uf::stl::string& title, bool& open ) {
 			ImGui::SetNextWindowSize(ImVec2(size.x, size.y), ImGuiCond_FirstUseEver);
-			ImGui::SetNextWindowPos(ImVec2(position.x, position.y), ImGuiCond_FirstUseEver);
+			// (at the right of the layout, which is in the window's pixels whatever size the renderer is at: it was put by the renderer's width, and was out of the frame of a window that is narrower)
+			const float displayWidth = ImGui::GetIO().DisplaySize.x;
+			ImGui::SetNextWindowPos(ImVec2(displayWidth > size.x ? displayWidth - size.x : position.x, position.y), ImGuiCond_FirstUseEver);
 
 			if (!ImGui::Begin(title.c_str(), &open)) {
 				ImGui::End();

@@ -14,6 +14,8 @@
 #include <cmath>
 #include <algorithm>
 #include <chrono>
+#include <atomic>
+#include <uf/utils/time/time.h>
 
 namespace {
 	// where the node is in the world: its own transform and its parents' (a graph is a few levels deep: the count is to not go round a loop that is not meant to be one)
@@ -126,13 +128,21 @@ bool uf::gi::cascadesOn() {
 
 uint32_t uf::gi::screenFactor() {
 #if UF_USE_VULKAN
-	if ( !cascadesOn() || ext::vulkan::settings::msaa > 1 ) return 1; // (it is the light of the cascades that is made for fewer pixels)
+	if ( !cascadesOn() || ext::vulkan::settings::msaa > 1 ) return 1; // (it is the light of the cascades that is made for fewer pixels: the cones' is made for every one, by the same pass)
 	return std::clamp( uf::config["engine"]["scenes"]["gi"]["screen"].as<uint32_t>( 2u ), 1u, 8u );
 #else
 	return 1;
 #endif
 }
-bool uf::gi::screenOn() { return screenFactor() > 1; }
+bool uf::gi::screenOn() {
+#if UF_USE_VULKAN
+	// (the light the grid gives a pixel is made by the pass and by it alone, for every pixel or for one in n: the shading shader had a copy of the gather in it for the pixels that were not given one, which a thousandth of them ran and
+	// which was a tenth of the time of the shading, by being in it. A multisampled frame is shaded by a shader that still has it, and has no pass)
+	return ext::vulkan::settings::msaa <= 1 && uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false );
+#else
+	return false;
+#endif
+}
 
 uint32_t uf::gi::warmFrames = 0;
 
@@ -204,7 +214,7 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	pages[18] = cascadesOn() ? 1u : 0u;
 	pages[19] = bits( std::max( uf::config["engine"]["scenes"]["gi"]["cascade"]["spacing"].as<float>( 1.0f ), 0.05f ) ); // (the spacing of the probes of the finest cascade, in metres: 1.0 is four voxels of the field, and a finer one has probes whose first interval is within the band of the surfaces, which read black blobs)
 	pages[20] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["feedback"].as<float>( 0.0f ), 0.0f, 1.0f ) ); // (how much of what the cones gather of the field is put back in it, as a bounce, 1 for all: 0, none, is the default, as a wall that is about a voxel thick has one radiance for both its faces, which the bounce makes a leak of several times what it was: see the suite's hall)
-	pages[23] = screenOn() ? screenFactor() : 0u; // (how many pixels apart the light the grid gives a pixel is made, and read from those: giScreenPass; 0 is for every pixel)
+	pages[23] = screenOn() ? screenFactor() : 0u; // (how many pixels apart the light the grid gives a pixel is made, and read from those: giScreenPass, 1 for every pixel; 0 where there is no pass, a multisampled frame)
 	pages[24] = bits( std::max( uf::config["engine"]["scenes"]["gi"]["distance"].as<float>( 12.0f ), 0.0f ) ); // (the voxels farther than this from the eye are lit a quarter as often, 0 for none)
 	pages[22] = dynamicOn() ? 1u : 0u; // (whether what moves is voxelized: the shaders read the volume only then)
 	pages[21] = std::clamp( uf::config["engine"]["scenes"]["gi"]["spread"].as<uint32_t>( 4u ), 1u, 64u ); // (in how many frames the radiance of the voxels at the surface is all made again: a part of them a frame, as a surface that is lit by lights that do not move, and a bounce that settles, do not need all of them every frame, which is most of what the field costs in a building)
@@ -248,6 +258,93 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 }
 bool uf::gi::dynamicActive = false;
 uint32_t uf::gi::dynamicTriangles = 0;
+
+bool uf::gi::DynamicStill::update( bool changed, const pod::Vector3f& eye, float voxelSize, bool warm ) {
+	// (the volume is about the eye, from a corner that is a multiple of 16 voxels: it is made for another place when the eye comes into another cell of that many)
+	const float step = std::max( voxelSize, 1.0e-3f ) * 16.0f;
+	const pod::Vector3i now = { int32_t( std::floor( eye.x / step ) ), int32_t( std::floor( eye.y / step ) ), int32_t( std::floor( eye.z / step ) ) };
+	if ( changed || warm || !valid || now.x != cell.x || now.y != cell.y || now.z != cell.z ) frames = 0;
+	else if ( frames < STILL_FRAMES ) ++frames;
+	cell = now; valid = true;
+	return frames >= STILL_FRAMES;
+}
+
+namespace {
+	// (what was drawn and what was lit: a change of either is a number more, and each of the two that ask makes of it what it needs)
+	std::atomic<uint64_t> drawnVersion{ 1 }, litVersion{ 1 };
+	uint64_t stillSeen = 0;
+	uf::gi::DynamicStill still;
+	size_t stillFrame = size_t( -1 );
+	bool stillNow = false;
+	uint64_t idleDrawnSeen = 0, idleLitSeen = 0, idleInputs = 0;
+	uf::gi::FieldIdle idle;
+	size_t idleFrame = size_t( -1 );
+	bool idleNow = false;
+	constexpr uint64_t FNV_BASIS = 0xCBF29CE484222325ull;
+	uint64_t fnv( uint64_t hash, const void* data, size_t size ) {
+		const uint8_t* bytes = (const uint8_t*) data;
+		for ( size_t i = 0; i < size; ++i ) { hash ^= bytes[i]; hash *= 0x100000001B3ull; }
+		return hash;
+	}
+	uint64_t mix( uint64_t hash ) { hash ^= hash >> 33; hash *= 0xFF51AFD7ED558CCDull; hash ^= hash >> 33; hash *= 0xC4CEB9FE1A85EC53ull; hash ^= hash >> 33; return hash; }
+}
+void uf::gi::dynamicTouched() { drawnVersion.fetch_add( 1, std::memory_order_relaxed ); }
+void uf::gi::fieldTouched() { litVersion.fetch_add( 1, std::memory_order_relaxed ); }
+bool uf::gi::dynamicFrozen( const pod::Vector3f& eye, bool warm ) {
+#if UF_USE_VULKAN
+	if ( !dynamicOn() || !dynamicActive || !uf::config["engine"]["scenes"]["gi"]["freeze"].as<bool>( true ) ) { still.frames = 0; return false; }
+	if ( stillFrame == uf::time::frame ) return stillNow; // (the uniforms are made for each graphic that has them: it is one decision a frame)
+	stillFrame = uf::time::frame;
+	const uint64_t version = drawnVersion.load( std::memory_order_relaxed );
+	stillNow = still.update( version != stillSeen, eye, uf::config["engine"]["scenes"]["gi"]["voxel"].as<float>( 0.25f ), warm );
+	stillSeen = version;
+	return stillNow;
+#else
+	return false;
+#endif
+}
+
+bool uf::gi::FieldIdle::update( bool changed, bool warm, uint32_t needed ) {
+	if ( changed || warm || needed == 0 ) { frames = 0; return false; }
+	if ( frames < needed ) ++frames;
+	return frames >= needed;
+}
+uint64_t uf::gi::lightsHash( const pod::Light* lights, size_t count ) {
+	uint64_t sum = 0;
+	for ( size_t i = 0; i < count; ++i ) {
+		pod::Light light = lights[i];
+		const bool shadowed = 0 <= light.indexMap;
+		// (where its shadow map is in the arrays follows the order the lights came in, which follows the eye: that it has one is what lights. Nor are the matrices of the maps: a spot's or a point's come of where it is and the
+		// way it points, which are here, and a sun's cascades follow the eye by texels, which changes what the voxels near the edge of a cascade have of the sun's shadow by the resolution of its map and not by where it falls)
+		light.indexMap = shadowed ? 1 : -1;
+		light.view = {}; light.projection = {};
+		sum += mix( fnv( FNV_BASIS, &light, sizeof(light) ) ); // (a sum: the same lights in another order are the same)
+	}
+	return sum ^ mix( count );
+}
+uint64_t uf::gi::proxiesHash( const pod::Vector4f* center, const pod::Vector4f* extent, const pod::Vector4f* rotation, const pod::Vector4f* albedo, uint32_t count ) {
+	uint64_t sum = 0;
+	for ( uint32_t i = 0; i < count; ++i ) {
+		uint64_t hash = fnv( FNV_BASIS, &center[i], sizeof(center[i]) );
+		hash = fnv( hash, &extent[i], sizeof(extent[i]) ); hash = fnv( hash, &rotation[i], sizeof(rotation[i]) ); hash = fnv( hash, &albedo[i], sizeof(albedo[i]) );
+		sum += mix( hash );
+	}
+	return sum ^ mix( count );
+}
+bool uf::gi::fieldIdle( uint64_t inputs, bool warm ) {
+#if UF_USE_VULKAN
+	const uint32_t needed = uf::config["engine"]["scenes"]["gi"]["idle"].as<uint32_t>( IDLE_FRAMES );
+	if ( !uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) || needed == 0 ) { idle.frames = 0; return false; }
+	if ( idleFrame == uf::time::frame ) return idleNow;
+	idleFrame = uf::time::frame;
+	const uint64_t drawn = drawnVersion.load( std::memory_order_relaxed ), lit = litVersion.load( std::memory_order_relaxed );
+	idleNow = idle.update( drawn != idleDrawnSeen || lit != idleLitSeen || inputs != idleInputs, warm, needed );
+	idleDrawnSeen = drawn; idleLitSeen = lit; idleInputs = inputs;
+	return idleNow;
+#else
+	return false;
+#endif
+}
 
 bool uf::gi::dynamicOn() {
 	return uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && uf::config["engine"]["scenes"]["gi"]["dynamic"].as<bool>( true );

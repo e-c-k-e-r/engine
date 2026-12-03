@@ -300,8 +300,8 @@ struct SettingsProxies {
 	float4 rotation[GI_PROXIES];
 	float4 albedo[GI_PROXIES];
 	uint count;
-	uint padding1;
-	uint padding2;
+	uint dynamicFrozen; // (1 when the volume of what moves is what the frame before made of it: see uf::gi::dynamicFrozen)
+	uint fieldIdle; // (1 when the field has settled, and is looked at a part of the time: see uf::gi::fieldIdle)
 	uint padding3;
 };
 

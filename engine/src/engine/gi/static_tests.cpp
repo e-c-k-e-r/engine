@@ -88,4 +88,108 @@ TEST(GiStatic_OnlyTheWorldIsStatic, {
 	world.graph.nodes[0].metadata["gi"]["static"] = true;
 	EXPECT_EQ( uf::gi::meshChanged( world.graph ), size_t( 2 ) );
 })
+TEST(GiStatic_TheVolumeOfWhatMovesIsKeptOnceNothingHasChangedForAWhile, {
+	uf::gi::DynamicStill still;
+	const pod::Vector3f eye = { 1, 1, 1 };
+	// (the first frame has nothing before it; the volume is made again for the frames that follow it until two of them have changed nothing)
+	EXPECT_FALSE( still.update( false, eye, 0.25f, false ) );
+	EXPECT_FALSE( still.update( false, eye, 0.25f, false ) );
+	EXPECT_TRUE( still.update( false, eye, 0.25f, false ) );
+	EXPECT_TRUE( still.update( false, eye, 0.25f, false ) );
+	// something moved, came or went: made again for as long as it takes to be still again, not for a frame less
+	EXPECT_FALSE( still.update( true, eye, 0.25f, false ) );
+	EXPECT_FALSE( still.update( false, eye, 0.25f, false ) );
+	EXPECT_TRUE( still.update( false, eye, 0.25f, false ) );
+	// a field that is being made whole is not one to keep
+	EXPECT_FALSE( still.update( false, eye, 0.25f, true ) );
+	EXPECT_FALSE( still.update( false, eye, 0.25f, false ) );
+	EXPECT_TRUE( still.update( false, eye, 0.25f, false ) );
+})
+
+TEST(GiStatic_TheVolumeOfWhatMovesIsMadeAgainWhereTheEyeHasMovedItTo, {
+	uf::gi::DynamicStill still;
+	// (a cell is 16 voxels: 4 m at the voxel of 0.25 m)
+	for ( int i = 0; i < 4; ++i ) still.update( false, { 1, 1, 1 }, 0.25f, false );
+	EXPECT_TRUE( still.update( false, { 3.9f, 1, 1 }, 0.25f, false ) );  // (the same cell)
+	EXPECT_FALSE( still.update( false, { 4.1f, 1, 1 }, 0.25f, false ) ); // (the next one)
+	EXPECT_FALSE( still.update( false, { 4.1f, 1, 1 }, 0.25f, false ) );
+	EXPECT_TRUE( still.update( false, { 4.1f, 1, 1 }, 0.25f, false ) );
+	EXPECT_FALSE( still.update( false, { 4.1f, -0.1f, 1 }, 0.25f, false ) ); // (below the origin is a cell of its own: floor, not truncation)
+	EXPECT_FALSE( still.update( false, { 4.1f, -0.1f, 1 }, 0.25f, false ) );
+	EXPECT_TRUE( still.update( false, { 4.1f, -0.1f, 1 }, 0.25f, false ) );
+	// a bigger voxel is a bigger cell
+	EXPECT_FALSE( still.update( false, { 4.1f, -0.1f, 1 }, 0.5f, false ) );
+})
+
+TEST(GiStatic_TheVolumeIsOnlyKeptWhereThereIsOneToKeep, {
+	// (there is nothing of what moves in a scene that has none, nor with the grid off)
+	EXPECT_FALSE( uf::gi::dynamicFrozen( { 0, 0, 0 }, false ) );
+})
+TEST(GiStatic_TheFieldSettlesWhenNothingThatLightsItHasChangedForAWhile, {
+	uf::gi::FieldIdle idle;
+	for ( uint32_t i = 1; i < 5; ++i ) EXPECT_FALSE( idle.update( false, false, 5 ) );
+	EXPECT_TRUE( idle.update( false, false, 5 ) );
+	EXPECT_TRUE( idle.update( false, false, 5 ) );
+	// a change, whatever it is, makes it all again for as long as it was
+	EXPECT_FALSE( idle.update( true, false, 5 ) );
+	for ( uint32_t i = 1; i < 5; ++i ) EXPECT_FALSE( idle.update( false, false, 5 ) );
+	EXPECT_TRUE( idle.update( false, false, 5 ) );
+	// a field that is being made whole is not settled
+	EXPECT_FALSE( idle.update( false, true, 5 ) );
+	EXPECT_EQ( idle.frames, uint32_t( 0 ) );
+	// none is the config's way of saying never
+	for ( uint32_t i = 0; i < 20; ++i ) EXPECT_FALSE( idle.update( false, false, 0 ) );
+})
+
+namespace {
+	pod::Light someLight( float x ) {
+		pod::Light light;
+		light.position = { x, 2, 3 }; light.color = { 1, 0.5f, 0.25f }; light.intensity = 4; light.range = 32; light.type = 1; light.indexMap = -1;
+		return light;
+	}
+}
+TEST(GiStatic_TheLightsAreTheSameWhateverOrderTheyComeIn, {
+	pod::Light a = someLight( 1 ), b = someLight( 2 ), c = someLight( 3 );
+	const pod::Light one[] = { a, b, c }, other[] = { c, a, b };
+	EXPECT_EQ( uf::gi::lightsHash( one, 3 ), uf::gi::lightsHash( other, 3 ) );
+	// and not the same when one of them is not
+	pod::Light moved = b; moved.position.x += 0.01f;
+	const pod::Light changed[] = { a, moved, c };
+	EXPECT_TRUE( uf::gi::lightsHash( one, 3 ) != uf::gi::lightsHash( changed, 3 ) );
+	pod::Light dimmer = b; dimmer.intensity = 3;
+	const pod::Light dimmed[] = { a, dimmer, c };
+	EXPECT_TRUE( uf::gi::lightsHash( one, 3 ) != uf::gi::lightsHash( dimmed, 3 ) );
+	// fewer of them is not the same, nor is the same one twice
+	EXPECT_TRUE( uf::gi::lightsHash( one, 3 ) != uf::gi::lightsHash( one, 2 ) );
+	const pod::Light twice[] = { a, b, b };
+	EXPECT_TRUE( uf::gi::lightsHash( one, 3 ) != uf::gi::lightsHash( twice, 3 ) );
+})
+
+TEST(GiStatic_TheLightsDoNotSayWhereTheirShadowMapsAreButThatTheyHaveOne, {
+	pod::Light a = someLight( 1 ), b = someLight( 2 );
+	a.indexMap = 7; b.indexMap = 9;
+	const pod::Light shadowed[] = { a, b };
+	// (where a shadow map is in the shader's arrays follows the order of the lights, which follows the eye)
+	a.indexMap = 12; b.indexMap = 3;
+	const pod::Light elsewhere[] = { a, b };
+	EXPECT_EQ( uf::gi::lightsHash( shadowed, 2 ), uf::gi::lightsHash( elsewhere, 2 ) );
+	// (nor are the matrices of the maps: a sun's cascades follow the eye by texels)
+	a.view(0,3) += 0.5f; b.projection(1,1) *= 2.0f;
+	const pod::Light followed[] = { a, b };
+	EXPECT_EQ( uf::gi::lightsHash( shadowed, 2 ), uf::gi::lightsHash( followed, 2 ) );
+	// (that a light has a map or has not is what lights)
+	a.indexMap = -1;
+	const pod::Light unshadowed[] = { a, b };
+	EXPECT_TRUE( uf::gi::lightsHash( shadowed, 2 ) != uf::gi::lightsHash( unshadowed, 2 ) );
+})
+
+TEST(GiStatic_TheShapesOfTheBodiesAreTheSameWhateverOrderTheyComeIn, {
+	pod::Vector4f center[3], extent[3], rotation[3], albedo[3];
+	for ( int i = 0; i < 3; ++i ) { center[i] = { float( i ), 1, 2, 2 }; extent[i] = { 0.5f, 0.5f, 0.5f, 1 }; rotation[i] = { 0, 0, 0, 1 }; albedo[i] = { 0.5f, 0.5f, 0.5f, 1 }; }
+	pod::Vector4f center2[3] = { center[2], center[0], center[1] }, extent2[3] = { extent[2], extent[0], extent[1] }, rotation2[3] = { rotation[2], rotation[0], rotation[1] }, albedo2[3] = { albedo[2], albedo[0], albedo[1] };
+	EXPECT_EQ( uf::gi::proxiesHash( center, extent, rotation, albedo, 3 ), uf::gi::proxiesHash( center2, extent2, rotation2, albedo2, 3 ) );
+	center[1].x += 0.01f;
+	EXPECT_TRUE( uf::gi::proxiesHash( center, extent, rotation, albedo, 3 ) != uf::gi::proxiesHash( center2, extent2, rotation2, albedo2, 3 ) );
+	EXPECT_TRUE( uf::gi::proxiesHash( center, extent, rotation, albedo, 3 ) != uf::gi::proxiesHash( center, extent, rotation, albedo, 2 ) );
+})
 #endif
