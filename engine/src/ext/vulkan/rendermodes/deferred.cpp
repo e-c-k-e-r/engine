@@ -164,7 +164,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 	attachments.depth = renderTarget.attach(RenderTarget::Attachment::Descriptor{
 		/*.format = */ext::vulkan::settings::formats::depth,
 		/*.layout = */VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-		/*.usage = */VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
+		/*.usage = */VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, // (not a storage image: a depth format is not one, see the validation layer)
 		/*.blend = */false,
 		/*.samples = */msaa,
 		/*.mips = */1,
@@ -198,7 +198,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 		attachments.depth_resolved = renderTarget.attach(RenderTarget::Attachment::Descriptor{
 			.format = ext::vulkan::settings::formats::depth,
 			.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-			.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+			.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
 			.blend = false,
 			.samples = 1,
 			.mips = 1,
@@ -383,7 +383,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
 			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
 			shader.aliasAttachment("motion", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+			if ( msaa > 1 ) shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL); // (what the samples' depth is resolved to: the shader has it as an image when the frame is multisampled)
 
 			// the passes that make the radiance of the world's grid are a shader of their own (giPass in common/giradiance.slangh, display/gi/comp.slang), as the bloom's is: not the shading shader told which pass by its push
 			// constant, which has them all in its module for a driver to compile with the shading. It declares what the shading shader does (the same header), so it is given the same
@@ -419,7 +419,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 				giShader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
 				giShader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
 				giShader.aliasAttachment("motion", this, VK_IMAGE_LAYOUT_GENERAL);
-				giShader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+				if ( msaa > 1 ) giShader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
 			}
 			}
 		}
@@ -1264,6 +1264,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				// dispatch compute shader				
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "bloom[down]" );
 				blitter.record( commandBuffer, descriptor );
+				this->gpuMark( commandBuffer, frame, "bloom down" );
 			
 			/*
 				ext::vulkan::Texture2D source;
@@ -1298,6 +1299,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				// transition attachments back to shader read layouts
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
 				::transitionAttachmentsFrom( this, shader, commandBuffer, frame );
+				this->gpuMark( commandBuffer, frame, "bloom up" );
 			}
 
 			if ( settings::pipelines::dof && blitter.material.hasShader("compute", "dof-down") ) {
@@ -1338,6 +1340,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				// dispatch compute shader				
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "dof[down]" );
 				blitter.record( commandBuffer, descriptor );
+				this->gpuMark( commandBuffer, frame, "dof down" );
 			
 			/*
 				ext::vulkan::Texture2D source;
@@ -1372,6 +1375,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				// transition attachments back to shader read layouts
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
 				::transitionAttachmentsFrom( this, shader, commandBuffer, frame );
+				this->gpuMark( commandBuffer, frame, "dof up" );
 			}
 
 			// post-renderpass commands

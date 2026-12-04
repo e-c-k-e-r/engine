@@ -15,7 +15,7 @@ struct PushBlock {
 [[vk::push_constant]] ConstantBuffer<PushBlock> PushConstant_;
 
 [[vk::binding(0, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> imageColor;
-[[vk::binding(1, 0)]] [[vk::image_format("r32f")]] RWTexture2D<float> imageDepth;
+[[vk::binding(1, 0)]] Sampler2D samplerDepth; // (read as it is drawn: a depth format is not a storage image)
 [[vk::binding(2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> imageBright; // yucky, needed for making things happy
 [[vk::binding(3, 0)]] [[vk::image_format("rgba16f")]] globallycoherent RWTexture2D<float4> outImage[MIPS];
 
@@ -60,10 +60,10 @@ AF4 SpdLoadSourceImage(ASU2 p, AU1 slice) {
 	float3 c2 = p.x < size.x && p.y + 1 < size.y ? imageColor[p + int2(0, 1)].rgb : float3(0.0);
 	float3 c3 = p.x + 1 < size.x && p.y + 1 < size.y ? imageColor[p + int2(1, 1)].rgb : float3(0.0);
 
-	float d0 = p.x < size.x && p.y < size.y ? imageDepth[p + int2(0, 0)] : 0.0;
-	float d1 = p.x + 1 < size.x && p.y < size.y ? imageDepth[p + int2(1, 0)] : 0.0;
-	float d2 = p.x < size.x && p.y + 1 < size.y ? imageDepth[p + int2(0, 1)] : 0.0;
-	float d3 = p.x + 1 < size.x && p.y + 1 < size.y ? imageDepth[p + int2(1, 1)] : 0.0;
+	float d0 = p.x < size.x && p.y < size.y ? samplerDepth.Load(int3(p + int2(0, 0), 0)).x : 0.0;
+	float d1 = p.x + 1 < size.x && p.y < size.y ? samplerDepth.Load(int3(p + int2(1, 0), 0)).x : 0.0;
+	float d2 = p.x < size.x && p.y + 1 < size.y ? samplerDepth.Load(int3(p + int2(0, 1), 0)).x : 0.0;
+	float d3 = p.x + 1 < size.x && p.y + 1 < size.y ? samplerDepth.Load(int3(p + int2(1, 1), 0)).x : 0.0;
 
 	// calculate CoC
 	float4 p0 = float4(c0, calculateCoC(d0));

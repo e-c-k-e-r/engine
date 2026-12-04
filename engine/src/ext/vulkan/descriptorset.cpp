@@ -452,18 +452,10 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 			}
 		}
 	}
-	// really needs some love
-/*
-	if ( this->metadata.built ) {
-		renderMode.synchronize();
-		bool locked = renderMode.tryMutex();
-		renderMode.rebuild = true;
-	//	uf::renderer::flushCommandBuffers();
-		vkUpdateDescriptorSets( *device, writeDescriptorSets.size(), writeDescriptorSets.data(), 0, NULL );
-		if ( locked ) renderMode.unlockMutex();
-	} else */ {
-		vkUpdateDescriptorSets( *device, writeDescriptorSets.size(), writeDescriptorSets.data(), 0, NULL );
-	}
+	// A set that was written before is in the command buffers that were recorded with it, and one of them may be pending (the frame before's): the bindings that were not made to be written while a set is in use (the layouts that have a
+	// dynamic buffer cannot be, see Pipeline) are not to be written until the frames that may use it are done, which is what the render mode's fences say. A set that is written the first time is in none
+	if ( this->metadata.built ) renderMode.synchronize();
+	vkUpdateDescriptorSets( *device, writeDescriptorSets.size(), writeDescriptorSets.data(), 0, NULL );
 	// the updated sets may be bound into standing command buffers; re-record them so they pick up the new contents
 	renderMode.rerecord = true;
 	this->metadata.built = true;

@@ -151,7 +151,10 @@ uf::Image ext::vulkan::RenderMode::screenshot( size_t attachmentID, size_t layer
 	attachmentBarrier.image = attachment.image;
 	attachmentBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 	attachmentBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-	attachmentBarrier.oldLayout = attachment.descriptor.layout;
+	// (the layout the attachment is in between frames, which the render pass left it in: the one it is read in and not the one it is written in, see Texture::remapRenderpassLayout. A barrier from another layout is one the
+	// validation layer says the image was not in, and the one it comes back to is the one the next frame's first use is recorded for)
+	const VkImageLayout resting = ext::vulkan::Texture::remapRenderpassLayout( attachment.descriptor.layout );
+	attachmentBarrier.oldLayout = resting;
 	attachmentBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &attachmentBarrier );
 
@@ -194,7 +197,7 @@ uf::Image ext::vulkan::RenderMode::screenshot( size_t attachmentID, size_t layer
 	attachmentBarrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 	attachmentBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 	attachmentBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-	attachmentBarrier.newLayout = attachment.descriptor.layout;
+	attachmentBarrier.newLayout = resting;
 	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &attachmentBarrier );
 
 	// This runs on the io thread, outside the frame loop, and the scene attachment is written by more

@@ -190,7 +190,7 @@ namespace graphdetail {
 			{
 				auto& shader = graphic.material.getShader("fragment");
 			#if UF_USE_VULKAN
-				size_t maxTextures = storage.textures.map.size();
+				size_t maxTextures = std::max<size_t>( 1, storage.textures.map.size() ); // (an array has an element at least: a scene with no textures yet has the empty one, and a length of 0 is not a shader the layer lets through)
 				size_t maxCubemaps = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(128);
 				size_t maxTextures3D = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as<size_t>(128);
 
@@ -219,7 +219,7 @@ namespace graphdetail {
 			// fragment shader
 			auto& shader = graphic.material.getShader("fragment", "depth");
 
-			uint32_t maxTextures = storage.textures.map.size();
+			uint32_t maxTextures = std::max<size_t>( 1, storage.textures.map.size() ); // (as above)
 			shader.setSpecializationConstants({
 				{ "TEXTURES", maxTextures },
 			});
