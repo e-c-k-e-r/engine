@@ -766,6 +766,26 @@ VkFence ext::vulkan::Device::getFence() {
 	VK_REGISTER_HANDLE( fence );
 	return fence;
 }
+// (the buffer is moved out of the caller's: what it had is the retired one's, and what the caller has is nothing)
+void ext::vulkan::Device::retire( VkAccelerationStructureKHR handle, Buffer* buffer ) {
+	if ( handle == VK_NULL_HANDLE && ( !buffer || !buffer->buffer ) ) return;
+	Retired retired;
+	retired.handle = handle;
+	if ( buffer && !buffer->aliased ) {
+		retired.buffer = *buffer;
+		buffer->buffer = VK_NULL_HANDLE;
+		buffer->memory = VK_NULL_HANDLE;
+		buffer->descriptor = {};
+		buffer->stride = {};
+		buffer->address = {};
+		buffer->mapped = {};
+		buffer->allocation = {};
+	}
+	retired.frames = ext::vulkan::swapchain.buffers + 2; // (the frames in flight, and the one that is being recorded)
+	ext::vulkan::mutex.lock();
+	this->retired.emplace_back( retired );
+	ext::vulkan::mutex.unlock();
+}
 void ext::vulkan::Device::destroyFence( VkFence fence ) {
 //	vkDestroyFence( this->logicalDevice, fence, nullptr );
 	VK_CHECK_RESULT(vkResetFences( this->logicalDevice, 1, &fence ) );
@@ -965,7 +985,6 @@ namespace {
 		VkPhysicalDeviceBufferDeviceAddressFeatures bufferDeviceAddressFeatures{};
 		VkPhysicalDeviceShaderDrawParametersFeatures shaderDrawParametersFeatures{};
 		VkPhysicalDeviceRobustness2FeaturesEXT robustnessFeatures{};
-		VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracingPipelineFeatures{};
 		VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{};
 		VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures{};
 		VkPhysicalDeviceShaderClockFeaturesKHR shaderClockFeatures{};
@@ -984,7 +1003,6 @@ namespace {
 		auto& bufferDeviceAddressFeatures = features.bufferDeviceAddressFeatures;
 		auto& shaderDrawParametersFeatures = features.shaderDrawParametersFeatures;
 		auto& robustnessFeatures = features.robustnessFeatures;
-		auto& rayTracingPipelineFeatures = features.rayTracingPipelineFeatures;
 		auto& rayQueryFeatures = features.rayQueryFeatures;
 		auto& accelerationStructureFeatures = features.accelerationStructureFeatures;
 		auto& shaderClockFeatures = features.shaderClockFeatures;
@@ -1079,12 +1097,6 @@ namespace {
 			fragmentShaderBarycentricFeatures.fragmentShaderBarycentric = VK_TRUE;
 			chain.push( &fragmentShaderBarycentricFeatures );
 			VK_VALIDATION_MESSAGE("Enabled feature chain: {}", "fragmentShaderBarycentricFeatures" );
-		}
-		if ( ext::vulkan::settings::requested::featureChain["rayTracingPipeline"].as<bool>(false) && extensions.enabled.device[VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME] ) {
-			rayTracingPipelineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
-			rayTracingPipelineFeatures.rayTracingPipeline = VK_TRUE;
-			chain.push( &rayTracingPipelineFeatures );
-			VK_VALIDATION_MESSAGE("Enabled feature chain: {}", "rayTracingPipelineFeatures" );
 		}
 		if ( ext::vulkan::settings::requested::featureChain["rayQuery"].as<bool>(false) && extensions.enabled.device[VK_KHR_RAY_QUERY_EXTENSION_NAME] ) {
 			rayQueryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
@@ -1753,9 +1765,6 @@ void ext::vulkan::Device::loadFunctions() {
 		vkDestroyAccelerationStructureKHR = reinterpret_cast<PFN_vkDestroyAccelerationStructureKHR>(vkGetDeviceProcAddr(device, "vkDestroyAccelerationStructureKHR"));
 		vkGetAccelerationStructureBuildSizesKHR = reinterpret_cast<PFN_vkGetAccelerationStructureBuildSizesKHR>(vkGetDeviceProcAddr(device, "vkGetAccelerationStructureBuildSizesKHR"));
 		vkGetAccelerationStructureDeviceAddressKHR = reinterpret_cast<PFN_vkGetAccelerationStructureDeviceAddressKHR>(vkGetDeviceProcAddr(device, "vkGetAccelerationStructureDeviceAddressKHR"));
-		vkCmdTraceRaysKHR = reinterpret_cast<PFN_vkCmdTraceRaysKHR>(vkGetDeviceProcAddr(device, "vkCmdTraceRaysKHR"));
-		vkGetRayTracingShaderGroupHandlesKHR = reinterpret_cast<PFN_vkGetRayTracingShaderGroupHandlesKHR>(vkGetDeviceProcAddr(device, "vkGetRayTracingShaderGroupHandlesKHR"));
-		vkCreateRayTracingPipelinesKHR = reinterpret_cast<PFN_vkCreateRayTracingPipelinesKHR>(vkGetDeviceProcAddr(device, "vkCreateRayTracingPipelinesKHR"));
 		vkCmdWriteAccelerationStructuresPropertiesKHR = reinterpret_cast<PFN_vkCmdWriteAccelerationStructuresPropertiesKHR>(vkGetDeviceProcAddr(device, "vkCmdWriteAccelerationStructuresPropertiesKHR"));
 		vkCmdCopyAccelerationStructureKHR = reinterpret_cast<PFN_vkCmdCopyAccelerationStructureKHR>(vkGetDeviceProcAddr(device, "vkCmdCopyAccelerationStructureKHR"));
 		
@@ -1841,7 +1850,16 @@ void ext::vulkan::Device::destroy() {
 	for ( auto& pair : Pipeline::pipelines ) pair.second.destroy();
 	Pipeline::pipelines.clear();
 
-	// pipelines may have deferred their SBT buffers into transient.buffers above
+	// what was retired, which nothing is running on any more
+	for ( auto& r : this->retired ) {
+		if ( r.handle != VK_NULL_HANDLE ) {
+			uf::renderer::vkDestroyAccelerationStructureKHR( this->logicalDevice, r.handle, nullptr );
+			VK_UNREGISTER_HANDLE( r.handle );
+		}
+		r.buffer.destroy(false);
+	}
+	this->retired.clear();
+
 	for ( auto& buffer : this->transient.buffers ) {
 		buffer.destroy(false);
 	}

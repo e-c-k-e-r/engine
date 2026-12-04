@@ -3,6 +3,30 @@
 
 static RayTracePayload payload;
 
+// Whether a ray stops at the triangle it found. The geometry of a draw is opaque, and stops it, unless the draw's material is masked (an alpha test, as the raster has it) or blended (what is more than half there is there): those are
+// the instances the TLAS has as not opaque (see Graphic::updateTopAccelerationStructure), and a ray asks here, with the alpha of the albedo where it is on the triangle
+bool rtStopsAt( uint instanceID, uint primitiveID, float2 attributes ) {
+	const Instance instance = instances[instanceID];
+	const Material material = materials[instance.materialID];
+	if ( material.modeAlpha != 1 && material.modeAlpha != 2 ) return true;
+
+	float alpha = material.colorBase.a;
+	const InstanceAddresses instanceAddresses = addresses[instanceID];
+	if ( validTextureIndex( material.indexAlbedo ) && isValidAddress( instanceAddresses.index ) && isValidAddress( instanceAddresses.uv ) ) {
+		const DrawCommand drawCommand = ((DrawCommand*) instanceAddresses.indirect)[instanceAddresses.drawID];
+		const uint triangleID = primitiveID + (drawCommand.indexID / 3);
+		uint* indexBuffer = (uint*) instanceAddresses.index;
+		const uint3 indices = uint3( indexBuffer[triangleID*3+0], indexBuffer[triangleID*3+1], indexBuffer[triangleID*3+2] ) + drawCommand.vertexID;
+		float* uvBuffer = (float*) instanceAddresses.uv;
+		const float2 uv0 = float2( uvBuffer[indices.x*2+0], uvBuffer[indices.x*2+1] );
+		const float2 uv1 = float2( uvBuffer[indices.y*2+0], uvBuffer[indices.y*2+1] );
+		const float2 uv2 = float2( uvBuffer[indices.z*2+0], uvBuffer[indices.z*2+1] );
+		const float2 uv = uv0 * ( 1.0 - attributes.x - attributes.y ) + uv1 * attributes.x + uv2 * attributes.y;
+		alpha = sampleTexture( material.indexAlbedo, wrap( uv ), 0.0 ).a;
+	}
+	return material.modeAlpha == 2 ? alpha >= abs( material.factorAlphaCutoff ) : alpha >= 0.5;
+}
+
 // ray queries (inline ray tracing) are used rather than a separate trace pipeline, so this works from compute
 void trace( Ray ray, float tMin, float tMax ) {
 	uint cullMask = 0xFF;
@@ -16,10 +40,12 @@ void trace( Ray ray, float tMin, float tMax ) {
 	desc.Direction = ray.direction;
 	desc.TMax = tMax;
 
-	RayQuery<RAY_FLAG_FORCE_OPAQUE> rayQuery;
+	RayQuery<RAY_FLAG_NONE> rayQuery;
 	rayQuery.TraceRayInline(tlas, RAY_FLAG_NONE, cullMask, desc);
 
-	while ( rayQuery.Proceed() );
+	while ( rayQuery.Proceed() ) {
+		if ( rayQuery.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && rtStopsAt( rayQuery.CandidateInstanceID(), rayQuery.CandidatePrimitiveIndex(), rayQuery.CandidateTriangleBarycentrics() ) ) rayQuery.CommitNonOpaqueTriangleHit();
+	}
 
 	payload.hit = rayQuery.CommittedStatus() != COMMITTED_NOTHING;
 	payload.instanceID = rayQuery.CommittedRayInstanceCustomIndex(); //rayQuery.CommittedRayInstanceId();
@@ -82,10 +108,12 @@ float shadowFactorRT( Light light, float def ) {
 	desc.Direction = ray.direction;
 	desc.TMax = tMax;
 
-	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER> rayQuery;
+	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER> rayQuery;
 	rayQuery.TraceRayInline(tlas, RAY_FLAG_NONE, cullMask, desc);
 
-	while ( rayQuery.Proceed() );
+	while ( rayQuery.Proceed() ) {
+		if ( rayQuery.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && rtStopsAt( rayQuery.CandidateInstanceID(), rayQuery.CandidatePrimitiveIndex(), rayQuery.CandidateTriangleBarycentrics() ) ) rayQuery.CommitNonOpaqueTriangleHit();
+	}
 
 	return rayQuery.CommittedStatus() == COMMITTED_NOTHING ? 1.0 : 0.0;
 }

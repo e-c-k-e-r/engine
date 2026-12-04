@@ -27,8 +27,6 @@ namespace ext {
 			uf::stl::vector<VkDescriptorSetLayout> descriptorSetLayouts;
 			GraphicDescriptor descriptor = {};
 
-			uf::stl::vector<VkStridedDeviceAddressRegionKHR> sbtEntries;
-
 			void initialize( const Graphic& graphic );
 			void initialize( const Graphic& graphic, const GraphicDescriptor& descriptor );
 			void record( const Graphic& graphic, VkCommandBuffer, size_t = 0, size_t = 0, size_t = 0, uint32_t constant = 0xFFFFFFFFu ) const; // (`constant`: what the shader is given as `aux`, when it is not the one the pipeline was made with)
@@ -118,6 +116,18 @@ namespace ext {
 			struct {
 				uf::stl::vector<uf::renderer::AccelerationStructure> bottoms;
 				uf::stl::vector<uf::renderer::AccelerationStructure> tops;
+
+				// The BLASes that follow what moves (the skinned: they are built to be refit, which is not what a compacted one can be), what each is refit from, in the order of `bottoms`. The refit is recorded with the frame's commands,
+				// after the skinning that makes the vertices it reads (see recordBottomAccelerationStructures)
+				struct Refit {
+					VkAccelerationStructureGeometryKHR geometry{};
+					VkAccelerationStructureBuildRangeInfoKHR range{};
+				};
+				uf::stl::vector<Refit> refits;
+
+				// The TLAS (tops[0]) has room for `capacity` instances, and is built from the first `instances` of the instance buffer each frame (recordTopAccelerationStructure)
+				size_t capacity = 0;
+				uint32_t instances = 0;
 			} accelerationStructures;
 
 			~Graphic();
@@ -132,7 +142,12 @@ namespace ext {
 			bool updateMesh( uf::Mesh& mesh );
 			// raytrace
 			void generateBottomAccelerationStructures();
-			void generateTopAccelerationStructure( const uf::stl::vector<uf::renderer::Graphic*>&, const uf::stl::vector<pod::Instance>&, const uf::stl::vector<pod::Matrix4f>&  );
+			// (the one TLAS of the scene, made empty with room for `capacity` instances so that what reads it always has one, and made bigger when the scene needs it)
+			void initializeTopAccelerationStructure( size_t capacity );
+			// (what the instances are: the BLASes of the graphics, each with its object's model. Where the count changes the frame's commands are recorded again)
+			void updateTopAccelerationStructure( const uf::stl::vector<uf::renderer::Graphic*>&, const uf::stl::vector<pod::Instance>&, const uf::stl::vector<pod::Matrix4f>&, const uf::stl::vector<int32_t>& notOpaque );
+			void recordBottomAccelerationStructures( VkCommandBuffer ) const;
+			void recordTopAccelerationStructure( VkCommandBuffer ) const;
 
 			void initializePipeline();
 			Pipeline& initializePipeline( const GraphicDescriptor& descriptor );

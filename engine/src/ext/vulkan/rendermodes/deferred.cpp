@@ -311,6 +311,8 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 
 		blitter.initialize( "Swapchain" );
 		blitter.initializeMesh( mesh );
+		// (the scene's TLAS is the blitter's: made empty, so the shading has one to be given before the scene has anything, and filled by what is recorded with the frame)
+		if ( settings::pipelines::rt && ( blitter.accelerationStructures.tops.empty() || blitter.accelerationStructures.tops[0].handle == VK_NULL_HANDLE ) ) blitter.initializeTopAccelerationStructure( 16384 );
 
 		{
 			uf::stl::string vertexShaderFilename = uf::io::root+"/shaders/display/renderTarget/vert.spv";
@@ -1050,6 +1052,19 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 					VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
 					0, 1, &barrier, 0, nullptr, 0, nullptr
 				);
+			}
+
+			// the acceleration structures that follow what moves (the skinned, refit from the vertices that the skinning just made) and the scene's, from the instances the host wrote
+			if ( settings::pipelines::rt ) {
+				VkMemoryBarrier skinned = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+				skinned.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+				skinned.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+				vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1, &skinned, 0, nullptr, 0, nullptr );
+				for ( auto graphic : graphics ) {
+					if ( graphic->descriptor.renderMode != this->getName() ) continue;
+					graphic->recordBottomAccelerationStructures( commandBuffer );
+				}
+				blitter.recordTopAccelerationStructure( commandBuffer );
 			}
 
 			// pre-renderpass commands

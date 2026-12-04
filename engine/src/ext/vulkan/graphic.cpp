@@ -12,9 +12,6 @@ PFN_vkCreateAccelerationStructureKHR ext::vulkan::vkCreateAccelerationStructureK
 PFN_vkDestroyAccelerationStructureKHR ext::vulkan::vkDestroyAccelerationStructureKHR = NULL; // = reinterpret_cast<PFN_vkDestroyAccelerationStructureKHR>(vkGetDeviceProcAddr(device, "vkDestroyAccelerationStructureKHR"));
 PFN_vkGetAccelerationStructureBuildSizesKHR ext::vulkan::vkGetAccelerationStructureBuildSizesKHR = NULL; // = reinterpret_cast<PFN_vkGetAccelerationStructureBuildSizesKHR>(vkGetDeviceProcAddr(device, "vkGetAccelerationStructureBuildSizesKHR"));
 PFN_vkGetAccelerationStructureDeviceAddressKHR ext::vulkan::vkGetAccelerationStructureDeviceAddressKHR = NULL; // = reinterpret_cast<PFN_vkGetAccelerationStructureDeviceAddressKHR>(vkGetDeviceProcAddr(device, "vkGetAccelerationStructureDeviceAddressKHR"));
-PFN_vkCmdTraceRaysKHR ext::vulkan::vkCmdTraceRaysKHR = NULL; // = reinterpret_cast<PFN_vkCmdTraceRaysKHR>(vkGetDeviceProcAddr(device, "vkCmdTraceRaysKHR"));
-PFN_vkGetRayTracingShaderGroupHandlesKHR ext::vulkan::vkGetRayTracingShaderGroupHandlesKHR = NULL; // = reinterpret_cast<PFN_vkGetRayTracingShaderGroupHandlesKHR>(vkGetDeviceProcAddr(device, "vkGetRayTracingShaderGroupHandlesKHR"));
-PFN_vkCreateRayTracingPipelinesKHR ext::vulkan::vkCreateRayTracingPipelinesKHR = NULL; // = reinterpret_cast<PFN_vkCreateRayTracingPipelinesKHR>(vkGetDeviceProcAddr(device, "vkCreateRayTracingPipelinesKHR"));
 PFN_vkCmdWriteAccelerationStructuresPropertiesKHR ext::vulkan::vkCmdWriteAccelerationStructuresPropertiesKHR = NULL; // = reinterpret_cast<PFN_vkCreateRayTracingPipelinesKHR>(vkGetDeviceProcAddr(device, "vkCreateRayTracingPipelinesKHR"));
 PFN_vkCmdCopyAccelerationStructureKHR ext::vulkan::vkCmdCopyAccelerationStructureKHR = NULL; // = reinterpret_cast<PFN_vkCreateRayTracingPipelinesKHR>(vkGetDeviceProcAddr(device, "vkCreateRayTracingPipelinesKHR"));
 
@@ -138,9 +135,17 @@ bool ext::vulkan::Graphic::updateMesh( uf::Mesh& mesh ) {
 	}
 	return rebuild;
 }
+// The BLAS of each draw of the graphic. One that is not skinned is built once and compacted. One that is skinned is built from the vertices the skinning makes, to be refit from them each frame (recordBottomAccelerationStructures), which
+// is not what a compacted one can be, and is made once: what it is refit in is what the TLAS points at. Made again (the graph was loaded again), what was there is retired, not freed: a frame in flight may be tracing it
 void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 	auto& device = *this->device;
-	bool update = !this->accelerationStructures.bottoms.empty();
+	const bool skinned = this->metadata.buffers.count("vertexSkinned") > 0;
+	{
+		auto& as = this->accelerationStructures;
+		for ( auto& blas : as.bottoms ) if ( !blas.aliased ) device.retire( blas.handle );
+		as.bottoms.clear();
+		as.refits.clear();
+	}
 
 	VkPhysicalDeviceAccelerationStructurePropertiesKHR acclerationStructureProperties{};
 	VkPhysicalDeviceRayTracingPipelinePropertiesKHR rayTracingPipelineProperties{};
@@ -285,18 +290,17 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 		}
 	}
 
-	bool shouldCompact = true;
+	const bool shouldCompact = !skinned;
 
 	// determine BLAS size and its scratch buffer
 	VkBuildAccelerationStructureFlagsKHR flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
 	if ( shouldCompact ) flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR;
-	if ( this->metadata.buffers.count("vertexSkinned") > 0 ) flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+	if ( skinned ) flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
 	size_t totalBlasBufferSize{};
 	size_t maxScratchBufferSize{};
 	for ( auto& blasData : blasDatas ) {
 		blasData.buildInfo.type				= VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-	//	blasData.buildInfo.mode				= VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-		blasData.buildInfo.mode				= update ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+		blasData.buildInfo.mode				= VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
 		blasData.buildInfo.flags			= blasData.flags | flags;
 		blasData.buildInfo.geometryCount	= static_cast<uint32_t>(blasData.asGeom.size());
 		blasData.buildInfo.pGeometries		= blasData.asGeom.data();
@@ -315,28 +319,20 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 		);
 
 		blasData.sizeInfo.accelerationStructureSize = ALIGNED_SIZE(blasData.sizeInfo.accelerationStructureSize, 256);
-		maxScratchBufferSize = std::max( maxScratchBufferSize, blasData.sizeInfo.buildScratchSize );
+		maxScratchBufferSize = std::max( maxScratchBufferSize, std::max( blasData.sizeInfo.buildScratchSize, blasData.sizeInfo.updateScratchSize ) );
 		totalBlasBufferSize += blasData.sizeInfo.accelerationStructureSize;
 	}
+	if ( blasDatas.empty() ) return;
 
-	// create BLAS buffer and handle
+	// the buffer all of them are in (the one there was is retired)
 	size_t blasBufferIndex{};
-	bool rebuild = false;
-
-	if ( !update ) {
+	if ( this->metadata.buffers.count("blasBuffer") > 0 ) {
+		blasBufferIndex = this->metadata.buffers["blasBuffer"];
+		device.retire( VK_NULL_HANDLE, &this->buffers.at( blasBufferIndex ) );
+		this->buffers.at( blasBufferIndex ).initialize( NULL, totalBlasBufferSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT );
+	} else {
 		blasBufferIndex = this->initializeBuffer( NULL, totalBlasBufferSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT );
 		this->metadata.buffers["blasBuffer"] = blasBufferIndex;
-	} else {
-		if ( this->metadata.buffers.count("blasBuffer") > 0 ) {
-			blasBufferIndex = this->metadata.buffers["blasBuffer"];
-		} else UF_EXCEPTION("Buffers not found: {}", "blasBuffer");
-
-		auto& buffer = this->buffers.at( blasBufferIndex );
-		if ( totalBlasBufferSize > buffer.allocationInfo.size ) {
-			rebuild = true;
-			buffer.destroy(true);
-			buffer.initialize( NULL, totalBlasBufferSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT );
-		}
 	}
 	
 	VkQueryPool queryPool{VK_NULL_HANDLE};
@@ -356,7 +352,7 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 		scratchBuffer.alignment = acclerationStructureProperties.minAccelerationStructureScratchOffsetAlignment;
 		scratchBuffer.update( NULL, maxScratchBufferSize );
 		
-		auto commandBuffer = device.fetchCommandBuffer(uf::renderer::QueueEnum::COMPUTE);
+		auto commandBuffer = device.fetchCommandBuffer(uf::renderer::QueueEnum::COMPUTE, true); // (waited on: what the frames build their TLAS from is built)
 		for ( auto i = 0; i < blasDatas.size(); ++i ) {
 			auto& blasData = blasDatas[i];
 
@@ -364,38 +360,23 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 			blasData.as.buffer.descriptor.offset = blasBufferOffset;
 			blasBufferOffset += blasData.sizeInfo.accelerationStructureSize;
 
-			if ( !update || rebuild ) {
-				VkAccelerationStructureCreateInfoKHR createInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
-				createInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-				createInfo.size = blasData.sizeInfo.accelerationStructureSize;
-				createInfo.buffer = blasData.as.buffer.buffer;
-				createInfo.offset = blasData.as.buffer.descriptor.offset;
+			VkAccelerationStructureCreateInfoKHR createInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
+			createInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+			createInfo.size = blasData.sizeInfo.accelerationStructureSize;
+			createInfo.buffer = blasData.as.buffer.buffer;
+			createInfo.offset = blasData.as.buffer.descriptor.offset;
 
-				VK_CHECK_RESULT(uf::renderer::vkCreateAccelerationStructureKHR(device, &createInfo, nullptr, &blasData.as.handle));
-				VK_REGISTER_HANDLE( blasData.as.handle );
-				
-				VkAccelerationStructureDeviceAddressInfoKHR accelerationDeviceAddressInfo{};
-				accelerationDeviceAddressInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
-				accelerationDeviceAddressInfo.accelerationStructure = blasData.as.handle;
+			VK_CHECK_RESULT(uf::renderer::vkCreateAccelerationStructureKHR(device, &createInfo, nullptr, &blasData.as.handle));
+			VK_REGISTER_HANDLE( blasData.as.handle );
+			
+			VkAccelerationStructureDeviceAddressInfoKHR accelerationDeviceAddressInfo{};
+			accelerationDeviceAddressInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
+			accelerationDeviceAddressInfo.accelerationStructure = blasData.as.handle;
 
-				blasData.as.deviceAddress = uf::renderer::vkGetAccelerationStructureDeviceAddressKHR(device, &accelerationDeviceAddressInfo);
-
-				if ( update ) {
-					blasData.previous = this->accelerationStructures.bottoms[i];
-					blasData.buildInfo.srcAccelerationStructure  = blasData.previous.handle;
-
-					device.transient.ass.emplace_back(blasData.previous);
-				} else {
-					blasData.buildInfo.srcAccelerationStructure  = VK_NULL_HANDLE;
-				}
-			} else {
-				blasData.as.deviceAddress = this->accelerationStructures.bottoms[i].deviceAddress;
-				blasData.as.handle = this->accelerationStructures.bottoms[i].handle;
-
-				blasData.buildInfo.srcAccelerationStructure  = blasData.as.handle;
-			}
+			blasData.as.deviceAddress = uf::renderer::vkGetAccelerationStructureDeviceAddressKHR(device, &accelerationDeviceAddressInfo);
 
 			// write to BLAS
+			blasData.buildInfo.srcAccelerationStructure  = VK_NULL_HANDLE;
 			blasData.buildInfo.dstAccelerationStructure  = blasData.as.handle;
 			blasData.buildInfo.scratchData.deviceAddress = scratchBuffer.getAddress();
 
@@ -425,7 +406,7 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 		device.flushCommandBuffer(commandBuffer);
 	}
 
-	// compact
+	// compact (nothing has traced what was just built: what it is compacted from is freed when the commands that made the copies are done)
 	if ( queryPool ) {
 		uf::stl::vector<VkDeviceSize> compactSizes(blasDatas.size());
 		vkGetQueryPoolResults(device, queryPool, 0, (uint32_t) compactSizes.size(), compactSizes.size() * sizeof(VkDeviceSize), compactSizes.data(), sizeof(VkDeviceSize), VK_QUERY_RESULT_WAIT_BIT);
@@ -434,14 +415,11 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 		size_t totalBlasBufferSize{};
 		for ( auto& blasData : blasDatas ) {
 			size_t compactedSize = compactSizes[queryIndex++];
-			size_t oldSize = blasData.sizeInfo.accelerationStructureSize;
 
 			blasData.previous = blasData.as;
-			device.transient.ass.emplace_back(blasData.previous);
 
 			blasData.sizeInfo.accelerationStructureSize = ALIGNED_SIZE(compactedSize, 256);
 			totalBlasBufferSize += blasData.sizeInfo.accelerationStructureSize;
-		//	UF_MSG_DEBUG("Reduced size to {}% ({} -> {} = {})", (oldSize - compactedSize) * 100.0f / oldSize, oldSize, compactedSize, oldSize - compactedSize);
 		}
 
 		ext::vulkan::Buffer oldBuffer;
@@ -450,7 +428,7 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 		this->buffers[blasBufferIndex].swap(oldBuffer);
 		
 		size_t blasBufferOffset{};
-		auto commandBuffer = device.fetchCommandBuffer(uf::renderer::QueueEnum::COMPUTE);
+		auto commandBuffer = device.fetchCommandBuffer(uf::renderer::QueueEnum::COMPUTE, true); // (waited on: what the frames build their TLAS from is built)
 		for ( auto& blasData : blasDatas ) {
 			blasData.as.buffer = this->buffers[blasBufferIndex].alias();
 			blasData.as.buffer.descriptor.offset = blasBufferOffset;
@@ -480,12 +458,33 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 		}
 		device.flushCommandBuffer(commandBuffer);
 
-		oldBuffer.destroy();
+		for ( auto& blasData : blasDatas ) device.transient.ass.emplace_back( blasData.previous );
+		oldBuffer.destroy(true);
 	}
 
-	this->accelerationStructures.bottoms.clear();
+	auto& as = this->accelerationStructures;
+	as.bottoms.clear();
+	as.refits.clear();
 	for ( auto& blasData : blasDatas ) {
-		this->accelerationStructures.bottoms.emplace_back(blasData.as);
+		as.bottoms.emplace_back(blasData.as);
+		if ( skinned ) {
+			auto& refit = as.refits.emplace_back();
+			refit.geometry = blasData.asGeom.front();
+			refit.range = blasData.asBuildOffsetInfo.front();
+		}
+	}
+	// what they are refit with: one scratch buffer, that the refits of the frame share (a barrier between them), and is not the shared one that the builds here are made with
+	if ( skinned ) {
+		if ( this->metadata.buffers.count("blasScratch") > 0 ) {
+			auto& scratch = this->buffers.at( this->metadata.buffers["blasScratch"] );
+			device.retire( VK_NULL_HANDLE, &scratch );
+			scratch.alignment = acclerationStructureProperties.minAccelerationStructureScratchOffsetAlignment;
+			scratch.initialize( NULL, maxScratchBufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT );
+		} else {
+			this->requestedAlignment = acclerationStructureProperties.minAccelerationStructureScratchOffsetAlignment;
+			this->metadata.buffers["blasScratch"] = this->initializeBuffer( NULL, maxScratchBufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT );
+			this->requestedAlignment = 0;
+		}
 	}
 
 	if ( queryPool ) {
@@ -592,19 +591,6 @@ void ext::vulkan::Graphic::record( VkCommandBuffer commandBuffer, const GraphicD
 	uint32_t height = descriptor.bind.height ? descriptor.bind.height : ext::vulkan::settings::height;
 	uint32_t depth = descriptor.bind.depth ? descriptor.bind.depth : 1;
 
-	if ( descriptor.bind.point == VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR ) {
-		uf::renderer::vkCmdTraceRaysKHR(
-			commandBuffer,
-			&pipeline.sbtEntries[0],
-			&pipeline.sbtEntries[1],
-			&pipeline.sbtEntries[2],
-			&pipeline.sbtEntries[3],
-			width,
-			height,
-			1
-		);
-		return;
-	}
 	if ( descriptor.bind.point == VK_PIPELINE_BIND_POINT_COMPUTE ) {
 		for ( auto* shader : shaders ) {
 			if ( shader->descriptor.stage != VK_SHADER_STAGE_COMPUTE_BIT ) continue;
@@ -625,13 +611,6 @@ void ext::vulkan::Graphic::record( VkCommandBuffer commandBuffer, const GraphicD
 	}
 	for ( auto* shader : shaders ) {
 		if ( shader->descriptor.stage == VK_SHADER_STAGE_COMPUTE_BIT ) return;
-		if (
-			shader->descriptor.stage == VK_SHADER_STAGE_RAYGEN_BIT_KHR ||
-			shader->descriptor.stage == VK_SHADER_STAGE_MISS_BIT_KHR ||
-			shader->descriptor.stage == VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR ||
-			shader->descriptor.stage == VK_SHADER_STAGE_ANY_HIT_BIT_KHR ||
-			shader->descriptor.stage == VK_SHADER_STAGE_INTERSECTION_BIT_KHR
-		) return;
 	}
 
 	struct {

@@ -47,15 +47,11 @@
 				}
 			},
 			"rt": {
-			//	"size": [ 1280, 720 ],
-				"full": false,
-				"filter": "nearest",
 				"defaultRayBounds": [ 0.75, 256.0 ],
 				"alphaTestOffset": 0.05,
 				"samples": 1,
 				"paths": 2,
-				"frameAccumulationMinimum": 0,
-				"readyTimer": 3
+				"frameAccumulationMinimum": 0
 			}
 		},
 		"graph": {
@@ -230,7 +226,6 @@
 								,"VK_KHR_shader_clock"
 								,"VK_EXT_subgroup_size_control"
 								,"VK_KHR_acceleration_structure"
-								,"VK_KHR_ray_tracing_pipeline"
 								,"VK_KHR_ray_query"
 
 							//	,"VK_AMD_shader_explicit_vertex_parameter"
@@ -252,7 +247,6 @@
 							// for advanced gbuffer
 							,"fragmentShaderBarycentric"
 							// for ray-tracing
-							,"rayTracingPipeline"
 							,"rayQuery"
 							,"accelerationStructure"
 							// for FSR2

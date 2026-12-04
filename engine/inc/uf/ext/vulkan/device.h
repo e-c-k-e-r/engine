@@ -122,6 +122,15 @@ namespace ext {
 				uf::stl::vector<Texture> textures;
 			} transient;
 
+			// What the frames in flight may still read (the acceleration structures that the scene's TLAS pointed at): it is freed after `frames` more frames are rendered, not at the end of the next as `transient` is
+			struct Retired {
+				VkAccelerationStructureKHR handle = VK_NULL_HANDLE;
+				Buffer buffer = {};
+				uint32_t frames = 0;
+			};
+			uf::stl::vector<Retired> retired;
+			void retire( VkAccelerationStructureKHR handle, Buffer* buffer = NULL );
+
 			struct {
 				uf::stl::stack<VkFence> fences;
 				uf::stl::unordered_map<QueueEnum, uf::stl::unordered_map<uf::thread::id_t, uf::stl::stack<VkCommandBuffer>>> commandBuffers;

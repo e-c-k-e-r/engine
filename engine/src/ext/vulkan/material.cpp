@@ -74,12 +74,6 @@ void ext::vulkan::Material::attachShader( const uf::stl::string& filename, VkSha
 		case VK_SHADER_STAGE_COMPUTE_BIT: type = "compute"; break;
 		case VK_SHADER_STAGE_ALL_GRAPHICS: type = "all:graphics"; break;
 		case VK_SHADER_STAGE_ALL: type = "all"; break;
-		case VK_SHADER_STAGE_RAYGEN_BIT_KHR: type = "ray:gen"; break;
-		case VK_SHADER_STAGE_ANY_HIT_BIT_KHR: type = "ray:hit:any"; break;
-		case VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR: type = "ray:hit:closest"; break;
-		case VK_SHADER_STAGE_MISS_BIT_KHR: type = "ray:miss"; break;
-		case VK_SHADER_STAGE_INTERSECTION_BIT_KHR: type = "ray:intersection"; break;
-		case VK_SHADER_STAGE_CALLABLE_BIT_KHR: type = "ray:callable"; break;
 	}
 	shader.metadata.pipeline = pipeline;
 	shader.metadata.type = type;

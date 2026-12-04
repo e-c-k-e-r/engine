@@ -2,271 +2,232 @@
 
 #include "graphic_internal.h"
 
-void ext::vulkan::Graphic::generateTopAccelerationStructure( const uf::stl::vector<uf::renderer::Graphic*>& graphics, const uf::stl::vector<pod::Instance>& instances, const uf::stl::vector<pod::Matrix4f>& modelMatrices ) {
+// The scene's TLAS. It is made once, empty, with room for a number of instances (so that what reads it always has one to read, and the descriptors that point at it do not change when the scene does), and what is in it is
+// built by the frame's own commands: every frame, from the instance buffer, after the skinning that moves the vertices the BLASes of what is skinned are refit from. The host writes the instance buffer (the BLAS of each draw,
+// with the model of its object) when what is in it changes, and only says how many there are; nothing is built or waited on from the host, and what a frame in flight may still read is not freed under it (see Device::retire)
+
+namespace {
+	// what a TLAS of `count` instances is
+	VkAccelerationStructureBuildSizesInfoKHR topSizes( ext::vulkan::Device& device, uint32_t count ) {
+		VkAccelerationStructureGeometryInstancesDataKHR instancesData{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR};
+
+		VkAccelerationStructureGeometryKHR geometry{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+		geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+		geometry.geometry.instances = instancesData;
+
+		VkAccelerationStructureBuildGeometryInfoKHR buildInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
+		buildInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+		buildInfo.geometryCount = 1;
+		buildInfo.pGeometries = &geometry;
+		buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+		buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+
+		VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
+		uf::renderer::vkGetAccelerationStructureBuildSizesKHR( device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &buildInfo, &count, &sizes );
+		return sizes;
+	}
+}
+
+void ext::vulkan::Graphic::initializeTopAccelerationStructure( size_t capacity ) {
 	auto& device = *this->device;
+	capacity = std::max<size_t>( capacity, 64 );
+	if ( this->accelerationStructures.tops.empty() ) this->accelerationStructures.tops.resize(1);
+	auto& tlas = this->accelerationStructures.tops[0];
 
-	bool rebuild = false;
-	bool update = this->accelerationStructures.tops[0].handle != VK_NULL_HANDLE;
-	bool shouldCompact = false;
+	VkPhysicalDeviceAccelerationStructurePropertiesKHR properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+	VkPhysicalDeviceProperties2 deviceProperties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+	deviceProperties2.pNext = &properties;
+	vkGetPhysicalDeviceProperties2( device.physicalDevice, &deviceProperties2 );
 
-	VkPhysicalDeviceAccelerationStructurePropertiesKHR acclerationStructureProperties{};
-	VkPhysicalDeviceRayTracingPipelinePropertiesKHR rayTracingPipelineProperties{};
-	VkPhysicalDeviceProperties2 deviceProperties2{}; {
-		acclerationStructureProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR;
+	const auto sizes = topSizes( device, uint32_t( capacity ) );
 
-		rayTracingPipelineProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR;
-		rayTracingPipelineProperties.pNext = &acclerationStructureProperties;
+	// (what was there is retired, not freed: the frames in flight read it)
+	const auto make = [&]( const char* name, size_t size, VkBufferUsageFlags usage, size_t alignment ) -> size_t {
+		size = std::max<size_t>( size, 256 );
+		size_t index = 0;
+		if ( this->metadata.buffers.count( name ) > 0 ) {
+			index = this->metadata.buffers[name];
+			device.retire( VK_NULL_HANDLE, &this->buffers[index] );
+			this->buffers[index].alignment = alignment;
+			this->buffers[index].staged = false;
+			this->buffers[index].initialize( NULL, size, usage );
+		} else {
+			this->requestedAlignment = alignment;
+			this->staged = false;
+			index = this->initializeBuffer( NULL, size, usage );
+			this->staged = true;
+			this->requestedAlignment = 0;
+			this->metadata.buffers[name] = index;
+		}
+		return index;
+	};
 
-		deviceProperties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-		deviceProperties2.pNext = &rayTracingPipelineProperties;
+	if ( tlas.handle != VK_NULL_HANDLE ) {
+		device.retire( tlas.handle );
+		tlas.handle = VK_NULL_HANDLE;
+	}
+	const size_t tlasIndex = make( "tlasBuffer", sizes.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, 256 );
+	make( "tlasInstance", capacity * sizeof(VkAccelerationStructureInstanceKHR), VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, 16 );
+	make( "tlasScratch", sizes.buildScratchSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, std::max<size_t>( properties.minAccelerationStructureScratchOffsetAlignment, 256 ) );
 
-		vkGetPhysicalDeviceProperties2(device.physicalDevice, &deviceProperties2);
+	tlas.buffer = this->buffers[tlasIndex].alias();
+
+	VkAccelerationStructureCreateInfoKHR createInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
+	createInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+	createInfo.size = sizes.accelerationStructureSize;
+	createInfo.buffer = tlas.buffer.buffer;
+	VK_CHECK_RESULT( uf::renderer::vkCreateAccelerationStructureKHR( device, &createInfo, nullptr, &tlas.handle ) );
+	VK_REGISTER_HANDLE( tlas.handle );
+
+	VkAccelerationStructureDeviceAddressInfoKHR addressInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
+	addressInfo.accelerationStructure = tlas.handle;
+	tlas.deviceAddress = uf::renderer::vkGetAccelerationStructureDeviceAddressKHR( device, &addressInfo );
+
+	this->accelerationStructures.capacity = capacity;
+	this->accelerationStructures.instances = 0;
+
+	// built once with nothing in it, so what is given it before the scene has anything has an acceleration structure that is made
+	{
+		VkAccelerationStructureGeometryInstancesDataKHR instancesData{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR};
+		instancesData.data.deviceAddress = this->buffers[this->metadata.buffers["tlasInstance"]].getAddress();
+
+		VkAccelerationStructureGeometryKHR geometry{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+		geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+		geometry.geometry.instances = instancesData;
+
+		VkAccelerationStructureBuildGeometryInfoKHR buildInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
+		buildInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+		buildInfo.geometryCount = 1;
+		buildInfo.pGeometries = &geometry;
+		buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+		buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+		buildInfo.dstAccelerationStructure = tlas.handle;
+		buildInfo.scratchData.deviceAddress = this->buffers[this->metadata.buffers["tlasScratch"]].getAddress();
+
+		VkAccelerationStructureBuildRangeInfoKHR range{ 0, 0, 0, 0 };
+		const VkAccelerationStructureBuildRangeInfoKHR* ranges = &range;
+
+		auto commandBuffer = device.fetchCommandBuffer( uf::renderer::QueueEnum::COMPUTE, true );
+		device.UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "buildTLAS[empty]" );
+		uf::renderer::vkCmdBuildAccelerationStructuresKHR( commandBuffer, 1, &buildInfo, &ranges );
+		device.flushCommandBuffer( commandBuffer );
 	}
 
-	VkQueryPool queryPool{VK_NULL_HANDLE};
-	if ( shouldCompact ) {
-		VkQueryPoolCreateInfo queryPoolCreateInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-		queryPoolCreateInfo.queryType  = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR;
-		queryPoolCreateInfo.queryCount = 1;
+	// (what reads it is made again: the descriptor sets point at the handle, and the commands build it)
+	ext::vulkan::getRenderMode( "", true ).rebuild = true;
+	uf::renderer::states::rebuild = true;
+}
 
-		VK_CHECK_RESULT(vkCreateQueryPool(device, &queryPoolCreateInfo, nullptr, &queryPool));
-		VK_REGISTER_HANDLE( queryPool );
-		vkResetQueryPool(device, queryPool, 0, 1);
-	}
-
+// `notOpaque` says for each material whether what has it is not opaque (masked or blended: a ray asks the shader whether it stops), by the order the instances' materials are in
+void ext::vulkan::Graphic::updateTopAccelerationStructure( const uf::stl::vector<uf::renderer::Graphic*>& graphics, const uf::stl::vector<pod::Instance>& instances, const uf::stl::vector<pod::Matrix4f>& modelMatrices, const uf::stl::vector<int32_t>& notOpaque ) {
+	if ( this->accelerationStructures.tops.empty() || this->accelerationStructures.tops[0].handle == VK_NULL_HANDLE ) this->initializeTopAccelerationStructure( 16384 );
 
 	uf::stl::vector<VkAccelerationStructureInstanceKHR> instancesVK; instancesVK.reserve( instances.size() );
 	for ( auto& graphic : graphics ) {
 		for ( auto& blas : graphic->accelerationStructures.bottoms ) {
-			auto& instance = instances[blas.instanceID];
-			auto mat = modelMatrices[instance.objectID];
-			mat = uf::matrix::transpose(mat); // might need to not do this
+			if ( blas.handle == VK_NULL_HANDLE ) continue;
+			if ( blas.instanceID >= instances.size() ) continue;
+			const auto& instance = instances[blas.instanceID];
+			if ( instance.objectID >= modelMatrices.size() ) continue;
+			// (a row of the transform is a row of the model: the matrices are kept by columns)
+			auto mat = uf::matrix::transpose( modelMatrices[instance.objectID] );
 
 			auto& instanceVK = instancesVK.emplace_back();
-			uf::stl::memcpy(&instanceVK.transform, &mat, sizeof(instanceVK.transform));
+			uf::stl::memcpy( &instanceVK.transform, &mat, sizeof(instanceVK.transform) );
 			instanceVK.instanceCustomIndex 						= blas.instanceID;
 			instanceVK.accelerationStructureReference			= blas.deviceAddress;
-			instanceVK.flags 									= 0; // VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+			instanceVK.flags 									= instance.materialID < notOpaque.size() && notOpaque[instance.materialID] ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
 			instanceVK.mask 									= 0xFF;
-			instanceVK.instanceShaderBindingTableRecordOffset	= 0;
+			instanceVK.instanceShaderBindingTableRecordOffset	= 0; // (ray queries have no shader binding table)
 		}
 	}
 
-	size_t instanceIndex{};
-	size_t tlasBufferIndex{};
-	size_t tlasBackBufferIndex{};
-
-	// do not stage to avoid needing to wait for the transfer
-	if ( !update ) {
-		this->requestedAlignment = 16;
-		this->staged = false;
-		instanceIndex = this->initializeBuffer(
-			(const void*) instancesVK.data(), instancesVK.size() * sizeof(VkAccelerationStructureInstanceKHR),
-			VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
-		);
-		this->staged = true;
-		this->requestedAlignment = 0;
-		this->metadata.buffers["tlasInstance"] = instanceIndex;
-	} else {
-		if ( this->metadata.buffers.count("tlasInstance") > 0 ) {
-			instanceIndex = this->metadata.buffers["tlasInstance"];
-		} else UF_EXCEPTION("Buffers not found: {}", "tlasInstance");
-
-		auto& buffer = this->buffers.at(instanceIndex);
-		if ( instancesVK.size() * sizeof( VkAccelerationStructureInstanceKHR ) > buffer.allocationInfo.size ) {
-			buffer.destroy();
-			buffer.initialize( NULL, instancesVK.size() * sizeof( VkAccelerationStructureInstanceKHR ), VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR );
-		}
-		void* map = buffer.map();
-		uf::stl::memcpy(map, instancesVK.data(), instancesVK.size() * sizeof(VkAccelerationStructureInstanceKHR));
-		buffer.unmap();
+	// more than it has room for: a bigger one, with room to grow
+	if ( instancesVK.size() > this->accelerationStructures.capacity ) {
+		this->initializeTopAccelerationStructure( std::max<size_t>( instancesVK.size() * 2, this->accelerationStructures.capacity * 2 ) );
 	}
 
-	size_t instanceBufferAddress = this->buffers[instanceIndex].getAddress();
-	auto& tlas = this->accelerationStructures.tops[0];
+	if ( !instancesVK.empty() ) this->buffers[this->metadata.buffers["tlasInstance"]].update( (const void*) instancesVK.data(), instancesVK.size() * sizeof(VkAccelerationStructureInstanceKHR) );
 
-	{
-		VkBuildAccelerationStructureFlagsKHR flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
-		if ( shouldCompact ) flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR;
-		uint32_t countInstance = instancesVK.size();
+	// (how many there are is in the commands that build it: they are recorded again when it changes)
+	if ( this->accelerationStructures.instances != instancesVK.size() ) {
+		this->accelerationStructures.instances = uint32_t( instancesVK.size() );
+		size_t notOpaqueCount = 0; for ( auto& instance : instancesVK ) if ( instance.flags & VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR ) ++notOpaqueCount;
+		UF_MSG_DEBUG_IN(Render, "TLAS: {} instances of {} graphics, {} that are not opaque", instancesVK.size(), graphics.size(), notOpaqueCount);
+		ext::vulkan::getRenderMode( "", true ).rerecord = true;
+	}
+}
 
-		VkAccelerationStructureGeometryInstancesDataKHR instancesVk{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR};
-  		instancesVk.data.deviceAddress 			= instanceBufferAddress;
+// The BLASes that are skinned are refit, in place, from the vertices the skinning of the frame made: one barrier for the skinning's writes, a refit each, and one between them for the scratch they share
+void ext::vulkan::Graphic::recordBottomAccelerationStructures( VkCommandBuffer commandBuffer ) const {
+	const auto& as = this->accelerationStructures;
+	if ( as.refits.empty() || as.refits.size() != as.bottoms.size() ) return;
+	if ( this->metadata.buffers.count("blasScratch") == 0 ) return;
+	const size_t scratch = this->buffers.at( this->metadata.buffers.at("blasScratch") ).getAddress();
 
-  		VkAccelerationStructureGeometryKHR tlasGeometry{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
-		tlasGeometry.geometryType				= VK_GEOMETRY_TYPE_INSTANCES_KHR;
-		tlasGeometry.geometry.instances			= instancesVk;
+	for ( size_t i = 0; i < as.bottoms.size(); ++i ) {
+		if ( as.bottoms[i].handle == VK_NULL_HANDLE ) continue;
 
 		VkAccelerationStructureBuildGeometryInfoKHR buildInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
-		buildInfo.flags							= flags;
-		buildInfo.geometryCount					= 1;
-		buildInfo.pGeometries					= &tlasGeometry;
-		buildInfo.mode							= update ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-		buildInfo.type							= VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-		buildInfo.srcAccelerationStructure		= VK_NULL_HANDLE;
+		buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+		buildInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+		buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
+		buildInfo.geometryCount = 1;
+		buildInfo.pGeometries = &as.refits[i].geometry;
+		buildInfo.srcAccelerationStructure = as.bottoms[i].handle;
+		buildInfo.dstAccelerationStructure = as.bottoms[i].handle;
+		buildInfo.scratchData.deviceAddress = scratch;
 
-		VkAccelerationStructureBuildSizesInfoKHR sizeInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
-		uf::renderer::vkGetAccelerationStructureBuildSizesKHR(
-			device,
-			VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-			&buildInfo,
-			&countInstance,
-			&sizeInfo
-		);
+		const VkAccelerationStructureBuildRangeInfoKHR* range = &as.refits[i].range;
+		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "refitBLAS" );
+		uf::renderer::vkCmdBuildAccelerationStructuresKHR( commandBuffer, 1, &buildInfo, &range );
 
-		// create BLAS buffer and handle
-		auto tlasBufferUsageFlags = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-		if ( !update ) {
-		//	const size_t EXTRANEOUS_SIZE = 1024 * 1024; // oversize, to avoid having to constantly resize
-		//	size_t bufferSize = MAX( sizeInfo.accelerationStructureSize, EXTRANEOUS_SIZE );
-			size_t bufferSize = sizeInfo.accelerationStructureSize; // MAX( sizeInfo.accelerationStructureSize, EXTRANEOUS_SIZE );
+		VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+		barrier.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+		barrier.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+		vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1, &barrier, 0, nullptr, 0, nullptr );
+	}
+}
 
-			tlasBufferIndex = this->initializeBuffer( NULL, bufferSize, tlasBufferUsageFlags);
-			this->metadata.buffers["tlasBuffer"] = tlasBufferIndex;
-		} else {
-			if ( this->metadata.buffers.count("tlasBuffer") > 0 ) {
-				tlasBufferIndex = this->metadata.buffers["tlasBuffer"];
-			} else UF_EXCEPTION("Buffers not found: {}", "tlasBuffer");
-		//	rebuild = rebuild || this->updateBuffer( NULL, sizeInfo.accelerationStructureSize, tlasBufferIndex );
-			auto& buffer = this->buffers.at( tlasBufferIndex );
-			if ( sizeInfo.accelerationStructureSize > buffer.allocationInfo.size ) {
-				rebuild = true;
-				buffer.destroy();
-				buffer.initialize( NULL, sizeInfo.accelerationStructureSize, tlasBufferUsageFlags );
-			}
-		}
-		
-		if ( !update || rebuild ) {
-			if ( update ) {
-				buildInfo.srcAccelerationStructure  = tlas.handle;
-				device.transient.ass.emplace_back( tlas );
-			} else {
-				buildInfo.srcAccelerationStructure  = VK_NULL_HANDLE;
-			}
+// The TLAS of the frame, from the instance buffer, and a barrier after it for the shading that traces it
+void ext::vulkan::Graphic::recordTopAccelerationStructure( VkCommandBuffer commandBuffer ) const {
+	const auto& as = this->accelerationStructures;
+	if ( as.tops.empty() || as.tops[0].handle == VK_NULL_HANDLE || as.instances == 0 ) return;
+	if ( this->metadata.buffers.count("tlasInstance") == 0 || this->metadata.buffers.count("tlasScratch") == 0 ) return;
 
-			tlas.buffer = this->buffers[tlasBufferIndex].alias();
-
-			VkAccelerationStructureCreateInfoKHR createInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
-			createInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-			createInfo.size = sizeInfo.accelerationStructureSize;
-			createInfo.buffer = tlas.buffer.buffer;
-
-			VK_CHECK_RESULT(uf::renderer::vkCreateAccelerationStructureKHR(device, &createInfo, nullptr, &tlas.handle));
-			VK_REGISTER_HANDLE( tlas.handle );
-
-			VkAccelerationStructureDeviceAddressInfoKHR accelerationDeviceAddressInfo{};
-			accelerationDeviceAddressInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
-			accelerationDeviceAddressInfo.accelerationStructure = tlas.handle;
-			tlas.deviceAddress = uf::renderer::vkGetAccelerationStructureDeviceAddressKHR(device, &accelerationDeviceAddressInfo);
-		} else {
-			buildInfo.srcAccelerationStructure  = tlas.handle;
-		}
-
-		// write to TLAS
-		scratchBuffer.alignment = acclerationStructureProperties.minAccelerationStructureScratchOffsetAlignment;
-		scratchBuffer.update( NULL, sizeInfo.buildScratchSize );
-
-		buildInfo.dstAccelerationStructure  = tlas.handle;
-		buildInfo.scratchData.deviceAddress = scratchBuffer.getAddress();
-
-		VkAccelerationStructureBuildRangeInfoKHR		buildOffsetInfo{countInstance, 0, 0, 0};
-		const VkAccelerationStructureBuildRangeInfoKHR* rangeInfo = &buildOffsetInfo;
-
-		auto commandBuffer = device.fetchCommandBuffer(uf::renderer::QueueEnum::COMPUTE);
-		device.UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "buildTLAS" );
-		uf::renderer::vkCmdBuildAccelerationStructuresKHR(
-			commandBuffer,
-			1,
-			&buildInfo,
-			&rangeInfo
-		);
-
-		if ( queryPool ) uf::renderer::vkCmdWriteAccelerationStructuresPropertiesKHR(
-			commandBuffer,
-			1,
-			&buildInfo.dstAccelerationStructure,
-			VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
-			queryPool,
-			0
-		);
-
-		device.flushCommandBuffer(commandBuffer);
+	// (what the host wrote of the instances, and the BLASes that were built or refit before this)
+	{
+		VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+		barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+		barrier.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+		vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1, &barrier, 0, nullptr, 0, nullptr );
 	}
 
-	// compact
-	if ( queryPool ) {
-		VkDeviceSize compactSize{};
-		vkGetQueryPoolResults(device, queryPool, 0, 1, sizeof(VkDeviceSize), &compactSize, sizeof(VkDeviceSize), VK_QUERY_RESULT_WAIT_BIT);
+	VkAccelerationStructureGeometryInstancesDataKHR instancesData{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR};
+	instancesData.data.deviceAddress = this->buffers.at( this->metadata.buffers.at("tlasInstance") ).getAddress();
 
-		auto previous = tlas;
-		device.transient.ass.emplace_back(previous);
+	VkAccelerationStructureGeometryKHR geometry{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+	geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+	geometry.geometry.instances = instancesData;
 
-		size_t tlasBufferSize = ALIGNED_SIZE(compactSize, 256);
-	//	UF_MSG_DEBUG("Reduced size to {}% ({} -> {} = {})", (float) (oldSize - compactedSize) / (float) (oldSize), oldSize, compactedSize, oldSize - compactedSize);
+	VkAccelerationStructureBuildGeometryInfoKHR buildInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
+	buildInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+	buildInfo.geometryCount = 1;
+	buildInfo.pGeometries = &geometry;
+	buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+	buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+	buildInfo.dstAccelerationStructure = as.tops[0].handle;
+	buildInfo.scratchData.deviceAddress = this->buffers.at( this->metadata.buffers.at("tlasScratch") ).getAddress();
 
-		ext::vulkan::Buffer oldBuffer;
-		oldBuffer.initialize( NULL, tlasBufferSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | uf::renderer::enums::Buffer::STORAGE );
-		this->buffers[tlasBufferIndex].swap(oldBuffer);
-		
-		tlas.buffer = this->buffers[tlasBufferIndex].alias();
-		tlas.buffer.descriptor.offset = 0;
+	VkAccelerationStructureBuildRangeInfoKHR range{ as.instances, 0, 0, 0 };
+	const VkAccelerationStructureBuildRangeInfoKHR* ranges = &range;
+	device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "buildTLAS" );
+	uf::renderer::vkCmdBuildAccelerationStructuresKHR( commandBuffer, 1, &buildInfo, &ranges );
 
-		VkAccelerationStructureCreateInfoKHR createInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
-		createInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-		createInfo.size = tlasBufferSize;
-		createInfo.buffer = tlas.buffer.buffer;
-		createInfo.offset = tlas.buffer.descriptor.offset;
-
-		VK_CHECK_RESULT(uf::renderer::vkCreateAccelerationStructureKHR(device, &createInfo, nullptr, &tlas.handle));
-		VK_REGISTER_HANDLE( tlas.handle );
-
-		VkAccelerationStructureDeviceAddressInfoKHR accelerationDeviceAddressInfo{};
-		accelerationDeviceAddressInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
-		accelerationDeviceAddressInfo.accelerationStructure = tlas.handle;
-		tlas.deviceAddress = uf::renderer::vkGetAccelerationStructureDeviceAddressKHR(device, &accelerationDeviceAddressInfo);
-
-		VkCopyAccelerationStructureInfoKHR copyInfo{VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR};
-		copyInfo.src  = previous.handle;
-		copyInfo.dst  = tlas.handle;
-		copyInfo.mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR;
-		
-		auto commandBuffer = device.fetchCommandBuffer(uf::renderer::QueueEnum::COMPUTE);
-		device.UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "copyTLAS" );
-		uf::renderer::vkCmdCopyAccelerationStructureKHR(commandBuffer, &copyInfo);
-		device.flushCommandBuffer(commandBuffer);
-
-		oldBuffer.destroy();
-	}
-
-	if ( queryPool ) {
-		vkDestroyQueryPool(device, queryPool, nullptr);
-		VK_UNREGISTER_HANDLE( queryPool );
-	}
-
-	if ( !update || rebuild ) {
-		auto& renderMode = ext::vulkan::getRenderMode( descriptor.renderMode, true );
-		renderMode.rebuild = true;
-		uf::renderer::states::rebuild = true;
-	}
-
-	// build SBT
-	if ( !this->material.hasShader("ray:gen", uf::renderer::settings::pipelines::names::rt) ) {
-		{
-			uf::stl::string rayGenShaderFilename = uf::io::root+"/shaders/raytrace/shader.ray-gen.spv";
-			uf::stl::string rayMissShaderFilename = uf::io::root+"/shaders/raytrace/shader.ray-miss.spv";
-			uf::stl::string rayHitClosestShaderFilename = uf::io::root+"/shaders/raytrace/shader.ray-hit-closest.spv";
-			uf::stl::string rayHitAnyShaderFilename = uf::io::root+"/shaders/raytrace/shader.ray-hit-any.spv";
-
-			this->material.attachShader(rayGenShaderFilename, VK_SHADER_STAGE_RAYGEN_BIT_KHR, uf::renderer::settings::pipelines::names::rt);
-			this->material.attachShader(rayMissShaderFilename, VK_SHADER_STAGE_MISS_BIT_KHR, uf::renderer::settings::pipelines::names::rt);
-			this->material.attachShader(rayHitClosestShaderFilename, VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, uf::renderer::settings::pipelines::names::rt);
-		//	this->material.attachShader(rayHitAnyShaderFilename, VK_SHADER_STAGE_ANY_HIT_BIT_KHR, uf::renderer::settings::pipelines::names::rt);
-		}
-		{
-			auto& shader = this->material.getShader("ray:gen", uf::renderer::settings::pipelines::names::rt);
-			shader.buffers.emplace_back( this->buffers[tlasBufferIndex].alias() );
-		}
-	}
+	VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+	barrier.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+	barrier.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_SHADER_READ_BIT;
+	vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr );
 }
 
 #endif

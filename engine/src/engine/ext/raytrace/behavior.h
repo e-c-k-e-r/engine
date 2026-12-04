@@ -14,14 +14,7 @@ namespace ext {
 		EXT_BEHAVIOR_DEFINE_TRAITS();
 		EXT_BEHAVIOR_DEFINE_FUNCTIONS();
 		UF_BEHAVIOR_DEFINE_METADATA(
-			struct {
-				bool bound = false;
-				float scale = 1;
-				pod::Vector2ui size{};
-				uf::renderer::enums::Filter::type_t filter = uf::renderer::enums::Filter::NEAREST;
-
-				bool full = true;
-			} renderer;
+			bool bound = false; // (the scene's acceleration structures were made once)
 
 			struct {
 				pod::Vector2f defaultRayBounds = {0.001, 4096.0};
@@ -31,9 +24,6 @@ namespace ext {
 				uint32_t paths = 1;
 				uint32_t frameAccumulationMinimum = 0;
 				bool rebuild = false;
-				
-				bool ready = false;
-				float readyTimer = 0;
 			} settings;
 		);
 	}
