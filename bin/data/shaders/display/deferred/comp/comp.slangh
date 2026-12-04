@@ -289,6 +289,7 @@ void populateSurface() {
 	surface.material.ior = 1.5;
 	surface.material.transmit = float3(0);
 	surface.material.solid = false;
+	surface.material.absorption = float3(0);
 
 	float depth = IMAGE_LOAD(samplerDepth).r;
 	{
@@ -444,7 +445,7 @@ void directLighting() {
 	// (what the paths trace has the sky and the ambient in the light that they find, where nothing is in the way of it, and the light of the places about the surface where something is: a flat ambient on top is the light twice)
 	bool paths = false;
 #if RT
-	paths = ubo.settings.rt.samples > 0 && ubo.settings.rt.paths > 0 && surface.object.flags.x == 0 && !USE_SKYBOX_ON_DIVERGENCE && !( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u );
+	paths = ubo.settings.rt.samples > 0 && ubo.settings.rt.paths > 0 && surface.object.flags.x == 0 && !USE_SKYBOX_ON_DIVERGENCE && !( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u && max3( surface.material.transmit ) <= 0.0 );
 #endif
 	if ( !paths ) {
 		surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting

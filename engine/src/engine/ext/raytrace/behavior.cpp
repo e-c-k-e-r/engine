@@ -48,8 +48,8 @@ void ext::RayTraceSceneBehavior::tick( uf::Object& self ) {
 	for ( auto& key : storage.materials.keys ) {
 		const auto& material = storage.materials.map[key];
 		const auto mode = material.modeAlpha;
-		// (a thin glass that is clear is one too: the rays of the lights go through it, see rtClearGlass)
-		const bool thinGlass = material.factorTransmission > 0.0f && material.factorThickness <= 0.0f && material.factorRoughness <= 0.15f;
+		// (a glass is one too: the rays of the lights go through it, and through a clear thin one those of what glows as well, see rtGlassThrough)
+		const bool thinGlass = material.factorTransmission > 0.0f && mode == pod::Material::AlphaMode::OPAQUE && ( material.factorThickness > 0.0f || material.factorRoughness <= 0.15f );
 		notOpaque.emplace_back( mode == pod::Material::AlphaMode::MASK || mode == pod::Material::AlphaMode::BLEND || thinGlass ? 1 : 0 );
 	}
 
@@ -128,6 +128,7 @@ void ext::RayTraceSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Se
 	/*this->*/settings.skyLight = serializer["rt"]["skyLight"].as(/*this->*/settings.skyLight);
 	/*this->*/settings.lightClearance = serializer["rt"]["lightClearance"].as(/*this->*/settings.lightClearance);
 	/*this->*/settings.fireflies = serializer["rt"]["fireflies"].as(/*this->*/settings.fireflies);
+	/*this->*/settings.checker = serializer["rt"]["checker"].as(/*this->*/settings.checker);
 	/*this->*/settings.samples = serializer["rt"]["samples"].as(/*this->*/settings.samples);
 	/*this->*/settings.paths = serializer["rt"]["paths"].as(/*this->*/settings.paths);
 	/*this->*/settings.temporal = serializer["rt"]["temporal"].as(/*this->*/settings.temporal);

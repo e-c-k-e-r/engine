@@ -403,6 +403,7 @@ void populateSurfaceMaterial() {
 	surface.material.f0 = ( ( surface.material.ior - 1.0 ) / ( surface.material.ior + 1.0 ) ) * ( ( surface.material.ior - 1.0 ) / ( surface.material.ior + 1.0 ) );
 	surface.material.transmit = float3( 0 );
 	surface.material.solid = false;
+	surface.material.absorption = float3( 0 );
 	surface.light = material.colorEmissive;
 
 	if ( validTextureIndex( material.indexAlbedo ) ) {
@@ -474,13 +475,15 @@ void populateSurfaceMaterial() {
 #if RT
 	// What goes through the surface (the paths follow it, and the shading has the rest of it): a share of what the surface scatters, of the dielectric in it, goes through instead (glTF's KHR_materials_transmission), by the colour of the surface.
 	// What is left is the albedo
-	if ( material.factorTransmission > 0.0 && ubo.settings.rt.samples > 0 && ubo.settings.rt.paths > 0 ) {
+	// (not of what is blended or masked: its alpha is what lets the light through, and it is not to be let through twice)
+	if ( material.factorTransmission > 0.0 && material.modeAlpha == 0 && ubo.settings.rt.samples > 0 && ubo.settings.rt.paths > 0 ) {
 		float transmission = saturate( material.factorTransmission );
 		if ( validTextureIndex( material.indexTransmission ) ) transmission *= sampleTexture( material.indexTransmission ).r;
 		transmission *= 1.0 - surface.material.metallic;
 		surface.material.transmit = surface.material.albedo.rgb * transmission;
 		surface.material.albedo.rgb *= 1.0 - transmission;
 		surface.material.solid = material.factorThickness > 0.0;
+		if ( surface.material.solid ) surface.material.absorption = material.factorAbsorption.rgb;
 	}
 #endif
 	// Normal mapping

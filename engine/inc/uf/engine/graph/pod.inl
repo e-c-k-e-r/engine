@@ -41,6 +41,9 @@ namespace pod {
 		float factorIor = 1.5f;
 		float factorThickness = 0.0f;
 		int32_t indexTransmission = -1;
+
+		// what a solid absorbs of the light in each colour in a metre (glTF's KHR_materials_volume attenuationColor and attenuationDistance: -ln(colour) / distance): the light that goes a distance d in it is dimmer by exp(-absorption * d)
+		pod::Vector4f factorAbsorption = { 0, 0, 0, 0 };
 	};
 	
 	struct UF_API Texture {

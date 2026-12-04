@@ -450,6 +450,7 @@ void uf::graph::process( pod::Graph& graph ) {
 			material.factorIor = tag["material"]["fIor"].as(material.factorIor);
 			material.factorThickness = tag["material"]["fThickness"].as(material.factorThickness);
 			material.indexTransmission = tag["material"]["iTransmission"].as(material.indexTransmission);
+			material.factorAbsorption = uf::vector::decode( tag["material"]["absorption"], material.factorAbsorption );
 			if ( tag["material"]["iAlbedo"].is<uf::stl::string>() ) {
 				auto keyName = tag["material"]["iAlbedo"].as<uf::stl::string>();
 				if ( storage.textures.map.count(keyName) > 0 ) {

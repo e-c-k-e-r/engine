@@ -220,6 +220,7 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 				auto& blasData = blasDatas.emplace_back();
 			//	blasData.as.drawID 					= i;
 				blasData.as.instanceID 				= drawCommand.instanceID;
+				blasData.as.instances 				= std::max<uint32_t>( 1u, std::max( drawCommand.total, drawCommand.instances ) );
 
 				VkAccelerationStructureGeometryKHR& asGeom = blasData.asGeom.emplace_back();
 				asGeom.sType 						= VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;

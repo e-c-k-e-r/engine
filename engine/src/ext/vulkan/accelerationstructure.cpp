@@ -126,19 +126,23 @@ void ext::vulkan::Graphic::updateTopAccelerationStructure( const uf::stl::vector
 	for ( auto& graphic : graphics ) {
 		for ( auto& blas : graphic->accelerationStructures.bottoms ) {
 			if ( blas.handle == VK_NULL_HANDLE ) continue;
-			if ( blas.instanceID >= instances.size() ) continue;
-			const auto& instance = instances[blas.instanceID];
-			if ( instance.objectID >= modelMatrices.size() ) continue;
-			// (a row of the transform is a row of the model: the matrices are kept by columns)
-			auto mat = uf::matrix::transpose( modelMatrices[instance.objectID] );
+			// (a draw of a mesh that is in the scene more than once has the instances that follow its first: each is a place of the same BLAS)
+			for ( uint32_t k = 0; k < std::max<uint32_t>( 1u, blas.instances ); ++k ) {
+				const size_t instanceID = blas.instanceID + k;
+				if ( instanceID >= instances.size() ) break;
+				const auto& instance = instances[instanceID];
+				if ( instance.objectID >= modelMatrices.size() ) continue;
+				// (a row of the transform is a row of the model: the matrices are kept by columns)
+				auto mat = uf::matrix::transpose( modelMatrices[instance.objectID] );
 
-			auto& instanceVK = instancesVK.emplace_back();
-			uf::stl::memcpy( &instanceVK.transform, &mat, sizeof(instanceVK.transform) );
-			instanceVK.instanceCustomIndex 						= blas.instanceID;
-			instanceVK.accelerationStructureReference			= blas.deviceAddress;
-			instanceVK.flags 									= instance.materialID < notOpaque.size() && notOpaque[instance.materialID] ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
-			instanceVK.mask 									= 0xFF;
-			instanceVK.instanceShaderBindingTableRecordOffset	= 0; // (ray queries have no shader binding table)
+				auto& instanceVK = instancesVK.emplace_back();
+				uf::stl::memcpy( &instanceVK.transform, &mat, sizeof(instanceVK.transform) );
+				instanceVK.instanceCustomIndex 						= instanceID;
+				instanceVK.accelerationStructureReference			= blas.deviceAddress;
+				instanceVK.flags 									= instance.materialID < notOpaque.size() && notOpaque[instance.materialID] ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
+				instanceVK.mask 									= 0xFF;
+				instanceVK.instanceShaderBindingTableRecordOffset	= 0; // (ray queries have no shader binding table)
+			}
 		}
 	}
 

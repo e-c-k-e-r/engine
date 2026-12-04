@@ -51,6 +51,7 @@
 				"skyLight": 0.0,
 				"lightClearance": 0.75,
 				"fireflies": 8.0,
+				"checker": 1,         // the tiles of the frame (16 x 16) are traced one in this many frames, and keep the light they had in the others: 2 is half the cost of the paths, with their light a frame older (0 and 1: every tile every frame)
 				"samples": 1,
 				"paths": 2,
 				"temporal": 16,

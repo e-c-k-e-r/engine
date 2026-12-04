@@ -108,9 +108,23 @@ TEST(Gltf_AMaterialHasWhatGoesThroughItAndWhatBendsItFromItsExtensions, {
 		{"name":"glass","pbrMetallicRoughness":{"baseColorFactor":[0.9,0.95,1.0,1.0],"metallicFactor":0.0,"roughnessFactor":0.05},
 			"extensions":{"KHR_materials_transmission":{"transmissionFactor":0.75},"KHR_materials_ior":{"ior":1.33},"KHR_materials_volume":{"thicknessFactor":0.2}}},
 		{"name":"plain","pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1]}},
-		{"name":"mapped","extensions":{"KHR_materials_transmission":{"transmissionFactor":1.0,"transmissionTexture":{"index":0}}}}])" );
-	EXPECT_TRUE( model.graph.materials.size() == 3 );
-	if ( model.graph.materials.size() != 3 ) return;
+		{"name":"mapped","extensions":{"KHR_materials_transmission":{"transmissionFactor":1.0,"transmissionTexture":{"index":0}}}},
+		{"name":"tinted","emissiveFactor":[1.0,0.5,0.25],"extensions":{"KHR_materials_volume":{"thicknessFactor":0.5,"attenuationDistance":2.0,"attenuationColor":[0.5,0.25,1.0]},"KHR_materials_emissive_strength":{"emissiveStrength":10.0}}},
+		{"name":"clear","extensions":{"KHR_materials_volume":{"thicknessFactor":0.5}}}])" );
+	EXPECT_TRUE( model.graph.materials.size() == 5 );
+	if ( model.graph.materials.size() != 5 ) return;
+	// (what a solid takes of the light in a metre is the logarithm of what is left of it in the distance, over it: a half in two metres is ln(2) / 2 of the red; none where it has no distance or none of the colour is taken)
+	EXPECT_NEAR( model[3].factorAbsorption.x, std::log( 2.0f ) / 2.0f, 1.0e-5f );
+	EXPECT_NEAR( model[3].factorAbsorption.y, std::log( 4.0f ) / 2.0f, 1.0e-5f );
+	EXPECT_NEAR( model[3].factorAbsorption.z, 0.0f, 1.0e-5f );
+	EXPECT_NEAR( model[3].factorThickness, 0.5f, 1.0e-6f );
+	EXPECT_NEAR( model[4].factorAbsorption.x + model[4].factorAbsorption.y + model[4].factorAbsorption.z, 0.0f, 1.0e-6f );
+	EXPECT_NEAR( model[0].factorAbsorption.x, 0.0f, 1.0e-6f );
+	// (an emission above one: the colour is the factor times the strength)
+	EXPECT_NEAR( model[3].colorEmissive.x, 10.0f, 1.0e-5f );
+	EXPECT_NEAR( model[3].colorEmissive.y, 5.0f, 1.0e-5f );
+	EXPECT_NEAR( model[3].colorEmissive.z, 2.5f, 1.0e-5f );
+	EXPECT_NEAR( model[0].colorEmissive.x, 0.0f, 1.0e-6f );
 	EXPECT_NEAR( model[0].factorTransmission, 0.75f, 1.0e-6f );
 	EXPECT_NEAR( model[0].factorIor, 1.33f, 1.0e-6f );
 	EXPECT_NEAR( model[0].factorThickness, 0.2f, 1.0e-6f );

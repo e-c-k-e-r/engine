@@ -75,6 +75,7 @@ namespace ext {
 			Buffer buffer{};
 
 			size_t instanceID{};
+			uint32_t instances = 1; // (a draw of a mesh that is in the scene more than once is one BLAS, and an entry of the TLAS for each of the instances that follow `instanceID`)
 			bool aliased = false;
 		};
 	}

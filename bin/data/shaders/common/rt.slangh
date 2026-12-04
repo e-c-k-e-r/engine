@@ -24,14 +24,51 @@ float ptRand() {
 // where it is more than half there (the shadows of the lights of the shading, which are not by chance)
 static bool rtStochasticAlpha = false;
 
-// A thin glass that is clear (a transmission, no thickness, and a roughness that does not scatter what goes through it, `RT_CLEAR_GLASS`) is no stop to what is a ray to a light or to what glows (it is not what the paths meet: they
-// go through it, which is the same way, see ptRadiance): what comes through it is what its colour and its reflection let through. `through` is that. A glass that is not clear is opaque to those rays, and the paths alone find
-// what is behind it (see Graphic::updateTopAccelerationStructure for the draws that the TLAS has as not opaque)
+// Where on its texture a point of a triangle that a ray found is (false for a draw that has no texture coordinates)
+bool rtUV( uint instanceID, uint primitiveID, float2 attributes, out float2 uv ) {
+	uv = float2( 0 );
+	const InstanceAddresses instanceAddresses = addresses[instanceID];
+	if ( !isValidAddress( instanceAddresses.index ) || !isValidAddress( instanceAddresses.uv ) ) return false;
+	const DrawCommand drawCommand = ((DrawCommand*) instanceAddresses.indirect)[instanceAddresses.drawID];
+	const uint triangleID = primitiveID + (drawCommand.indexID / 3);
+	uint* indexBuffer = (uint*) instanceAddresses.index;
+	const uint3 indices = uint3( indexBuffer[triangleID*3+0], indexBuffer[triangleID*3+1], indexBuffer[triangleID*3+2] ) + drawCommand.vertexID;
+	float* uvBuffer = (float*) instanceAddresses.uv;
+	const float2 uv0 = float2( uvBuffer[indices.x*2+0], uvBuffer[indices.x*2+1] );
+	const float2 uv1 = float2( uvBuffer[indices.y*2+0], uvBuffer[indices.y*2+1] );
+	const float2 uv2 = float2( uvBuffer[indices.z*2+0], uvBuffer[indices.z*2+1] );
+	uv = wrap( uv0 * ( 1.0 - attributes.x - attributes.y ) + uv1 * attributes.x + uv2 * attributes.y );
+	return true;
+}
+
+// A thin glass that is clear (a transmission, no thickness, and a roughness that does not scatter what goes through it, `RT_CLEAR_GLASS`; and neither blended nor masked) is no stop to what is a ray to a light or to what glows (it is
+// not what the paths meet: they go through it, which is the same way, see ptRadiance)
 static const float RT_CLEAR_GLASS = 0.15;
-bool rtClearGlass( Material material, out float3 through ) {
+bool rtIsClearGlass( Material material ) {
+	return material.factorTransmission > 0.0 && material.factorThickness <= 0.0 && material.factorRoughness <= RT_CLEAR_GLASS && material.modeAlpha == 0;
+}
+
+// What a ray lets through where it crosses a triangle of a glass (the draws that the TLAS has as not opaque: see Graphic::updateTopAccelerationStructure), by colour: what the colour of the glass, where it has a texture of it, and its
+// reflection let through. A clear thin glass is no stop to a ray to a light or to what glows. A solid one is none to a ray to a light (`light`): the light is not bent by it as it would be, so there is no caustic and no hard shadow,
+// and the glass is as dim as what it absorbs of what goes through half of its thickness at each surface; it is a stop to a ray to what glows (which the paths find by what they do in it: it is not the same way). False for what lets
+// nothing through that way
+bool rtGlassThrough( uint instanceID, uint primitiveID, float2 attributes, bool light, out float3 through ) {
+	through = float3( 1 );
+	const Material material = materials[instances[instanceID].materialID];
+	if ( !( material.factorTransmission > 0.0 && material.modeAlpha == 0 ) ) return false;
+	const bool solid = material.factorThickness > 0.0;
+	if ( solid ? !light : material.factorRoughness > RT_CLEAR_GLASS ) return false;
 	const float ior = max( material.factorIor, 1.0 ), f0 = ( ior - 1.0 ) / ( ior + 1.0 );
-	through = material.colorBase.rgb * saturate( material.factorTransmission * ( 1.0 - material.factorMetallic ) ) * ( 1.0 - f0 * f0 );
-	return material.factorTransmission > 0.0 && material.factorThickness <= 0.0 && material.factorRoughness <= RT_CLEAR_GLASS && material.modeAlpha != 1 && material.modeAlpha != 2;
+	float3 color = material.colorBase.rgb;
+	float transmission = material.factorTransmission;
+	float2 uv;
+	if ( ( validTextureIndex( material.indexAlbedo ) || validTextureIndex( material.indexTransmission ) ) && rtUV( instanceID, primitiveID, attributes, uv ) ) {
+		if ( validTextureIndex( material.indexAlbedo ) ) color *= sampleTexture( material.indexAlbedo, uv, 0.0 ).rgb;
+		if ( validTextureIndex( material.indexTransmission ) ) transmission *= sampleTexture( material.indexTransmission, uv, 0.0 ).r;
+	}
+	through = color * saturate( transmission * ( 1.0 - material.factorMetallic ) ) * ( 1.0 - f0 * f0 );
+	if ( solid ) through *= exp( -0.5 * material.factorAbsorption.rgb * material.factorThickness );
+	return true;
 }
 
 // Whether a ray stops at the triangle it found. The geometry of a draw is opaque, and stops it, unless the draw's material is masked (an alpha test, as the raster has it) or blended (what is more than half there is there): those are
@@ -42,19 +79,8 @@ bool rtStopsAt( uint instanceID, uint primitiveID, float2 attributes ) {
 	if ( material.modeAlpha != 1 && material.modeAlpha != 2 ) return true;
 
 	float alpha = material.colorBase.a;
-	const InstanceAddresses instanceAddresses = addresses[instanceID];
-	if ( validTextureIndex( material.indexAlbedo ) && isValidAddress( instanceAddresses.index ) && isValidAddress( instanceAddresses.uv ) ) {
-		const DrawCommand drawCommand = ((DrawCommand*) instanceAddresses.indirect)[instanceAddresses.drawID];
-		const uint triangleID = primitiveID + (drawCommand.indexID / 3);
-		uint* indexBuffer = (uint*) instanceAddresses.index;
-		const uint3 indices = uint3( indexBuffer[triangleID*3+0], indexBuffer[triangleID*3+1], indexBuffer[triangleID*3+2] ) + drawCommand.vertexID;
-		float* uvBuffer = (float*) instanceAddresses.uv;
-		const float2 uv0 = float2( uvBuffer[indices.x*2+0], uvBuffer[indices.x*2+1] );
-		const float2 uv1 = float2( uvBuffer[indices.y*2+0], uvBuffer[indices.y*2+1] );
-		const float2 uv2 = float2( uvBuffer[indices.z*2+0], uvBuffer[indices.z*2+1] );
-		const float2 uv = uv0 * ( 1.0 - attributes.x - attributes.y ) + uv1 * attributes.x + uv2 * attributes.y;
-		alpha = sampleTexture( material.indexAlbedo, wrap( uv ), 0.0 ).a;
-	}
+	float2 uv;
+	if ( validTextureIndex( material.indexAlbedo ) && rtUV( instanceID, primitiveID, attributes, uv ) ) alpha = sampleTexture( material.indexAlbedo, uv, 0.0 ).a;
 	if ( material.modeAlpha == 2 ) return alpha >= abs( material.factorAlphaCutoff );
 	return rtStochasticAlpha ? ptRand() < alpha : alpha >= 0.5;
 }
@@ -111,7 +137,7 @@ float shadowFactorRT( Light light, float def ) {
 		tMax = distance - ubo.settings.rt.lightClearance; // (a bulb is in a fixture, which is about the light's place: what is that near it is not between it and a surface)
 	}
 	const float off = ptOffset( length( P - surface.ray.origin ) );
-	return luma( transmittanceRT( P + surface.normal.world * off, direction, tMax ) );
+	return luma( transmittanceRT( P + surface.normal.world * off, direction, tMax, true ) );
 }
 
 #if !MULTISAMPLING
@@ -120,21 +146,18 @@ float shadowFactorRT( Light light, float def ) {
 static const float PT_SMOOTH = 0.15;
 static const float PT_SMOOTH_FRAMES = 4.0;
 
-// The light the paths made for this pixel, with what they made for the place it was at in the frames before: the history is read (the frame before's, at where the motion says the place was: the four pixels about it, each
-// if it is of the same place, by its distance from the camera and the way it faces) and the pixel's own light is added to it by the weight of one frame in the frames there have been (not less than 1 / `rt.temporal`), and put in
-// the history for the frame after. What the paths made is `light`, divided by what the surface takes of it so that a texture is not smeared with the places it moves over: this does not know of it, and the caller multiplies it again
-float3 ptTemporalResolve( float3 light, float3 N, bool smoothSurface ) {
+// What the frames before left of the light of the paths, for the place this pixel shows: the history is read (the frame before's, at where the motion says the place was: the four pixels about it, each if it is of the same
+// place, by its distance from the camera and the way it faces), as the light of the place (demodulated: see below) and for how many frames it has been kept (0 when none of the four is of the same place)
+void ptTemporalFetch( float3 N, out float3 history, out float kept ) {
 	uint width, height, layers;
 	imageColor.GetDimensions( width, height, layers );
 	const uint plane = width * height;
 	const uint parity = ubo.settings.proxies.lightTick & 1u;
 	const uint readBase = ( 1u - parity ) * plane * layers + surface.pass * plane;
-	const uint writeBase = parity * plane * layers + surface.pass * plane;
 	const float2 size = float2( width, height );
 	const float2 where = ( surface.pixel + 0.5 + surface.motion * size ) - 0.5;
 	const int2 corner = int2( floor( where ) );
 	const float2 f = where - floor( where );
-	const float depth = abs( surface.position.eye.z );
 	const float wasDepth = max( pixelPreviousDepth, 0.0001 );
 
 	float3 sum = float3( 0 );
@@ -152,28 +175,47 @@ float3 ptTemporalResolve( float3 light, float3 N, bool smoothSurface ) {
 		lengthSum += f16tof32( h.y >> 16u ) * w;
 		weightSum += w;
 	}
-	float3 history = float3( 0 );
-	float kept = 0.0;
+	history = float3( 0 );
+	kept = 0.0;
 	if ( weightSum > 0.001 ) {
 		history = sum / weightSum;
 		kept = lengthSum / weightSum;
 	}
+}
+
+// The light the paths made for this pixel, with what they made for the place it was at in the frames before (see ptTemporalFetch): the pixel's own light is added to it by the weight of one frame in the frames there have been (not less
+// than 1 / `rt.temporal`), and put in the history for the frame after. What the paths made is `light`, divided by what the surface takes of it so that a texture is not smeared with the places it moves over: this does not know of it, and
+// the caller multiplies it again. A frame that made none (`sampled` false: the tile of the pixel was not traced this frame, see `rt.checker`) leaves the history as it was
+float3 ptTemporalResolve( float3 light, float3 N, bool smoothSurface, float3 history, float kept, bool sampled ) {
+	uint width, height, layers;
+	imageColor.GetDimensions( width, height, layers );
+	const uint plane = width * height;
+	const uint parity = ubo.settings.proxies.lightTick & 1u;
+	const uint writeBase = parity * plane * layers + surface.pass * plane;
+	const float2 size = float2( width, height );
+	const float depth = abs( surface.position.eye.z );
+
 	float limit = float( max( ubo.settings.rt.temporalLength, 1u ) );
 	if ( smoothSurface ) limit = length( surface.motion * size ) > 0.25 ? 1.0 : min( limit, PT_SMOOTH_FRAMES );
-	// (a light that is not a number is not kept: it would stay)
-	if ( any( isnan( light ) ) || any( isinf( light ) ) ) light = history;
-	// (a sample that is far above what the place has had is a rare path that found something small and bright: it would stay for as many frames as are kept. It is let in as far as a few times what the place had, a little
-	// less than the light is, which is a bias by the number that `rt.fireflies` says, for a place that has been seen)
-	if ( kept >= 1.0 && ubo.settings.rt.fireflies > 0.0 ) {
-		const float cap = ubo.settings.rt.fireflies * max( luma( history ), 0.05 ), sample = luma( light );
-		if ( sample > cap ) light *= cap / sample;
+	float3 resolved = history;
+	float length_ = min( kept, limit );
+	if ( sampled ) {
+		// (a light that is not a number is not kept: it would stay)
+		if ( any( isnan( light ) ) || any( isinf( light ) ) ) light = history;
+		// (a sample that is far above what the place has had is a rare path that found something small and bright: it would stay for as many frames as are kept. It is let in as far as a few times what the place had, a little
+		// less than the light is, which is a bias by the number that `rt.fireflies` says, for a place that has been seen)
+		if ( kept >= 1.0 && ubo.settings.rt.fireflies > 0.0 ) {
+			const float cap = ubo.settings.rt.fireflies * max( luma( history ), 0.05 ), sample = luma( light );
+			if ( sample > cap ) light *= cap / sample;
+		}
+		const float alpha = kept > 0.0 ? max( 1.0 / ( kept + 1.0 ), 1.0 / limit ) : 1.0;
+		resolved = lerp( history, light, alpha );
+		length_ = min( kept + 1.0, limit );
 	}
-	const float alpha = kept > 0.0 ? max( 1.0 / ( kept + 1.0 ), 1.0 / limit ) : 1.0;
-	const float3 resolved = lerp( history, light, alpha );
 	const float2 normalEncoded = encodeNormals( N );
 	ptTemporal[writeBase + uint( surface.pixel.x ) + uint( surface.pixel.y ) * width] = uint4(
 		f32tof16( resolved.r ) | ( f32tof16( resolved.g ) << 16u ),
-		f32tof16( resolved.b ) | ( f32tof16( min( kept + 1.0, limit ) ) << 16u ),
+		f32tof16( resolved.b ) | ( f32tof16( length_ ) << 16u ),
 		asuint( depth ),
 		f32tof16( normalEncoded.x ) | ( f32tof16( normalEncoded.y ) << 16u )
 	);
@@ -189,8 +231,8 @@ GIResult giRT() {
 	const uint samples = ubo.settings.rt.samples;
 	const uint vertices = ubo.settings.rt.paths;
 	if ( samples == 0 || vertices == 0 ) return gi;
-	// (a surface that has a lightmap with all of the light in it has no use for paths: the lights that are not baked are its own)
-	if ( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u ) return gi;
+	// (a surface that has a lightmap with all of the light in it has no use for paths: the lights that are not baked are its own. Unless a way through it, or the reflection, is not in the lightmap)
+	if ( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u && max3( surface.material.transmit ) <= 0.0 ) return gi;
 	gi.weight = 1.0; // (a ray goes anywhere)
 
 	const Surface pixelSurface = surface; // (the paths put what they meet where the pixel's is)
@@ -210,8 +252,26 @@ GIResult giRT() {
 	ptSeed( pixelSurface.pixel, ubo.settings.proxies.lightTick );
 	rtStochasticAlpha = true;
 	float3 diffuse = float3( 0 ), specular = float3( 0 );
+	// (the light of the paths that the frames before made is read first: the tiles of the frame (a workgroup: its waves go together) that are not traced this frame (one in `rt.checker` is, by chance), keep what they had. Not for what is seen
+	// through a surface or in a mirror, which is not kept long, and not where there is none to keep)
+	float3 history = float3( 0 );
+	float kept = 0.0;
+	bool traced = true;
+#if !MULTISAMPLING
+	// (what is seen through a surface is not where the surface is: it is kept as a mirror's is)
+	const bool smoothSurface = pixelSurface.material.roughness < PT_SMOOTH || lobe.transmitShare > 0.0;
+	const bool temporal = ubo.settings.rt.temporalLength > 0 && ubo.settings.rt.accumulated == 0xFFFFFFFFu;
+	if ( temporal ) {
+		ptTemporalFetch( N, history, kept );
+		if ( ubo.settings.rt.checker > 1u && !smoothSurface && kept >= 1.0 ) {
+			// (by a number that is the tile's for the frame, not by a pattern: the frames a tile is seen at are not always the ones the counter counts, and a pattern of them is then of the same tiles, which are never traced)
+			const uint2 tile = uint2( pixelSurface.pixel ) >> 4u;
+			traced = ( ptHash( ( tile.x | ( tile.y << 12u ) ) ^ ptHash( ubo.settings.proxies.lightTick * 0x9E3779B9u + 0x7F4A7C15u ) ) % ubo.settings.rt.checker ) == 0u;
+		}
+	}
+#endif
 	[loop]
-	for ( uint s = 0; s < samples; ++s ) {
+	for ( uint s = 0; s < ( traced ? samples : 0u ); ++s ) {
 		// (what glows lights the surface by the picking of a point of it, see ptEmitter: what the way that is taken finds of it is a share of it)
 		float3 picked = ptEmitter( lobe, P, distance );
 		if ( any( isnan( picked ) ) || any( isinf( picked ) ) ) picked = float3( 0 );
@@ -235,11 +295,9 @@ GIResult giRT() {
 	gi.specular = specular * scale;
 #if !MULTISAMPLING
 	// (what the paths of the frames before made for this place: the light of this frame is only a sample of it. Not for a view that is a mean of its frames already; and a mirror's is kept for a few frames, where it is still)
-	if ( ubo.settings.rt.temporalLength > 0 && ubo.settings.rt.accumulated == 0xFFFFFFFFu ) {
-		// (what is seen through a surface is not where the surface is: it is kept as a mirror's is)
-		const bool smoothSurface = pixelSurface.material.roughness < PT_SMOOTH || lobe.transmitShare > 0.0;
+	if ( temporal ) {
 		const float3 takes = max( lobe.diffuseWeight + lobe.specular + lobe.transmitWeight, float3( 0.01 ) );
-		gi.diffuse = ptTemporalResolve( ( gi.diffuse + gi.specular ) / takes, N, smoothSurface ) * takes;
+		gi.diffuse = ptTemporalResolve( ( gi.diffuse + gi.specular ) / takes, N, smoothSurface, history, kept, traced ) * takes;
 		gi.specular = float3( 0 );
 		if ( !smoothSurface ) {
 			const uint3 q = uint3( clamp( takes * 0.25, 0.0, 1.0 ) * 1023.0 + 0.5 );

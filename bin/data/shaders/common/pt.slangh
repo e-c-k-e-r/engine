@@ -23,9 +23,9 @@ float3 ptEnvironment( float3 direction ) {
 	return radiance;
 }
 
-// what a ray lets through (what the shadow of a light is made of): all of it where nothing stops it, none where something does, and what the clear glass in the way lets through, by colour, where there is some: the geometry of the draws
-// is opaque unless the material is masked or blended, which stop it where the alpha is (see rtStopsAt)
-float3 transmittanceRT( float3 origin, float3 direction, float tMax ) {
+// what a ray lets through (what the shadow of a light is made of): all of it where nothing stops it, none where something does, and what the glass in the way lets through, by colour, where there is some (see rtGlassThrough, and `light`,
+// whether it is a ray to a light): the geometry of the draws is opaque unless the material is masked or blended, which stop it where the alpha is (see rtStopsAt)
+float3 transmittanceRT( float3 origin, float3 direction, float tMax, bool light ) {
 	if ( tMax <= 0.0 ) return float3( 1 );
 
 	RayDesc desc;
@@ -41,7 +41,7 @@ float3 transmittanceRT( float3 origin, float3 direction, float tMax ) {
 	while ( rayQuery.Proceed() ) {
 		if ( rayQuery.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE ) continue;
 		float3 glass;
-		if ( rtClearGlass( materials[instances[rayQuery.CandidateInstanceID()].materialID], glass ) ) through *= glass;
+		if ( rtGlassThrough( rayQuery.CandidateInstanceID(), rayQuery.CandidatePrimitiveIndex(), rayQuery.CandidateTriangleBarycentrics(), light, glass ) ) through *= glass;
 		else if ( rtStopsAt( rayQuery.CandidateInstanceID(), rayQuery.CandidatePrimitiveIndex(), rayQuery.CandidateTriangleBarycentrics() ) ) rayQuery.CommitNonOpaqueTriangleHit();
 	}
 
@@ -98,6 +98,8 @@ PtLobe ptLobe( float3 N, float3 V, bool inside ) {
 	// (a solid has its fresnel by the angle and by the indices on its two sides, and the way out of it is not always there)
 	if ( l.solid ) specular = float3( ptFresnel( dot( N, V ), inside ? 1.0 / l.ior : l.ior ) );
 	l.diffuseWeight = l.albedo * ( 1.0 - l.metallic ) * max( float3( 1.0 ) - specular, float3( 0.0 ) );
+	// (a lightmap has the light that comes to it diffusely, so a path has none of it: what goes the way of a mirror or through it, is not in it)
+	if ( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u ) l.diffuseWeight = float3( 0 );
 	l.transmitWeight = l.transmit * max( float3( 1.0 ) - specular, float3( 0.0 ) );
 	l.specular = specular * l.energy;
 	const float d = luma( l.diffuseWeight ), s = luma( specular * l.energy ), t = luma( l.transmitWeight );
@@ -348,7 +350,7 @@ bool ptEmitterPropose( PtLobe l, float3 origin, out PtEmitterPoint p ) {
 // The light that a point of what glows gives the place (see ptEmitterPropose), if nothing is between: the brdf, the cosine and what it glows with there over the density of the point, of the share of it that is the picking's.
 // What it glows with is a colour, unless the material has a map of it or glows by its albedo, which are of the point: the surface of the point is made then, as a ray that met it would (the surface that is read is lost)
 float3 ptEmitterLight( PtLobe l, float3 origin, float distanceFromEye, PtEmitterPoint p ) {
-	const float3 through = transmittanceRT( origin, p.Li, p.t - ptOffset( distanceFromEye + p.t ) - 0.002 * p.t );
+	const float3 through = transmittanceRT( origin, p.Li, p.t - ptOffset( distanceFromEye + p.t ) - 0.002 * p.t, false );
 	if ( max3( through ) <= 0.0 ) return float3( 0 );
 	const Material material = materials[instances[p.instance].materialID];
 	float3 Le = material.colorEmissive.rgb;
@@ -418,7 +420,7 @@ float3 ptDirect( PtLobe l, float3 P, float distanceFromEye, bool lightmapped ) {
 	const float off = ptOffset( distanceFromEye );
 	const bool sun = isDirectional( lights[chosen] );
 	// (a bulb is in a fixture, which is about the light's place: what is that near it is not between it and a surface)
-	const float3 through = transmittanceRT( P + l.N * off, Li, sun ? distance : distance - ubo.settings.rt.lightClearance );
+	const float3 through = transmittanceRT( P + l.N * off, Li, sun ? distance : distance - ubo.settings.rt.lightClearance, true );
 	if ( max3( through ) <= 0.0 ) return float3( 0 );
 	const float3 Lr = lights[chosen].color.rgb * scale * through;
 	return pbrBrdf( l.N, l.V, Li, distance, sun, l.F0, l.energy, l.alpha, l.albedo, l.metallic ) * Lr * dot( l.N, Li ) * ( total / chosenWeight );
@@ -458,6 +460,8 @@ float3 ptRadiance( Ray ray, uint vertices, float distance, PtLobe previous, bool
 		N = dot( N, N ) > 0.0 && !any( isnan( N ) ) ? normalize( N ) : -ray.direction;
 		const bool inside = dot( N, ray.direction ) > 0.0; // (a surface is seen from the side the ray is on: a solid's from within)
 		if ( inside ) N = -N;
+		// (the light that came through a solid is dimmer by how far it came in it, and by what the solid takes of each colour in a metre)
+		if ( inside && surface.material.solid ) throughput *= exp( -surface.material.absorption * hit.t );
 		const float3 P = surface.position.world;
 		const PtLobe lobe = ptLobe( N, -ray.direction, inside );
 
@@ -473,7 +477,7 @@ float3 ptRadiance( Ray ray, uint vertices, float distance, PtLobe previous, bool
 		// is part of what the place sends back: it is here too, where it is not what the path finds where it meets nothing)
 		if ( lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u ) {
 			radiance += throughput * ambient;
-			break;
+			if ( max3( lobe.transmit ) <= 0.0 ) break; // (a glass goes on: the lightmap has what it scatters, not what it lets through)
 		}
 		// (the last place of a path has nothing that goes on from it, unless what goes on goes through it: that is not a place of the path)
 		if ( max3( lobe.transmit ) <= 0.0 && lit + 1 >= vertices ) break;
@@ -494,8 +498,7 @@ float3 ptRadiance( Ray ray, uint vertices, float distance, PtLobe previous, bool
 		// came has still; a glass that is not clear has the picking stopped, and what a ray finds there is all of it)
 		ray.origin = P + ( transmit ? -N : N ) * ptOffset( distance );
 		ray.direction = L;
-		float3 clear;
-		if ( transmit && !lobe.solid && rtClearGlass( materials[instances[hit.instanceID].materialID], clear ) ) continue; // (the surface is not the one of the place if what glows was picked with one of its own: the draw is)
+		if ( transmit && !lobe.solid && rtIsClearGlass( materials[instances[hit.instanceID].materialID] ) ) continue; // (the surface is not the one of the place if what glows was picked with one of its own: the draw is)
 		segment = 0.0;
 		previous = lobe;
 		followsLobe = !transmit;

@@ -97,6 +97,8 @@ struct Material {
 	float factorIor;
 	float factorThickness;
 	int indexTransmission;
+
+	float4 factorAbsorption;
 };
 
 struct Texture {
@@ -205,6 +207,8 @@ struct SurfaceMaterial {
 	// what the surface lets through of what it scatters, by colour (the paths follow it: see pt.slangh), whether it bounds a solid (which bends what goes through it) or is thin (which does not). The albedo is what is left of it
 	float3 transmit;
 	bool solid;
+	// what a solid absorbs in a metre, by colour
+	float3 absorption;
 };
 
 struct Surface {
@@ -306,7 +310,7 @@ struct SettingsRayTrace {
 
 	float lightClearance;    // how near a light what is in the way of a ray to it is not in the way: a bulb is in its fixture, which a map puts about the light's place (metres)
 	float fireflies;         // how many times what a place has had of the light of the paths a new sample may be, at the most, where it is kept (0: any)
-	uint padding4;
+	uint checker;            // the tiles of the frame (16 x 16) are traced one in this many frames, the others keep the light they had (0 and 1: all of them, every frame)
 	uint padding5;
 };
 

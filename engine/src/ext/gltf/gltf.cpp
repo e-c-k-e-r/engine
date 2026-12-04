@@ -406,8 +406,21 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			if ( auto found = m.extensions.find( "KHR_materials_ior" ); found != m.extensions.end() && found->second.IsObject() && found->second.Has( "ior" ) ) {
 				material.factorIor = (float) found->second.Get( "ior" ).GetNumberAsDouble();
 			}
-			if ( auto found = m.extensions.find( "KHR_materials_volume" ); found != m.extensions.end() && found->second.IsObject() && found->second.Has( "thicknessFactor" ) ) {
-				material.factorThickness = (float) found->second.Get( "thicknessFactor" ).GetNumberAsDouble();
+			if ( auto found = m.extensions.find( "KHR_materials_volume" ); found != m.extensions.end() && found->second.IsObject() ) {
+				const auto& extension = found->second;
+				if ( extension.Has( "thicknessFactor" ) ) material.factorThickness = (float) extension.Get( "thicknessFactor" ).GetNumberAsDouble();
+				// (the light is dimmer by the colour in the distance: what it absorbs in a metre is the logarithm of that, by the colour, over the distance. No distance is no absorption)
+				if ( extension.Has( "attenuationDistance" ) ) {
+					const float distance = (float) extension.Get( "attenuationDistance" ).GetNumberAsDouble();
+					float color[3] = { 1.0f, 1.0f, 1.0f };
+					if ( extension.Has( "attenuationColor" ) && extension.Get( "attenuationColor" ).IsArray() && extension.Get( "attenuationColor" ).ArrayLen() >= 3 ) for ( int i = 0; i < 3; ++i ) color[i] = (float) extension.Get( "attenuationColor" ).Get( i ).GetNumberAsDouble();
+					if ( distance > 0.0f && std::isfinite( distance ) ) material.factorAbsorption = { -std::log( std::max( color[0], 1.0e-4f ) ) / distance, -std::log( std::max( color[1], 1.0e-4f ) ) / distance, -std::log( std::max( color[2], 1.0e-4f ) ) / distance, 0.0f };
+				}
+			}
+			// (an emission above what the factor can say: the colour is stronger by it)
+			if ( auto found = m.extensions.find( "KHR_materials_emissive_strength" ); found != m.extensions.end() && found->second.IsObject() && found->second.Has( "emissiveStrength" ) ) {
+				const float strength = (float) found->second.Get( "emissiveStrength" ).GetNumberAsDouble();
+				material.colorEmissive.x *= strength; material.colorEmissive.y *= strength; material.colorEmissive.z *= strength;
 			}
 
 			const auto mode = uf::string::lowercase( graph.metadata["renderer"]["alpha mode"].as<uf::stl::string>(m.alphaMode) );
