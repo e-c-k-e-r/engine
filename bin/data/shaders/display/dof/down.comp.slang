@@ -15,83 +15,43 @@ struct PushBlock {
 [[vk::push_constant]] ConstantBuffer<PushBlock> PushConstant_;
 
 [[vk::binding(0, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> imageColor;
-[[vk::binding(1, 0)]] [[vk::image_format("r32f")]] RWTexture2D<float> imageDepth;
+[[vk::binding(1, 0)]] Sampler2D samplerDepth;
 [[vk::binding(2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> imageBright; // yucky, needed for making things happy
 [[vk::binding(3, 0)]] [[vk::image_format("rgba16f")]] globallycoherent RWTexture2D<float4> outImage[MIPS];
-
-[[vk::binding(4, 0)]] RWStructuredBuffer<uint> spdCounter;
 
 struct UBO {
 	float focusDistance;
 	float focusRange;
 	float maxCoC;
 	float nearPlane;
+
+	float speed;
+	float dt;
+	uint autofocus;
+	float skyScale;
 };
-[[vk::binding(5, 0)]] ConstantBuffer<UBO> ubo;
+[[vk::binding(4, 0)]] ConstantBuffer<UBO> ubo;
+[[vk::binding(5, 0)]] RWStructuredBuffer<float> dofFocus;
 
-// FidelityFX' SPD is written for both GLSL and HLSL, Slang takes the latter
-#define A_HLSL 1
-#define A_GPU 1
-#define SPD_NO_WAVE_OPERATIONS 0
-#include "../../ext/ffx_a.h"
-
-groupshared AU1 spd_counter;
-groupshared AF4 spd_intermediate[16][16];
-
-float linearizeDepth( float d ) {
-	return ubo.nearPlane / max(d, 0.000001);
+// distance of a depth from the eye; the sky camera's band is behind the world's, scaled by `skyScale`
+// no sky camera, no scale
+static const float SKY_DEPTH = 1.0e-6;
+float eyeDistance( float d ) {
+	if ( d <= SKY_DEPTH ) return ( ubo.skyScale > 0.0 ? ubo.skyScale : 1.0 ) * SKY_DEPTH * ubo.nearPlane / max( d, 1.0e-12 );
+	return ubo.nearPlane / d;
 }
 
 // 0.0 = perfectly in focus, 1.0 = maximum blur
-float calculateCoC(float depth) {
-	float dist = abs(linearizeDepth(depth) - ubo.focusDistance);
+float calculateCoC(float depth, float focus) {
+	// no depth is the sky picture, not blurred
+	if ( depth <= 0.0 ) return 0.0;
+	float dist = abs(eyeDistance(depth) - focus);
 	float coc = clamp(dist / ubo.focusRange, 0.0, 1.0);
 	return coc * ubo.maxCoC;
 }
 
-AF4 SpdReduce4(AF4 v0, AF4 v1, AF4 v2, AF4 v3);
-
-AF4 SpdLoadSourceImage(ASU2 p, AU1 slice) {
-	int2 size = imageSizeXY(imageColor);
-
-	// sample color and depth
-	float3 c0 = p.x < size.x && p.y < size.y ? imageColor[p + int2(0, 0)].rgb : float3(0.0);
-	float3 c1 = p.x + 1 < size.x && p.y < size.y ? imageColor[p + int2(1, 0)].rgb : float3(0.0);
-	float3 c2 = p.x < size.x && p.y + 1 < size.y ? imageColor[p + int2(0, 1)].rgb : float3(0.0);
-	float3 c3 = p.x + 1 < size.x && p.y + 1 < size.y ? imageColor[p + int2(1, 1)].rgb : float3(0.0);
-
-	float d0 = p.x < size.x && p.y < size.y ? imageDepth[p + int2(0, 0)] : 0.0;
-	float d1 = p.x + 1 < size.x && p.y < size.y ? imageDepth[p + int2(1, 0)] : 0.0;
-	float d2 = p.x < size.x && p.y + 1 < size.y ? imageDepth[p + int2(0, 1)] : 0.0;
-	float d3 = p.x + 1 < size.x && p.y + 1 < size.y ? imageDepth[p + int2(1, 1)] : 0.0;
-
-	// calculate CoC
-	float4 p0 = float4(c0, calculateCoC(d0));
-	float4 p1 = float4(c1, calculateCoC(d1));
-	float4 p2 = float4(c2, calculateCoC(d2));
-	float4 p3 = float4(c3, calculateCoC(d3));
-
-	// store mip 0
-	if (p.x < size.x && p.y < size.y)		 outImage[0][p + int2(0, 0)] = p0;
-	if (p.x + 1 < size.x && p.y < size.y)	 outImage[0][p + int2(1, 0)] = p1;
-	if (p.x < size.x && p.y + 1 < size.y)	 outImage[0][p + int2(0, 1)] = p2;
-	if (p.x + 1 < size.x && p.y + 1 < size.y) outImage[0][p + int2(1, 1)] = p3;
-
-	return SpdReduce4(p0, p1, p2, p3);
-}
-
-AF4 SpdLoad(ASU2 p, AU1 slice) {
-	uint loadMip = min(6u - 1, MIPS - 1);
-	return outImage[loadMip + 1][p];
-}
-
-void SpdStore(ASU2 p, AF4 value, AU1 mip, AU1 slice) {
-	if ( mip + 1 < MIPS ) {
-		outImage[mip + 1][p] = value;
-	}
-}
-
-AF4 SpdReduce4(AF4 v0, AF4 v1, AF4 v2, AF4 v3) {
+// The CoC-weighted mean of four texels, with the greatest of their CoCs
+float4 reduce4(float4 v0, float4 v1, float4 v2, float4 v3) {
 	float maxCoC = max(max(v0.a, v1.a), max(v2.a, v3.a));
 
 	float w0 = v0.a + 0.0001;
@@ -105,23 +65,41 @@ AF4 SpdReduce4(AF4 v0, AF4 v1, AF4 v2, AF4 v3) {
 	return float4(weightedColor, maxCoC);
 }
 
-AF4 SpdLoadIntermediate(AU1 x, AU1 y) { return spd_intermediate[x][y]; }
-void SpdStoreIntermediate(AU1 x, AU1 y, AF4 value) { spd_intermediate[x][y] = value; }
-
-void SpdIncreaseAtomicCounter(AU1 slice) { uint original; InterlockedAdd(spdCounter[0], 1, original); spd_counter = original; }
-AU1 SpdGetAtomicCounter() { return spd_counter; }
-void SpdResetAtomicCounter(AU1 slice) { spdCounter[0] = 0; }
-
-#include "../../ext/ffx_spd.h"
+// first level: each texel reduces four 2x2 blocks, 16x16 group covers 32x32 of the frame
+groupshared float4 tile[33 * 33]; // the colour, and the CoC
 
 [shader("compute")]
-[numthreads(256, 1, 1)]
-void main( uint3 workGroupID : SV_GroupID, uint localInvocationIndex : SV_GroupIndex ) {
-	SpdDownsample(
-		AU2(workGroupID.xy),
-		AU1(localInvocationIndex),
-		AU1(PushConstant_.mips - 1),
-		AU1(PushConstant_.numWorkGroups),
-		AU1(PushConstant_.workGroupOffset)
+[numthreads(16, 16, 1)]
+void main( uint3 groupID : SV_GroupID, uint3 local : SV_GroupThreadID ) {
+	if ( PushConstant_.mips < 2 ) return;
+	const int2 size = imageSizeXY(imageColor);
+	const int2 origin = int2(groupID.xy) * 32;
+	const uint index = local.y * 16 + local.x;
+	const float focus = dofFocus[0];
+
+	for ( uint i = index; i < 33 * 33; i += 256 ) {
+		const int2 q = min(origin + int2(i % 33, i / 33), size - 1);
+		tile[i] = float4(imageColor[q].rgb, calculateCoC(samplerDepth.Load(int3(q, 0)).x, focus));
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	const int2 texel = int2(groupID.xy) * 16 + int2(local.xy);
+	const int2 first = max(size >> 1, int2(1));
+	if ( texel.x >= first.x || texel.y >= first.y ) return;
+
+	float4 v[3][3];
+	[unroll] for ( int y = 0; y < 3; ++y ) {
+		[unroll] for ( int x = 0; x < 3; ++x ) {
+			v[y][x] = tile[(local.y * 2 + y) * 33 + local.x * 2 + x];
+		}
+	}
+
+	// mip 0 is not stored, upsample has it from the frame
+
+	outImage[1][texel] = reduce4(
+		reduce4(v[0][0], v[0][1], v[1][0], v[1][1]),
+		reduce4(v[1][0], v[1][1], v[2][0], v[2][1]),
+		reduce4(v[0][1], v[0][2], v[1][1], v[1][2]),
+		reduce4(v[1][1], v[1][2], v[2][1], v[2][2])
 	);
 }

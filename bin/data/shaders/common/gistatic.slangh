@@ -73,6 +73,12 @@ static uint giDynEpochValue = 0u;
 static bool giDynMovedActive = false;
 static float3 giDynMovedLoWorld = float3( 0 ), giDynMovedHiWorld = float3( 0 );
 bool giDynLive() { return giDynEnabled() && giDynDraws[0] != 0u; }
+// volume is as last frame left it, nothing to clear or rebuild
+bool giDynFrozen() { return ubo.settings.proxies.dynamicFrozen != 0u; }
+// field has settled, redo the staggered passes a sixteenth as often
+static const uint GI_IDLE_SPREAD = 16u;
+bool giFieldIdle() { return ubo.settings.proxies.fieldIdle != 0u; }
+uint giSpread() { return max( giPages[21], 1u ) * ( giFieldIdle() ? GI_IDLE_SPREAD : 1u ); }
 void giDynBegin() {
 	giDynActive = false;
 	giDynMovedActive = false;
@@ -120,6 +126,17 @@ float giDynVoxelDistance( int3 c ) {
 	if ( !giDynInside( c ) ) return giStaticBand();
 	const uint w0 = giDynamic[GI_DYN_W0 + giDynIndex( c )];
 	return ( w0 >> 16 ) == giDynEpochValue ? float( int( w0 << 16 ) >> 16 ) / 32766.0 * giStaticBand() : giStaticBand();
+}
+
+bool giDynVoxelAt( float3 p, out float distance ) {
+	distance = giStaticBand();
+	if ( any( p < giDynLoWorld ) || any( p > giDynHiWorld ) ) return false;
+	const int3 c = int3( floor( p / giStaticVoxelSize() ) ) - giDynBase();
+	if ( !giDynInside( c ) ) return false;
+	const uint w0 = giDynamic[GI_DYN_W0 + giDynIndex( c )];
+	if ( ( w0 >> 16 ) != giDynEpochValue ) return false; // made this frame, or not there
+	distance = float( int( w0 << 16 ) >> 16 ) / 32766.0 * giStaticBand();
+	return true;
 }
 
 // dynamic voxel at a point: bricks first, then the voxel key
@@ -204,9 +221,23 @@ float giStaticDistance( float3 p ) {
 float giDynDistance( float3 p ) {
 	const float voxelSize = giStaticVoxelSize();
 	const float3 q = p / voxelSize - 0.5;
+	const float3 base = floor( q );
+	const float3 f = q - base;
+	const int3 first = int3( base ) - giDynBase();
+	float sum = 0.0;
+	if ( all( first >= 0 ) && all( first < int( GI_DYN_N ) ) && all( ( first & 7 ) < 7 ) ) {
+		if ( !giDynHas( first >> 3 ) ) return giStaticBand();
+		const uint at = GI_DYN_W0 + giDynIndex( first );
+		GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
+			const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
+			const float3 w = lerp( 1.0 - f, f, corner );
+			const uint w0 = giDynamic[at + ( k & 1u ) + 8u * ( ( k >> 1 ) & 1u ) + 64u * ( ( k >> 2 ) & 1u )];
+			sum += w.x * w.y * w.z * ( ( w0 >> 16 ) == giDynEpochValue ? float( int( w0 << 16 ) >> 16 ) / 32766.0 * giStaticBand() : giStaticBand() );
+		}
+		return sum;
+	}
 	{
-		const int3 c0 = int3( floor( q ) ) - giDynBase();
-		const int3 b0 = clamp( c0 >> 3, int3( 0 ), int3( int( GI_DYN_BRICKS ) - 1 ) ), b1 = clamp( ( c0 + 1 ) >> 3, int3( 0 ), int3( int( GI_DYN_BRICKS ) - 1 ) );
+		const int3 b0 = clamp( first >> 3, int3( 0 ), int3( int( GI_DYN_BRICKS ) - 1 ) ), b1 = clamp( ( first + 1 ) >> 3, int3( 0 ), int3( int( GI_DYN_BRICKS ) - 1 ) );
 		bool any_ = false;
 		for ( uint k = 0; k < 8u && !any_; ++k ) {
 			const int3 b = int3( ( k & 1u ) != 0u ? b1.x : b0.x, ( k & 2u ) != 0u ? b1.y : b0.y, ( k & 4u ) != 0u ? b1.z : b0.z );
@@ -214,10 +245,6 @@ float giDynDistance( float3 p ) {
 		}
 		if ( !any_ ) return giStaticBand();
 	}
-	const float3 base = floor( q );
-	const float3 f = q - base;
-	const int3 first = int3( base ) - giDynBase();
-	float sum = 0.0;
 	[loop] for ( uint k = 0; k < 8u; ++k ) {
 		const int3 offset = int3( int( k & 1u ), int( ( k >> 1 ) & 1u ), int( ( k >> 2 ) & 1u ) );
 		const float3 w = lerp( 1.0 - f, f, float3( offset ) );
@@ -288,30 +315,36 @@ GIStaticHit giStaticTraceN( float3 origin, float3 direction, float tMax, uint it
 			t += max( min( toNext.x, min( toNext.y, toNext.z ) ), 1.0e-4 ) + voxelSize * 0.01;
 			continue;
 		}
-		// (what is stepped by is the distance of the voxel the point is in: the voxel itself, with its normal and its material, is only read where the trace ends)
-		bool known; float distance;
-		if ( here ) {
-			const GIStaticVoxel v = giStaticAt( p );
-			known = v.known; distance = v.distance;
-		} else {
+		bool known = false; float distance = band;
+		if ( brick != GI_STATIC_NO_BRICK ) {
 			const int3 local = clamp( int3( floor( p / voxelSize ) ) - cell * 8, int3( 0 ), int3( 7 ) );
 			const int word = int( giVoxels[( brick * 512u + uint( local.x ) + 8u * ( uint( local.y ) + 8u * uint( local.z ) ) ) * 3u] << 16 ) >> 16;
 			known = word != 32767;
 			distance = known ? float( word ) / 32766.0 * band : band;
 		}
+		if ( here ) {
+			float moves;
+			if ( giDynVoxelAt( p, moves ) && ( !known || abs( moves ) < abs( distance ) ) ) { known = true; distance = moves; }
+		}
 		if ( !known ) { t += max( band - voxelSize, voxelSize ); continue; }
 		if ( distance <= voxelSize * 0.75 ) {
 			const GIStaticVoxel v = giStaticAt( p );
 			// refine to where the interpolated field is 0, nearest voxels are too coarse
-			float refined = t;
+			float refined = t, before = 0.0, lowest = 1.0e9;
 			for ( uint k = 0; k < refinements; ++k ) {
 				const float d = giStaticDistance( origin + direction * refined );
+				before = d;
+				lowest = min( lowest, d );
 				if ( abs( d ) < voxelSize * 0.02 ) break;
 				refined += clamp( d, -voxelSize, voxelSize );
 			}
+			const GIStaticVoxel at = giStaticAt( origin + direction * refined );
+			// a ray that grazes the band without meeting it isn't a hit, march on
+			const float after = giStaticDistance( origin + direction * refined );
+			if ( min( lowest, after ) > voxelSize * 0.5 && after >= before ) { t = max( t + voxelSize * 0.25, refined ); continue; }
 			hit.hit = true;
 			hit.t = refined;
-			hit.voxel = giStaticAt( origin + direction * refined );
+			hit.voxel = at;
 			if ( !hit.voxel.known ) hit.voxel = v;
 			return hit;
 		}

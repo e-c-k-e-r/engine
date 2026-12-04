@@ -397,7 +397,7 @@ void uf::Mesh::generateIndirect() {
 			.indexID = 0,
 			.vertexID = 0,
 			.instanceID = 0,
-		//	.materialID = 0,
+		//	.total = 0,
 		//	.objectID = 0,
 			.vertices = vertex.count,
 		});

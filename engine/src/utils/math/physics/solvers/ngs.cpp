@@ -2,10 +2,9 @@
 #include <uf/utils/math/physics/integration.h>
 #include <uf/utils/math/physics/solvers.h>
 
-void impl::solvePositions( uf::stl::vector<pod::Manifold>& manifolds, float dt, uint32_t iterations ) {
-	if ( !uf::physics::settings.ngsPositionSolver ) return;
-	if ( uf::physics::settings.baumgarteCorrectionPercent <= 0 ) return;
-	for ( auto i = 0; i < iterations; ++i ) {
+namespace {
+	// one position correction pass: `percent` of what is beyond the slop up to `limit`, `heldOnly` for static contacts
+	void correct( uf::stl::vector<pod::Manifold>& manifolds, float percent, float limit, bool heldOnly ) {
 		for ( auto& manifold : manifolds ) {
 			auto& a = *manifold.a;
 			auto& b = *manifold.b;
@@ -19,6 +18,7 @@ void impl::solvePositions( uf::stl::vector<pod::Manifold>& manifolds, float dt, 
 			auto& bT = *b.transform;
 
 			if ( a.inverseMass == 0.0f && b.inverseMass == 0.0f ) continue;
+			if ( heldOnly && a.inverseMass != 0.0f && b.inverseMass != 0.0f ) continue;
 
 			for ( auto& c : manifold.points ) {
 				auto ctxA = impl::solverBodyContext( a );
@@ -34,11 +34,11 @@ void impl::solvePositions( uf::stl::vector<pod::Manifold>& manifolds, float dt, 
 
 				float penetration = uf::vector::dot( pA - pB, c.normal );
 
-				float C = std::clamp( penetration - uf::physics::settings.baumgarteCorrectionSlop, 0.0f, uf::physics::settings.maxLinearCorrection );
+				float C = std::clamp( penetration - uf::physics::settings.baumgarteCorrectionSlop, 0.0f, limit );
 				if ( C <= 0.0f ) continue;
 
 				float invMassN = impl::computeEffectiveMass( ctxA, ctxB, row );
-				float lambda = (C / invMassN) * uf::physics::settings.baumgarteCorrectionPercent;
+				float lambda = (C / invMassN) * percent;
 				pod::Vector3f P = c.normal * lambda;
 
 				// apply impulses directly
@@ -74,4 +74,13 @@ void impl::solvePositions( uf::stl::vector<pod::Manifold>& manifolds, float dt, 
 			}
 		}
 	}
+}
+
+void impl::solvePositions( uf::stl::vector<pod::Manifold>& manifolds, float dt, uint32_t iterations ) {
+	if ( !uf::physics::settings.ngsPositionSolver ) return;
+	if ( uf::physics::settings.baumgarteCorrectionPercent <= 0 ) return;
+	for ( uint32_t i = 0; i < iterations; ++i ) ::correct( manifolds, uf::physics::settings.baumgarteCorrectionPercent, uf::physics::settings.maxLinearCorrection, false );
+	// what doesn't move has the last word in full: corrections between moving bodies are of the depth one is in the other
+	// a prop pressed down had the floor correct it by the little the floor was pushed in, so it sank
+	::correct( manifolds, 1.0f, 0.5f, true );
 }

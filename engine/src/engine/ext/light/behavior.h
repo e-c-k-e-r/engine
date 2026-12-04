@@ -37,6 +37,24 @@ namespace ext {
 				bool rendered = false;
 				bool external = false;
 			} renderer;
+			// shadow map state: last drawn frame, light and cascade key, whether something changed in reach
+			struct {
+				uint64_t frame = 0;
+				uint64_t key = 0;
+				bool dirty = true;
+			} drawn;
 		);
+		// draw never-drawn maps first, then changed ones starved `starve` frames, then the rest nearest first, up to `budget`
+		struct ShadowCandidate {
+			size_t index = 0;
+			bool never = false; // not drawn yet
+			bool dirty = false;
+			uint64_t drawn = 0; // when it was (a frame)
+		};
+		// makes the views of the light's shadow map (see the tick)
+		void updateViews( uf::Entity& light );
+		uf::stl::vector<size_t> chooseRedraws( const uf::stl::vector<ShadowCandidate>& candidates, size_t budget, uint64_t now, uint64_t starve );
+		// where a sun's cascades are for an eye, snapped to map texels: same key within a texel
+		uint64_t cascadeKey( const uf::stl::vector<float>& cascades, const pod::Quaternion<>& orientation, const pod::Vector3f& eye, size_t resolution );
 	}
 }

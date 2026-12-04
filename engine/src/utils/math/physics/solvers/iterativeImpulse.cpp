@@ -39,16 +39,18 @@ void impl::iterativeImpulseSolver( pod::PhysicsBody& a, pod::PhysicsBody& b, pod
 // separating velocity is decided once from the arrival velocity: read each pass, the first bounced the pair and the second took the bounce back out
 void impl::prepareRestitution( pod::PhysicsBody& a, pod::PhysicsBody& b, pod::Contact& contact, float dt ) {
 	contact.restitutionVelocity = 0.0f;
+	contact.approach = 0.0f;
 	if ( a.inverseMass == 0.0f && b.inverseMass == 0.0f ) return;
-
-	float e = impl::combineMaterial( a.material.restitutionCombine, b.material.restitutionCombine, a.material.restitution, b.material.restitution );
-	if ( e <= 0.0f ) return;
 
 	auto rA = contact.point - impl::getPosition( a, true );
 	auto rB = contact.point - impl::getPosition( b, true );
 	auto vA = a.velocity + uf::vector::cross( a.angularVelocity, rA );
 	auto vB = b.velocity + uf::vector::cross( b.angularVelocity, rB );
 	float velAlongNormal = uf::vector::dot( vB - vA, contact.normal );
+	if ( velAlongNormal < 0.0f ) contact.approach = -velAlongNormal;
+
+	float e = impl::combineMaterial( a.material.restitutionCombine, b.material.restitutionCombine, a.material.restitution, b.material.restitution );
+	if ( e <= 0.0f ) return;
 
 	// gravity and settling are not impacts, nothing bounces under the threshold
 	auto gA = uf::physics::getGravity( a );

@@ -1,5 +1,6 @@
 #include "behavior.h"
 #include <optional>
+#include <chrono>
 
 #include <uf/utils/time/time.h>
 #include <uf/engine/gi/static.h>
@@ -473,7 +474,6 @@ namespace {
 					renderMode.metadata.limiter.execute = false;
 				}
 			}
-			if ( metadata.power <= 0 ) continue;
 			auto flatten = uf::transform::flatten( entity->getComponent<pod::Transform<>>() );
 			SceneLight& info = entities.emplace_back(SceneLight{
 				.entity = entity,
@@ -484,7 +484,7 @@ namespace {
 				.distance = uf::vector::magnitude( uf::vector::subtract( flatten.position, controllerTransform.position ) ),
 				.bias = metadata.bias,
 				.type = metadata.type,
-				.shadows = metadata.shadows && hasRT,
+				.shadows = metadata.shadows && hasRT && metadata.power > 0,
 				.global = metadata.global,
 			});
 			if ( std::abs(metadata.type) == 2 ) {
@@ -504,6 +504,8 @@ namespace {
 			}
 		}
 	}
+
+	constexpr uint64_t SHADOW_STARVE_FRAMES = 30;
 
 	// closest lights first, only so many keep shadow maps
 	void chooseShadowedLights( uf::Object& self, SceneLights& lights ) {
@@ -534,13 +536,41 @@ namespace {
 			if ( shadowCount-- <= 0 ) info.shadows = false;
 			else if ( info.entity->hasComponent<uf::renderer::RenderTargetRenderMode>() && info.entity->getComponent<ext::LightBehavior::Metadata>().renderer.mode == "in-range" ) updates.emplace_back( idx );
 		}
-		// as many are drawn a frame as `update` says, nearest first, but a map that was never drawn goes before the ones that were: until it is drawn its light has no shadow
-		std::stable_partition( updates.begin(), updates.end(), [&]( size_t idx ){ return !entities[idx].entity->getComponent<uf::renderer::RenderTargetRenderMode>().executed; } );
+		auto& storage = uf::graph::getStorage( *this );
+		auto& scene = uf::scene::getCurrentScene();
+		const pod::Vector3f eye = uf::transform::flatten( scene.getCamera( scene.getController() ).getTransform() ).position;
+		const size_t now = uf::time::frame;
+		uf::stl::vector<ext::LightBehavior::ShadowCandidate> candidates;
 		for ( auto idx : updates ) {
-			if ( shadowUpdateThreshold-- <= 0 ) break;
+			auto& info = entities[idx];
+			auto& renderMode = info.entity->getComponent<uf::renderer::RenderTargetRenderMode>();
+			auto& lightMetadata = info.entity->getComponent<ext::LightBehavior::Metadata>();
+			const bool sun = std::abs(info.type) == 4;
+			// where the light is, and where it points (what its cone and its box are made of)
+			uint64_t key = 0xCBF29CE484222325ull;
+			const auto mix = [&]( float value ) { uint32_t bits; std::memcpy( &bits, &value, sizeof(bits) ); key = ( key ^ bits ) * 0x100000001B3ull; };
+			mix( info.position.x ); mix( info.position.y ); mix( info.position.z ); mix( info.direction.x ); mix( info.direction.y ); mix( info.direction.z ); mix( info.range ); mix( info.cosOuter );
+			// what the map reaches: the light's range, and a sun's the cascades about the eye
+			pod::Vector4f reach = { info.position.x, info.position.y, info.position.z, info.range };
+			if ( sun ) {
+				const auto& cascades = lightMetadata.cascades;
+				key = ( key ^ ext::LightBehavior::cascadeKey( cascades, uf::transform::flatten( info.entity->getComponent<pod::Transform<>>() ).orientation, eye, renderMode.width ) ) * 0x100000001B3ull;
+				reach = { eye.x, eye.y, eye.z, cascades.empty() ? 1.0e9f : cascades.back() * 1.02f + std::max( cascades.back() * 2.0f, 80.0f ) };
+			}
+			const bool never = !renderMode.executed;
+			auto& drawn = lightMetadata.drawn;
+			if ( !metadata.shadow.cache || never || drawn.key != key || ( metadata.shadow.refresh > 0 && now - drawn.frame >= metadata.shadow.refresh ) || uf::graph::changedWithin( storage, reach ) ) drawn.dirty = true;
+			candidates.emplace_back( ext::LightBehavior::ShadowCandidate{ idx, never, drawn.dirty, metadata.shadow.cache ? uint64_t( drawn.frame ) : 0ull } );
+			drawn.key = key;
+		}
+		for ( auto idx : ext::LightBehavior::chooseRedraws( candidates, shadowUpdateThreshold > 0 ? size_t( shadowUpdateThreshold ) : 0, now, SHADOW_STARVE_FRAMES ) ) {
 			auto& renderMode = entities[idx].entity->getComponent<uf::renderer::RenderTargetRenderMode>();
+			ext::LightBehavior::updateViews( *entities[idx].entity ); // the map is of the light where it is now
 			renderMode.execute = true;
 			renderMode.metadata.limiter.execute = true;
+			auto& drawn = entities[idx].entity->getComponent<ext::LightBehavior::Metadata>().drawn;
+			drawn.frame = now;
+			drawn.dirty = false;
 		}
 		// a map not drawn yet holds garbage, do not read it
 		for ( auto& info : entities ) {
@@ -559,6 +589,8 @@ namespace {
 		constexpr uint32_t MODE_SPLIT = 0;
 		constexpr uint32_t MODE_CUBEMAP = 1;
 		constexpr uint32_t MODE_SEPARATE_2DS = 2;
+		size_t active = 0;
+		const auto room = [&]( float power ) { return storage.lights.size() < 256 && ( power <= 0.0f || active < metadata.light.max ); };
 
 		for ( uint32_t i = 0; i < entities.size(); ++i ) {
 			auto& info = entities[i];
@@ -614,12 +646,13 @@ namespace {
 				}
 			}
 
-			if ( storage.lights.size() < metadata.light.max ) {
+			if ( room( info.intensity ) ) {
 				auto& lightCamera = entity->getComponent<uf::Camera>();
 
 				if ( !info.shadows ) boundIndexMap = -1;
 
 				if ( boundTypeMap > MODE_SPLIT && views == 6 ) {
+					if ( info.intensity > 0.0f ) ++active;
 					storage.lights.emplace_back(pod::Light{
 						.view = lightCamera.getView(0),
 						.projection = lightCamera.getProjection(0),
@@ -641,10 +674,11 @@ namespace {
 					// a sun with cascades has an entry each, lighting between its distance and the next one's
 					const uf::stl::vector<float>* cascades = hasRT && std::abs(info.type) == 4 && views > 1 ? &entity->getComponent<ext::LightBehavior::Metadata>().cascades : nullptr;
 					for ( size_t view = 0; view < views; ++view ) {
-						if ( storage.lights.size() >= metadata.light.max ) break;
+						if ( !room( info.intensity ) ) break;
 						const float cascadeNear = cascades && view > 0 && view - 1 < cascades->size() ? (*cascades)[view - 1] : 0.0f;
 						const float cascadeFar = !cascades ? 0.0f : ( view + 1 < views && view < cascades->size() ? (*cascades)[view] : 1.0e9f );
 
+						if ( info.intensity > 0.0f ) ++active;
 						storage.lights.emplace_back(pod::Light{
 							.view = hasRT ? lightCamera.getView(view) : uf::matrix::identity(),
 							.projection = hasRT ? lightCamera.getProjection(view) : uf::matrix::identity(),
@@ -683,6 +717,13 @@ namespace {
 		}
 		
 		storage.buffers.light.update( (const void*) storage.lights.data(), storage.lights.size() * sizeof(pod::Light) );
+		{
+			static uint64_t before = 0;
+			uf::gi::setLightEpoch( uf::gi::lightEpoch( storage.lights.data(), storage.lights.size() ) );
+			uf::gi::wantLightWords( storage.lights.size() );
+			const uint64_t now = uf::gi::lightsHash( storage.lights.data(), storage.lights.size() );
+			if ( now != before ) { before = now; uf::gi::fieldTouched(); }
+		}
 	}
 
 #endif
@@ -921,10 +962,13 @@ void ext::ExtSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 	/*this->*/shadow.samples = serializer["light"]["shadows"]["samples"].as(/*this->*/shadow.samples);
 	/*this->*/shadow.max = serializer["light"]["shadows"]["max"].as(/*this->*/shadow.max);
 	/*this->*/shadow.update = serializer["light"]["shadows"]["update"].as(/*this->*/shadow.update);
+	/*this->*/shadow.refresh = serializer["light"]["shadows"]["refresh"].as(/*this->*/shadow.refresh);
+	/*this->*/shadow.cache = serializer["light"]["shadows"]["cache"].as(/*this->*/shadow.cache);
 	/*this->*/shadow.typeMap = serializer["light"]["shadows"]["map type"].as(/*this->*/shadow.typeMap);
 
 	/*this->*/light.enabled = serializer["light"]["enabled"].as(/*this->*/light.enabled) && serializer["light"]["enabled"].as(/*this->*/light.enabled);
 	/*this->*/light.max = serializer["light"]["max"].as(/*this->*/light.max);
+	/*this->*/light.max = std::min<uint32_t>( /*this->*/light.max, 256u );
 	/*this->*/light.ambient = uf::vector::decode( serializer["light"]["ambient"], /*this->*/light.ambient);
 
 //	if ( uf::renderer::settings::pipelines::fsr ) serializer["light"]["exposure"] = 1;
@@ -939,6 +983,8 @@ void ext::ExtSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 	/*this->*/dof.distance = serializer["light"]["dof"]["distance"].as(/*this->*/dof.distance);
 	/*this->*/dof.range = serializer["light"]["dof"]["range"].as(/*this->*/dof.range);
 	/*this->*/dof.maxCoc = serializer["light"]["dof"]["maxCoc"].as(/*this->*/dof.maxCoc);
+	/*this->*/dof.autofocus = serializer["light"]["dof"]["autofocus"].as(/*this->*/dof.autofocus);
+	/*this->*/dof.speed = serializer["light"]["dof"]["speed"].as(/*this->*/dof.speed);
 
 	/*this->*/fog.color = uf::vector::decode( serializer["light"]["fog"]["color"], /*this->*/fog.color );
 	/*this->*/fog.stepScale = serializer["light"]["fog"]["step scale"].as( /*this->*/fog.stepScale );
@@ -1075,7 +1121,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		if ( shader.hasUniform("UBO") ) shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
 	}
 
-	if ( uf::renderer::settings::pipelines::dof && metadata.dof.outOfDate && graphic.material.hasShader("compute", "dof-down") ) {
+	if ( uf::renderer::settings::pipelines::dof && graphic.material.hasShader("compute", "dof-down") ) {
 		auto& shader = graphic.material.getShader("compute", "dof-down");
 
 		struct UniformDescriptor {
@@ -1083,6 +1129,11 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			float range;
 			float maxCoc;
 			float nearPlane;
+
+			float speed;
+			float dt;
+			uint32_t autofocus;
+			float skyScale;
 		};
 
 	#if UF_USE_FFX_FSR || UF_USE_FFX_SDK
@@ -1091,15 +1142,32 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		auto projection = camera.getProjection();
 	#endif
 
-		UniformDescriptor uniforms = {
-			.distance = metadata.dof.distance,
-			.range = metadata.dof.range,
-			.maxCoc = projection(2,3),
-			.nearPlane = metadata.dof.maxCoc,
-		};
+		// depth to distance needs the camera's near plane, which is the identity when the scene is made, so check every frame
+		const float nearPlane = projection(2,3);
+		if ( nearPlane > 0.0f ) {
+			const uint64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now().time_since_epoch() ).count();
+			const float dt = metadata.dof.last ? std::clamp( float( double( now - metadata.dof.last ) * 1.0e-9 ), 0.0f, 0.25f ) : 0.0f;
+			metadata.dof.last = now;
+			if ( metadata.dof.skyFrame == 0 || uf::time::frame - metadata.dof.skyFrame >= 120 ) {
+				metadata.dof.skyFrame = std::max<size_t>( uf::time::frame, 1 );
+				if ( auto entity = this->findByName("sky_camera") ) metadata.dof.skyScale = entity->getComponent<uf::Serializer>()["valve"]["scale"].as<float>(16.0f);
+				else metadata.dof.skyScale = 0.0f;
+			}
+			UniformDescriptor uniforms = {
+				.distance = metadata.dof.distance,
+				.range = metadata.dof.range,
+				.maxCoc = metadata.dof.maxCoc,
+				.nearPlane = nearPlane,
+				.speed = metadata.dof.speed,
+				.dt = dt,
+				.autofocus = metadata.dof.autofocus ? 1u : 0u,
+				.skyScale = metadata.dof.skyScale,
+			};
 
-		metadata.dof.outOfDate = false;
-		if ( shader.hasUniform("UBO") ) shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
+			metadata.dof.nearPlane = nearPlane;
+			metadata.dof.outOfDate = false;
+			if ( shader.hasUniform("UBO") ) shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
+		}
 	}
 
 	struct UniformDescriptor {
@@ -1186,9 +1254,11 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 				alignas(16) pod::Vector4f rotation[uf::gi::PROXIES];
 				alignas(16) pod::Vector4f albedo[uf::gi::PROXIES];
 				alignas(4) uint32_t count;
-				alignas(4) uint32_t padding1;
-				alignas(4) uint32_t padding2;
-				alignas(4) uint32_t padding3;
+				alignas(4) uint32_t dynamicFrozen;
+				alignas(4) uint32_t fieldIdle;
+				alignas(4) uint32_t lightEpoch;
+				alignas(4) uint32_t lightTick;
+				alignas(4) uint32_t padding4, padding5, padding6;
 			} proxies;
 		} settings;
 	};
@@ -1290,7 +1360,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			};
 		}
 		uniforms.settings.lengths = UniformDescriptor::Settings::Lengths{
-			.lights = MIN( storage.lights.size(), metadata.light.max ),
+			.lights = storage.lights.size(),
 			.materials = MIN( storage.materials.keys.size(), metadata.max.textures2D ),
 			.textures = MIN( storage.textures.keys.size(), metadata.max.textures2D ),
 			.drawCommands = MIN( 0, metadata.max.textures2D ),
@@ -1342,6 +1412,17 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		};
 		uniforms.settings.proxies = {};
 		uniforms.settings.proxies.count = uf::gi::gatherProxies( uniforms.settings.proxies.center, uniforms.settings.proxies.extent, uniforms.settings.proxies.rotation, uniforms.settings.proxies.albedo, uf::gi::PROXIES, camera.getEye( 0 ) );
+		uniforms.settings.proxies.dynamicFrozen = uf::gi::dynamicFrozen( camera.getEye( 0 ), frameTick == 0xFFFFFFFFu ) ? 1u : 0u;
+		uniforms.settings.proxies.lightEpoch = uf::gi::lightMasksOn() ? uf::gi::currentLightEpoch() : 0u;
+		uniforms.settings.proxies.lightTick = uint32_t( uf::time::frame );
+		{
+			uint64_t inputs = uf::gi::proxiesHash( uniforms.settings.proxies.center, uniforms.settings.proxies.extent, uniforms.settings.proxies.rotation, uniforms.settings.proxies.albedo, uniforms.settings.proxies.count );
+			const auto& lighting = uniforms.settings.lighting;
+			const float ambient[3] = { lighting.ambient[0], lighting.ambient[1], lighting.ambient[2] };
+			for ( float value : ambient ) { uint32_t bits; std::memcpy( &bits, &value, sizeof(bits) ); inputs = inputs * 0x100000001B3ull + bits; }
+			inputs = inputs * 0x100000001B3ull + lighting.useLightmaps; inputs = inputs * 0x100000001B3ull + lighting.maxShadows; inputs = inputs * 0x100000001B3ull + lighting.shadowSamples;
+			uniforms.settings.proxies.fieldIdle = uf::gi::fieldIdle( inputs, frameTick == 0xFFFFFFFFu ) ? 1u : 0u;
+		}
 	}
 
 	// rewrite the descriptor sets only when what they point at changed (a different count, view, sampler or layout in any slot: `changed`, above).

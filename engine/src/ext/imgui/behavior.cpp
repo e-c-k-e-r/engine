@@ -23,12 +23,11 @@ void ext::ImguiBehavior::initialize( uf::Object& self ) {
 	auto& metadataJson = this->getComponent<uf::Serializer>();
 
 #if UF_USE_IMGUI
+	++ext::imgui::menus; // (a menu that shows the panels is open: see ext::imgui::tick)
 	this->addHook( "gui:IMGUI.tick", [&](){
 		tick( self );
 	} );
 #endif
-
-	::consoleWindow.position.x = uf::renderer::settings::width - ::consoleWindow.size.x;
 
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
 }
@@ -36,7 +35,7 @@ void ext::ImguiBehavior::tick( uf::Object& self ) {
 #if UF_USE_IMGUI
 	// console window
 	{
-		bool opened;
+		bool opened = true;
 		::consoleWindow.Draw("Console", opened);
 	}
 	// thread metrics window
@@ -49,7 +48,11 @@ void ext::ImguiBehavior::tick( uf::Object& self ) {
 void ext::ImguiBehavior::render( uf::Object& self ){
 
 }
-void ext::ImguiBehavior::destroy( uf::Object& self ){}
+void ext::ImguiBehavior::destroy( uf::Object& self ){
+#if UF_USE_IMGUI
+	--ext::imgui::menus;
+#endif
+}
 void ext::ImguiBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
 }
 void ext::ImguiBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){

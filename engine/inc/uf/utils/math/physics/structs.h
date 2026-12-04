@@ -192,19 +192,19 @@ namespace pod {
 	};
 
 	// this /could/ mirror the above joint-based constraints
-	// but a lot of the code initializes contact structs as Contact{ point, normal, depth }, which would not easily align with the above structs
+	// every member has a value, unset friction directions were stack garbage (NaN)
 	struct Contact {
-		pod::Vector3f point;
-		pod::Vector3f normal;
-		float penetration;
+		pod::Vector3f point = {};
+		pod::Vector3f normal = {};
+		float penetration = 0.0f;
 
-		pod::Vector3f localA;
-		pod::Vector3f localB;
+		pod::Vector3f localA = {};
+		pod::Vector3f localB = {};
 
 		// warm-start cached values
 		int lifetime = 0;
-		pod::Vector3f tangent;
-		pod::Vector3f tangent2;
+		pod::Vector3f tangent = {};
+		pod::Vector3f tangent2 = {};
 		float accumulatedNormalImpulse = 0.0f;
 		float accumulatedTangentImpulse = 0.0f; // along tangent
 		float accumulatedTangentImpulse2 = 0.0f; // along tangent2
@@ -212,6 +212,7 @@ namespace pod {
 		float accumulatedRollingImpulse2 = 0.0f; // ...and about tangent2
 		float accumulatedSpinImpulse = 0.0f;
 		float accumulatedPseudoImpulse = 0.0f;
+		float approach = 0.0f;
 		float restitutionVelocity = 0.0f;
 	
 		uint32_t featureA = (uint32_t)(-1);
@@ -407,6 +408,7 @@ namespace pod {
 		pod::Vector3f point = {};
 		pod::Vector3f normal = {};
 		float impulse = 0;
+		float approach = 0;
 
 		uint32_t featureA = (uint32_t)(-1);
 		uint32_t featureB = (uint32_t)(-1);

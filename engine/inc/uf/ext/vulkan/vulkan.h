@@ -146,6 +146,7 @@ namespace ext {
 				extern UF_API bool vsync;
 				extern UF_API bool hdr;
 				extern UF_API bool culling;
+				extern UF_API bool occlusion;
 				extern UF_API bool bloom;
 				extern UF_API bool dof;
 				extern UF_API bool rt;

@@ -178,6 +178,7 @@ UF_LUA_REGISTER_USERTYPE(pod::CollisionEvent,
 	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::point),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::normal),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::impulse),
+	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::approach),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::featureA),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::featureB)
 )

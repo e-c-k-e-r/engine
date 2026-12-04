@@ -1,0 +1,23 @@
+{
+	"name": "HUD Crosshair",
+	"type": "Gui",
+	"ignore": false,
+	// (a texture in the middle of the screen: swap ./textures/crosshair.png for another, a Source one or a dot, and `color` tints it; `scale` is its size, and `scaling` keeps it square at any window)
+	"assets": [
+		"./textures/crosshair.png"
+	],
+	"transform": {
+		"position": [ 0, 0, 0 ],
+		"rotation": {
+			"axis": [ 0, 0, 1 ],
+			"angle": 0
+		},
+		"scale": [ 0.1, 0.1, 1 ]
+	},
+	"metadata": {
+		"clickable": false,
+		"hoverable": false,
+		"color": [ 1, 1, 1, 0.9 ],
+		"scaling": "relative-x"
+	}
+}

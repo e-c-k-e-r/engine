@@ -44,7 +44,9 @@
 [[vk::binding(7, 0)]] [[vk::image_format("rgba16f")]] RWTexture2DArray<float4> imageColor;
 [[vk::binding(8, 0)]] [[vk::image_format("rgba16f")]] RWTexture2DArray<float4> imageBright;
 [[vk::binding(9, 0)]] [[vk::image_format("rg16f")]] RWTexture2DArray<float2> imageMotion;
+#if MULTISAMPLING
 [[vk::binding(10, 0)]] [[vk::image_format("r32f")]] RWTexture2DArray<float> imageDepthResolved;
+#endif
 
 struct PushBlock {
 	uint pass;
@@ -114,10 +116,15 @@ typealias Joint = column_major float4x4;
 [[vk::binding(34, 0)]] StructuredBuffer<uint> giDynDraws;
 [[vk::binding(35, 0)]] RWStructuredBuffer<uint> giDynamic;
 [[vk::binding(36, 0)]] RWStructuredBuffer<uint2> giDynRadiance;
+// what the grid gives a pixel, for one pixel in four (giScreenPass, common/giradiance.slangh)
+[[vk::binding(37, 0)]] RWStructuredBuffer<uint4> giScreen;
+// which of the lights can be seen from each voxel of the grid (common/lightmasks.slangh)
+[[vk::binding(38, 0)]] RWStructuredBuffer<uint> giLightMask;
 #endif
 
 
 #include "../../../common/functions.slangh"
+#include "../../../common/lightmasks.slangh"
 #include "../../../common/fog.slangh"
 #include "../../../common/light.slangh"
 #include "../../../common/shadows.slangh"
@@ -128,6 +135,7 @@ typealias Joint = column_major float4x4;
 	static bool giDebugSuppressed = false;
 	bool giStaticPresent() { return false; }
 	bool giStaticCovers( float3 p ) { return false; }
+	static bool giAmbientInstead = false;
 	void giDynBegin() {}
 #endif
 #if RT
@@ -326,6 +334,45 @@ void populateSurface() {
 
 }
 
+#if GI && !MULTISAMPLING
+// light the grid gives a pixel, for one in n by n, unmade is distance 0
+void giScreenPass( uint2 at ) {
+	const uint2 half_ = giScreenHalf();
+	if ( at.x >= half_.x || at.y >= half_.y ) return;
+	const uint index = at.x + half_.x * at.y;
+	const uint2 size = uint2( imageSizeXY( imageColor ) );
+	globalInvocationID = uint3( min( at * giScreenFactor(), size - 1u ), 0u );
+	uint4 made = uint4( 0, 0, 0, 0 );
+	giDynBegin();
+	populateSurface();
+	const uint2 id = IMAGE_LOAD(samplerId).xy;
+	if ( id.x != 0 && id.y != 0 && !surface.material.lightmapped && giStaticCovers( surface.position.world ) ) {
+		const float3 P = surface.position.world, N = surface.normal.world;
+		const float4 d = giDiffuseAt( P, N, P + N * ( giStaticVoxelSize() * 1.5 ) );
+		const float2 oct = encodeNormals( N );
+		made = uint4( giPack( d ), f32tof16( oct.x ) | ( f32tof16( oct.y ) << 16 ), asuint( max( length( surface.position.eye ), 1.0e-3 ) ) );
+	} else if ( id.x != 0 && id.y != 0 && surface.material.lightmapped && surface.object.flags.x == 0 && asfloat( giPages[17] ) <= 0.0 && giStaticCovers( surface.position.world ) ) {
+		const float3 P = surface.position.world, N = surface.normal.world;
+		const float4 b = giDynBounce( P + N * ( giStaticVoxelSize() * 1.5 ), N );
+		const float2 oct = encodeNormals( N );
+		made = uint4( giPack( b ), f32tof16( oct.x ) | ( f32tof16( oct.y ) << 16 ), asuint( max( length( surface.position.eye ), 1.0e-3 ) ) | GI_SCREEN_BOUNCE );
+	}
+	giScreen[index] = made;
+}
+#endif
+
+// lights of this tile, has barriers so every thread of the group comes here
+#if LIGHT_TILES
+void tileLights() {
+	const uint2 renderSize = uint2( imageSizeXY( imageColor ) );
+	const bool inside = globalInvocationID.x < renderSize.x && globalInvocationID.y < renderSize.y && !USE_SKYBOX_ON_DIVERGENCE;
+	const bool sky = inside && surface.object.flags.x != 0;
+	tileBuild( ( globalInvocationID.x & 15u ) | ( ( globalInvocationID.y & 15u ) << 4u ), inside && !sky, sky, !surface.material.lightmapped, surface.position.world, length( surface.position.world - surface.ray.origin ) );
+}
+#else
+void tileLights() {}
+#endif
+
 #include "../../../common/ambient.slangh"
 
 void directLighting() {
@@ -338,8 +385,12 @@ void directLighting() {
 #endif
 
 	surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
-	if ( !surface.material.lightmapped && !giStaticCovers( surface.position.world ) ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
+	if ( !surface.material.lightmapped && ( !giStaticCovers( surface.position.world ) || giAmbientInstead ) ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
 	surface.light.rgb += surface.material.indirect.rgb; // add indirect lighting
+#if GI
+	lightMaskBase = LIGHT_NO_MASK;
+	if ( !surface.material.lightmapped && surface.object.flags.x == 0 && giStaticPresent() ) lightMaskBase = giLightMaskAt( surface.position.world + surface.normal.world * ( giStaticVoxelSize() * 0.75 ) );
+#endif
 #if PBR
 	pbr();
 #elif LAMBERT

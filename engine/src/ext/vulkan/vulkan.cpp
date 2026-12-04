@@ -87,6 +87,7 @@ bool ext::vulkan::settings::pipelines::deferred = true;
 bool ext::vulkan::settings::pipelines::vsync = true;
 bool ext::vulkan::settings::pipelines::hdr = true;
 bool ext::vulkan::settings::pipelines::culling = false;
+bool ext::vulkan::settings::pipelines::occlusion = false;
 bool ext::vulkan::settings::pipelines::bloom = false;
 bool ext::vulkan::settings::pipelines::dof = false;
 bool ext::vulkan::settings::pipelines::rt = false;

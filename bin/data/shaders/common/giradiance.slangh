@@ -98,7 +98,7 @@ void giLitPass( uint index, uint kind, uint tick ) {
 	if ( kind == 0u ) {
 		if ( index >= giPages[11] ) return;
 		// a part of the voxels each frame, in runs of 64 so a whole wave does or doesn't
-		if ( tick != 0xFFFFFFFFu && ( ( index >> 6u ) + tick ) % max( giPages[21], 1u ) != 0u ) return;
+		if ( tick != 0xFFFFFFFFu && ( ( index >> 6u ) + tick ) % giSpread() != 0u ) return;
 		const uint voxelIndex = giSurface[index];
 		brick = voxelIndex / 512u; local = voxelIndex % 512u;
 		const uint3 packed = giVoxelWords( voxelIndex );
@@ -110,13 +110,15 @@ void giLitPass( uint index, uint kind, uint tick ) {
 		const int3 cell = giBrickCell( brick );
 		const int3 l = int3( int( local & 7u ), int( ( local >> 3 ) & 7u ), int( local >> 6 ) );
 		world = ( float3( cell * 8 + l ) + 0.5 ) * voxelSize - normal * distance; // the voxel's centre, put on the surface
+		const float far = asfloat( giPages[24] );
+		if ( far > 0.0 && tick != 0xFFFFFFFFu && length( world - ubo.eyes[0].eyePos.xyz ) > far && ( ( index >> 6u ) + tick ) % ( giSpread() * 4u ) != 0u ) return;
 	} else if ( kind == 1u ) {
 		if ( !giDynLive() ) return;
 		const uint w0 = giDynamic[GI_DYN_W0 + index];
 		const int distance = int( w0 << 16 ) >> 16;
 		if ( ( w0 >> 16 ) != giDynEpochValue || abs( distance ) > int( round( 0.75 * voxelSize / giStaticBand() * 32766.0 ) ) ) { giDynRadiance[index] = uint2( 0u, 0u ); return; }
 		// a part of the surface voxels per frame, in runs of 64, each every `spread` frames
-		if ( tick != 0xFFFFFFFFu && ( ( index >> 6u ) + tick ) % max( giPages[21], 1u ) != 0u ) return;
+		if ( tick != 0xFFFFFFFFu && ( ( index >> 6u ) + tick ) % giSpread() != 0u ) return;
 		const uint w1 = giDynamic[GI_DYN_W1 + index];
 		material = w1 >> 16;
 		normal = giStaticDecodeNormal( w1 & 0xFFFFu );
@@ -182,7 +184,9 @@ void giLitPass( uint index, uint kind, uint tick ) {
 		baked = decodeRGBE( sampleTexture( lightmapTexture, st, 0.0 ) ).rgb;
 	}
 
+	lightMaskBase = kind == 0u ? giLightMaskOfVoxel( brick * 512u + local ) : LIGHT_NO_MASK;
 	lambert();
+	lightMaskBase = LIGHT_NO_MASK;
 	if ( surface.material.lightmapped ) {
 		const float3 F0 = lerp( float3( 0.04 ), albedo, metallic );
 		surface.light.rgb += ( float3( 1.0 ) - F0 ) * ( 1.0 - metallic ) * albedo * baked;
@@ -203,10 +207,106 @@ void giLitPass( uint index, uint kind, uint tick ) {
 	else giCascades[GI_PROXY_BASE + index] = giPack( float4( radiance, 1.0 ) );
 }
 
+// Which of the lights can be seen from the voxels (pass 22, before they are lit): a thread is a voxel of a brick, and in a frame there are 512 / GI_LIGHT_SPREAD of the voxels of a brick that have their turn (see
+// uf::gi::lightEpoch): they are all made in that many frames, and the passes that read a mask take every light for a voxel that has none yet. The mask has a bit for each light of the buffer: one that moves, and a sun, is always
+// there; the others by whether a ray from the nearest point of the voxel's surface, or from the four points a voxel's width about it, goes to the light through the field (not to its place: the last half metre may be the lamp it
+// is in). The field is the static world's: what moves is not in the mask, and has the shadow maps (the lights that have maps are what gives the edge of a shadow its softness: a mask only leaves out what cannot be seen at all)
+static const uint GI_LIGHT_SPREAD = 256u;
+// whether something solid is in the way of a ray through the static field
+float giLightRay( float3 origin, float3 direction, float tMax ) {
+	const float brickSize = giStaticBrickSize(), voxelSize = giStaticVoxelSize();
+	const float3 d = float3( abs( direction.x ) < 1.0e-6 ? 1.0e-6 : direction.x, abs( direction.y ) < 1.0e-6 ? 1.0e-6 : direction.y, abs( direction.z ) < 1.0e-6 ? 1.0e-6 : direction.z );
+	float t = 0.0;
+	int3 seen = int3( 0x7FFFFFFF );
+	uint brick = GI_STATIC_NO_BRICK;
+	for ( uint i = 0u; i < 96u && t < tMax; ++i ) {
+		const float3 p = origin + direction * t;
+		const int3 cell = int3( floor( p / brickSize ) );
+		if ( any( cell != seen ) ) { seen = cell; brick = giStaticBrickAt( cell ); }
+		if ( brick == GI_STATIC_NO_BRICK ) {
+			const float3 next = ( float3( cell ) + float3( d.x > 0 ? 1.0 : 0.0, d.y > 0 ? 1.0 : 0.0, d.z > 0 ? 1.0 : 0.0 ) ) * brickSize;
+			const float3 toNext = ( next - p ) / d;
+			t += max( min( toNext.x, min( toNext.y, toNext.z ) ), 1.0e-4 ) + voxelSize * 0.01;
+			continue;
+		}
+		const float distance = giStaticWorldDistance( p );
+		if ( distance < voxelSize * 0.16 ) return t;
+		t += max( distance * 0.9, voxelSize * 0.25 );
+	}
+	return -1.0;
+}
+// whether a light is visible from a point, or from a voxel around it
+bool giLightVisible( Light light, float3 surfacePoint, float3 normal ) {
+	if ( light.type <= 0 || isDirectional( light ) ) return true;
+	const float voxelSize = giStaticVoxelSize();
+	const float3 centre = surfacePoint + normal * ( voxelSize * 0.6 );
+	const float3 toLight = light.position - centre;
+	const float reach = length( toLight );
+	if ( reach < 1.0e-3 ) return true;
+	if ( light.radius > 0.0 && reach > light.radius * 1.02 + 1.0 ) return false;
+	if ( light.cosOuter > -1.0 && reach > 1.0 && dot( -toLight / reach, light.direction ) < light.cosOuter - 0.05 ) return false;
+	const float3 side = normalize( orthogonal( normal ) ) * voxelSize;
+	const float3 up = cross( normalize( normal ), normalize( side ) ) * voxelSize;
+	for ( uint k = 0u; k < 5u; ++k ) {
+		const float3 o = centre + ( k == 1u ? side : ( k == 2u ? -side : ( k == 3u ? up : ( k == 4u ? -up : float3( 0 ) ) ) ) );
+		const float3 to = light.position - o;
+		const float distance = length( to );
+		if ( distance - 0.5 <= 0.0 ) return true;
+		const float stopped = giLightRay( o, to / distance, distance - 0.5 );
+		if ( stopped < 0.0 ) return true;
+		if ( k == 0u && stopped > ( distance - 0.5 ) * 0.8 ) return false;
+	}
+	return false;
+}
+// voxel for this thread and whether it has a mask (within a voxel of a surface)
+bool giLightMaskVoxel( uint slot, out uint voxelIndex, out float3 origin, out float3 normal ) {
+	const uint perBrick = 512u / GI_LIGHT_SPREAD;
+	const uint brick = slot / perBrick;
+	voxelIndex = 0u; origin = float3( 0 ); normal = float3( 0, 1, 0 );
+	if ( brick >= giPages[10] ) return false;
+	const uint local = ( ubo.settings.proxies.lightTick % GI_LIGHT_SPREAD ) + GI_LIGHT_SPREAD * ( slot % perBrick );
+	voxelIndex = brick * 512u + local;
+	const float voxelSize = giStaticVoxelSize();
+	const uint3 packed = giVoxelWords( voxelIndex );
+	const int word = int( packed.x << 16 ) >> 16;
+	if ( word == 32767 || abs( float( word ) / 32766.0 * giStaticBand() ) > voxelSize * 1.1 ) return false;
+	normal = giStaticDecodeNormal( packed.y & 0xFFFFu );
+	const int3 cell = giBrickCell( brick );
+	const int3 l = int3( int( local & 7u ), int( ( local >> 3 ) & 7u ), int( local >> 6 ) );
+	origin = ( float3( cell * 8 + l ) + 0.5 ) * voxelSize - normal * ( float( word ) / 32766.0 * giStaticBand() ); // the nearest point of the surface
+	return true;
+}
+// pass 22: a thread is 4 lights of a voxel, a nibble of a mask word that only it writes
+void giLightMaskPass( uint index ) {
+	const uint words = giLightMask[0], epoch = ubo.settings.proxies.lightEpoch;
+	if ( words == 0u || epoch == 0u || !giStaticPresent() ) return;
+	const uint groups = words * 8u;
+	uint voxelIndex; float3 origin, normal;
+	if ( !giLightMaskVoxel( index / groups, voxelIndex, origin, normal ) ) return;
+	const uint base = LIGHT_MASK_HEADER + voxelIndex * ( words + 1u );
+	if ( giLightMask[base] == epoch ) return;
+	const uint g = index % groups, w = g >> 3u, first = ( g & 7u ) * 4u;
+	const uint count = min( uint( MAX_LIGHTS ), words * 32u );
+	uint bits = 0u;
+	for ( uint j = 0u; j < 4u; ++j ) {
+		const uint i = w * 32u + first + j;
+		if ( i < count && giLightVisible( lights[i], origin, normal ) ) bits |= 1u << ( first + j );
+	}
+	InterlockedAnd( giLightMask[base + 1u + w], ~( 0xFu << first ) );
+	InterlockedOr( giLightMask[base + 1u + w], bits );
+}
+// voxels that had their turn are good for this epoch's lights once all lights had it
+void giLightMaskDone( uint index ) {
+	const uint words = giLightMask[0], epoch = ubo.settings.proxies.lightEpoch;
+	if ( words == 0u || epoch == 0u || !giStaticPresent() ) return;
+	uint voxelIndex; float3 origin, normal;
+	if ( giLightMaskVoxel( index, voxelIndex, origin, normal ) ) giLightMask[LIGHT_MASK_HEADER + voxelIndex * ( words + 1u )] = epoch;
+}
+
 void giBrickLevels( uint index, uint tick ) {
 	if ( index >= giPages[10] * 73u ) return;
 	const uint brick = index / 73u, e = index % 73u;
-	if ( tick != 0xFFFFFFFFu && ( brick + tick ) % max( giPages[21], 1u ) != 0u ) return;
+	if ( tick != 0xFFFFFFFFu && ( brick + tick ) % giSpread() != 0u ) return;
 	const uint n = e < 64u ? 4u : ( e < 72u ? 2u : 1u );
 	const uint at = e < 64u ? e : ( e < 72u ? e - 64u : 0u );
 	const uint base = e < 64u ? GI_LEVEL1 : ( e < 72u ? GI_LEVEL2 : GI_LEVEL3 );
@@ -379,7 +479,7 @@ static const uint GI_DYN_LEVEL[7] = { 0u, 2097152u, 2359296u, 2392064u, 2396160u
 static const uint GI_DYN_TRIANGLES = 131072u;
 
 void giDynClear( uint index ) {
-	if ( !giDynEnabled() ) return;
+	if ( !giDynEnabled() || giDynFrozen() ) return;
 	if ( index < GI_DYN_BRICKS * GI_DYN_BRICKS * GI_DYN_BRICKS ) giDynamic[GI_DYN_FLAGS + index] = 0u;
 	if ( index < 12u ) giDynamic[GI_DYN_BOX + index] = ( index % 6u ) < 3u ? 0xFFFFFFFFu : 0u;
 	if ( index == 0u ) {
@@ -508,7 +608,7 @@ uint giDynPackNormal( float3 n ) {
 static const uint GI_DYN_LANES = 16u;
 void giDynVoxelize( uint index ) {
 	const uint T = index / GI_DYN_LANES, lane = index % GI_DYN_LANES;
-	if ( !giDynLive() || T >= min( giDynDraws[1], GI_DYN_TRIANGLES ) ) return;
+	if ( !giDynLive() || giDynFrozen() || T >= min( giDynDraws[1], GI_DYN_TRIANGLES ) ) return;
 	const GIDynTriangle t = giDynTriangle( T );
 	if ( !t.valid ) return;
 	const float vs = giStaticVoxelSize(), band = giStaticBand(), band2 = band * band;
@@ -547,7 +647,7 @@ void giDynVoxelize( uint index ) {
 }
 
 void giDynResolve( uint index ) {
-	if ( !giDynLive() ) return;
+	if ( !giDynLive() || giDynFrozen() ) return;
 	const uint count = giDynListed();
 	for ( uint listed = index >> 9u; listed < count; listed += GI_DYN_POOL ) {
 		const uint at = ( giDynamic[GI_DYN_LIST + listed] << 9u ) | ( index & 511u );
@@ -595,7 +695,7 @@ void giDynDebug() {
 }
 
 
-// the levels above the voxels of what moves (2, 4, 8, 16, 32 and 64 voxels across), each made of the eight under it: the opacity the greatest of them, the radiance the mean of what has any weighted by it
+// levels above the dynamic voxels (2 to 64 across), each the mean of the eight below
 void giDynBrickLevels( uint index ) {
 	if ( !giDynLive() ) return;
 	const uint count = giDynListed(), e = index % 73u;
@@ -608,14 +708,14 @@ void giDynBrickLevels( uint index ) {
 		for ( uint z = 0; z < span; ++z ) for ( uint y = 0; y < span; ++y ) for ( uint x = 0; x < span; ++x ) {
 			const uint3 v = c * span + uint3( x, y, z );
 			const float4 r = giUnpack( giDynRadiance[brick * 512u + v.x + 8u * ( v.y + 8u * v.z )] );
-			sum += r.rgb * r.a; weight += r.a; opacity = max( opacity, r.a );
+			sum += r.rgb * r.a; weight += r.a;
 		}
+		opacity = weight / float( span * span * span );
 		giDynRadiance[GI_DYN_LEVEL[level] + brick * n * n * n + at] = giPack( float4( weight > 0.0 ? sum / weight : float3( 0 ), opacity ) );
 	}
 }
 
-// the levels above the bricks of what moves (16, 32 and 64 voxels across: 4 to 6), each made of the eight under it: the opacity the greatest of them, the radiance the mean of what has any weighted by it. They are all made,
-// every frame: there are few
+// levels above the dynamic bricks (16, 32, 64 voxels), each the mean of the eight under it
 void giDynLevel( uint index, uint level ) {
 	if ( !giDynEnabled() ) return;
 	const uint n = GI_DYN_N >> level;
@@ -630,8 +730,9 @@ void giDynLevel( uint index, uint level ) {
 		if ( level == 4u ) {
 			if ( giDynHas( int3( child ) ) ) r = giUnpack( giDynRadiance[GI_DYN_LEVEL[3] + giDynFlagIndex( int3( child ) ) - GI_DYN_FLAGS] ); // a brick's last level: it has one entry
 		} else r = giUnpack( giDynRadiance[GI_DYN_LEVEL[level - 1u] + child.x + below * ( child.y + below * child.z )] );
-		sum += r.rgb * r.a; weight += r.a; opacity = max( opacity, r.a );
+		sum += r.rgb * r.a; weight += r.a;
 	}
+	opacity = weight / 8.0;
 	giDynRadiance[GI_DYN_LEVEL[level] + index] = giPack( float4( weight > 0.0 ? sum / weight : float3( 0 ), opacity ) );
 }
 
@@ -789,7 +890,7 @@ void giProbePass( uint index, uint tick ) {
 	const float s = giCascadeSpacing( c );
 	const float3 x = giCascadeOrigin() + ( float3( p ) + 0.5 ) * s;
 	const uint stamp = giCascadeStamp();
-	if ( tick != 0xFFFFFFFFu && ubo.settings.proxies.count == 0u && ( giCascades[GI_PROBE_WORDS + index].y >> 8u ) == stamp && ( ( index >> 6u ) + tick ) % max( giPages[21], 1u ) != 0u && !giProbeNearMoving( x, c ) ) {
+	if ( tick != 0xFFFFFFFFu && ( ubo.settings.proxies.count == 0u || giFieldIdle() ) && ( giCascades[GI_PROBE_WORDS + index].y >> 8u ) == stamp && ( ( index >> 6u ) + tick ) % giSpread() != 0u && !giProbeNearMoving( x, c ) ) {
 		const uint before = giCascades[GI_PROBE_WORDS + index].x;
 		if ( ( before & 2u ) != 0u ) giCascades[GI_PROBE_WORDS + index].x = before & 1u;
 		return;
@@ -898,12 +999,17 @@ float giCascadeProbeWeight( float3 P, float3 N, float3 target, float3 at ) {
 			const GIStaticHit hit = giStaticTraceN( at + dir * t, dir, len - t, 24u, 1u );
 			if ( !hit.hit ) break;
 			const float3 where = at + dir * ( t + hit.t );
-			const float f = giStaticDistance( where );
+			// normal comes from the voxel already read, the field is ~0 at a hit
+			float f = 0.0;
 			float3 rise = float3( 0 );
-			[loop] for ( uint a = 0u; a < 3u; ++a ) {
-				float3 step = float3( 0 );
-				step[a] = e;
-				rise[a] = giStaticDistance( where + step ) - f;
+			if ( hit.voxel.known ) rise = hit.voxel.normal;
+			else {
+				f = giStaticDistance( where );
+				[loop] for ( uint a = 0u; a < 3u; ++a ) {
+					float3 step = float3( 0 );
+					step[a] = e;
+					rise[a] = giStaticDistance( where + step ) - f;
+				}
 			}
 			const float rises = length( rise );
 			if ( rises > 1.0e-3 ) {
@@ -1140,6 +1246,7 @@ bool giPass( uint3 id ) {
 	else if ( pass == 4u ) giLitPass( index, 0u, ubo.settings.mode.frameNumber );
 	else if ( pass == 5u ) giDynLit( index, ubo.settings.mode.frameNumber );
 	else if ( pass == 6u ) giBrickLevels( index, ubo.settings.mode.frameNumber );
+	else if ( 7u <= pass && pass <= 14u && giFieldIdle() && ubo.settings.mode.frameNumber != 0xFFFFFFFFu && ( index + ubo.settings.mode.frameNumber ) % GI_IDLE_SPREAD != 0u ) return true;
 	else if ( pass <= 10u ) giLatticeLevel( index, pass - 6u );
 	else if ( pass == 11u ) giDynBrickLevels( index );
 	else if ( pass <= 14u ) giDynLevel( index, pass - 8u );
@@ -1173,6 +1280,22 @@ float4 giRadianceSmooth( float3 p, uint level ) {
 		return all > 0.0 ? float4( ( sum.rgb + moving.rgb ) / all, max( sum.a, moving.a ) ) : float4( 0 );
 	}
 	return float4( sum.a > 0.0 ? sum.rgb / sum.a : float3( 0 ), sum.a );
+}
+
+float4 giDynRadianceSmooth( float3 p, uint level ) {
+	if ( !giDynPresent() || level > 6u ) return float4( 0 );
+	const float width = level <= 3u ? giStaticVoxelSize() * float( 1u << level ) : giStaticBrickSize() * float( 1u << ( level - 3u ) );
+	const float3 q = p / width - 0.5;
+	const float3 base = floor( q );
+	const float3 f = q - base;
+	float4 moving = float4( 0 );
+	GI_UNROLL8 for ( uint k = 0; k < 8u; ++k ) {
+		const float3 corner = float3( float( k & 1u ), float( ( k >> 1 ) & 1u ), float( ( k >> 2 ) & 1u ) );
+		const float3 w3 = lerp( 1.0 - f, f, corner );
+		const float4 s = giDynRadianceAt( ( base + corner + 0.5 ) * width, level );
+		moving += float4( s.rgb * s.a, s.a ) * ( w3.x * w3.y * w3.z );
+	}
+	return float4( moving.a > 0.0 ? moving.rgb / moving.a : float3( 0 ), moving.a );
 }
 
 // what moves, as a cone sees it: coverage of the cone's cell and the face radiance
@@ -1238,6 +1361,28 @@ float4 giConeTrace( float3 origin, float3 direction, float aperture, float maxDi
 	return float4( color, alpha );
 }
 
+// what moves bounces onto lightmapped surfaces: wide cone along the normal, 4 steps
+float4 giDynBounce( float3 origin, float3 normal ) {
+	if ( !giDynPresent() ) return float4( 0 );
+	if ( giDynRadianceSmooth( origin, 5u ).a <= 0.0 ) return float4( 0 );
+	const float voxelSize = giStaticVoxelSize();
+	float3 color = float3( 0 );
+	float alpha = 0.0;
+	float t = voxelSize * 2.0;
+	[loop] for ( uint i = 0; i < 4u && alpha < 0.95; ++i ) {
+		const float width = 2.86 * t; // a cone of 1.9 radians
+		const float height = t * 0.5 + voxelSize * 1.5;
+		const float cell = min( width, max( height, voxelSize * 2.0 ) );
+		const uint level = uint( clamp( round( log2( cell / voxelSize ) ), 0.0, 5.0 ) );
+		const float4 s = giDynRadianceSmooth( origin + normal * t, level );
+		const float falloff = 1.0 / ( 1.0 + t * t * 2.0 );
+		color += ( 1.0 - alpha ) * s.rgb * s.a * falloff;
+		alpha += ( 1.0 - alpha ) * s.a;
+		t *= 2.0;
+	}
+	return float4( color * 4.0, alpha );
+}
+
 float4 giTraceRadiance( float3 origin, float3 direction, float maxDistance ) {
 	const GIStaticHit hit = giStaticTraceN( origin, direction, maxDistance, 128u, 3u );
 	const float tEnd = hit.hit ? hit.t : maxDistance;
@@ -1249,8 +1394,8 @@ float4 giTraceRadiance( float3 origin, float3 direction, float maxDistance ) {
 		return float4( color, 1.0 );
 	}
 	if ( hit.hit && alpha < 0.95 ) {
-		// (read on the side the ray came to it by: a thin wall's one voxel has a normal that may face away, and a read off the surface along it is on the far side of the wall, which is black)
-		const float3 face = dot( hit.voxel.normal, direction ) > 0.0 ? -hit.voxel.normal : hit.voxel.normal;
+		// read on the side the ray came from, a thin wall's normal may face away
+		const float3 face = dot( hit.voxel.normal, direction ) > 0.25 ? -hit.voxel.normal : hit.voxel.normal;
 		color += ( 1.0 - alpha ) * giCascadeHitRadiance( origin + direction * hit.t, face, hit.voxel.field );
 		alpha = 1.0;
 	}
@@ -1319,8 +1464,79 @@ void giReflectionDebug() {
 	surface.fragment.a = 1;
 }
 
-// What the grid says of the world about a surface (see common/gi.slangh): the light that comes to it from the lit voxels in four cones about its normal, and what it is hidden from, and the mirror-like part
-// from a cone along the way the eye is reflected.
+float4 giDiffuseAt( float3 P, float3 N, float3 origin ) {
+	const float3 right = normalize( orthogonal( N ) );
+	const float3 up = normalize( cross( right, N ) );
+	const float3 CONES[4] = { normalize( N + right + up ), normalize( N - right + up ), normalize( N + right - up ), normalize( N - right - up ) };
+	float4 indirectDiffuse = float4( 0 );
+	bool cascaded = false;
+	if ( giCascadesOn() ) {
+		float coverage = 0.0;
+		const float4 rc = giCascadeGather( P, N, coverage );
+		const float trust = rc.a >= 0.0 ? 1.0 : 0.0;
+		if ( trust > 0.0 ) {
+			indirectDiffuse = float4( rc.rgb, 1.0 - rc.a );
+			cascaded = trust >= 1.0;
+		}
+		if ( !cascaded ) {
+			float4 coned = float4( 0 );
+			for ( uint i = 0; i < 4u; ++i ) coned += giConeTrace( origin, CONES[i], 1.1547, 96.0, N, true ) * 0.25;
+			indirectDiffuse = trust > 0.0 ? lerp( coned, indirectDiffuse, trust ) : coned;
+			cascaded = true;
+		}
+	}
+	if ( !cascaded ) for ( uint i = 0; i < 4u; ++i ) indirectDiffuse += giConeTrace( origin, CONES[i], 1.1547, 96.0, N, true ) * 0.25;
+	return indirectDiffuse;
+}
+
+// grid light is smooth, so made for one pixel in n by n and the rest read from neighbours by depth and normal
+uint giScreenFactor() { return max( giPages[23], 1u ); }
+uint2 giScreenHalf() { const uint2 size = uint2( imageSizeXY( imageColor ) ); const uint n = giScreenFactor(); return ( size + n - 1u ) / n; }
+
+float3 giScreenNormal( uint packed ) { return decodeNormals( float2( f16tof32( packed & 0xFFFFu ), f16tof32( packed >> 16 ) ) ); }
+
+// a sample is a grid lit surface or a lightmapped one's bounce, sign of the distance says which
+static const uint GI_SCREEN_BOUNCE = 0x80000000u;
+bool giScreenSample( float3 P, float3 N, out float4 result, bool bounce ) {
+	result = float4( 0 );
+#if MULTISAMPLING
+	return false;
+#else
+	if ( giPages[23] == 0u ) return false;
+	const uint2 half_ = giScreenHalf();
+	const int2 pixel = int2( globalInvocationID.xy );
+	const int n = int( giScreenFactor() );
+	const int2 base = pixel / n;
+	const float2 f = float2( pixel - base * n ) / float( n );
+	const float distance = length( surface.position.eye );
+	float4 sum = float4( 0 );
+	float weight = 0.0, lo = 1.0e9, hi = 0.0;
+	[loop] for ( uint k = 0; k < 4u; ++k ) {
+		const int2 at = base + int2( int( k & 1u ), int( k >> 1 ) );
+		float w = ( ( k & 1u ) != 0u ? f.x : 1.0 - f.x ) * ( ( k >> 1 ) != 0u ? f.y : 1.0 - f.y );
+		if ( w <= 0.0 || any( at >= int2( half_ ) ) ) continue;
+		const uint4 s = giScreen[uint( at.x ) + half_.x * uint( at.y )];
+		if ( ( ( s.w & GI_SCREEN_BOUNCE ) != 0u ) != bounce ) continue;
+		const float depth = asfloat( s.w & ~GI_SCREEN_BOUNCE );
+		if ( depth <= 0.0 ) continue;
+		w *= saturate( 1.0 - abs( depth - distance ) / ( 0.05 * distance + 0.05 ) );
+		w *= pow( max( dot( N, giScreenNormal( s.z ) ), 0.0 ), 8.0 );
+		if ( w <= 0.0 ) continue;
+		const float4 got = giUnpack( s.xy );
+		const float light = dot( got.rgb, float3( 0.3, 0.59, 0.11 ) );
+		lo = min( lo, light ); hi = max( hi, light );
+		sum += got * w; weight += w;
+	}
+	if ( weight < 0.1 ) return false;
+	if ( n > 2 && hi > 1.8 * lo + 0.04 ) return false;
+	result = sum / weight;
+	return true;
+#endif
+}
+
+// what the grid says about a surface: four cones about the normal, plus a mirror cone
+static bool giAmbientInstead = false;
+
 GIResult giStaticGI() {
 	GIResult gi = giNothing();
 	const float3 P = surface.position.world;
@@ -1336,7 +1552,8 @@ GIResult giStaticGI() {
 		const float3 LM_CONES[4] = { normalize( surface.normal.world + lit + across ), normalize( surface.normal.world - lit + across ), normalize( surface.normal.world + lit - across ), normalize( surface.normal.world - lit - across ) };
 		const float3 start = surface.position.world + surface.normal.world * ( giStaticVoxelSize() * 1.5 );
 		float4 bounce = float4( 0 );
-		for ( uint k = 0; k < 4u; ++k ) bounce += giConeTrace( start, LM_CONES[k], 1.1547, strength > 0.0 ? 96.0 : 24.0, surface.normal.world, strength > 0.0 ) * 0.25;
+		if ( strength > 0.0 ) for ( uint k = 0; k < 4u; ++k ) bounce += giConeTrace( start, LM_CONES[k], 1.1547, 96.0, surface.normal.world, true ) * 0.25;
+		else if ( !giScreenSample( P, N, bounce, true ) ) bounce = giDynBounce( start, surface.normal.world );
 		const float3 F0 = lerp( float3( 0.04 ), surface.material.albedo.rgb, surface.material.metallic );
 		gi.diffuse = bounce.rgb * ( float3( 1.0 ) - fresnelSchlick( F0, max( dot( surface.normal.world, normalize( surface.ray.origin - surface.position.world ) ), 0.0 ) ) ) * ( 1.0 - surface.material.metallic ) * surface.material.albedo.rgb * ( strength > 0.0 ? strength : 1.0 );
 		if ( surface.material.roughness >= 1.0 ) return gi;
@@ -1344,31 +1561,17 @@ GIResult giStaticGI() {
 	const float3 V = normalize( surface.ray.origin - P );
 	const float3 origin = P + N * ( giStaticVoxelSize() * 1.5 );
 
-	const float3 right = normalize( orthogonal( N ) );
-	const float3 up = normalize( cross( right, N ) );
-	const float3 CONES[4] = { normalize( N + right + up ), normalize( N - right + up ), normalize( N + right - up ), normalize( N - right - up ) };
-
 	float4 indirectDiffuse = float4( 0 );
 	if ( !surface.material.lightmapped ) {
-		bool cascaded = false;
-		// (the radiance cascades, when they are made and have probes about the place: the static world's light by their cosine of the directions, and the visibility they have; what moves is not in them, and its bounce is
-		// given by cones that read only it, as it is to what is lightmapped)
-		if ( giCascadesOn() ) {
-			float coverage = 0.0;
-			const float4 rc = giCascadeGather( P, N, coverage );
-			const float trust = rc.a >= 0.0 ? 1.0 : 0.0;
-			if ( trust > 0.0 ) {
-				indirectDiffuse = float4( rc.rgb, 1.0 - rc.a );
-				cascaded = trust >= 1.0;
-			}
-			if ( !cascaded ) {
-				float4 coned = float4( 0 );
-				for ( uint i = 0; i < 4u; ++i ) coned += giConeTrace( origin, CONES[i], 1.1547, 96.0, N, true ) * 0.25;
-				indirectDiffuse = trust > 0.0 ? lerp( coned, indirectDiffuse, trust ) : coned;
-				cascaded = true;
-			}
+		if ( !giScreenSample( P, N, indirectDiffuse, false ) ) {
+		#if MULTISAMPLING
+			indirectDiffuse = giDiffuseAt( P, N, origin );
+		#else
+			// pixels with no sample get the scene's ambient
+			giAmbientInstead = true;
+			indirectDiffuse = float4( 0 );
+		#endif
 		}
-		if ( !cascaded ) for ( uint i = 0; i < 4u; ++i ) indirectDiffuse += giConeTrace( origin, CONES[i], 1.1547, 96.0, N, true ) * 0.25;
 		gi.visibility = 1.0 - clamp( indirectDiffuse.a, 0.0, 1.0 );
 	}
 

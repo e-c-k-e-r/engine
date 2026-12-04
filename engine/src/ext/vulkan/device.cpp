@@ -1652,8 +1652,16 @@ void ext::vulkan::Device::savePipelineCache() {
 	VK_CHECK_RESULT(vkGetPipelineCacheData(this->logicalDevice, this->pipelineCache, &size, NULL));
 	if ( size == 0 || size == this->pipelineCacheSaved ) return;
 
-	uf::stl::vector<uint8_t> data(size);
-	VK_CHECK_RESULT(vkGetPipelineCacheData(this->logicalDevice, this->pipelineCache, &size, data.data()));
+	// pipelines are made meanwhile and the cache is internally synchronized: it grew since its size was asked (VK_INCOMPLETE, not an error), ask again with room
+	uf::stl::vector<uint8_t> data;
+	VkResult result = VK_INCOMPLETE;
+	for ( size_t attempt = 0; result == VK_INCOMPLETE && attempt < 8; ++attempt ) {
+		data.resize( size );
+		result = vkGetPipelineCacheData(this->logicalDevice, this->pipelineCache, &size, data.data());
+		if ( result == VK_INCOMPLETE ) size += size / 4 + 4096;
+	}
+	if ( result == VK_INCOMPLETE ) return; // the next save has it
+	VK_CHECK_RESULT(result);
 	data.resize( size );
 
 	uf::io::write( uf::io::root + "/cache/vulkan/cache.bin", data );

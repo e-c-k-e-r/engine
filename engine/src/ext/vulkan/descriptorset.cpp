@@ -452,18 +452,8 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 			}
 		}
 	}
-	// really needs some love
-/*
-	if ( this->metadata.built ) {
-		renderMode.synchronize();
-		bool locked = renderMode.tryMutex();
-		renderMode.rebuild = true;
-	//	uf::renderer::flushCommandBuffers();
-		vkUpdateDescriptorSets( *device, writeDescriptorSets.size(), writeDescriptorSets.data(), 0, NULL );
-		if ( locked ) renderMode.unlockMutex();
-	} else */ {
-		vkUpdateDescriptorSets( *device, writeDescriptorSets.size(), writeDescriptorSets.data(), 0, NULL );
-	}
+	if ( this->metadata.built ) renderMode.synchronize();
+	vkUpdateDescriptorSets( *device, writeDescriptorSets.size(), writeDescriptorSets.data(), 0, NULL );
 	renderMode.rerecord = true;
 	this->metadata.built = true;
 	return;

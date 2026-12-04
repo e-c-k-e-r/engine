@@ -20,6 +20,32 @@ namespace uf {
 		constexpr uint32_t GI_CASCADE_ENTRIES = 32768 * 16 + 4096 * 64 + 512 * 256 + 64 * 1024 + GI_CASCADE_PROBE_COUNT + GI_PROXY_ENTRIES;
 		// how many passes there are: the cascades are an option
 		bool UF_API cascadesOn();
+		// which static lights each voxel can see (`engine.scenes.gi.lightmasks`), made a part a frame
+		// stale epoch masks are not read, every light reaches
+		constexpr uint32_t GI_LIGHT_PASS = 22;
+		constexpr uint32_t GI_LIGHT_DONE_PASS = 23;
+		constexpr uint32_t GI_LIGHT_SPREAD = 256;
+		bool UF_API lightMasksOn();
+		// words per mask, 32 lights a word, the buffer is remade bigger when the scene has more lights
+		constexpr uint32_t GI_LIGHT_MASK_HEADER = 1;
+		uint32_t UF_API lightWordsMax();
+		uint32_t UF_API lightWordsFor( size_t lights );
+		void UF_API wantLightWords( size_t lights );
+		// words for the masks of `bricks` bricks: as many as the lights need, up to what `limit` bytes hold
+		uint32_t UF_API lightWordsToGrow( uint32_t current, uint64_t bricks, uint32_t wanted, uint64_t limit );
+		bool UF_API growLightMasks( pod::Graph::Storage& storage );
+		// what the masks depend on: places, ranges and cones of lights that do not move. never 0
+		uint32_t UF_API lightEpoch( const pod::Light* lights, size_t count );
+		// a light that keeps moving gets no masks until it stays put for 120 frames
+		struct UF_API LightEpochGuard {
+			uint32_t epoch = 0, changes = 0, since = 0;
+			uint32_t update( uint32_t raw );
+		};
+		void UF_API setLightEpoch( uint32_t epoch );
+		uint32_t UF_API currentLightEpoch(); // through the guard, once a frame
+		constexpr uint32_t GI_SCREEN_PASS = 21;
+		uint32_t UF_API screenFactor();
+		bool UF_API screenOn();
 		constexpr uint32_t GI_PASS_WIDTH = 4096;
 		// movers voxelized each frame into a volume about the eye; `engine.scenes.gi.dynamic` turns it off
 		constexpr uint32_t GI_DYNAMIC_N = 128;
@@ -36,6 +62,34 @@ namespace uf {
 		// triangles of the moving world, shared out among threads
 		extern UF_API uint32_t dynamicTriangles;
 		constexpr uint32_t GI_DYNAMIC_LANES = 16;
+		// whether the moving volume is what the last frame made, so its build passes can be skipped
+		// nothing drawn moved for STILL_FRAMES; `changed` comes after the uniforms so a move shows a frame late
+		constexpr uint32_t STILL_FRAMES = 2;
+		struct UF_API DynamicStill {
+			uint32_t frames = 0;
+			bool valid = false;
+			pod::Vector3i cell = {};
+			bool update( bool changed, const pod::Vector3f& eye, float voxelSize, bool warm );
+		};
+		// redo the volume when a draw moved, came or went, until it has been still a while
+		void UF_API dynamicTouched();
+		// whether nothing that lights the field changed for IDLE_FRAMES, so passes run at 1/IDLE_SPREAD
+		constexpr uint32_t IDLE_FRAMES = 120;
+		constexpr uint32_t IDLE_SPREAD = 16;
+		struct UF_API FieldIdle {
+			uint32_t frames = 0;
+			bool update( bool changed, bool warm, uint32_t needed );
+		};
+		// lights, lightmaps or the like changed what lights the voxels
+		void UF_API fieldTouched();
+		// order independent hash of the lights, ignoring shadow map slots and matrices; differs => look at the field again
+		uint64_t UF_API lightsHash( const pod::Light* lights, size_t count );
+		// a hash of the shapes of the bodies, in any order
+		uint64_t UF_API proxiesHash( const pod::Vector4f* center, const pod::Vector4f* extent, const pod::Vector4f* rotation, const pod::Vector4f* albedo, uint32_t count );
+		// whether the field has settled, decided once a frame by the first to ask
+		bool UF_API fieldIdle( uint64_t inputs, bool warm );
+		// whether this frame's volume is as the last, decided once a frame by the first to ask
+		bool UF_API dynamicFrozen( const pod::Vector3f& eye, bool warm );
 		// dynamic instances as the voxelizing pass reads them (count, total triangles, then per instance)
 		bool UF_API dynamics( pod::Graph::Storage& storage, const uf::stl::vector<uint32_t>& instances, const uf::stl::vector<uint32_t>& triangles );
 		// The static surfaces of a graph (the nodes of its world, `worldspawn`, and any that say `gi.static` in their metadata) as they are loaded now: for each slice of the partition the mesh is cut by (the `auxID`

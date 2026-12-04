@@ -1,0 +1,133 @@
+// culls the draws of a graph before they're drawn: instances = total if any view sees it, else none
+// draw index stays put, nothing is packed. Only frustum sides are used, near/far depend on the depth convention
+
+// the amount of passes the camera buffer holds, groupshared memory is sized by it
+[[vk::constant_id(0)]] const uint PASSES = 6;
+
+#define COMPUTE 1
+#ifndef OCCLUSION_CULLING
+	#define OCCLUSION_CULLING 0
+#endif
+
+#include "../../common/macros.slangh"
+#include "../../common/structs.slangh"
+
+static const uint MAX_TESTED = 256u;
+
+// GLSL's mat[column] (Slang indexes matrices by row)
+float4 column( float4x4 m, int c ) {
+	return float4(m[0][c], m[1][c], m[2][c], m[3][c]);
+}
+
+struct PushBlock {
+	uint pass;
+	uint passes;
+	uint aux;
+};
+[[vk::push_constant]] ConstantBuffer<PushBlock> PushConstant;
+
+// slang can't size a uniform buffer array from a specialization constant, always the max passes
+struct Camera {
+	Viewport viewport[6];
+};
+[[vk::binding(0, 0)]] ConstantBuffer<Camera> camera;
+
+// order is the order bind.cpp binds the storage buffers
+[[vk::binding(1, 0)]] RWStructuredBuffer<DrawCommand, Std430DataLayout> drawCommands;
+[[vk::binding(2, 0)]] StructuredBuffer<Instance, Std430DataLayout> instances;
+[[vk::binding(3, 0)]] StructuredBuffer<Object, Std430DataLayout> objects;
+
+#if OCCLUSION_CULLING
+[[vk::binding(4, 0)]] Sampler2D samplerDepth;
+#endif
+
+// frustum planes per view, xyz facing in, w distance
+groupshared float4 sharedPlanes[PASSES][4];
+
+bool sphereInView( float3 centre, float radius, uint passes ) {
+	for ( uint pass = 0; pass < passes; ++pass ) {
+		bool inside = true;
+		[unroll] for ( int p = 0; p < 4; ++p ) {
+			const float4 plane = sharedPlanes[pass][p];
+			if ( dot( plane.xyz, centre ) + plane.w < -radius ) inside = false;
+		}
+		if ( inside ) return true;
+	}
+	return false;
+}
+
+#if OCCLUSION_CULLING
+// whether the draw's box is behind the previous frame's depth, looked up in the previous eye's view
+bool boxHidden( Bounds bounds, Object object ) {
+	const float4x4 toClipBefore = mul( mul( camera.viewport[4].projection, camera.viewport[4].view ), object.model );
+	const float4x4 toClipNow = mul( mul( camera.viewport[0].projection, camera.viewport[0].view ), object.model );
+	float2 lo = float2( 1.0e9 ), hi = float2( -1.0e9 );
+	float nearest = 0.0;
+	[unroll] for ( int k = 0; k < 8; ++k ) {
+		const float4 corner = float4( ( k & 1 ) != 0 ? bounds.max.x : bounds.min.x, ( k & 2 ) != 0 ? bounds.max.y : bounds.min.y, ( k & 4 ) != 0 ? bounds.max.z : bounds.min.z, 1.0 );
+		const float4 clip = mul( toClipBefore, corner ), now = mul( toClipNow, corner );
+		if ( !( clip.w > 1.0e-3 ) || !( now.w > 1.0e-3 ) ) return false;
+		const float3 ndc = clip.xyz / clip.w;
+		const float2 ndcNow = now.xy / now.w;
+		lo = min( lo, min( ndc.xy, ndcNow ) ); hi = max( hi, max( ndc.xy, ndcNow ) );
+		nearest = max( nearest, ndc.z );
+	}
+	uint width, height, levels;
+	samplerDepth.GetDimensions( 0, width, height, levels );
+	const float2 size = float2( width, height );
+	const float2 margin = 8.0 * 2.0 / size;
+	lo = clamp( lo - margin, float2( -1 ), float2( 1 ) ); hi = clamp( hi + margin, float2( -1 ), float2( 1 ) );
+	if ( !( hi.x > lo.x && hi.y > lo.y ) ) return false;
+	const float2 pixels0 = ( lo * 0.5 + 0.5 ) * size, pixels1 = ( hi * 0.5 + 0.5 ) * size;
+	const float2 pixels = pixels1 - pixels0;
+	const float level = clamp( ceil( log2( max( max( pixels.x, pixels.y ), 1.0 ) ) ), 0.0, float( levels - 1u ) );
+	const int lod = int( level );
+	const int2 sizeOfLevel = int2( max( width >> lod, 1u ), max( height >> lod, 1u ) );
+	const int2 t0 = int2( floor( max( pixels0, 0.0 ) / exp2( level ) ) ), t1 = int2( floor( max( pixels1 - 0.5, pixels0 ) / exp2( level ) ) );
+	if ( any( t1 >= sizeOfLevel ) ) return false;
+	const float farthest = min( min( samplerDepth.Load( int3( t0.x, t0.y, lod ) ).x, samplerDepth.Load( int3( t1.x, t0.y, lod ) ).x ), min( samplerDepth.Load( int3( t0.x, t1.y, lod ) ).x, samplerDepth.Load( int3( t1.x, t1.y, lod ) ).x ) );
+	return farthest > nearest * 1.03 + 1.0e-5;
+}
+#endif
+
+bool instanceSeen( Instance instance, uint passes, bool occlusion ) {
+	const Object object = objects[instance.objectID];
+	if ( object.flags.x != 0u ) return true;
+	if ( instance.jointID >= 0 ) return true;
+	const Bounds bounds = instance.bounds;
+	if ( !( bounds.min.x <= bounds.max.x && bounds.min.y <= bounds.max.y && bounds.min.z <= bounds.max.z ) ) return true;
+	const float3 centre = mul( object.model, float4( bounds.center, 1.0 ) ).xyz;
+	const float scale = max( max( length( column( object.model, 0 ).xyz ), length( column( object.model, 1 ).xyz ) ), length( column( object.model, 2 ).xyz ) );
+	const float radius = length( bounds.extent ) * scale;
+	if ( !( radius >= 0.0 ) || !( radius < 1.0e8 ) ) return true; // not a number, or no end to it
+	if ( !sphereInView( centre, radius * 1.001 + 0.001, passes ) ) return false;
+#if OCCLUSION_CULLING
+	if ( occlusion && boxHidden( bounds, object ) ) return false;
+#endif
+	return true;
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void main( uint3 dispatchThreadID : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex ) {
+	const uint passes = min( PushConstant.passes, PASSES );
+	if ( groupIndex < passes ) {
+		const float4x4 m = mul( camera.viewport[groupIndex].projection, camera.viewport[groupIndex].view );
+		[unroll] for ( int i = 0; i < 2; ++i ) {
+			float4 plus = m[3] + m[i], minus = m[3] - m[i];
+			sharedPlanes[groupIndex][i * 2 + 0] = plus / length( plus.xyz );
+			sharedPlanes[groupIndex][i * 2 + 1] = minus / length( minus.xyz );
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	const uint draw = dispatchThreadID.x;
+	if ( draw >= drawCommands.getCount() ) return;
+	const DrawCommand command = drawCommands[draw];
+	if ( command.total == 0u || command.total > MAX_TESTED || command.indices == 0u ) return;
+
+	const bool occlusion = OCCLUSION_CULLING != 0 && passes == 1u && ( PushConstant.aux & 2u ) != 0u && abs( camera.viewport[4].projection[0][0] ) > 0.0;
+	bool seen = false;
+	for ( uint i = 0; i < command.total && !seen; ++i ) seen = instanceSeen( instances[command.instanceID + i], passes, occlusion );
+	drawCommands[draw].instances = seen ? command.total : 0u;
+}

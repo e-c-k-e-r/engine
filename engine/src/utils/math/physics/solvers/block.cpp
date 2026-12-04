@@ -47,6 +47,19 @@ namespace impl {
 		// they already include the accumulated impulse, K^-1 (rhs - K lambda) took it out twice
 		pod::Vector<T,N> dLambda = uf::matrix::multiply( Kinv, rhs );
 
+		{
+			float residual = 0.0f, scale = 1.0f;
+			bool finite = true;
+			for ( auto i = 0; i < N; i++ ) {
+				float row = 0.0f;
+				for ( auto j = 0; j < N; j++ ) row += K(i,j) * dLambda[j];
+				finite = finite && std::isfinite( row ) && std::isfinite( dLambda[i] );
+				residual = std::max( residual, std::fabs( row - rhs[i] ) );
+				scale = std::max( scale, std::fabs( rhs[i] ) );
+			}
+			if ( !finite || residual > 0.05f * scale ) return false;
+		}
+
 		// check if contacts are all valid
 		int invalidContactIndex = -1;
 		for ( auto i = 0; i < N; i++ ) {

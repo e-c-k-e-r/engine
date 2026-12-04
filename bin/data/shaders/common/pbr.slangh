@@ -1,6 +1,8 @@
 #pragma once
 
 #include "spot.slangh"
+#include "lighttiles.slangh"
+#include "lightmasks.slangh"
 
 // radius in metres for lights with no size of their own, the sun is half a degree across
 static const float LIGHT_SOURCE_RADIUS = 0.1;
@@ -31,7 +33,13 @@ void pbr() {
 	const float3 energy = specularEnergyCompensation( F0, envAB );
 	const float alpha = max( surface.material.roughness * surface.material.roughness, 0.002 );
 #endif
+#if LIGHT_TILES
+	const uint lightCount = tileLightCount();
+	for ( uint n = 0; n < lightCount; ++n ) {
+		const uint i = tileLightAt( n );
+#else
 	for ( uint i = 0, shadows = 0; i < MAX_LIGHTS; ++i ) {
+#endif
 	#if BAKING
 		// skip if surface is a dynamic light, we aren't baking dynamic lights
 		if ( lights[i].type < 0 ) continue;
@@ -41,6 +49,7 @@ void pbr() {
 		// skip if surface is already baked, and this isn't a dynamic light
 		// to-do: still calculate specular
 		if ( surface.material.lightmapped && lights[i].type >= 0 ) continue;
+		if ( lights[i].power <= 0.0 || lightMasked( i ) ) continue;
 		// sky is outside the world, only the sun reaches it
 		if ( surface.object.flags.x != 0 && !isDirectional( lights[i] ) ) continue;
 	#endif
@@ -72,12 +81,15 @@ void pbr() {
 		}
 		// skip if attenuation factor is too low
 	//	if ( Lattenuation <= LIGHT_POWER_CUTOFF ) continue;
+		// skip the shadow map lookup for what cannot light the surface
+		const float Lwindow = lightWindow( lights[i], surface.position.world );
+		if ( Lattenuation * Lwindow <= 0.0 || DOT( NORMAL, Li ) <= 0.0 ) continue;
 		// ray cast if our surface is occluded from the light
 		const float Lshadow = shadowFactor( lights[i], 0.0 );
 		// skip if our shadow factor is too low
 //		if ( Lshadow <= LIGHT_POWER_CUTOFF ) continue; // in case of any divergence
 		// light radiance
-		const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow * lightWindow( lights[i], surface.position.world );
+		const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow * Lwindow;
 		// skip if our radiance is too low
 	//	if ( Lr <= LIGHT_POWER_CUTOFF ) continue;
 		// halfway vector

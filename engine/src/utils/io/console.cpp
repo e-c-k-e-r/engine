@@ -7,6 +7,7 @@
 
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
+#include <uf/engine/demo/demo.h>
 #include <uf/utils/debug/profile.h>
 #include <uf/utils/tests/tests.h>
 #include <uf/utils/math/physics/impl.h>
@@ -655,16 +656,18 @@ namespace {
 		});
 
 	#if UF_USE_VULKAN
-		uf::console::registerCommand( "screenshot", "Saves a screenshot to [path] (default: {io root}/screenshots/{timestamp}.png)", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+		uf::console::registerCommand( "screenshot", "Saves a screenshot to [path] (default: {io root}/screenshots/{timestamp}.png); `screenshot gui [path]` is the GUI's own layer (the menus, imgui), which the scene's is not", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
 			if ( !uf::renderer::states::initialized ) return "error: renderer not initialized";
 			uf::stl::string filename = trimmed( arguments );
+			const bool guiLayer = filename == "gui" || filename.rfind( "gui ", 0 ) == 0;
+			if ( guiLayer ) filename = trimmed( filename.substr( 3 ) );
 			if ( filename.empty() ) {
 				std::time_t t = std::time( nullptr );
 				filename = FMT_FORMAT( "{}/screenshots/{:%Y-%m-%d_%H-%M-%S}.png", uf::io::root, ::fmt::localtime( t ) );
 			}
 			// the scene render mode composites out of `output`; with no scene up, the GUI's `color` is what is on screen
 			auto* renderMode = &uf::renderer::getRenderMode( "Deferred", false ); // by type, not name: the scene mode is unnamed
-			size_t attachment = renderMode->getAttachmentIndex( "output" );
+			size_t attachment = guiLayer ? SIZE_MAX : renderMode->getAttachmentIndex( "output" );
 			if ( attachment == SIZE_MAX ) {
 				auto* gui = &uf::renderer::getRenderMode( "Gui", true );
 				attachment = gui->getAttachmentIndex( "color" );
@@ -766,6 +769,9 @@ namespace {
 }
 
 void uf::console::initialize() {
+	uf::console::registerCommand("demo", "Records what the player and the bodies do and plays it back, or flies a path through a scene and measures it: demo record|stop|mark|play|bench|status|list (demo with no arguments says how)", [&]( const uf::stl::string& arguments )->uf::stl::string{
+		return uf::demo::command( arguments );
+	});
 	uf::console::registerCommand("clear", "Clears the console of messages", [&]()->uf::stl::string{
 		uf::console::clear();
 		return "";
@@ -968,10 +974,13 @@ void uf::console::terminate() {
 	uf::io::socket::stop();
 }
 
+std::mutex& uf::console::logMutex() { static std::mutex mutex; return mutex; }
 void uf::console::clear() {
+	std::lock_guard<std::mutex> lock( uf::console::logMutex() );
 	uf::console::log.clear();
 }
 void uf::console::print( const uf::stl::string& str ) {
+	std::lock_guard<std::mutex> lock( uf::console::logMutex() );
 	uf::console::log.emplace_back( str );
 }
 uf::stl::string uf::console::execute( const uf::stl::string& input ) {

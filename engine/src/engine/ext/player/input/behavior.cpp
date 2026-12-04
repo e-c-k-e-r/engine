@@ -13,8 +13,19 @@
 #include <uf/utils/math/physics.h>
 #include <uf/spec/controller/controller.h>
 #include <uf/utils/io/inputs.h>
+#include <uf/engine/demo/demo.h>
 
 #define ONE_OVER_SIXTY 0.016666f
+
+namespace {
+	// the controls of this tick as a demo keeps them
+	pod::DemoInput demoInput( const ext::PlayerInputBehavior::Metadata& state ) {
+		pod::DemoInput input;
+		input.movement = state.movement; input.look = state.look; input.magnitude = state.magnitude;
+		input.keys = ( state.jump ? uf::demo::KEY_JUMP : 0 ) | ( state.crouch ? uf::demo::KEY_CROUCH : 0 ) | ( state.run ? uf::demo::KEY_RUN : 0 ) | ( state.walk ? uf::demo::KEY_WALK : 0 ) | ( state.use ? uf::demo::KEY_USE : 0 ) | ( state.noclipToggle ? uf::demo::KEY_NOCLIP : 0 ) | ( state.menuToggle ? uf::demo::KEY_MENU : 0 );
+		return input;
+	}
+}
 
 UF_BEHAVIOR_REGISTER_CPP(ext::PlayerInputBehavior)
 UF_BEHAVIOR_TRAITS_CPP(ext::PlayerInputBehavior, ticks = true, renders = false, thread = uf::thread::asyncThreadName)
@@ -56,8 +67,16 @@ void ext::PlayerInputBehavior::tick(uf::Object& self) {
 	state.noclipToggle = false;
 	state.menuToggle = false;
 
+	if ( uf::demo::overridesInput() ) {
+		const auto input = uf::demo::playInput();
+		state.movement = input.movement; state.look = input.look; state.magnitude = input.magnitude;
+		state.jump = input.keys & uf::demo::KEY_JUMP; state.crouch = input.keys & uf::demo::KEY_CROUCH; state.run = input.keys & uf::demo::KEY_RUN; state.walk = input.keys & uf::demo::KEY_WALK;
+		state.use = input.keys & uf::demo::KEY_USE; state.noclipToggle = input.keys & uf::demo::KEY_NOCLIP; state.menuToggle = input.keys & uf::demo::KEY_MENU;
+		return;
+	}
+
 	// not in control
-	if ( !state.control ) return;
+	if ( !state.control ) { uf::demo::recordInput( ::demoInput( state ) ); return; }
 
 	if ( uf::Window::focused) {
 		if ( uf::inputs::kbm::states::W ) state.movement.y += 1.0f;
@@ -116,6 +135,8 @@ void ext::PlayerInputBehavior::tick(uf::Object& self) {
 	state.look.x += mouseDelta.x * ONE_OVER_SIXTY;
 	state.look.y += mouseDelta.y * ONE_OVER_SIXTY;
 #endif
+
+	uf::demo::recordInput( ::demoInput( state ) );
 }
 
 void ext::PlayerInputBehavior::render(uf::Object& self) {}

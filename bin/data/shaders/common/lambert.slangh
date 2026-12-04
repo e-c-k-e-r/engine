@@ -1,6 +1,7 @@
 #pragma once
 
 #include "spot.slangh"
+#include "lightmasks.slangh"
 
 void lambert() {
 #if LIGHTING_IN_WORLD_SPACE
@@ -23,6 +24,7 @@ void lambert() {
 	#else
 		// skip if surface is already baked, and this isn't a dynamic light
 		if ( surface.material.lightmapped && lights[i].type >= 0 ) continue;
+		if ( lights[i].power <= 0.0 || lightMasked( i ) ) continue;
 		// sky is outside the world, only the sun reaches it
 		if ( surface.object.flags.x != 0 && !isDirectional( lights[i] ) ) continue;
 	#endif
@@ -46,12 +48,15 @@ void lambert() {
 		}
 		// skip if attenuation factor is too low
 	//	if ( Lattenuation <= LIGHT_POWER_CUTOFF ) continue;
+		// skip the shadow map lookup for what cannot light the surface
+		const float Lwindow = lightWindow( lights[i], surface.position.world );
+		if ( Lattenuation * Lwindow <= 0.0 || DOT( NORMAL, Li ) <= 0.0 ) continue;
 		// ray cast if our surface is occluded from the light
 		const float Lshadow = shadowFactor( lights[i], 0.0 );
 		// skip if our shadow factor is too low
 //		if ( Lshadow <= LIGHT_POWER_CUTOFF ) continue; // in case of any divergence
 		// light radiance
-		const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow * lightWindow( lights[i], surface.position.world );
+		const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow * Lwindow;
 		// skip if our radiance is too low
 	//	if ( Lr <= LIGHT_POWER_CUTOFF ) continue;
 		// angle of incoming light

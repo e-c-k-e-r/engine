@@ -34,7 +34,11 @@ namespace {
 		struct {
 			ext::vulkan::Buffer atomicCounter;
 			uf::stl::vector<VkImageView> views;
+			uf::stl::vector<VkImageView> viewsUp;
+			ext::vulkan::Buffer focus; // the DOF's: the distance that is in focus
 		} depthPyramid, bloom, dof;
+		// levels the bloom and dof upsamples go through, the coarsest isn't stepped
+		constexpr uint32_t BLOOM_LEVELS = 16, DOF_LEVELS = 8, UP_FINAL = 255, UP_DOWN = 128;
 	}
 	
 	struct AtomicCounter {
@@ -45,6 +49,13 @@ namespace {
 		uint32_t numWorkGroups;
 		uint32_t workGroupOffset;
 	};
+
+	void computeBarrier( VkCommandBuffer commandBuffer ) {
+		VkMemoryBarrier barrier = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+		barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+		barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+		vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr );
+	}
 
 	void destroyImageView( ext::vulkan::Device& device, VkImageView view ) {
 		ext::vulkan::mutex.lock();
@@ -161,7 +172,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 	attachments.depth = renderTarget.attach(RenderTarget::Attachment::Descriptor{
 		/*.format = */ext::vulkan::settings::formats::depth,
 		/*.layout = */VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-		/*.usage = */VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
+		/*.usage = */VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
 		/*.blend = */false,
 		/*.samples = */msaa,
 		/*.mips = */1,
@@ -195,7 +206,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 		attachments.depth_resolved = renderTarget.attach(RenderTarget::Attachment::Descriptor{
 			.format = ext::vulkan::settings::formats::depth,
 			.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-			.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+			.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
 			.blend = false,
 			.samples = 1,
 			.mips = 1,
@@ -378,7 +389,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
 			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
 			shader.aliasAttachment("motion", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+			if ( msaa > 1 ) shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
 
 			// the GI passes are a shader of their own, not the shading shader with a push constant
 			if ( uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) {
@@ -413,7 +424,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 				giShader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
 				giShader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
 				giShader.aliasAttachment("motion", this, VK_IMAGE_LAYOUT_GENERAL);
-				giShader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+				if ( msaa > 1 ) giShader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
 			}
 			}
 		}
@@ -427,9 +438,6 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
 			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
 
-			// atomic counter buffer
-			::postprocesses::bloom.atomicCounter.initialize( (const void*) nullptr, sizeof(::AtomicCounter) * 1, uf::renderer::enums::Buffer::STORAGE | VK_BUFFER_USAGE_TRANSFER_DST_BIT  );
-			shader.aliasBuffer("atomicCounterBloom", ::postprocesses::bloom.atomicCounter);	
 		}
 
 		if ( settings::pipelines::bloom ) {
@@ -441,7 +449,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			auto& shader = blitter.material.getShader("compute", "bloom-up");
 
 			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
+			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_LINEAR);
 
 			{
 				auto& shaderDown = blitter.material.getShader("compute", "bloom-down");
@@ -461,9 +469,12 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
 			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
 
-			// atomic counter buffer
-			::postprocesses::dof.atomicCounter.initialize( (const void*) nullptr, sizeof(::AtomicCounter) * 1, uf::renderer::enums::Buffer::STORAGE | VK_BUFFER_USAGE_TRANSFER_DST_BIT  );
-			shader.aliasBuffer("atomicCounterBloom", ::postprocesses::dof.atomicCounter);
+			// focus distance: a float made by the pass before the downsample, read by the downsample and upsample
+			{
+				const float zeros[4] = {};
+				::postprocesses::dof.focus.initialize( (const void*) zeros, sizeof(zeros), uf::renderer::enums::Buffer::STORAGE );
+				shader.aliasBuffer("dofFocus", ::postprocesses::dof.focus);
+			}
 		}
 
 		if ( settings::pipelines::dof ) {
@@ -476,17 +487,37 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 
 			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
 			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
+			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_LINEAR);
 
 			{
 				auto& shaderDown = blitter.material.getShader("compute", "dof-down");
 				auto& ubo = shaderDown.getUniformBuffer("UBO");
 
 				shader.aliasBuffer("ubo", ubo);
+				shader.aliasBuffer("dofFocus", ::postprocesses::dof.focus);
 			}
 		}
 
-		if ( settings::pipelines::culling ) {
+		if ( settings::pipelines::dof ) {
+			uf::stl::string computeShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/display/dof/focus.comp.spv");
+			blitter.material.metadata.autoInitializeUniformBuffers = false;
+			blitter.material.attachShader(computeShaderFilename, uf::renderer::enums::Shader::COMPUTE, "dof-focus");
+			blitter.material.metadata.autoInitializeUniformBuffers = true;
+
+			auto& shader = blitter.material.getShader("compute", "dof-focus");
+
+			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+
+			{
+				auto& shaderDown = blitter.material.getShader("compute", "dof-down");
+				auto& ubo = shaderDown.getUniformBuffer("UBO");
+
+				shader.aliasBuffer("ubo", ubo);
+				shader.aliasBuffer("dofFocus", ::postprocesses::dof.focus);
+			}
+		}
+
+		if ( settings::pipelines::occlusion ) {
 			uf::stl::string computeShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/display/depth-pyramid/comp.spv");
 			blitter.material.attachShader(computeShaderFilename, uf::renderer::enums::Shader::COMPUTE, "depth-pyramid");
 
@@ -549,6 +580,20 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 			::buildMippedViews( shader, source, ::postprocesses::bloom.views, mips );
 		}
 
+		if ( settings::pipelines::bloom ) {
+			auto& shader = blitter.material.getShader("compute", "bloom-up");
+			shader.setSpecializationConstants({
+				{ "MIPS", mips },
+			});
+			shader.setDescriptorCounts({
+				{ "outImage", mips },
+			});
+
+			ext::vulkan::Texture2D source;
+			source.aliasAttachment( this->getAttachment("scratch") );
+			::buildMippedViews( shader, source, ::postprocesses::bloom.viewsUp, mips );
+		}
+
 		if ( settings::pipelines::dof ) {
 			auto& shader = blitter.material.getShader("compute", "dof-down");
 			shader.setSpecializationConstants({
@@ -563,7 +608,21 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 			::buildMippedViews( shader, source, ::postprocesses::dof.views, mips );
 		}
 
-		if ( settings::pipelines::culling ) {
+		if ( settings::pipelines::dof ) {
+			auto& shader = blitter.material.getShader("compute", "dof-up");
+			shader.setSpecializationConstants({
+				{ "MIPS", mips },
+			});
+			shader.setDescriptorCounts({
+				{ "outImage", mips },
+			});
+
+			ext::vulkan::Texture2D source;
+			source.aliasAttachment( this->getAttachment("scratch") );
+			::buildMippedViews( shader, source, ::postprocesses::dof.viewsUp, mips );
+		}
+
+		if ( settings::pipelines::occlusion ) {
 			auto& shader = blitter.material.getShader("compute", "depth-pyramid");
 			shader.setSpecializationConstants({
 				{ "MIPS", mips },
@@ -609,6 +668,8 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		if ( shader.hasStorageAt( 34 ) ) shader.aliasBuffer( "giDynDraws", storage.buffers.giDynDraws );
 		if ( shader.hasStorageAt( 35 ) ) shader.aliasBuffer( "giDynamic", storage.buffers.giDynamic );
 		if ( shader.hasStorageAt( 36 ) ) shader.aliasBuffer( "giDynRadiance", storage.buffers.giDynRadiance );
+		if ( shader.hasStorageAt( 37 ) ) shader.aliasBuffer( "giScreen", storage.buffers.giScreen );
+		if ( shader.hasStorageAt( 38 ) ) shader.aliasBuffer( "giLightMask", storage.buffers.giLightMask );
 	}
 
 	// (re)initialize pipelines
@@ -660,6 +721,14 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		}
 
 		if ( settings::pipelines::dof ) {
+			descriptor.aux = {};
+			descriptor.pipeline = "dof-focus";
+			descriptor.subpass = 0;
+			descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
+			blitter.update( descriptor );
+		}
+
+		if ( settings::pipelines::dof ) {
 			descriptor.aux = mips;
 			descriptor.pipeline = "dof-down";
 			descriptor.subpass = 0;
@@ -675,7 +744,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 			blitter.update( descriptor );
 		}
 
-		if ( settings::pipelines::culling ) {
+		if ( settings::pipelines::occlusion ) {
 			descriptor.aux = mips;
 			descriptor.pipeline = "depth-pyramid";
 			descriptor.subpass = 0;
@@ -740,6 +809,11 @@ void ext::vulkan::DeferredRenderMode::tick() {
 	auto& scene = uf::scene::getCurrentScene();
 	auto& storage = uf::graph::getStorage( scene );
 
+	// grid light is made for one pixel in four, 16 bytes each; a larger frame is a new buffer and rebinds
+	if ( uf::gi::screenOn() && storage.buffers.giScreen.buffer ) {
+		if ( storage.buffers.giScreen.update( nullptr, VkDeviceSize( ( width + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) * VkDeviceSize( ( height + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) * 16 ) ) rebuild = true;
+	}
+
 	// rebuild rendertarget
 	if ( resized ) {
 		this->resized = false;
@@ -790,9 +864,16 @@ void ext::vulkan::DeferredRenderMode::destroy() {
 
 	// cleanup
 	::postprocesses::depthPyramid.atomicCounter.destroy(false);
-	::postprocesses::bloom.atomicCounter.destroy(false);
-	::postprocesses::dof.atomicCounter.destroy(false);
-	
+	::postprocesses::dof.focus.destroy(false);
+
+	for ( auto* views : { &::postprocesses::bloom.viewsUp, &::postprocesses::dof.viewsUp } ) {
+		for ( auto& view : *views ) {
+			vkDestroyImageView(device->logicalDevice, view, nullptr);
+			VK_UNREGISTER_HANDLE(view);
+		}
+		views->clear();
+	}
+
 	for ( auto& view : ::postprocesses::bloom.views ) {
 
 		vkDestroyImageView(device->logicalDevice, view, nullptr);
@@ -928,6 +1009,11 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 						descriptor.bind.height = 1;
 						descriptor.bind.depth = 1;
 						descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
+						descriptor.constant = 2;
+						VkMemoryBarrier before = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+						before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+						before.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+						vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &before, 0, nullptr, 0, nullptr );
 					} else if ( pipeline == "skinning" ) {
 						descriptor.bind.width = graphic->descriptor.inputs.vertex.count;
 						descriptor.bind.height = 1;
@@ -967,7 +1053,12 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				{		
 					size_t currentPass = 0;
 					size_t currentDraw = 0;
-					// render skybox geometry
+					// skybox depth is a band of its own just before nothing, so the world still covers it
+					static constexpr float SKY_DEPTH = 1.0e-6f;
+					const bool skyBand = depthClear == 0.0f;
+					VkViewport skyViewport = viewport;
+					if ( skyBand ) skyViewport.maxDepth = SKY_DEPTH;
+					vkCmdSetViewport(commandBuffer, 0, 1, &skyViewport);
 					for ( auto graphic : graphics ) {
 						if ( graphic->descriptor.renderMode != this->getName() ) continue;
 						if ( graphic->descriptor.renderTarget != 0 /*this->getName()*/ ) continue;
@@ -976,8 +1067,9 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 						device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, FMT_FORMAT("graphic[skybox][{}]", currentDraw) );
 						graphic->record( commandBuffer, descriptor, 0, currentDraw++, frame );
 					}
+					vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
 					// clear depth buffer
-					if ( currentDraw > 0 ) {
+					if ( currentDraw > 0 && !skyBand ) {
 						VkClearAttachment clearDepth = {};
 						clearDepth.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
 						clearDepth.clearValue.depthStencil = { depthClear, 0 };
@@ -1003,6 +1095,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				}
 			device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::END, "renderPass[end]" );
 			vkCmdEndRenderPass(commandBuffer);
+			this->gpuMark( commandBuffer, frame, "geometry" );
 
 		#if 1
 			if ( settings::pipelines::deferred && blitter.material.hasShader("compute", "deferred") ) {
@@ -1034,15 +1127,18 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 					// dynamic bricks with any voxels, passes take GI_DYNAMIC_POOL threads and step on
 					const uint32_t dynamicBricks = dynamicNow ? uf::gi::GI_DYNAMIC_POOL * 512 : 1, dynamicTriangles = dynamicNow ? std::max( 1u, std::min( uf::gi::dynamicTriangles, uf::gi::GI_DYNAMIC_TRIANGLES ) ) * uf::gi::GI_DYNAMIC_LANES : 1;
 					const auto dynamicLevel = [&]( uint32_t level ) { return dynamicNow ? ( uf::gi::GI_DYNAMIC_VOXELS >> ( 3 * level ) ) : 1u; };
-					const uint32_t threads[uf::gi::GI_PASSES + uf::gi::GI_CASCADE_PASSES] = { dynamicNow ? uf::gi::GI_DYNAMIC_BRICKS : 1, dynamicTriangles, dynamicBricks, storage.giPass.surface, dynamicBricks, storage.giPass.bricks * 73, storage.giPass.lattice[0], storage.giPass.lattice[1], storage.giPass.lattice[2], storage.giPass.lattice[3], dynamicNow ? uf::gi::GI_DYNAMIC_POOL * 73 : 1, dynamicLevel( 4 ), dynamicLevel( 5 ), dynamicLevel( 6 ), uf::gi::PROXIES * 6 * uf::gi::GI_PROXY_FACE, uf::gi::GI_CASCADE_PROBE_COUNT, ( P >> 3 ) * ( P >> 3 ) * ( P >> 3 ) * 1024, ( P >> 2 ) * ( P >> 2 ) * ( P >> 2 ) * 256, ( P >> 1 ) * ( P >> 1 ) * ( P >> 1 ) * 64, P * P * P * 16 };
+					const uint32_t threads[uf::gi::GI_LIGHT_DONE_PASS] = { dynamicNow ? uf::gi::GI_DYNAMIC_BRICKS : 1, dynamicTriangles, dynamicBricks, storage.giPass.surface, dynamicBricks, storage.giPass.bricks * 73, storage.giPass.lattice[0], storage.giPass.lattice[1], storage.giPass.lattice[2], storage.giPass.lattice[3], dynamicNow ? uf::gi::GI_DYNAMIC_POOL * 73 : 1, dynamicLevel( 4 ), dynamicLevel( 5 ), dynamicLevel( 6 ), uf::gi::PROXIES * 6 * uf::gi::GI_PROXY_FACE, uf::gi::GI_CASCADE_PROBE_COUNT, ( P >> 3 ) * ( P >> 3 ) * ( P >> 3 ) * 1024, ( P >> 2 ) * ( P >> 2 ) * ( P >> 2 ) * 256, ( P >> 1 ) * ( P >> 1 ) * ( P >> 1 ) * 64, P * P * P * 16, ( ( width + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) * ( ( height + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ), storage.giPass.bricks * ( 512 / uf::gi::GI_LIGHT_SPREAD ) * 8 * uf::gi::lightWordsMax() /* (22, the light masks: a thread for 4 lights of each of the voxels of a brick that have their turn in a frame, for the most words the masks can have: the buffer says how many it has, and its threads past them find no voxel, so the dispatch is the same whatever buffer the frame was recorded with) */, storage.giPass.bricks * ( 512 / uf::gi::GI_LIGHT_SPREAD ) /* (23: the voxels that had their turn) */ };
 					// passes in groups with no reads of another's writes: one barrier per group, may overlap
 					// 1 to 3 voxelize, 4 light static, 5 + 16 moving and probes, 15 shapes, 6 to 10 static levels, 11 to 14 dynamic, 17 to 20 cascades
-					static const uint32_t groups[][3] = { { 1, 0, 0 }, { 2, 0, 0 }, { 3, 0, 0 }, { 4, 0, 0 }, { 5, 16, 0 }, { 15, 0, 0 }, { 6, 11, 17 }, { 7, 12, 18 }, { 8, 13, 19 }, { 9, 14, 20 }, { 10, 0, 0 } };
+					static const uint32_t groups[][3] = { { 1, 0, 0 }, { 2, 0, 0 }, { 3, 0, 0 }, { 22, 0, 0 }, { 23, 0, 0 }, { 4, 0, 0 }, { 5, 16, 0 }, { 15, 0, 0 }, { 6, 11, 17 }, { 7, 12, 18 }, { 8, 13, 19 }, { 9, 14, 20 }, { 10, 0, 0 }, { 21, 0, 0 } };
 					const uint32_t last = uf::gi::GI_PASSES + ( uf::gi::cascadesOn() ? uf::gi::GI_CASCADE_PASSES : 0 );
 					for ( const auto& group : groups ) {
 						uint32_t recorded[3] = { 0, 0, 0 }, count = 0;
 						for ( uint32_t pass : group ) {
-							if ( pass == 0 || last < pass ) continue;
+							if ( pass == 0 ) continue;
+							if ( pass == uf::gi::GI_SCREEN_PASS ) { if ( !uf::gi::screenOn() ) continue; } // after the cascades, which it reads
+							else if ( pass == uf::gi::GI_LIGHT_PASS || pass == uf::gi::GI_LIGHT_DONE_PASS ) { if ( !uf::gi::lightMasksOn() ) continue; }
+							else if ( last < pass ) continue;
 							if ( !dynamicNow && ( pass <= 3 || pass == 5 || ( 11 <= pass && pass <= 14 ) ) ) continue;
 							if ( pass == 15 && !uf::config["engine"]["scenes"]["gi"]["debug"]["proxies"].as<bool>( false ) ) continue;
 							recorded[count++] = pass;
@@ -1060,6 +1156,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 							giDescriptor.constant = pass;
 							giDescriptor.bind.width = uf::gi::GI_PASS_WIDTH;
 							giDescriptor.bind.height = std::max<uint32_t>( 1, ( threads[pass - 1] + uf::gi::GI_PASS_WIDTH - 1 ) / uf::gi::GI_PASS_WIDTH );
+							if ( pass == uf::gi::GI_SCREEN_PASS ) { giDescriptor.bind.width = ( width + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor(); giDescriptor.bind.height = ( height + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor(); }
 							giDescriptor.bind.depth = 1;
 							device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "gi" );
 							blitter.record(commandBuffer, giDescriptor, 0, 0, frame);
@@ -1069,9 +1166,11 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 							case 1: this->gpuMark( commandBuffer, frame, "gi dynamic clear" ); break;
 							case 2: this->gpuMark( commandBuffer, frame, "gi dynamic triangles" ); break;
 							case 3: this->gpuMark( commandBuffer, frame, "gi dynamic resolve" ); break;
+							case 22: this->gpuMark( commandBuffer, frame, "gi light masks" ); break;
 							case 4: this->gpuMark( commandBuffer, frame, "gi static radiance" ); break;
 							case 5: case 16: this->gpuMark( commandBuffer, frame, "gi dynamic radiance and probes" ); break;
 							case 10: this->gpuMark( commandBuffer, frame, "gi levels and cascades" ); break;
+							case 21: this->gpuMark( commandBuffer, frame, "gi screen" ); break;
 						}
 					}
 					VkMemoryBarrier giDone = {};
@@ -1087,6 +1186,47 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				this->gpuMark( commandBuffer, frame, "deferred shading" );
 
 				// transition attachments back to shader read layouts
+				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
+				::transitionAttachmentsFrom( this, shader, commandBuffer, frame );
+			}
+
+			// construct depth pyramid, forward writes blended depth which hides nothing, next frame culls by it
+			if ( settings::pipelines::occlusion && blitter.material.hasShader("compute", "depth-pyramid") ) {
+				auto& shader = blitter.material.getShader("compute", "depth-pyramid");
+				auto mips = uf::vector::mips( pod::Vector2ui{ width, height } );
+
+				uint32_t dispatchX = (width + 63) / 64;
+				uint32_t dispatchY = (height + 63) / 64;
+				uint32_t numWorkGroups = dispatchX * dispatchY;
+				auto& pushConstant = shader.pushConstants.front().get<::PushConstants>();
+				pushConstant = {
+					.mips = mips,
+					.numWorkGroups = numWorkGroups,
+					.workGroupOffset = 0,
+				};
+
+				ext::vulkan::GraphicDescriptor descriptor = blitter.descriptor;
+				descriptor.renderMode = "";
+				descriptor.aux = mips;
+				descriptor.pipeline = "depth-pyramid";
+				descriptor.bind.width = dispatchX * 256;
+				descriptor.bind.height = dispatchY;
+				descriptor.bind.depth = metadata.eyes;
+				descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
+				descriptor.subpass = 0;
+
+				// reset counter buffer
+				vkCmdFillBuffer(commandBuffer, ::postprocesses::depthPyramid.atomicCounter.buffer, 0, 4, 0);
+				VkMemoryBarrier counterBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+				counterBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+				counterBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+				vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &counterBarrier, 0, nullptr, 0, nullptr);
+
+				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
+				::transitionAttachmentsTo( this, shader, commandBuffer, frame );
+
+				blitter.record(commandBuffer, descriptor);
+
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
 				::transitionAttachmentsFrom( this, shader, commandBuffer, frame );
 			}
@@ -1155,32 +1295,23 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				auto& shader = blitter.material.getShader("compute", "bloom-down");
 				auto mips = uf::vector::mips( pod::Vector2ui{ width, height } );
 
-				uint32_t dispatchX = (width + 63) / 64;
-				uint32_t dispatchY = (height + 63) / 64;
-				uint32_t numWorkGroups = dispatchX * dispatchY;
 				auto& pushConstant = shader.pushConstants.front().get<::PushConstants>();
 				pushConstant = {
-					.mips = mips,
-					.numWorkGroups = numWorkGroups,
+					.mips = 2,
+					.numWorkGroups = 0,
 					.workGroupOffset = 0,
 				};
 
+				// a thread per texel of the first level, 16x16 group is 32x32 of the frame
 				ext::vulkan::GraphicDescriptor descriptor = blitter.descriptor;
 				descriptor.renderMode = "";
 				descriptor.aux = mips;
 				descriptor.pipeline = "bloom-down";
-				descriptor.bind.width = dispatchX * 256;
-				descriptor.bind.height = dispatchY;
+				descriptor.bind.width = std::max<uint32_t>( width >> 1, 1 );
+				descriptor.bind.height = std::max<uint32_t>( height >> 1, 1 );
 				descriptor.bind.depth = metadata.eyes;
 				descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
 				descriptor.subpass = 0;
-
-				// reset counter buffer
-				vkCmdFillBuffer(commandBuffer, ::postprocesses::bloom.atomicCounter.buffer, 0, 4, 0);
-				VkMemoryBarrier counterBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-				counterBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-				counterBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-				vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &counterBarrier, 0, nullptr, 0, nullptr);
 
 				// transition attachments to general attachments for imageStore
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
@@ -1189,6 +1320,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				// dispatch compute shader				
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "bloom[down]" );
 				blitter.record( commandBuffer, descriptor );
+				this->gpuMark( commandBuffer, frame, "bloom down" );
 			
 			/*
 				ext::vulkan::Texture2D source;
@@ -1218,43 +1350,77 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 
 				// dispatch compute shader				
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "bloom[up]" );
-				blitter.record( commandBuffer, descriptor );
+				{
+					// levels after the first from the one above (one dispatch each), then the chain from the coarsest, then the frame's
+					const uint32_t levels = std::min<uint32_t>( uf::vector::mips( pod::Vector2ui{ width, height } ) - 1, ::postprocesses::BLOOM_LEVELS );
+					for ( uint32_t level = 2; level <= levels; ++level ) {
+						descriptor.constant = ::postprocesses::UP_DOWN + level;
+						descriptor.bind.width = std::max<uint32_t>( width >> level, 1 );
+						descriptor.bind.height = std::max<uint32_t>( height >> level, 1 );
+						blitter.record( commandBuffer, descriptor );
+						::computeBarrier( commandBuffer );
+					}
+					for ( uint32_t level = levels; level >= 1; --level ) {
+						descriptor.constant = level;
+						descriptor.bind.width = std::max<uint32_t>( width >> level, 1 );
+						descriptor.bind.height = std::max<uint32_t>( height >> level, 1 );
+						blitter.record( commandBuffer, descriptor );
+						::computeBarrier( commandBuffer );
+					}
+					descriptor.constant = ::postprocesses::UP_FINAL;
+					descriptor.bind.width = width;
+					descriptor.bind.height = height;
+					blitter.record( commandBuffer, descriptor );
+				}
 
 				// transition attachments back to shader read layouts
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
 				::transitionAttachmentsFrom( this, shader, commandBuffer, frame );
+				this->gpuMark( commandBuffer, frame, "bloom up" );
+			}
+
+			// where the eye focuses: one group, before the downsample that reads it
+			if ( settings::pipelines::dof && blitter.material.hasShader("compute", "dof-focus") ) {
+				auto& shader = blitter.material.getShader("compute", "dof-focus");
+				ext::vulkan::GraphicDescriptor descriptor = blitter.descriptor;
+				descriptor.renderMode = "";
+				descriptor.pipeline = "dof-focus";
+				descriptor.bind.width = 64;
+				descriptor.bind.height = 1;
+				descriptor.bind.depth = 1;
+				descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
+				descriptor.subpass = 0;
+
+				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
+				::transitionAttachmentsTo( this, shader, commandBuffer, frame );
+				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "dof[focus]" );
+				blitter.record( commandBuffer, descriptor );
+				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
+				::transitionAttachmentsFrom( this, shader, commandBuffer, frame );
+				::computeBarrier( commandBuffer );
 			}
 
 			if ( settings::pipelines::dof && blitter.material.hasShader("compute", "dof-down") ) {
 				auto& shader = blitter.material.getShader("compute", "dof-down");
 				auto mips = uf::vector::mips( pod::Vector2ui{ width, height } );
 
-				uint32_t dispatchX = (width + 63) / 64;
-				uint32_t dispatchY = (height + 63) / 64;
-				uint32_t numWorkGroups = dispatchX * dispatchY;
 				auto& pushConstant = shader.pushConstants.front().get<::PushConstants>();
 				pushConstant = {
-					.mips = mips,
-					.numWorkGroups = numWorkGroups,
+					.mips = 2,
+					.numWorkGroups = 0,
 					.workGroupOffset = 0,
 				};
 
+				// a thread per texel of the first level, 16x16 group is 32x32 of the frame
 				ext::vulkan::GraphicDescriptor descriptor = blitter.descriptor;
 				descriptor.renderMode = "";
 				descriptor.aux = mips;
 				descriptor.pipeline = "dof-down";
-				descriptor.bind.width = dispatchX * 256;
-				descriptor.bind.height = dispatchY;
+				descriptor.bind.width = std::max<uint32_t>( width >> 1, 1 );
+				descriptor.bind.height = std::max<uint32_t>( height >> 1, 1 );
 				descriptor.bind.depth = metadata.eyes;
 				descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
 				descriptor.subpass = 0;
-
-				// reset counter buffer
-				vkCmdFillBuffer(commandBuffer, ::postprocesses::dof.atomicCounter.buffer, 0, 4, 0);
-				VkMemoryBarrier counterBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-				counterBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-				counterBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-				vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &counterBarrier, 0, nullptr, 0, nullptr);
 
 				// transition attachments to general attachments for imageStore
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
@@ -1263,6 +1429,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				// dispatch compute shader				
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "dof[down]" );
 				blitter.record( commandBuffer, descriptor );
+				this->gpuMark( commandBuffer, frame, "dof down" );
 			
 			/*
 				ext::vulkan::Texture2D source;
@@ -1292,52 +1459,32 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 
 				// dispatch compute shader				
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "dof[up]" );
-				blitter.record( commandBuffer, descriptor );
+				{
+					const uint32_t top = std::min<uint32_t>( uf::vector::mips( pod::Vector2ui{ width, height } ) - 1, ::postprocesses::DOF_LEVELS );
+					for ( uint32_t level = 2; level <= top; ++level ) {
+						descriptor.constant = ::postprocesses::UP_DOWN + level;
+						descriptor.bind.width = std::max<uint32_t>( width >> level, 1 );
+						descriptor.bind.height = std::max<uint32_t>( height >> level, 1 );
+						blitter.record( commandBuffer, descriptor );
+						::computeBarrier( commandBuffer );
+					}
+					for ( uint32_t level = top - 1; level >= 1; --level ) {
+						descriptor.constant = level;
+						descriptor.bind.width = std::max<uint32_t>( width >> level, 1 );
+						descriptor.bind.height = std::max<uint32_t>( height >> level, 1 );
+						blitter.record( commandBuffer, descriptor );
+						::computeBarrier( commandBuffer );
+					}
+					descriptor.constant = ::postprocesses::UP_FINAL;
+					descriptor.bind.width = width;
+					descriptor.bind.height = height;
+					blitter.record( commandBuffer, descriptor );
+				}
 
 				// transition attachments back to shader read layouts
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
 				::transitionAttachmentsFrom( this, shader, commandBuffer, frame );
-			}
-
-			// construct depth-pyramid
-			if ( settings::pipelines::culling && blitter.material.hasShader("compute", "depth-pyramid") ) {
-				auto& shader = blitter.material.getShader("compute", "depth-pyramid");
-				auto mips = uf::vector::mips( pod::Vector2ui{ width, height } );
-
-				uint32_t dispatchX = (width + 63) / 64;
-				uint32_t dispatchY = (height + 63) / 64;
-				uint32_t numWorkGroups = dispatchX * dispatchY;
-				auto& pushConstant = shader.pushConstants.front().get<::PushConstants>();
-				pushConstant = {
-					.mips = mips,
-					.numWorkGroups = numWorkGroups,
-					.workGroupOffset = 0,
-				};
-
-				ext::vulkan::GraphicDescriptor descriptor = blitter.descriptor;
-				descriptor.renderMode = "";
-				descriptor.aux = mips;
-				descriptor.pipeline = "depth-pyramid";
-				descriptor.bind.width = dispatchX * 256;
-				descriptor.bind.height = dispatchY;
-				descriptor.bind.depth = metadata.eyes;
-				descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
-				descriptor.subpass = 0;
-
-				// reset counter buffer
-				vkCmdFillBuffer(commandBuffer, ::postprocesses::depthPyramid.atomicCounter.buffer, 0, 4, 0);
-				VkMemoryBarrier counterBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-				counterBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-				counterBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-				vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &counterBarrier, 0, nullptr, 0, nullptr);
-
-				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
-				::transitionAttachmentsTo( this, shader, commandBuffer, frame );
-
-				blitter.record(commandBuffer, descriptor);
-
-				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
-				::transitionAttachmentsFrom( this, shader, commandBuffer, frame );
+				this->gpuMark( commandBuffer, frame, "dof up" );
 			}
 
 			// post-renderpass commands

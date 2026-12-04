@@ -151,7 +151,9 @@ uf::Image ext::vulkan::RenderMode::screenshot( size_t attachmentID, size_t layer
 	attachmentBarrier.image = attachment.image;
 	attachmentBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 	attachmentBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-	attachmentBarrier.oldLayout = attachment.descriptor.layout;
+	// layout between frames is the one it is read in, not written in (Texture::remapRenderpassLayout)
+	const VkImageLayout resting = ext::vulkan::Texture::remapRenderpassLayout( attachment.descriptor.layout );
+	attachmentBarrier.oldLayout = resting;
 	attachmentBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &attachmentBarrier );
 
@@ -194,7 +196,7 @@ uf::Image ext::vulkan::RenderMode::screenshot( size_t attachmentID, size_t layer
 	attachmentBarrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 	attachmentBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 	attachmentBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-	attachmentBarrier.newLayout = attachment.descriptor.layout;
+	attachmentBarrier.newLayout = resting;
 	vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &attachmentBarrier );
 
 	// This runs on the io thread, outside the frame loop, and the scene attachment is written by more
@@ -415,6 +417,8 @@ void ext::vulkan::RenderMode::bindPipelines( const uf::stl::vector<ext::vulkan::
 			for ( auto& pipeline : metadata.pipelines ) {
 				ext::vulkan::GraphicDescriptor descriptor = bindGraphicDescriptor(graphic.descriptor, currentPass);
 				descriptor.pipeline = pipeline;
+				// pipelines push constants by the bind point they were made for
+				if ( pipeline == settings::pipelines::names::culling || pipeline == "skinning" ) descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
 				// ignore invalidated descriptors
 				if ( descriptor.invalidated ) continue;
 				// ignore if pipeline exists for this render mode

@@ -24,11 +24,13 @@ struct PushBlock {
 #define A_HLSL 1
 #define A_GPU 1
 #define SPD_NO_WAVE_OPERATIONS 0
+#define SPD_LINEAR_SAMPLER 1
 #include "../../ext/ffx_a.h"
 
 groupshared AU1 spd_counter;
 groupshared AF1 spd_intermediate[16][16];
 
+// least (farthest, depth is reversed) of the 2x2 texels at `p`, loaded once per quad
 AF4 SpdLoadSourceImage(ASU2 p, AU1 slice) {
 	int2 size = imageSizeXY(outImage[0]);
 
@@ -44,11 +46,13 @@ AF4 SpdLoadSourceImage(ASU2 p, AU1 slice) {
 	if (p.x < size.x && p.y + 1 < size.y) outImage[0][p + int2(0, 1)] = d2;
 	if (p.x + 1 < size.x && p.y + 1 < size.y) outImage[0][p + int2(1, 1)] = d3;
 
-	return AF4(d0, d1, d2, d3);
+	const float d = min(min(d0, d1), min(d2, d3));
+	return AF4(d, d, d, d);
 }
 
 AF4 SpdLoad(ASU2 p, AU1 slice) {
-	uint loadMip = min(6u - 1, MIPS - 1);
+	// sixth of the levels the first stage stores, SpdStore puts the n-th in `outImage[n + 1]`
+	uint loadMip = min(6u, MIPS - 1);
 	float d = outImage[loadMip][p];
 	return AF4(d, d, d, d);
 }

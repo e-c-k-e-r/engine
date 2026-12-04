@@ -1,0 +1,86 @@
+// What a shadow map is drawn again for (`test Shadows`)
+#include "behavior.h"
+#include <uf/engine/graph/graph.h>
+#include <uf/utils/math/quaternion.h>
+#include <uf/utils/tests/tests.h>
+
+namespace {
+	using Candidate = ext::LightBehavior::ShadowCandidate;
+	Candidate make( size_t index, bool never, bool dirty, uint64_t drawn ) { Candidate c; c.index = index; c.never = never; c.dirty = dirty; c.drawn = drawn; return c; }
+}
+
+TEST(Shadows_AMapThatNothingChangedInIsNotDrawn, {
+	uf::stl::vector<Candidate> candidates = { make( 0, false, false, 10 ), make( 1, false, false, 3 ), make( 2, false, false, 0 ) };
+	EXPECT_EQ( ext::LightBehavior::chooseRedraws( candidates, 4, 1000, 30 ).size(), size_t( 0 ) );
+	EXPECT_EQ( ext::LightBehavior::chooseRedraws( {}, 4, 1000, 30 ).size(), size_t( 0 ) );
+})
+
+TEST(Shadows_AMapThatWasNeverDrawnGoesFirst, {
+	uf::stl::vector<Candidate> candidates = { make( 0, false, true, 5 ), make( 1, false, true, 9 ), make( 2, true, true, 0 ) };
+	const auto out = ext::LightBehavior::chooseRedraws( candidates, 8, 1000, 30 );
+	EXPECT_EQ( out.size(), size_t( 3 ) );
+	EXPECT_EQ( out[0], size_t( 2 ) );
+	EXPECT_EQ( out[1], size_t( 0 ) ); // drawn at 5, longer ago than 9
+	EXPECT_EQ( out[2], size_t( 1 ) );
+})
+
+TEST(Shadows_OneThatHasWaitedTooLongGoesBeforeTheNearest, {
+	// after 30 frames a starved far map is drawn before the nearest ones
+	uf::stl::vector<Candidate> candidates = { make( 0, false, true, 990 ), make( 1, false, true, 940 ), make( 2, false, true, 995 ), make( 3, false, true, 900 ) };
+	const auto out = ext::LightBehavior::chooseRedraws( candidates, 3, 1000, 30 );
+	EXPECT_EQ( out.size(), size_t( 3 ) );
+	EXPECT_EQ( out[0], size_t( 3 ) ); // 100 frames
+	EXPECT_EQ( out[1], size_t( 1 ) ); // 60
+	EXPECT_EQ( out[2], size_t( 0 ) );
+})
+
+TEST(Shadows_OnesThatChangedAreDrawnNearestFirst, {
+	// the ones that were drawn a few frames ago are drawn again as they come: the nearest first
+	uf::stl::vector<Candidate> candidates = { make( 4, false, true, 999 ), make( 2, false, true, 990 ), make( 6, false, true, 995 ) };
+	const auto out = ext::LightBehavior::chooseRedraws( candidates, 2, 1000, 30 );
+	EXPECT_EQ( out.size(), size_t( 2 ) );
+	EXPECT_EQ( out[0], size_t( 4 ) );
+	EXPECT_EQ( out[1], size_t( 2 ) );
+})
+
+TEST(Shadows_OnesDrawnAtTheSameTimeGoNearestFirst, {
+	// with the cache off all are as old as each other, the nearest `update` are drawn each frame
+	uf::stl::vector<Candidate> candidates = { make( 7, false, true, 0 ), make( 3, false, true, 0 ), make( 5, false, true, 0 ), make( 1, false, true, 0 ) };
+	const auto out = ext::LightBehavior::chooseRedraws( candidates, 3, 1000, 30 );
+	EXPECT_EQ( out.size(), size_t( 3 ) );
+	EXPECT_EQ( out[0], size_t( 7 ) );
+	EXPECT_EQ( out[1], size_t( 3 ) );
+	EXPECT_EQ( out[2], size_t( 5 ) );
+})
+
+TEST(Shadows_ABudgetOfNoneDrawsNone, {
+	uf::stl::vector<Candidate> candidates = { make( 0, true, true, 0 ) };
+	EXPECT_EQ( ext::LightBehavior::chooseRedraws( candidates, 0, 1000, 30 ).size(), size_t( 0 ) );
+})
+
+TEST(Shadows_ASunsCascadesAreAsTheirMapsAreMade, {
+	const uf::stl::vector<float> cascades = { 6.0f, 20.0f };
+	const pod::Quaternion<> orientation = uf::quaternion::axisAngle( pod::Vector3f{ 1, 0, 0 }, 0.8f );
+	const size_t resolution = 2048;
+	const pod::Vector3f eye = { 10.3f, 2.0f, 5.1f };
+	const uint64_t key = ext::LightBehavior::cascadeKey( cascades, orientation, eye, resolution );
+	EXPECT_EQ( ext::LightBehavior::cascadeKey( cascades, orientation, eye, resolution ), key );
+	EXPECT_EQ( ext::LightBehavior::cascadeKey( cascades, orientation, pod::Vector3f{ 10.3f + 1.0e-5f, 2.0f, 5.1f }, resolution ), key );
+	// across a texel is another map
+	EXPECT_TRUE( ext::LightBehavior::cascadeKey( cascades, orientation, pod::Vector3f{ 10.3f + 0.5f, 2.0f, 5.1f }, resolution ) != key );
+	// and another light, or another turn of the sun, is another
+	EXPECT_TRUE( ext::LightBehavior::cascadeKey( cascades, uf::quaternion::axisAngle( pod::Vector3f{ 1, 0, 0 }, 0.9f ), eye, resolution ) != key );
+	EXPECT_TRUE( ext::LightBehavior::cascadeKey( { 6.0f, 21.0f }, orientation, eye, resolution ) != key );
+})
+
+TEST(Shadows_WhatChangedIsFoundWhereItWas, {
+	pod::Graph::Storage storage;
+	EXPECT_FALSE( uf::graph::changedWithin( storage, pod::Vector4f{ 0, 0, 0, 100 } ) ); // nothing changed
+	storage.changed.spheres.emplace_back( pod::Vector4f{ 10, 0, 0, 1 } );
+	storage.changed.spheres.emplace_back( pod::Vector4f{ -50, 5, 0, 2 } );
+	EXPECT_TRUE( uf::graph::changedWithin( storage, pod::Vector4f{ 0, 0, 0, 10 } ) );
+	EXPECT_FALSE( uf::graph::changedWithin( storage, pod::Vector4f{ 0, 0, 0, 8 } ) ); // in neither
+	EXPECT_TRUE( uf::graph::changedWithin( storage, pod::Vector4f{ -45, 5, 0, 3 } ) ); // the second, touching
+	storage.changed.all = true;
+	EXPECT_TRUE( uf::graph::changedWithin( storage, pod::Vector4f{ 1000, 0, 0, 1 } ) ); // what has no place is everywhere
+})

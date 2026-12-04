@@ -37,6 +37,12 @@ namespace ext {
 				float distance = 7.5f; // 5 to 10
 				float range = 40.0f; // 30 to 50
 				float maxCoc = 0.6f; // 0.5 to 0.7
+				float nearPlane = 0.0f;
+				bool autofocus = true;
+				float speed = 4.0f;
+				float skyScale = 0.0f;
+				size_t skyFrame = 0;
+				uint64_t last = 0;
 				bool outOfDate = true;
 			} dof;
 			struct {
@@ -44,6 +50,8 @@ namespace ext {
 				int samples = 4;
 				int max = 8;
 				uint32_t update = 4;
+				uint32_t refresh = 600;
+				bool cache = true;
 				uint32_t typeMap = 1;
 			} shadow;
 			struct {

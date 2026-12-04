@@ -1,0 +1,116 @@
+#pragma once
+
+#ifndef LIGHT_TILES
+	#define LIGHT_TILES 0
+#endif
+
+#if LIGHT_TILES
+
+static const uint TILE_SIZE = 16u;
+static const uint TILE_LIGHTS_MAX = 256u;
+static const uint TILE_WORDS = TILE_LIGHTS_MAX / 32u;
+
+groupshared uint tileBox[6];
+groupshared uint tileDistance[2];
+groupshared uint tileFlags;
+groupshared uint tileMask[TILE_WORDS];
+groupshared uint tileList[TILE_LIGHTS_MAX];
+static uint tileLightTotal = 0u;
+
+// float order as int order, for atomic min/max
+uint tileOrdered( float f ) {
+	const uint u = asuint( f );
+	return ( u & 0x80000000u ) != 0u ? ~u : ( u | 0x80000000u );
+}
+float tileUnordered( uint u ) {
+	return asfloat( ( u & 0x80000000u ) != 0u ? ( u & 0x7FFFFFFFu ) : ~u );
+}
+
+// whether a light can reach a tile; anything not a number keeps the light
+bool tileWants( Light light, uint flags, float3 lo, float3 hi, float dMin, float dMax ) {
+	if ( light.type == 0 || light.power == 0.0 ) return false;
+	const bool world = ( flags & 1u ) != 0u, sky = ( flags & 2u ) != 0u, needsStatic = ( flags & 4u ) != 0u;
+	const bool stays = light.type < 0 || needsStatic;
+	if ( isDirectional( light ) ) {
+		if ( !( sky || ( world && stays ) ) ) return false;
+		// a cascade of the sun lights what is between its distances from the eye (see cascadeFactor)
+		if ( light.cascadeFar > 0.0 ) {
+			if ( light.cascadeNear > 0.0 && dMax <= light.cascadeNear * 0.85 ) return false;
+			if ( light.cascadeFar < 1.0e8 && dMin >= light.cascadeFar ) return false;
+		}
+		return true;
+	}
+	// sky and lightmapped surfaces skip the world's lights
+	if ( !world || !stays ) return false;
+	// the range: nothing is given past the radius (a light with none has no end)
+	if ( light.radius > 0.0 ) {
+		const float3 q = max( max( lo - light.position, light.position - hi ), float3( 0.0 ) );
+		if ( dot( q, q ) > light.radius * light.radius * 1.001 ) return false;
+	}
+	// distance of the sphere's centre from the spot's cone surface
+	if ( light.cosOuter > 0.0 && light.cosOuter < 1.0 ) {
+		const float3 centre = 0.5 * ( lo + hi );
+		const float radius = 0.5 * length( hi - lo ) * 1.001 + 0.001;
+		const float3 v = centre - light.position;
+		const float along = dot( v, light.direction );
+		const float across = sqrt( max( dot( v, v ) - along * along, 0.0 ) );
+		const float sine = sqrt( 1.0 - light.cosOuter * light.cosOuter );
+		if ( light.cosOuter * across - along * sine > radius ) return false;
+		if ( along < -radius ) return false;
+	}
+	return true;
+}
+
+void tileBuild( uint local, bool world, bool sky, bool needsStatic, float3 position, float distance ) {
+	if ( local == 0u ) { tileFlags = 0u; tileDistance[0] = 0xFFFFFFFFu; tileDistance[1] = 0u; }
+	if ( local < 3u ) { tileBox[local] = 0xFFFFFFFFu; tileBox[local + 3u] = 0u; }
+	if ( local < TILE_WORDS ) tileMask[local] = 0u;
+	GroupMemoryBarrierWithGroupSync();
+
+	// box and distances of the points, wave first so one thread does the atomics
+	float3 lo = world ? position : float3( 3.0e38 ), hi = world ? position : float3( -3.0e38 );
+	lo = WaveActiveMin( lo ); hi = WaveActiveMax( hi );
+	const bool present = world || sky;
+	const float dMin = WaveActiveMin( present ? distance : 3.0e38 ), dMax = WaveActiveMax( present ? distance : 0.0 );
+	const uint flags = WaveActiveBitOr( ( world ? 1u : 0u ) | ( sky ? 2u : 0u ) | ( world && needsStatic ? 4u : 0u ) );
+	if ( WaveIsFirstLane() && flags != 0u ) {
+		InterlockedOr( tileFlags, flags );
+		InterlockedMin( tileDistance[0], asuint( dMin ) ); InterlockedMax( tileDistance[1], asuint( dMax ) );
+		if ( ( flags & 1u ) != 0u ) {
+			InterlockedMin( tileBox[0], tileOrdered( lo.x ) ); InterlockedMin( tileBox[1], tileOrdered( lo.y ) ); InterlockedMin( tileBox[2], tileOrdered( lo.z ) );
+			InterlockedMax( tileBox[3], tileOrdered( hi.x ) ); InterlockedMax( tileBox[4], tileOrdered( hi.y ) ); InterlockedMax( tileBox[5], tileOrdered( hi.z ) );
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	// a light a thread, a bit of the mask each
+	const uint tileFlagsNow = tileFlags;
+	if ( tileFlagsNow != 0u ) {
+		const float3 tileLo = float3( tileUnordered( tileBox[0] ), tileUnordered( tileBox[1] ), tileUnordered( tileBox[2] ) );
+		const float3 tileHi = float3( tileUnordered( tileBox[3] ), tileUnordered( tileBox[4] ), tileUnordered( tileBox[5] ) );
+		const float tileNear = asfloat( tileDistance[0] ), tileFar = asfloat( tileDistance[1] );
+		const uint count = min( uint( MAX_LIGHTS ), TILE_LIGHTS_MAX );
+		for ( uint i = local; i < count; i += TILE_LIGHTS_MAX ) {
+			if ( tileWants( lights[i], tileFlagsNow, tileLo, tileHi, tileNear, tileFar ) ) InterlockedOr( tileMask[i >> 5u], 1u << ( i & 31u ) );
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	// a light's place is how many before it are kept
+	uint before = 0u, total = 0u;
+	const uint word = local >> 5u, bit = local & 31u;
+	[unroll] for ( uint k = 0u; k < TILE_WORDS; ++k ) {
+		const uint n = countbits( tileMask[k] );
+		if ( k < word ) before += n;
+		total += n;
+	}
+	const uint mine = tileMask[word];
+	if ( ( ( mine >> bit ) & 1u ) != 0u ) tileList[before + countbits( mine & ( ( 1u << bit ) - 1u ) )] = local;
+	GroupMemoryBarrierWithGroupSync();
+	tileLightTotal = total;
+}
+
+uint tileLightCount() { return tileLightTotal; }
+uint tileLightAt( uint n ) { return WaveReadLaneFirst( tileList[n] ); }
+
+#endif

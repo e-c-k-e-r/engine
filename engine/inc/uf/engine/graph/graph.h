@@ -145,6 +145,7 @@ namespace pod {
 			bool giStaticDirty = false;
 			// threads the radiance passes take
 			struct GIPass { uint32_t surface = 0, bricks = 0; uint32_t lattice[4] = {}; } giPass;
+			uint32_t giLightWords = 0;
 #endif
 
 			// lights that change lightmaps (Source styles, Dark animated lights) and their brightness
@@ -177,6 +178,8 @@ namespace pod {
 				uf::renderer::Buffer giCascades;
 				uf::renderer::Buffer giDynDraws;
 				uf::renderer::Buffer giDynamic;
+				uf::renderer::Buffer giLightMask;
+				uf::renderer::Buffer giScreen;
 				uf::renderer::Buffer giDynRadiance;
 
 				uf::renderer::Texture2D depthPyramid;
@@ -204,10 +207,21 @@ namespace pod {
 				// same for the joints, given to the previous-joints buffer when these change
 				uf::stl::vector<pod::Matrix4f> joints;
 				bool jointsSettled = false;
+				// where an object's draws are in its own space (xyz and sphere radius, w < 0 unknown)
+				uf::stl::vector<pod::Vector4f> bounds;
+				uf::stl::vector<uint8_t> skinned;
 				TickCache() = default;
 				TickCache( const TickCache& ) {}
-				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; objects.clear(); uploadedValid = false; joints.clear(); jointsSettled = false; return *this; }
+				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; objects.clear(); uploadedValid = false; joints.clear(); jointsSettled = false; bounds.clear(); skinned.clear(); return *this; }
 			} tickCache;
+
+			// what the last tick changed for things that cache a picture: bounding spheres before and after,
+			// `all` when unknown. Made by the tick under `mutex`
+			struct Changed {
+				uf::stl::vector<pod::Vector4f> spheres;
+				bool all = false;
+				uint64_t version = 0; // how many ticks changed any
+			} changed;
 
 			bool stale = false;
 			bool shouldRebind = false; 
@@ -232,6 +246,8 @@ namespace uf {
 
 namespace uf {
 	namespace graph {
+		// whether the last tick changed something drawn within `sphere` (world xyz + radius)
+		bool UF_API changedWithin( pod::Graph::Storage& storage, const pod::Vector4f& sphere );
 		pod::Node* UF_API find( pod::Graph& graph, int32_t index );
 		pod::Node* UF_API find( pod::Graph& graph, const uf::stl::string& name );
 

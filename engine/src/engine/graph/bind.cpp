@@ -35,6 +35,8 @@
 #include "graph_internal.h"
 
 namespace graphdetail {
+	// cull a graphic past this many draws, below it the dispatch costs more than it saves
+	constexpr size_t MIN_CULLED_DRAWS = 16;
 	void convertLightmap( uf::Image& image ) {
 		auto* pixels = (pod::Vector4ub*) image.getPixels().data();
 		auto& size = image.getDimensions();
@@ -188,7 +190,7 @@ namespace graphdetail {
 			{
 				auto& shader = graphic.material.getShader("fragment");
 			#if UF_USE_VULKAN
-				size_t maxTextures = storage.textures.map.size();
+				size_t maxTextures = std::max<size_t>( 1, storage.textures.map.size() );
 				size_t maxCubemaps = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(128);
 				size_t maxTextures3D = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as<size_t>(128);
 
@@ -217,7 +219,7 @@ namespace graphdetail {
 			// fragment shader
 			auto& shader = graphic.material.getShader("fragment", "depth");
 
-			uint32_t maxTextures = storage.textures.map.size();
+			uint32_t maxTextures = std::max<size_t>( 1, storage.textures.map.size() ); // as above
 			shader.setSpecializationConstants({
 				{ "TEXTURES", maxTextures },
 			});
@@ -226,21 +228,14 @@ namespace graphdetail {
 			});
 		}
 		// culling pipeline
-		if ( uf::renderer::settings::pipelines::culling && graphic.descriptor.inputs.indirect.count ) {
-			uf::stl::string compShaderFilename = graphMetadataJson["shaders"][uf::renderer::settings::pipelines::names::culling]["compute"].as<uf::stl::string>("/graph/cull/comp.spv");
+		if ( uf::renderer::settings::pipelines::culling && graphic.descriptor.inputs.indirect.count >= graphdetail::MIN_CULLED_DRAWS ) {
+			uf::stl::string compShaderFilename = graphMetadataJson["shaders"][uf::renderer::settings::pipelines::names::culling]["compute"].as<uf::stl::string>( uf::renderer::settings::pipelines::occlusion ? "/graph/cull/occlusion.comp.spv" : "/graph/cull/comp.spv" );
 			compShaderFilename = entity.resolveURI( compShaderFilename, root );
 
 			graphic.material.metadata.autoInitializeUniformBuffers = false;
 			graphic.material.attachShader(compShaderFilename, uf::renderer::enums::Shader::COMPUTE, uf::renderer::settings::pipelines::names::culling);
 			graphic.material.metadata.autoInitializeUniformBuffers = true;
 
-			graphic.descriptor.bind.width = graphic.descriptor.inputs.indirect.count;
-			graphic.descriptor.bind.height = 1;
-			graphic.descriptor.bind.depth = 1;
-			graphic.descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
-
-			// compute shader
-			auto& shader = graphic.material.getShader("compute", uf::renderer::settings::pipelines::names::culling);
 		}
 		// baking pipeline
 		if ( graphMetadataJson["baking"]["enabled"].as<bool>() ) {
@@ -424,7 +419,7 @@ namespace graphdetail {
 			shader.aliasBuffer( "light", storage.buffers.light );
 		}
 		// culling pipeline
-		if ( uf::renderer::settings::pipelines::culling && indirect ) {
+		if ( uf::renderer::settings::pipelines::culling && indirect && graphic.descriptor.inputs.indirect.count >= graphdetail::MIN_CULLED_DRAWS ) {
 			// compute shader
 			auto& shader = graphic.material.getShader("compute", uf::renderer::settings::pipelines::names::culling);
 
@@ -433,11 +428,10 @@ namespace graphdetail {
 			shader.aliasBuffer( "camera", storage.buffers.camera );
 			shader.aliasBuffer( "indirect", *indirect );
 			shader.aliasBuffer( "instance", storage.buffers.instance );
-			shader.aliasBuffer( "lodMetadata", storage.buffers.lodMetadata );
 			shader.aliasBuffer( "object", storage.buffers.object );
 
 			shader.textures.clear();
-			shader.textures.emplace_back().aliasTexture( storage.buffers.depthPyramid );
+			if ( uf::renderer::settings::pipelines::occlusion ) shader.textures.emplace_back().aliasTexture( storage.buffers.depthPyramid );
 		}
 
 		// baking pipeline

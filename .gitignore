@@ -80,3 +80,7 @@ engine/lib/dreamcast/gcc/opengl/
 bin/exe/program.*
 
 makefiles/defaults/*
+
+# Demos: what `demo bench` writes, and the recordings that are not given a name (a demo that is named is kept)
+bin/data/demos/bench_*.json
+bin/data/demos/20??-??-??_??-??-??.json
