@@ -1601,7 +1601,9 @@ uint2 giScreenHalf() { const uint2 size = uint2( imageSizeXY( imageColor ) ); co
 
 float3 giScreenNormal( uint packed ) { return decodeNormals( float2( f16tof32( packed & 0xFFFFu ), f16tof32( packed >> 16 ) ) ); }
 
-bool giScreenSample( float3 P, float3 N, out float4 result ) {
+// (a sample is the light of a surface that the grid lights, or, for one that is lightmapped, the bounce of what moves to it: the sign of the distance says which, and a pixel reads the samples that are of its own kind)
+static const uint GI_SCREEN_BOUNCE = 0x80000000u;
+bool giScreenSample( float3 P, float3 N, out float4 result, bool bounce ) {
 	result = float4( 0 );
 #if MULTISAMPLING
 	return false;
@@ -1620,8 +1622,9 @@ bool giScreenSample( float3 P, float3 N, out float4 result ) {
 		float w = ( ( k & 1u ) != 0u ? f.x : 1.0 - f.x ) * ( ( k >> 1 ) != 0u ? f.y : 1.0 - f.y );
 		if ( w <= 0.0 || any( at >= int2( half_ ) ) ) continue;
 		const uint4 s = giScreen[uint( at.x ) + half_.x * uint( at.y )];
-		if ( asfloat( s.w ) <= 0.0 ) continue;
-		const float depth = asfloat( s.w );
+		if ( ( ( s.w & GI_SCREEN_BOUNCE ) != 0u ) != bounce ) continue;
+		const float depth = asfloat( s.w & ~GI_SCREEN_BOUNCE );
+		if ( depth <= 0.0 ) continue;
 		w *= saturate( 1.0 - abs( depth - distance ) / ( 0.05 * distance + 0.05 ) );
 		w *= pow( max( dot( N, giScreenNormal( s.z ) ), 0.0 ), 8.0 );
 		if ( w <= 0.0 ) continue;
@@ -1660,7 +1663,8 @@ GIResult giStaticGI() {
 		const float3 start = surface.position.world + surface.normal.world * ( giStaticVoxelSize() * 1.5 );
 		float4 bounce = float4( 0 );
 		if ( strength > 0.0 ) for ( uint k = 0; k < 4u; ++k ) bounce += giConeTrace( start, LM_CONES[k], 1.1547, 96.0, surface.normal.world, true ) * 0.25;
-		else bounce = giDynBounce( start, surface.normal.world );
+		// (the bounce of what moves is smooth: what a frame that is smaller made of it, for a place that has what it was made for, else made here)
+		else if ( !giScreenSample( P, N, bounce, true ) ) bounce = giDynBounce( start, surface.normal.world );
 		const float3 F0 = lerp( float3( 0.04 ), surface.material.albedo.rgb, surface.material.metallic );
 		gi.diffuse = bounce.rgb * ( float3( 1.0 ) - fresnelSchlick( F0, max( dot( surface.normal.world, normalize( surface.ray.origin - surface.position.world ) ), 0.0 ) ) ) * ( 1.0 - surface.material.metallic ) * surface.material.albedo.rgb * ( strength > 0.0 ? strength : 1.0 );
 		if ( surface.material.roughness >= 1.0 ) return gi; // (a mirror-like surface goes on to what it reflects)
@@ -1671,7 +1675,7 @@ GIResult giStaticGI() {
 	float4 indirectDiffuse = float4( 0 );
 	if ( !surface.material.lightmapped ) {
 		// (what a half-sized frame of it made, for a place that has what it was made for; else made here)
-		if ( !giScreenSample( P, N, indirectDiffuse ) ) {
+		if ( !giScreenSample( P, N, indirectDiffuse, false ) ) {
 		#if MULTISAMPLING
 			// (a multisampled frame has no pass: the light is made here, for the pixel)
 			indirectDiffuse = giDiffuseAt( P, N, origin );

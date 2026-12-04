@@ -363,6 +363,12 @@ void giScreenPass( uint2 at ) {
 		const float4 d = giDiffuseAt( P, N, P + N * ( giStaticVoxelSize() * 1.5 ) );
 		const float2 oct = encodeNormals( N );
 		made = uint4( giPack( d ), f32tof16( oct.x ) | ( f32tof16( oct.y ) << 16 ), asuint( max( length( surface.position.eye ), 1.0e-3 ) ) );
+	} else if ( id.x != 0 && id.y != 0 && surface.material.lightmapped && surface.object.flags.x == 0 && asfloat( giPages[17] ) <= 0.0 && giStaticCovers( surface.position.world ) ) {
+		// (what is lightmapped has the world's light, and what moves sends its bounce to it, which is as smooth as the light the grid gives the rest: see giStaticGI)
+		const float3 P = surface.position.world, N = surface.normal.world;
+		const float4 b = giDynBounce( P + N * ( giStaticVoxelSize() * 1.5 ), N );
+		const float2 oct = encodeNormals( N );
+		made = uint4( giPack( b ), f32tof16( oct.x ) | ( f32tof16( oct.y ) << 16 ), asuint( max( length( surface.position.eye ), 1.0e-3 ) ) | GI_SCREEN_BOUNCE );
 	}
 	giScreen[index] = made;
 }

@@ -19,6 +19,13 @@
 					"sigma": 0.8,
 					"samples": 5,
 					"threshold": 1.0
+				},
+				"dof": {
+					"autofocus": true,  // the distance that is in focus is where the middle of the frame is (the crosshair), and gets there at `speed`; false: `distance`
+					"speed": 4.0,       // how fast the focus follows what is looked at, as a rate a second: 4 is most of the way in half a second
+					"distance": 7.5,    // (metres) the distance that is in focus without autofocus, and where it starts
+					"range": 40.0,      // (metres) how far from it the blur is at its most: 30 to 50
+					"maxCoc": 0.6       // how large the blur is at the most, as a share of the levels of the chain: 0.5 to 0.7
 				}
 			},
 			"gi": {

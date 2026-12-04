@@ -1,5 +1,6 @@
 #include "behavior.h"
 #include <optional>
+#include <chrono>
 
 #include <uf/utils/time/time.h>
 #include <uf/engine/gi/static.h>
@@ -992,6 +993,8 @@ void ext::ExtSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 	/*this->*/dof.distance = serializer["light"]["dof"]["distance"].as(/*this->*/dof.distance);
 	/*this->*/dof.range = serializer["light"]["dof"]["range"].as(/*this->*/dof.range);
 	/*this->*/dof.maxCoc = serializer["light"]["dof"]["maxCoc"].as(/*this->*/dof.maxCoc);
+	/*this->*/dof.autofocus = serializer["light"]["dof"]["autofocus"].as(/*this->*/dof.autofocus);
+	/*this->*/dof.speed = serializer["light"]["dof"]["speed"].as(/*this->*/dof.speed);
 
 	/*this->*/fog.color = uf::vector::decode( serializer["light"]["fog"]["color"], /*this->*/fog.color );
 	/*this->*/fog.stepScale = serializer["light"]["fog"]["step scale"].as( /*this->*/fog.stepScale );
@@ -1128,7 +1131,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		if ( shader.hasUniform("UBO") ) shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
 	}
 
-	if ( uf::renderer::settings::pipelines::dof && metadata.dof.outOfDate && graphic.material.hasShader("compute", "dof-down") ) {
+	if ( uf::renderer::settings::pipelines::dof && graphic.material.hasShader("compute", "dof-down") ) {
 		auto& shader = graphic.material.getShader("compute", "dof-down");
 
 		struct UniformDescriptor {
@@ -1136,6 +1139,11 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			float range;
 			float maxCoc;
 			float nearPlane;
+
+			float speed;
+			float dt;
+			uint32_t autofocus;
+			float skyScale;
 		};
 
 	#if UF_USE_FFX_FSR || UF_USE_FFX_SDK
@@ -1144,15 +1152,35 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		auto projection = camera.getProjection();
 	#endif
 
-		UniformDescriptor uniforms = {
-			.distance = metadata.dof.distance,
-			.range = metadata.dof.range,
-			.maxCoc = projection(2,3),
-			.nearPlane = metadata.dof.maxCoc,
-		};
+		// The depth is made a distance by the near plane of the projection (reversed and infinite: the depth is near / distance), which the camera does not have when the scene is made: it is the identity then, and the uniform was
+		// made once, with a near plane of 0, so that nothing was ever out of focus. It is looked at every frame, and the uniform is made again when it is not what it was (or a setting changed)
+		const float nearPlane = projection(2,3);
+		if ( nearPlane > 0.0f ) {
+			// (every frame: the time the eye has to move to what it looks at is of the frame)
+			const uint64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now().time_since_epoch() ).count();
+			const float dt = metadata.dof.last ? std::clamp( float( double( now - metadata.dof.last ) * 1.0e-9 ), 0.0f, 0.25f ) : 0.0f;
+			metadata.dof.last = now;
+			// (the scale of the sky's camera, as the camera of the scene is made with it: it does not change, so it is looked for now and then, and the one that was found is kept where it is not found)
+			if ( metadata.dof.skyFrame == 0 || uf::time::frame - metadata.dof.skyFrame >= 120 ) {
+				metadata.dof.skyFrame = std::max<size_t>( uf::time::frame, 1 );
+				if ( auto entity = this->findByName("sky_camera") ) metadata.dof.skyScale = entity->getComponent<uf::Serializer>()["valve"]["scale"].as<float>(16.0f);
+				else metadata.dof.skyScale = 0.0f;
+			}
+			UniformDescriptor uniforms = {
+				.distance = metadata.dof.distance,
+				.range = metadata.dof.range,
+				.maxCoc = metadata.dof.maxCoc,
+				.nearPlane = nearPlane,
+				.speed = metadata.dof.speed,
+				.dt = dt,
+				.autofocus = metadata.dof.autofocus ? 1u : 0u,
+				.skyScale = metadata.dof.skyScale,
+			};
 
-		metadata.dof.outOfDate = false;
-		if ( shader.hasUniform("UBO") ) shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
+			metadata.dof.nearPlane = nearPlane;
+			metadata.dof.outOfDate = false;
+			if ( shader.hasUniform("UBO") ) shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
+		}
 	}
 
 	struct UniformDescriptor {

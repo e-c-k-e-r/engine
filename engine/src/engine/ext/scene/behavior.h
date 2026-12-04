@@ -37,6 +37,12 @@ namespace ext {
 				float distance = 7.5f; // 5 to 10
 				float range = 40.0f; // 30 to 50
 				float maxCoc = 0.6f; // 0.5 to 0.7
+				float nearPlane = 0.0f; // (the camera's, which the uniform was made with: not `near`, which windows.h makes nothing of)
+				bool autofocus = true; // the distance that is in focus is where the middle of the frame is, and not `distance`
+				float speed = 4.0f; // (a second: how fast it gets there, as a rate: 4 is most of the way in half a second)
+				float skyScale = 0.0f; // (the scale of the sky's camera, which the distance of what it draws is made the world's by: 0 for a scene that has none)
+				size_t skyFrame = 0; // (when it was looked for: the entity is found by a name, which is not for every frame)
+				uint64_t last = 0; // (when the uniform was made, in nanoseconds)
 				bool outOfDate = true;
 			} dof;
 			struct {
