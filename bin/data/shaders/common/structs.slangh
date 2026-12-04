@@ -281,14 +281,20 @@ struct SettingsBloom {
 	uint padding;
 };
 struct SettingsRayTrace {
-	float2 defaultRayBounds;
-	float alphaTestOffset;
-	float padding1;
+	float maxDistance;       // the farthest a ray goes: what is farther is the sky (a ray starts off its surface by how far its position is known, see ptOffset)
+	float skyLight;          // how much of the light of the sky's cube the paths find where they meet nothing, over the scene's ambient light that is always found (0: only the ambient)
+	uint accumulated;        // how many frames of a view that has not changed are in the history of the paths (see `rt.accumulate`); not made when it is 0xFFFFFFFF
+	uint accumulateLimit;    // the most of them that the history weighs (0: all, which is the mean of them)
 
-	uint samples;
-	uint paths;
-	uint frameAccumulationMinimum;
-	uint padding2;
+	uint samples;            // paths a pixel a frame
+	uint paths;              // how many places a path meets
+	uint temporalLength;     // how many frames the light the paths make is kept from one frame to the next, at the most (0: not kept: the frame's own)
+	uint lightmapsHaveGI;    // 1 when what is baked into the lightmaps is all the light that comes to a place (a Source map's are: its light, and what it bounces), 0 when it is only the light of the lights (the engine's own bake)
+
+	float lightClearance;    // how near a light what is in the way of a ray to it is not in the way: a bulb is in its fixture, which a map puts about the light's place (metres)
+	uint padding3;
+	uint padding4;
+	uint padding5;
 };
 
 // (what moves, for the grid: the shapes of the bodies that are not the world, as the physics has them. The centre and the shape (w: 1 a sphere, 2 a box, 3 a capsule along its y), the half extents (a sphere's radius in x, a
@@ -344,5 +350,6 @@ struct RayTracePayload {
 	uint instanceID;
 	uint primitiveID;
 	float2 attributes;
+	float t; // (how far along the ray the hit is)
 //	Triangle triangle;
 };

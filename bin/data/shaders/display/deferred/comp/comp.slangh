@@ -108,6 +108,16 @@ typealias Joint = column_major float4x4;
 
 // The GI of the static world (the grid, its radiance, the cascades, what moves: common/gistatic.slangh and common/giradiance.slangh) is in the builds that are made with `GI` (the files named gi.*comp), and only in them: with
 // it off none of its code and none of its bindings are in the module. The passes that make it are a shader of their own (display/gi/comp.slang)
+#if RT && !MULTISAMPLING
+// the history of the paths (see postProcess): a mean of the frames of a view that stands still, a float4 for a pixel (the frame's own, then the next eye's). Not an image: those of the render target are cleared and transitioned from nothing with every frame
+[[vk::binding(39, 0)]] RWStructuredBuffer<float4> ptHistory;
+#endif
+#if RT && !MULTISAMPLING
+// what the paths made for the pixels of the frame before and of this one, one after the other: see ptTemporalResolve
+[[vk::binding(40, 0)]] RWStructuredBuffer<uint4> ptTemporal;
+// what the surface of a pixel takes of that light, and whether it has any (see display/pt/filter.comp.slang)
+[[vk::binding(41, 0)]] RWStructuredBuffer<uint> ptAux;
+#endif
 #if GI
 // the static surfaces of the world as a signed distance (uf::gi::upload; see common/gistatic.slangh)
 [[vk::binding(28, 0)]] StructuredBuffer<uint> giPages;
@@ -146,6 +156,10 @@ typealias Joint = column_major float4x4;
 	static bool giAmbientInstead = false;
 	void giDynBegin() {}
 #endif
+// how far from the camera the pixel's surface was in the frame before, along the way it looked (see populateSurface)
+static float pixelPreviousDepth = 0.0;
+// what ptAux has for the pixel (see ptTemporalResolve)
+static uint pixelPathsTaken = 0u;
 #if RT
 	#include "../../../common/rt.slangh"
 #endif
@@ -174,6 +188,26 @@ void postProcess() {
 #endif
 #if FOG
 	fog( surface.ray, surface.fragment.rgb, surface.fragment.a );
+#endif
+#if RT && !MULTISAMPLING
+	// A view that stands still is the mean of its frames: the paths of each are another sample of the same light, and what they converge to is what the light is (the reference that the real time paths are compared with, and what
+	// a lightmap is baked from). The pixel is put in the history by the weight of one frame in the number there are, which is the mean when none are left out (`rt.accumulateLimit`: the last so many, as the weight stops there). A frame that is not a
+	// number (a path that went through the one point of a surface that has no normal) is left out of it, where it would have stayed in
+	if ( ubo.settings.rt.accumulated != 0xFFFFFFFFu ) {
+		const uint frames = ubo.settings.rt.accumulateLimit > 0 ? min( ubo.settings.rt.accumulated, ubo.settings.rt.accumulateLimit ) : ubo.settings.rt.accumulated;
+		const uint2 historySize = uint2( imageSizeXY( imageColor ) );
+		const uint historyIndex = globalInvocationID.x + historySize.x * ( globalInvocationID.y + historySize.y * globalInvocationID.z );
+		const float3 previous = frames > 0 ? ptHistory[historyIndex].rgb : surface.fragment.rgb;
+		float3 mean = previous;
+		if ( !any( isnan( surface.fragment.rgb ) ) && !any( isinf( surface.fragment.rgb ) ) ) mean = frames > 0 ? lerp( previous, surface.fragment.rgb, 1.0 / float( frames + 1 ) ) : surface.fragment.rgb;
+		if ( globalInvocationID.x < historySize.x && globalInvocationID.y < historySize.y ) ptHistory[historyIndex] = float4( mean, 1.0 );
+		surface.fragment.rgb = mean;
+	}
+	// (the buffer is as large as the frame only when the light of the paths is kept: see DeferredRenderMode::tick)
+	if ( ubo.settings.rt.temporalLength > 0 ) {
+		const uint2 auxSize = uint2( imageSizeXY( imageColor ) );
+		if ( globalInvocationID.x < auxSize.x && globalInvocationID.y < auxSize.y ) ptAux[globalInvocationID.x + auxSize.x * ( globalInvocationID.y + auxSize.y * globalInvocationID.z )] = pixelPathsTaken;
+	}
 #endif
 	float brightness = luma(surface.fragment.rgb);
 	bool bloom = brightness > ubo.settings.bloom.threshold;
@@ -336,6 +370,7 @@ void populateSurface() {
 		else previousWorld = mul(surface.object.previous, previousWorld);
 		float4 pNDC = mul(ubo.eyes[surface.pass].previous, previousWorld);
 		float4 cNDC = mul(ubo.eyes[surface.pass].model, float4(surface.position.world, 1));
+		pixelPreviousDepth = pNDC.w; // (how far from the camera it was, along the way it looked)
 		pNDC /= pNDC.w;
 		cNDC /= cNDC.w;
 
@@ -398,10 +433,17 @@ void directLighting() {
 	}
 #endif
 
-	surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
-	// (what is lightmapped has the world's light in its lightmap)
-	// (and what the grid covers has the light about it from the grid, which the cube was a guess at: its bounce is in the field's, and would be there twice)
-	if ( !surface.material.lightmapped && ( !giStaticCovers( surface.position.world ) || giAmbientInstead ) ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
+	// (what the paths trace has the sky and the ambient in the light that they find, where nothing is in the way of it, and the light of the places about the surface where something is: a flat ambient on top is the light twice)
+	bool paths = false;
+#if RT
+	paths = ubo.settings.rt.samples > 0 && ubo.settings.rt.paths > 0 && surface.object.flags.x == 0 && !USE_SKYBOX_ON_DIVERGENCE && !( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u );
+#endif
+	if ( !paths ) {
+		surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
+		// (what is lightmapped has the world's light in its lightmap)
+		// (and what the grid covers has the light about it from the grid, which the cube was a guess at: its bounce is in the field's, and would be there twice)
+		if ( !surface.material.lightmapped && ( !giStaticCovers( surface.position.world ) || giAmbientInstead ) ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
+	}
 	surface.light.rgb += surface.material.indirect.rgb; // add indirect lighting
 #if GI
 	// (what is where the grid is is lit by the lights that can be seen from the voxel it is in, a point in front of it: a surface that no lightmap lights, and that is not the sky's)
@@ -428,8 +470,8 @@ void directLighting() {
 }
 
 void indirectLighting() {
-	// (the voxels and the rays are of the world, and what is of the sky is not in it)
-	if ( surface.object.flags.x != 0 ) return;
+	// (the voxels and the rays are of the world, and what is of the sky is not in it; nor is where nothing was drawn, which is the sky's cube)
+	if ( surface.object.flags.x != 0 || USE_SKYBOX_ON_DIVERGENCE ) return;
 	// (the providers add up: with both on the light is the sum of theirs; dividing the sum by how many there are was left commented out here)
 	GIResult gi = giSum();
 #if RT

@@ -98,6 +98,7 @@ void ext::RayTraceSceneBehavior::tick( uf::Object& self ) {
 		auto& sceneMetadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
 		sceneMetadata.shader.frameAccumulateReset = true;
 		uf::renderer::states::frameAccumulateReset = true;
+		++metadata.epoch;
 
 		previousModels = models;
 		previousNotOpaque = notOpaque;
@@ -120,11 +121,15 @@ void ext::RayTraceSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Se
 		} );
 	}
 
-	/*this->*/settings.defaultRayBounds = uf::vector::decode(serializer["rt"]["defaultRayBounds"], settings.defaultRayBounds); // serializer["rt"]["defaultRayBounds"].as(/*this->*/settings.defaultRayBounds);
-	/*this->*/settings.alphaTestOffset = serializer["rt"]["alphaTestOffset"].as(/*this->*/settings.alphaTestOffset);
+	/*this->*/settings.maxDistance = serializer["rt"]["maxDistance"].as(/*this->*/settings.maxDistance);
+	/*this->*/settings.skyLight = serializer["rt"]["skyLight"].as(/*this->*/settings.skyLight);
+	/*this->*/settings.lightClearance = serializer["rt"]["lightClearance"].as(/*this->*/settings.lightClearance);
 	/*this->*/settings.samples = serializer["rt"]["samples"].as(/*this->*/settings.samples);
 	/*this->*/settings.paths = serializer["rt"]["paths"].as(/*this->*/settings.paths);
-	/*this->*/settings.frameAccumulationMinimum = serializer["rt"]["frameAccumulationMinimum"].as(/*this->*/settings.frameAccumulationMinimum);
+	/*this->*/settings.temporal = serializer["rt"]["temporal"].as(/*this->*/settings.temporal);
+	/*this->*/settings.bakedGI = serializer["rt"]["bakedGI"].as(/*this->*/settings.bakedGI);
+	/*this->*/settings.accumulate = serializer["rt"]["accumulate"].as(/*this->*/settings.accumulate);
+	/*this->*/settings.accumulateLimit = serializer["rt"]["accumulateLimit"].as(/*this->*/settings.accumulateLimit);
 
 	/*this->*/settings.rebuild = serializer["rt"]["rebuild"].as(/*this->*/settings.rebuild);
 }

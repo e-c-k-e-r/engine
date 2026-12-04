@@ -9,6 +9,28 @@
 static const float LIGHT_SOURCE_RADIUS = 0.1;
 static const float SUN_ANGULAR_RADIUS = 0.0047;
 
+#if !BAKING
+// What a surface scatters of one light, as the loop of pbr() has it and as a path's vertex does (see pt.slangh): the diffuse and the lobe of the specular, without the light's radiance and the cosine of its angle (the caller's: `Lr * cosLi`).
+// `N` is the normal, `Lo` the way to the eye (or to where the path came from) and `Li` the way to the light, all unit; `Ldistance` is how far the light is (a lobe is widened by the size of the light seen from there: LIGHT_SOURCE_RADIUS), `sun` that
+// it is a directional light (whose size is an angle), `F0`, `energy` (what the lobe lacks for what scatters more than once) and `alpha` the surface's
+float3 pbrBrdf( float3 N, float3 Lo, float3 Li, float Ldistance, bool sun, float3 F0, float3 energy, float alpha, float3 albedo, float metallic ) {
+	const float3 Lh = normalize(Li + Lo);
+	const float cosLi = dot(N, Li);
+	const float cosLo = dot(N, Lo);
+	const float cosLh = dot(N, Lh);
+	// Fresnel term for direct lighting
+	const float3 F = fresnelSchlick(F0, dot(Lh, Lo));
+	const float3 diffuse = lerp(float3(1.0) - F, float3(0), metallic) * albedo;
+	// The lobe is as wide as the roughness and the light: a light seen from where it is is a disc of an angle, and what is reflected of it is spread by that (half of it, as the angle of the reflection is twice that of
+	// the half vector), the lobe kept as strong as it was by the share it was widened. The specular is as the diffuse has it, which is without the 1 / pi of its brdf, so it has the pi the lobe has given up
+	const float widen = sun ? SUN_ANGULAR_RADIUS * 0.5 : LIGHT_SOURCE_RADIUS / ( 2.0 * max( Ldistance, 0.01 ) );
+	const float alphaLight = saturate( alpha + widen );
+	const float D = ndfGGXAlpha( cosLh, alphaLight ) * ( alpha * alpha ) / ( alphaLight * alphaLight );
+	const float3 specular = F * ( D * visSmithGGXCorrelated( max( cosLi, 0.0 ), max( cosLo, 0.0 ), alpha ) * PI ) * energy;
+	return diffuse + specular;
+}
+#endif
+
 void pbr() {
 #if LIGHTING_IN_WORLD_SPACE
 	const float3 POSITION = surface.position.world;
@@ -97,36 +119,27 @@ void pbr() {
 		const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow * Lwindow;
 		// skip if our radiance is too low
 	//	if ( Lr <= LIGHT_POWER_CUTOFF ) continue;
-		// halfway vector
-		const float3 Lh = normalize(Li + Lo);
 		// angle of incoming light
 		const float cosLi = DOT(NORMAL, Li);
+	#if BAKING
+		// halfway vector
+		const float3 Lh = normalize(Li + Lo);
 		// angle of halfway light vector
 		const float cosLh = DOT(NORMAL, Lh);
-	
 		// Fresnel term for direct lighting
 		const float3 F = fresnelSchlick(F0, DOT(Lh, Lo));
-	#if BAKING
 		// Distribution for specular lighting
 		const float D = ndfGGX( cosLh, surface.material.roughness * Rs);
 		// Geometric attenuation for specular lighting
 		const float G = gaSchlickGGX(cosLi, cosLo, surface.material.roughness * Rs);
-	#endif
 
 		// final lighting
 		const float3 diffuse = lerp(float3(1.0) - F, float3(0), surface.material.metallic) * surface.material.albedo.rgb;
-	#if BAKING
 		const float3 specular = (F * D * G) / max(EPSILON, 4.0 * cosLi * cosLo);
-	#else
-		// The lobe is as wide as the roughness and the light: a light seen from where it is is a disc of an angle, and what is reflected of it is spread by that (half of it, as the angle of the reflection is twice that of
-		// the half vector), the lobe kept as strong as it was by the share it was widened. The specular is as the diffuse has it, which is without the 1 / pi of its brdf, so it has the pi the lobe has given up
-		const float widen = isDirectional( lights[i] ) ? SUN_ANGULAR_RADIUS * 0.5 : LIGHT_SOURCE_RADIUS / ( 2.0 * max( Ldistance, 0.01 ) );
-		const float alphaLight = saturate( alpha + widen );
-		const float D = ndfGGXAlpha( cosLh, alphaLight ) * ( alpha * alpha ) / ( alphaLight * alphaLight );
-		const float3 specular = F * ( D * visSmithGGXCorrelated( max( cosLi, 0.0 ), max( cosLo, 0.0 ), alpha ) * PI ) * energy;
-	#endif
-
 		surface.light.rgb += (diffuse + specular) * Lr * cosLi;
+	#else
+		surface.light.rgb += pbrBrdf( NORMAL, Lo, Li, Ldistance, isDirectional( lights[i] ), F0, energy, alpha, surface.material.albedo.rgb, surface.material.metallic ) * Lr * cosLi;
+	#endif
 		surface.light.a += lights[i].power * Lattenuation * Lshadow;
 	}
 }

@@ -1251,14 +1251,20 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			} bloom;
 
 			struct RT {
-				alignas(8) pod::Vector2f defaultRayBounds;
-				alignas(4) float alphaTestOffset;
-				alignas(4) float padding1;
+				alignas(4) float maxDistance;
+				alignas(4) float skyLight;
+				alignas(4) uint accumulated;
+				alignas(4) uint accumulateLimit;
 
 				alignas(4) uint samples;
 				alignas(4) uint paths;
-				alignas(4) uint frameAccumulationMinimum;
-				alignas(4) uint padding2;
+				alignas(4) uint temporalLength;
+				alignas(4) uint lightmapsHaveGI;
+
+				alignas(4) float lightClearance;
+				alignas(4) uint padding3;
+				alignas(4) uint padding4;
+				alignas(4) uint padding5;
 			} rt;
 
 			struct Proxies {
@@ -1418,13 +1424,38 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.gamma = metadata.light.gamma,
 			.threshold = metadata.bloom.threshold,
 		};
+		// (a view that stands still, with the lights where they were and what is traced as it was: what the paths of a frame make is added to what the frames before it made, which is a mean of them, see `rt.accumulate`. Once a frame, by
+		// whichever of the graphics comes first)
+		uint32_t accumulated = 0xFFFFFFFFu;
+		if ( metadataRt.settings.accumulate ) {
+			auto& state = metadataRt.accumulation;
+			if ( state.frame != uf::time::frame ) {
+				state.frame = uf::time::frame;
+				uint64_t hash = 0xcbf29ce484222325ull;
+				const auto mix = [&]( const void* data, size_t size ) { const uint8_t* bytes = (const uint8_t*) data; for ( size_t i = 0; i < size; ++i ) hash = ( hash ^ bytes[i] ) * 0x100000001B3ull; };
+				for ( auto i = 0; i < 2; ++i ) { mix( &uniforms.matrices[i].view, sizeof(uniforms.matrices[i].view) ); mix( &uniforms.matrices[i].projection, sizeof(uniforms.matrices[i].projection) ); }
+				if ( !storage.lights.empty() ) mix( storage.lights.data(), storage.lights.size() * sizeof(storage.lights[0]) );
+				mix( &metadataRt.epoch, sizeof(metadataRt.epoch) );
+				{ const uint64_t drawn = uf::gi::dynamicVersion(); mix( &drawn, sizeof(drawn) ); } // (the skinned BLASes are refit by the GPU and nothing here sees it: the pose is what the graph's tick saw change)
+				mix( &metadataRt.settings.samples, sizeof(metadataRt.settings.samples) ); mix( &metadataRt.settings.paths, sizeof(metadataRt.settings.paths) );
+				mix( &metadata.light.ambient, sizeof(metadata.light.ambient) ); mix( &indexSkybox, sizeof(indexSkybox) );
+				state.count = hash == state.hash ? state.count + 1 : 0;
+				state.hash = hash;
+			}
+			accumulated = state.count;
+		}
 		uniforms.settings.rt = UniformDescriptor::Settings::RT{
-			.defaultRayBounds = metadataRt.settings.defaultRayBounds, // { 0.001, 4096.0 },
-			.alphaTestOffset = metadataRt.settings.alphaTestOffset, //0.001,
+			.maxDistance = metadataRt.settings.maxDistance,
+			.skyLight = metadataRt.settings.skyLight,
+			.accumulated = accumulated,
+			.accumulateLimit = metadataRt.settings.accumulateLimit,
 
 			.samples = metadataRt.settings.samples, // 1,
 			.paths = metadataRt.settings.paths, // 1,
-			.frameAccumulationMinimum = metadataRt.settings.frameAccumulationMinimum, // 0,
+			.temporalLength = metadataRt.settings.temporal,
+			.lightmapsHaveGI = metadataRt.settings.bakedGI ? 1u : 0u,
+
+			.lightClearance = metadataRt.settings.lightClearance,
 		};
 		// (what moves, as the shapes the physics has of it: see uf::gi::gatherProxies)
 		uniforms.settings.proxies = {};
@@ -1470,7 +1501,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			graphic.getDescriptorSet( descriptor ).update( graphic, descriptor, filter );
 		}
 		// (the shader of the GI's passes reads the same textures, in the same list: its sets are written when the shading's are)
-		if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi" } ) if ( graphic.material.hasShader( shaderType, name ) ) graphic.updateDescriptorSets( name, filter );
+		if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi", "pt-filter" } ) if ( graphic.material.hasShader( shaderType, name ) ) graphic.updateDescriptorSets( name, filter );
 	}
 
 	if ( !shader.hasUniform("UBO") ) return;
@@ -1480,7 +1511,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 
 	shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
 	// (and the shader of the GI's passes has the same uniforms)
-	if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi" } ) if ( graphic.material.hasShader( shaderType, name ) ) {
+	if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi", "pt-filter" } ) if ( graphic.material.hasShader( shaderType, name ) ) {
 		auto& giShader = graphic.material.getShader( shaderType, name );
 		if ( giShader.hasUniform("UBO") ) giShader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), giShader.getUniformBuffer("UBO") );
 	}

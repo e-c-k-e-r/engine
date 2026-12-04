@@ -1,0 +1,257 @@
+#pragma once
+
+// PATHS
+// The light that comes to a surface from the rest of the world, by paths: from the surface a ray goes the way its reflection (a lobe of the diffuse or of the specular, by chance) says, meets the world, and there is lit by the lights
+// (one of them, picked by how much it gives, and a ray to it to see if it is hidden) and by what the place glows with (its emission, what is baked into its lightmap) before it goes on the same way; what it meets nothing of is the sky.
+// The light of a path is what it finds along it, each part times what the reflections along the way take of it. Units are the engine's (see pbr.slangh): a light's radiance is the radiance of the surface that it lights without the 1 / pi
+// of the brdf (a lambert of albedo 1 under an irradiance E sends back E), so a cosine weighted ray that finds radiance L takes `albedo * L` of it, and the sky is a radiance as it is. A point or a spot is a point and has no size to be hit by
+// a ray (what it lights is the lights'), and what glows is hit by the paths and by nothing else (no light is sampled from it: a small bright thing is noisy, and more rays are the way to get it clean).
+// What a path does not have of its own, what it needs from the others: `trace` (rt.slangh) for the world, `populateSurface` for what it meets, `pbrBrdf` for the reflection. A vertex of a path is a hit that is lit: with `vertices` of them
+// a path has the surface's light that comes to it directly from what it meets (1), the light that comes to that from what it meets (2), and so on
+
+static uint ptState;
+
+uint ptHash( uint v ) {
+	const uint state = v * 747796405u + 2891336453u;
+	const uint word = ( ( state >> ( ( state >> 28u ) + 4u ) ) ^ state ) * 277803737u;
+	return ( word >> 22u ) ^ word;
+}
+// the numbers a path uses: a pixel's, for a frame (a sequence that is not the next pixel's or the next frame's)
+void ptSeed( float2 pixel, uint frame ) {
+	ptState = ptHash( uint( pixel.x ) ^ ( uint( pixel.y ) << 16u ) ) ^ ptHash( frame * 0x9E3779B9u + 0x85EBCA6Bu );
+}
+float ptRand() {
+	ptState = ptHash( ptState );
+	return float( ptState >> 8u ) * ( 1.0 / 16777216.0 );
+}
+
+// how far off its surface a ray starts, along the normal: what is known of where the surface is is less the farther it is from the eye (the pixel's position is made from the depth), and a ray that starts inside it finds it
+float ptOffset( float distance ) {
+	return 0.002 + 0.0002 * distance;
+}
+
+// the light of what a ray finds nothing of: the scene's ambient light, which is from everywhere and falls on a surface in the engine's units as it is (what a scene says its sky gives), and the sky's cube (the picture of
+// the sky, where it has one) by `rt.skyLight`
+float3 ptEnvironment( float3 direction ) {
+	float3 radiance = ubo.settings.lighting.ambient.rgb;
+	const int index = int( ubo.settings.lighting.indexSkybox );
+	if ( ubo.settings.rt.skyLight > 0.0 && 0 <= index && index < int( CUBEMAPS ) ) radiance += samplerCubemaps[index].SampleLevel( direction, 0 ).rgb * ubo.settings.rt.skyLight;
+	return radiance;
+}
+
+// whether nothing stops a ray (what the shadow of a light is made of): the geometry of the draws is opaque unless the material is masked or blended, which stop it where the alpha is (see rtStopsAt)
+bool visibleRT( float3 origin, float3 direction, float tMax ) {
+	if ( tMax <= 0.0 ) return true;
+
+	RayDesc desc;
+	desc.Origin = origin;
+	desc.TMin = 0.0;
+	desc.Direction = direction;
+	desc.TMax = tMax;
+
+	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER> rayQuery;
+	rayQuery.TraceRayInline( tlas, RAY_FLAG_NONE, 0xFF, desc );
+
+	while ( rayQuery.Proceed() ) {
+		if ( rayQuery.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && rtStopsAt( rayQuery.CandidateInstanceID(), rayQuery.CandidatePrimitiveIndex(), rayQuery.CandidateTriangleBarycentrics() ) ) rayQuery.CommitNonOpaqueTriangleHit();
+	}
+
+	return rayQuery.CommittedStatus() == COMMITTED_NOTHING;
+}
+
+// ---- the reflection of the surface a path is at: what it is (the lobes that make it and what each takes), as the paths use it
+struct PtLobe {
+	float3 N;
+	float3 V;              // (to where the path came from)
+	float3 F0;
+	float3 albedo;
+	float metallic;
+	float alpha;           // (the width of the specular's lobe: the square of the roughness)
+	float3 energy;         // (what the lobe lacks for the light that scatters more than once: see pbr())
+	float3 diffuseWeight;  // what a diffuse bounce takes of the light that comes to it (what the specular does not take, of the albedo)
+	float3 specular;       // what the specular's takes of it, on the average
+	float specularShare;   // the chance that a path goes the way of the specular: its share of what the surface sends back
+};
+
+PtLobe ptLobe( float3 N, float3 V ) {
+	PtLobe l;
+	l.N = N;
+	l.V = V;
+	l.albedo = surface.material.albedo.rgb;
+	l.metallic = surface.material.metallic;
+	l.F0 = lerp( float3( 0.04 ), l.albedo, l.metallic );
+	l.alpha = max( surface.material.roughness * surface.material.roughness, 0.002 );
+	const float2 envAB = envBRDFApprox( surface.material.roughness, saturate( dot( N, V ) ) );
+	l.energy = specularEnergyCompensation( l.F0, envAB );
+	const float3 specular = l.F0 * envAB.x + envAB.y;
+	l.diffuseWeight = l.albedo * ( 1.0 - l.metallic ) * max( float3( 1.0 ) - specular, float3( 0.0 ) );
+	l.specular = specular * l.energy;
+	const float d = luma( l.diffuseWeight ), s = luma( specular * l.energy );
+	l.specularShare = s <= 0.0 ? 0.0 : ( d <= 0.0 ? 1.0 : clamp( s / ( s + d ), 0.05, 0.95 ) ); // (a lobe that is there is chosen sometimes)
+	return l;
+}
+
+float ptLambda( float alpha, float cosTheta ) {
+	const float c2 = max( cosTheta * cosTheta, 1.0e-6 );
+	return 0.5 * ( sqrt( 1.0 + alpha * alpha * ( 1.0 - c2 ) / c2 ) - 1.0 );
+}
+
+// The way a path goes on from a surface, and what it takes of what it finds that way (the reflection times the cosine over the density of the way, which is the density of the lobe times the chance of choosing it): the diffuse's
+// is a direction by the cosine (so what it takes is the lobe's weight over the chance), the specular's one of the normals of the surface that the eye can see (Heitz, "Sampling the GGX Distribution of Visible Normals"), the
+// fresnel of the angle with it, and what the shadowing of the lobe leaves of it. False when it goes into the surface
+bool ptSample( PtLobe l, out float3 L, out float3 weight, out bool specular ) {
+	L = float3( 0 );
+	weight = float3( 0 );
+	float3 T, B;
+	tangentBitangent( l.N, T, B );
+	const float u1 = ptRand(), u2 = ptRand();
+	specular = ptRand() < l.specularShare;
+	if ( !specular ) {
+		const float phi = 2.0 * PI * u1;
+		const float r = sqrt( u2 );
+		L = normalize( T * ( r * cos( phi ) ) + B * ( r * sin( phi ) ) + l.N * sqrt( max( 1.0 - u2, 0.0 ) ) );
+		weight = l.diffuseWeight / ( 1.0 - l.specularShare );
+		return true;
+	}
+	// (the eye in the frame of the surface, and stretched by the width of the lobe to the one of a lobe that is round)
+	float3 Ve = float3( dot( l.V, T ), dot( l.V, B ), max( dot( l.V, l.N ), 1.0e-3 ) );
+	Ve = normalize( Ve );
+	const float3 Vh = normalize( float3( l.alpha * Ve.x, l.alpha * Ve.y, Ve.z ) );
+	const float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+	const float3 T1 = lensq > 0.0 ? float3( -Vh.y, Vh.x, 0.0 ) * rsqrt( lensq ) : float3( 1, 0, 0 );
+	const float3 T2 = cross( Vh, T1 );
+	const float r = sqrt( u1 );
+	const float phi = 2.0 * PI * u2;
+	const float t1 = r * cos( phi );
+	float t2 = r * sin( phi );
+	const float s = 0.5 * ( 1.0 + Vh.z );
+	t2 = ( 1.0 - s ) * sqrt( max( 1.0 - t1 * t1, 0.0 ) ) + s * t2;
+	const float3 Nh = t1 * T1 + t2 * T2 + sqrt( max( 1.0 - t1 * t1 - t2 * t2, 0.0 ) ) * Vh;
+	const float3 H = normalize( float3( l.alpha * Nh.x, l.alpha * Nh.y, max( Nh.z, 0.0 ) ) );
+	const float VdotH = dot( Ve, H );
+	const float3 Lt = 2.0 * VdotH * H - Ve;
+	if ( Lt.z <= 0.0 ) return false;
+	L = normalize( T * Lt.x + B * Lt.y + l.N * Lt.z );
+	const float lambdaV = ptLambda( l.alpha, Ve.z ), lambdaL = ptLambda( l.alpha, Lt.z );
+	const float3 F = fresnelSchlick( l.F0, saturate( VdotH ) );
+	weight = F * l.energy * ( ( 1.0 + lambdaV ) / ( 1.0 + lambdaV + lambdaL ) ) / l.specularShare;
+	return true;
+}
+
+// ---- the lights
+// How much of a light there is at a point (what multiplies its colour: its power, its fall off with the distance, its range, the cone of a spot, the cascade of a sun that has the point), and the way to it and how far it is. What
+// pbr() has of it, without the shadow. Nothing for a light the point is turned from
+float ptLight( uint i, float3 P, float3 N, out float3 Li, out float distance ) {
+	Li = float3( 0 );
+	distance = 0.0;
+	if ( lights[i].power <= 0.0 ) return 0.0;
+	float scale = 1.0;
+	if ( isDirectional( lights[i] ) ) {
+		Li = -normalize( lights[i].direction );
+		distance = ubo.settings.rt.maxDistance;
+		if ( dot( N, Li ) <= 0.0 ) return 0.0;
+	} else {
+		const float3 toLight = lights[i].position - P;
+		const float magnitude = dot( toLight, toLight );
+		const float radius2 = lights[i].radius * lights[i].radius;
+		if ( radius2 > 0.0 ) {
+			const float over = magnitude / radius2;
+			if ( over >= 1.0 ) return 0.0;
+			scale = ( 1.0 - over * over ) * ( 1.0 - over * over );
+		}
+		distance = sqrt( magnitude );
+		Li = toLight / max( distance, 1.0e-6 );
+		if ( dot( N, Li ) <= 0.0 ) return 0.0;
+		scale *= lightFalloff( lights[i], magnitude );
+	}
+	return scale * lights[i].power * lightWindow( lights[i], P );
+}
+
+// The light a surface is given directly, of one of the lights that is picked by how much each gives it (the share of it the surface has of the light as the loop of pbr() sums it: the brdf, the cosine and the radiance, here
+// divided by the chance of the light picked), if nothing is between. A surface that is lightmapped has the lights that are baked in its lightmap, and has the others (what is not baked) here
+float3 ptDirect( PtLobe l, float3 P, float distanceFromEye, bool lightmapped ) {
+	float total = 0.0, chosenWeight = 0.0;
+	int chosen = -1;
+	const uint count = MAX_LIGHTS;
+	for ( uint i = 0; i < count; ++i ) {
+		if ( lightmapped && lights[i].type >= 0 ) continue;
+		float3 Li;
+		float distance;
+		const float scale = ptLight( i, P, l.N, Li, distance );
+		if ( scale <= 0.0 ) continue;
+		const float w = luma( lights[i].color.rgb ) * scale * dot( l.N, Li );
+		if ( w <= 0.0 ) continue;
+		total += w;
+		if ( ptRand() * total < w ) {
+			chosen = int( i );
+			chosenWeight = w;
+		}
+	}
+	if ( chosen < 0 ) return float3( 0 );
+
+	float3 Li;
+	float distance;
+	const float scale = ptLight( uint( chosen ), P, l.N, Li, distance );
+	const float off = ptOffset( distanceFromEye );
+	const bool sun = isDirectional( lights[chosen] );
+	// (a bulb is in a fixture, which is about the light's place: what is that near it is not between it and a surface)
+	if ( !visibleRT( P + l.N * off, Li, sun ? distance : distance - ubo.settings.rt.lightClearance ) ) return float3( 0 );
+	const float3 Lr = lights[chosen].color.rgb * scale;
+	return pbrBrdf( l.N, l.V, Li, distance, sun, l.F0, l.energy, l.alpha, l.albedo, l.metallic ) * Lr * dot( l.N, Li ) * ( total / chosenWeight );
+}
+
+// ---- the path
+// The light that comes along a ray (to its origin): `vertices` of the places it meets, one after another, lit by the lights, by what they glow with and by what the paths that leave them find. `distance` is how far the ray
+// has come from the eye already (what the surfaces it meets are textured at, and what its offsets are). The surface is the one that is last met: the caller's has to be kept
+float3 ptRadiance( Ray ray, uint vertices, float distance ) {
+	float3 radiance = float3( 0 );
+	float3 throughput = float3( 1 );
+	[loop]
+	for ( uint v = 0; v < vertices; ++v ) {
+		trace( ray, 0.0, ubo.settings.rt.maxDistance );
+		if ( !payload.hit ) {
+			radiance += throughput * ptEnvironment( ray.direction );
+			break;
+		}
+		distance += payload.t;
+		surface.position.world = ray.origin + ray.direction * payload.t;
+		surface.position.eye = mul( VIEW_MATRIX, float4( surface.position.world, 1.0 ) ).xyz;
+		surfaceIsHit = true;
+		populateSurface( payload );
+		surfaceIsHit = false;
+		// (what is of the sky is not in the world, and where a ray meets it is the sky)
+		if ( surface.object.flags.x != 0 ) {
+			radiance += throughput * ptEnvironment( ray.direction );
+			break;
+		}
+		float3 N = surface.normal.world;
+		N = dot( N, N ) > 0.0 && !any( isnan( N ) ) ? normalize( N ) : -ray.direction;
+		if ( dot( N, ray.direction ) > 0.0 ) N = -N; // (a surface is seen from the side the ray is on)
+		const float3 P = surface.position.world;
+		const PtLobe lobe = ptLobe( N, -ray.direction );
+
+		radiance += throughput * ( surface.light.rgb + ptDirect( lobe, P, distance, surface.material.lightmapped ) );
+		// (a lightmap that has the light that comes to its place from all about it is the end of the path: what a path could find from there is in it. And the shading of what has one adds the scene's ambient light to it, which
+		// is part of what the place sends back: it is here too, where it is not what the path finds where it meets nothing)
+		if ( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u ) {
+			radiance += throughput * surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion;
+			break;
+		}
+		if ( v + 1 == vertices ) break;
+
+		float3 L, weight;
+		bool specular;
+		if ( !ptSample( lobe, L, weight, specular ) ) break;
+		throughput *= weight;
+		// (what would add little is cut short, and what is left of it is made up for)
+		if ( v >= 1 ) {
+			const float keep = clamp( max3( throughput ), 0.05, 1.0 );
+			if ( ptRand() > keep ) break;
+			throughput /= keep;
+		}
+		if ( max3( throughput ) <= 0.0 ) break;
+		ray.origin = P + N * ptOffset( distance );
+		ray.direction = L;
+	}
+	return radiance;
+}

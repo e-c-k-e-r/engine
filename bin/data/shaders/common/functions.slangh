@@ -388,6 +388,9 @@ float3 decodeBarycentrics( float2 attributes ) {
 	);
 }
 #if DEFERRED_SAMPLING
+// Whether the surface is where a ray met the world (a path's vertex, see pt.slangh) and not what a pixel of the frame shows: its position is the ray's, its barycentrics are what the ray found (not what its position says of the pixel's
+// triangle), and what is of the eye (the neighbours' texels for the derivatives of the uv, the reflection of the eye in a cubemap) is not what the pixel's neighbours and eye are for it
+static bool surfaceIsHit = false;
 void populateSurfaceMaterial() {
 	const Material material = materials[surface.instance.materialID >= materials.getCount() ? 0 : surface.instance.materialID];
 	surface.material.albedo = material.colorBase;
@@ -424,7 +427,7 @@ void populateSurfaceMaterial() {
 	if ( 0 <= surface.instance.cubemapID ) cubemapIndex = surface.instance.cubemapID; // instance takes priority over material
 	else if ( 0 <= material.indexCubemap ) cubemapIndex = material.indexCubemap;
 
-	if ( 0 <= cubemapIndex && surface.material.roughness < 1.0 ) {
+	if ( 0 <= cubemapIndex && surface.material.roughness < 1.0 && !surfaceIsHit ) {
 		const Texture cubemap = textures[cubemapIndex];
 
 		float3 V = normalize(surface.position.eye);
@@ -621,7 +624,7 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 		const float3 c = mul( surface.object.model, float4( points[2].position, 1 ) ).xyz;
 		surface.position.world = skyPoint( surface.fragCoord, a, normalize( cross( b - a, c - a ) ) );
 	}
-	{
+	if ( !surfaceIsHit ) {
 		const float3 p = mul(inverse( surface.object.model ), float4(surface.position.world, 1)).xyz;
 	
 		const float3 a = points[0].position;
@@ -799,8 +802,10 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 		}
 	#endif
 
-		FETCH_NEIGHBOR_UV( offsetX, surface.dUvDx );
-		FETCH_NEIGHBOR_UV( offsetY, surface.dUvDy );
+		if ( !surfaceIsHit ) {
+			FETCH_NEIGHBOR_UV( offsetX, surface.dUvDx );
+			FETCH_NEIGHBOR_UV( offsetY, surface.dUvDy );
+		}
 
 		#undef FETCH_NEIGHBOR_UV
 #endif

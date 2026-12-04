@@ -24,6 +24,7 @@
 		{ "filename": "./io/light_flicker.json", "delay": 2 }
 	],
 	"metadata": {
+		"rt": { "lightClearance": 0.05 },
 		"light": {
 			"shadows": { "enabled": true, "samples": 4 },
 			"ambient": [ 0.55, 0.55, 0.6 ],

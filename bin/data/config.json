@@ -47,11 +47,16 @@
 				}
 			},
 			"rt": {
-				"defaultRayBounds": [ 0.75, 256.0 ],
-				"alphaTestOffset": 0.05,
+				"maxDistance": 256.0,
+				"skyLight": 0.0,
+				"lightClearance": 0.75,
 				"samples": 1,
 				"paths": 2,
-				"frameAccumulationMinimum": 0
+				"temporal": 16,
+				"filter": 3,
+				"bakedGI": true,
+				"accumulate": false,
+				"accumulateLimit": 0
 			}
 		},
 		"graph": {

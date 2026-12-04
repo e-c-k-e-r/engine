@@ -183,6 +183,10 @@ namespace pod {
 				uf::renderer::Buffer giLightMask; // (which lights can be seen from each voxel of the static grid: see uf::gi::lightMasksOn)
 				uf::renderer::Buffer giScreen; // (what the grid gives a pixel, for one in four: 16 bytes a sample, see giScreenPass; made as large as the frame is)
 				uf::renderer::Buffer giDynRadiance; // (what they send: a radiance for each voxel and the levels above them, half floats)
+				uf::renderer::Buffer ptFilter; // (the passes of the filter of that light, two of them in turn, 8 bytes a pixel each: see display/pt/filter.comp.slang)
+				uf::renderer::Buffer ptAux; // (what the surface of each pixel takes of that light, and whether the pixel has any: 4 bytes a pixel)
+				uf::renderer::Buffer ptTemporal; // (what the paths made for the pixels of this frame and the one before, 16 bytes each: the light, and where it is, so that the next frame knows what it can have of it)
+				uf::renderer::Buffer ptHistory; // (what the paths of a view that stands still have added up to, 16 bytes a pixel: see `rt.accumulate`; made as large as the frame is)
 
 				uf::renderer::Texture2D depthPyramid;
 			} buffers;

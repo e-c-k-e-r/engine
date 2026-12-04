@@ -82,6 +82,8 @@ namespace uf {
 		};
 		// the graph's tick says something that is drawn moved, came or went (or its buffers were made again): the volume is made again until it has been still for a while
 		void UF_API dynamicTouched();
+		// how many times it was said: a number that is not the same as it was when what is drawn moved (a skinned pose, a body, what came or went), for what is kept of a view that stands still, see `rt.accumulate`
+		uint64_t UF_API dynamicVersion();
 		// Whether the field has what it is going to have: nothing that lights it has changed for `IDLE_FRAMES` (120) of the frames the uniforms were made for (what moves, the lights, the lightmaps, the shapes of the bodies, the ambient light and
 		// the grid itself), so the passes that make it again (the lighting of the voxels, the levels above them, the probes of the cascades) are done for one part in `IDLE_SPREAD` of what they are done for in a frame, as a safety net: a
 		// change that nothing here saw is found in about a second, and what it is is a field that has settled being looked at again, not one that is made again as it is. `engine.scenes.gi.idle` is how many frames that is, 0 for never

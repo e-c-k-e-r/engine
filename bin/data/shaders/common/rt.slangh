@@ -27,12 +27,11 @@ bool rtStopsAt( uint instanceID, uint primitiveID, float2 attributes ) {
 	return material.modeAlpha == 2 ? alpha >= abs( material.factorAlphaCutoff ) : alpha >= 0.5;
 }
 
-// ray queries (inline ray tracing) are used rather than a separate trace pipeline, so this works from compute
+// A ray (inline ray tracing: ray queries rather than a trace pipeline, so this works from compute). What it found is in `payload`: the instance and the triangle, where in it, and how far along the ray
 void trace( Ray ray, float tMin, float tMax ) {
 	uint cullMask = 0xFF;
 
 	payload.hit = false;
-	surface.position.eye.z = tMax;
 
 	RayDesc desc;
 	desc.Origin = ray.origin;
@@ -51,145 +50,157 @@ void trace( Ray ray, float tMin, float tMax ) {
 	payload.instanceID = rayQuery.CommittedRayInstanceCustomIndex(); //rayQuery.CommittedRayInstanceId();
 	payload.primitiveID = rayQuery.CommittedPrimitiveIndex();
 	payload.attributes = rayQuery.CommittedTriangleBarycentrics();
-}
-void trace( Ray ray, float tMin ) {
-	trace( ray, tMin, ubo.settings.rt.defaultRayBounds.y );
+	payload.t = rayQuery.CommittedRayT();
 }
 
-void trace( Ray ray ) {
-	trace( ray, ubo.settings.rt.defaultRayBounds.x, ubo.settings.rt.defaultRayBounds.y );
-}
+#include "pt.slangh"
 
+// What a ray makes of the world as the pixel's surface would see it, in the one way (see ptRadiance): the light along it, from a place it meets (lit as the paths light the places they meet) or the sky
 float4 traceStep( Ray ray ) {
-	Surface previousSurface = surface;
-	float eyeDepth = 0;
-	float4 outFrag = float4(0);
-
-	// initial condition
-	{
-		trace( ray );
-
-		if ( payload.hit ) {
-			populateSurface( payload );
-			directLighting();
-		} else if (  0 <= ubo.settings.lighting.indexSkybox && ubo.settings.lighting.indexSkybox < CUBEMAPS ) {
-			surface.fragment = samplerCubemaps[ubo.settings.lighting.indexSkybox].SampleLevel( ray.direction, 0 );
-			surface.fragment.a = 4096;
-			surface.position.eye.z /= 8;
-		} else {
-			surface.fragment = float4(ubo.settings.lighting.ambient.rgb, 0.5);
-		}
-	#if FOG
-		fog( ray, surface.fragment.rgb, surface.fragment.a );
-	#endif
-		outFrag = surface.fragment;
-		eyeDepth = surface.position.eye.z;
-	}
-
+	const Surface previousSurface = surface;
+	const float3 radiance = ptRadiance( ray, max( ubo.settings.rt.paths, 1u ), 0.0 );
 	surface = previousSurface;
-	return outFrag;
+	return float4( radiance, 1.0 );
 }
 
+// A light's shadow, for the surface the shading is of: a ray to the light (a sun's comes the way its light travels), from off the surface, that what stops it casts
 float shadowFactorRT( Light light, float def ) {
-	Ray ray;
-	ray.origin = surface.position.world;
-	ray.direction = light.position - ray.origin;
-
-	float tMin = ubo.settings.rt.defaultRayBounds.x;
-	float tMax = length(ray.direction) - ubo.settings.rt.defaultRayBounds.x;
-	
-	ray.direction = normalize(ray.direction);
-
-	uint cullMask = 0xFF;
-
-	RayDesc desc;
-	desc.Origin = ray.origin;
-	desc.TMin = tMin;
-	desc.Direction = ray.direction;
-	desc.TMax = tMax;
-
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER> rayQuery;
-	rayQuery.TraceRayInline(tlas, RAY_FLAG_NONE, cullMask, desc);
-
-	while ( rayQuery.Proceed() ) {
-		if ( rayQuery.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && rtStopsAt( rayQuery.CandidateInstanceID(), rayQuery.CandidatePrimitiveIndex(), rayQuery.CandidateTriangleBarycentrics() ) ) rayQuery.CommitNonOpaqueTriangleHit();
+	const float3 P = surface.position.world;
+	float3 direction;
+	float tMax;
+	if ( isDirectional( light ) ) {
+		direction = -normalize( light.direction );
+		tMax = ubo.settings.rt.maxDistance;
+	} else {
+		const float3 toLight = light.position - P;
+		const float distance = length( toLight );
+		direction = toLight / max( distance, 1.0e-6 );
+		tMax = distance - ubo.settings.rt.lightClearance; // (a bulb is in a fixture, which is about the light's place: what is that near it is not between it and a surface)
 	}
-
-	return rayQuery.CommittedStatus() == COMMITTED_NOTHING ? 1.0 : 0.0;
+	const float off = ptOffset( length( P - surface.ray.origin ) );
+	return visibleRT( P + surface.normal.world * off, direction, tMax ) ? 1.0 : 0.0;
 }
 
-// what the rays say of the world about a surface (see gi.slangh)
+#if !MULTISAMPLING
+// How rough a surface is to have the light of its paths kept (a mirror shows what is where it looks, which is not what was there when the camera was elsewhere)
+static const float PT_SMOOTH = 0.15;
+
+// The light the paths made for this pixel, with what they made for the place it was at in the frames before: the history is read (the frame before's, at where the motion says the place was: the four pixels about it, each
+// if it is of the same place, by its distance from the camera and the way it faces) and the pixel's own light is added to it by the weight of one frame in the frames there have been (not less than 1 / `rt.temporal`), and put in
+// the history for the frame after. What the paths made is `light`, divided by what the surface takes of it so that a texture is not smeared with the places it moves over: this does not know of it, and the caller multiplies it again
+float3 ptTemporalResolve( float3 light, float3 N ) {
+	uint width, height, layers;
+	imageColor.GetDimensions( width, height, layers );
+	const uint plane = width * height;
+	const uint parity = ubo.settings.proxies.lightTick & 1u;
+	const uint readBase = ( 1u - parity ) * plane * layers + surface.pass * plane;
+	const uint writeBase = parity * plane * layers + surface.pass * plane;
+	const float2 size = float2( width, height );
+	const float2 where = ( surface.pixel + 0.5 + surface.motion * size ) - 0.5;
+	const int2 corner = int2( floor( where ) );
+	const float2 f = where - floor( where );
+	const float depth = abs( surface.position.eye.z );
+	const float wasDepth = max( pixelPreviousDepth, 0.0001 );
+
+	float3 sum = float3( 0 );
+	float lengthSum = 0.0, weightSum = 0.0;
+	[unroll]
+	for ( uint i = 0; i < 4; ++i ) {
+		const int2 q = corner + int2( i & 1u, i >> 1u );
+		if ( q.x < 0 || q.y < 0 || q.x >= int( width ) || q.y >= int( height ) ) continue;
+		const uint4 h = ptTemporal[readBase + q.x + q.y * width];
+		const float otherDepth = asfloat( h.z );
+		const float3 otherNormal = decodeNormals( float2( f16tof32( h.w & 0xFFFFu ), f16tof32( h.w >> 16u ) ) );
+		const float samePlace = ( abs( otherDepth - wasDepth ) <= 0.05 * wasDepth && dot( otherNormal, N ) > 0.8 && h.y != 0u ) ? 1.0 : 0.0;
+		const float w = samePlace * ( ( i & 1u ) != 0u ? f.x : 1.0 - f.x ) * ( ( i >> 1u ) != 0u ? f.y : 1.0 - f.y );
+		sum += float3( f16tof32( h.x & 0xFFFFu ), f16tof32( h.x >> 16u ), f16tof32( h.y & 0xFFFFu ) ) * w;
+		lengthSum += f16tof32( h.y >> 16u ) * w;
+		weightSum += w;
+	}
+	float3 history = float3( 0 );
+	float kept = 0.0;
+	if ( weightSum > 0.001 ) {
+		history = sum / weightSum;
+		kept = lengthSum / weightSum;
+	}
+	const float limit = float( max( ubo.settings.rt.temporalLength, 1u ) );
+	// (a light that is not a number is not kept: it would stay)
+	if ( any( isnan( light ) ) || any( isinf( light ) ) ) light = history;
+	const float alpha = kept > 0.0 ? max( 1.0 / ( kept + 1.0 ), 1.0 / limit ) : 1.0;
+	const float3 resolved = lerp( history, light, alpha );
+	const float2 normalEncoded = encodeNormals( N );
+	ptTemporal[writeBase + uint( surface.pixel.x ) + uint( surface.pixel.y ) * width] = uint4(
+		f32tof16( resolved.r ) | ( f32tof16( resolved.g ) << 16u ),
+		f32tof16( resolved.b ) | ( f32tof16( min( kept + 1.0, limit ) ) << 16u ),
+		asuint( depth ),
+		f32tof16( normalEncoded.x ) | ( f32tof16( normalEncoded.y ) << 16u )
+	);
+	return resolved;
+}
+#endif
+
+// What the paths make of the world about a surface (see gi.slangh, and pt.slangh): from the surface `rt.samples` paths go the way the reflection says, each meets the world `rt.paths` times (and is lit at each place it meets, by the lights
+// and by what glows), or the sky. What the surface takes of each is in the path: the diffuse's, which takes the albedo of what is not the specular's, and the specular's, the fresnel; they are told apart (the paths that go either way
+// have the light of the lobe they went by) so that they can be denoised apart. Nothing for no samples: the surface then has its ambient
 GIResult giRT() {
 	GIResult gi = giNothing();
+	const uint samples = ubo.settings.rt.samples;
+	const uint vertices = ubo.settings.rt.paths;
+	if ( samples == 0 || vertices == 0 ) return gi;
+	// (a surface that has a lightmap with all of the light in it has no use for paths: the lights that are not baked are its own)
+	if ( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u ) return gi;
 	gi.weight = 1.0; // (a ray goes anywhere)
-	const float3 P = surface.position.world;
-	const float3 N = surface.normal.world;
 
-	const float3 right = normalize(orthogonal(N));
-	const float3 up = normalize(cross(right, N));
+	const Surface pixelSurface = surface; // (the paths put what they meet where the pixel's is)
+	const float3 P = pixelSurface.position.world;
+	float3 N = pixelSurface.normal.world;
+	const float3 V = -pixelSurface.ray.direction;
+	const float distance = length( P - pixelSurface.ray.origin );
+	const PtLobe lobe = ptLobe( N, V );
+	const float origin = ptOffset( distance );
 
-	const uint CONES_COUNT = 6;
-	const float3 CONES[6] = {
-		N,
-		normalize(N + 0.0f * right + 0.866025f * up),
-		normalize(N + 0.823639f * right + 0.267617f * up),
-		normalize(N + 0.509037f * right + -0.7006629f * up),
-		normalize(N + -0.50937f * right + -0.7006629f * up),
-		normalize(N + -0.823639f * right + 0.267617f * up),
-	};
-
-
-	const float DIFFUSE_CONE_APERTURE = 2.0 * 0.57735f;
-	const float DIFFUSE_INDIRECT_FACTOR = 0; // 1.0f / float(CONES_COUNT) * 0.125f;
-	
-	const float SPECULAR_CONE_APERTURE = clamp(tan(PI * 0.5f * surface.material.roughness), 0.0174533f, PI); // tan( R * PI * 0.5f * 0.1f );
-	const float SPECULAR_INDIRECT_FACTOR = (1.0 - surface.material.metallic) * (1.0 - surface.material.roughness); // * 0.25; // 1.0f;
-	
-	float4 indirectDiffuse = float4(0);
-	float4 indirectSpecular = float4(0);
-
-//	outFragColor.rgb = voxelConeTrace( surface.ray, 0 ).rgb; return;
-	if ( DIFFUSE_INDIRECT_FACTOR > 0.0f ) {
-		float weight = PI * 0.25f;
-		for ( uint i = 0; i < CONES_COUNT; ++i ) {
-			Ray ray;
-			ray.direction = CONES[i].xyz;
-			ray.origin = P; // + ray.direction;
-			indirectDiffuse += traceStep( ray/*, DIFFUSE_CONE_APERTURE*/ ) * weight;
-			weight = PI * 0.15f;
-		}
-		indirectDiffuse.rgb *= surface.material.albedo.rgb;
-		gi.visibility *= 1.0 - clamp(indirectDiffuse.a, 0.0, 1.0);
-	// 	outFragColor.rgb = indirectDiffuse.rgb; return;
-	//	outFragColor.rgb = float3(surface.material.occlusion); return;
-	}
-	if ( SPECULAR_INDIRECT_FACTOR > 0.0f ) {
-		const float3 R = reflect( normalize(P - surface.ray.origin), N );
+	ptSeed( pixelSurface.pixel, ubo.settings.proxies.lightTick );
+	float3 diffuse = float3( 0 ), specular = float3( 0 );
+	[loop]
+	for ( uint s = 0; s < samples; ++s ) {
+		float3 L, weight;
+		bool isSpecular;
+		if ( !ptSample( lobe, L, weight, isSpecular ) ) continue;
 		Ray ray;
-		ray.direction = R;
-		ray.origin = P; // + ray.direction;
-		indirectSpecular = traceStep( ray/*, SPECULAR_CONE_APERTURE*/ );
-		indirectSpecular.rgb *= surface.material.albedo.rgb;
-	// 	outFragColor.rgb = indirectSpecular.rgb; return;
+		ray.origin = P + N * origin;
+		ray.direction = L;
+		float3 radiance = ptRadiance( ray, vertices, distance ) * weight;
+		if ( any( isnan( radiance ) ) || any( isinf( radiance ) ) ) radiance = float3( 0 );
+		if ( isSpecular ) specular += radiance;
+		else diffuse += radiance;
 	}
+	surface = pixelSurface;
 
-	indirectDiffuse *= DIFFUSE_INDIRECT_FACTOR;
-	indirectSpecular *= SPECULAR_INDIRECT_FACTOR;
+	// (what a texture says of the light that is hidden from the surface: the paths do not have it)
+	const float scale = pixelSurface.material.occlusion / float( samples );
+	gi.diffuse = diffuse * scale;
+	gi.specular = specular * scale;
+#if !MULTISAMPLING
+	// (what the paths of the frames before made for this place: the light of this frame is only a sample of it. Not for a mirror, and not for a view that is a mean of its frames already)
+	if ( ubo.settings.rt.temporalLength > 0 && ubo.settings.rt.accumulated == 0xFFFFFFFFu && pixelSurface.material.roughness >= PT_SMOOTH ) {
+		const float3 takes = max( lobe.diffuseWeight + lobe.specular, float3( 0.01 ) );
+		gi.diffuse = ptTemporalResolve( ( gi.diffuse + gi.specular ) / takes, N ) * takes;
+		gi.specular = float3( 0 );
+		const uint3 q = uint3( clamp( takes * 0.25, 0.0, 1.0 ) * 1023.0 + 0.5 );
+		pixelPathsTaken = q.x | ( q.y << 10u ) | ( q.z << 20u ) | 0x40000000u;
+	}
+#endif
 
-
-	gi.diffuse = indirectDiffuse.rgb;
-	gi.specular = indirectSpecular.rgb;
-//	outFragColor.rgb = surface.material.indirect.rgb; return;
-	
-	// deferred sampling doesn't have a blended albedo buffer
-	// in place we'll just cone trace behind the window
-	if ( surface.material.albedo.a < 1.0 ) {
+	// deferred sampling doesn't have a blended albedo buffer: what is behind a surface that is not opaque is made here, along the way the eye looks
+	// (only a surface that is blended: one that is masked is opaque where it is there, and its alpha is not how much of it there is)
+	if ( pixelSurface.material.albedo.a < 1.0 && materials[pixelSurface.instance.materialID].modeAlpha == 1 ) {
 		Ray ray;
-		ray.direction = surface.ray.direction;
-		ray.origin = surface.position.world + ray.direction;
-		float4 radiance = traceStep( ray/*, surface.material.albedo.a * 0.5*/ );
-		gi.transmitted = (1.0 - surface.material.albedo.a) * radiance.rgb;
+		ray.direction = pixelSurface.ray.direction;
+		ray.origin = P + ray.direction * origin;
+		const float3 behind = ptRadiance( ray, vertices, distance );
+		surface = pixelSurface;
+		gi.transmitted = ( 1.0 - pixelSurface.material.albedo.a ) * behind;
 		gi.hasTransmitted = true;
 	}
 	return gi;
-}
+}

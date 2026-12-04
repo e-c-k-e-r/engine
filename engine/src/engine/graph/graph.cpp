@@ -255,6 +255,10 @@ void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements
 		if ( !storage.buffers.giDynRadiance.buffer ) storage.buffers.giDynRadiance.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giLightMask.buffer ) storage.buffers.giLightMask.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giScreen.buffer ) storage.buffers.giScreen.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.ptHistory.buffer ) storage.buffers.ptHistory.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.ptTemporal.buffer ) storage.buffers.ptTemporal.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.ptFilter.buffer ) storage.buffers.ptFilter.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.ptAux.buffer ) storage.buffers.ptAux.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 	}
 #endif
 }
@@ -673,6 +677,9 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 				if ( shader.hasStorageAt( 35 ) ) shader.aliasBuffer( "giDynamic", storage.buffers.giDynamic );
 				if ( shader.hasStorageAt( 36 ) ) shader.aliasBuffer( "giDynRadiance", storage.buffers.giDynRadiance );
 				if ( shader.hasStorageAt( 37 ) ) shader.aliasBuffer( "giScreen", storage.buffers.giScreen );
+				if ( shader.hasStorageAt( 39 ) ) shader.aliasBuffer( "ptHistory", storage.buffers.ptHistory );
+				if ( shader.hasStorageAt( 40 ) ) shader.aliasBuffer( "ptTemporal", storage.buffers.ptTemporal );
+				if ( shader.hasStorageAt( 41 ) ) shader.aliasBuffer( "ptAux", storage.buffers.ptAux );
 				if ( shader.hasStorageAt( 38 ) ) shader.aliasBuffer( "giLightMask", storage.buffers.giLightMask );
 			}
 		}
@@ -921,6 +928,10 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 		storage.buffers.giDynamic.destroy(true);
 		storage.buffers.giLightMask.destroy(true);
 		storage.buffers.giScreen.destroy(true);
+		storage.buffers.ptHistory.destroy(true);
+		storage.buffers.ptTemporal.destroy(true);
+		storage.buffers.ptFilter.destroy(true);
+		storage.buffers.ptAux.destroy(true);
 		storage.buffers.giDynRadiance.destroy(true);
 		storage.buffers.depthPyramid.destroy(true);
 	}

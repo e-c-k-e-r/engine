@@ -386,6 +386,7 @@ namespace {
 	uint64_t mix( uint64_t hash ) { hash ^= hash >> 33; hash *= 0xFF51AFD7ED558CCDull; hash ^= hash >> 33; hash *= 0xC4CEB9FE1A85EC53ull; hash ^= hash >> 33; return hash; }
 }
 void uf::gi::dynamicTouched() { drawnVersion.fetch_add( 1, std::memory_order_relaxed ); }
+uint64_t uf::gi::dynamicVersion() { return drawnVersion.load( std::memory_order_relaxed ); }
 void uf::gi::fieldTouched() { litVersion.fetch_add( 1, std::memory_order_relaxed ); }
 bool uf::gi::dynamicFrozen( const pod::Vector3f& eye, bool warm ) {
 #if UF_USE_VULKAN
