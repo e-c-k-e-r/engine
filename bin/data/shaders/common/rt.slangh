@@ -1,5 +1,6 @@
 // RT
 #include "gi.slangh"
+#include "ptpack.slangh"
 
 static RayTracePayload payload;
 
@@ -148,7 +149,7 @@ static const float PT_SMOOTH_FRAMES = 4.0;
 
 // What the frames before left of the light of the paths, for the place this pixel shows: the history is read (the frame before's, at where the motion says the place was: the four pixels about it, each if it is of the same
 // place, by its distance from the camera and the way it faces), as the light of the place (demodulated: see below) and for how many frames it has been kept (0 when none of the four is of the same place)
-void ptTemporalFetch( float3 N, out float3 history, out float kept ) {
+void ptTemporalFetch( float3 N, out float3 history, out float kept, out float moment ) {
 	uint width, height, layers;
 	imageColor.GetDimensions( width, height, layers );
 	const uint plane = width * height;
@@ -161,7 +162,7 @@ void ptTemporalFetch( float3 N, out float3 history, out float kept ) {
 	const float wasDepth = max( pixelPreviousDepth, 0.0001 );
 
 	float3 sum = float3( 0 );
-	float lengthSum = 0.0, weightSum = 0.0;
+	float lengthSum = 0.0, momentSum = 0.0, weightSum = 0.0;
 	[unroll]
 	for ( uint i = 0; i < 4; ++i ) {
 		const int2 q = corner + int2( i & 1u, i >> 1u );
@@ -169,24 +170,28 @@ void ptTemporalFetch( float3 N, out float3 history, out float kept ) {
 		const uint4 h = ptTemporal[readBase + q.x + q.y * width];
 		const float otherDepth = asfloat( h.z );
 		const float3 otherNormal = decodeNormals( float2( f16tof32( h.w & 0xFFFFu ), f16tof32( h.w >> 16u ) ) );
-		const float samePlace = ( abs( otherDepth - wasDepth ) <= 0.05 * wasDepth && dot( otherNormal, N ) > 0.8 && h.y != 0u ) ? 1.0 : 0.0;
+		const float samePlace = ( abs( otherDepth - wasDepth ) <= 0.05 * wasDepth && dot( otherNormal, N ) > 0.8 && ptUnpackKept( h.y >> 16u ) > 0.0 ) ? 1.0 : 0.0;
 		const float w = samePlace * ( ( i & 1u ) != 0u ? f.x : 1.0 - f.x ) * ( ( i >> 1u ) != 0u ? f.y : 1.0 - f.y );
 		sum += float3( f16tof32( h.x & 0xFFFFu ), f16tof32( h.x >> 16u ), f16tof32( h.y & 0xFFFFu ) ) * w;
-		lengthSum += f16tof32( h.y >> 16u ) * w;
+		lengthSum += ptUnpackKept( h.y >> 16u ) * w;
+		const float rms = ptUnpackRms( h.y >> 16u );
+		momentSum += rms * rms * w;
 		weightSum += w;
 	}
 	history = float3( 0 );
 	kept = 0.0;
+	moment = 0.0;
 	if ( weightSum > 0.001 ) {
 		history = sum / weightSum;
 		kept = lengthSum / weightSum;
+		moment = momentSum / weightSum;
 	}
 }
 
 // The light the paths made for this pixel, with what they made for the place it was at in the frames before (see ptTemporalFetch): the pixel's own light is added to it by the weight of one frame in the frames there have been (not less
 // than 1 / `rt.temporal`), and put in the history for the frame after. What the paths made is `light`, divided by what the surface takes of it so that a texture is not smeared with the places it moves over: this does not know of it, and
 // the caller multiplies it again. A frame that made none (`sampled` false: the tile of the pixel was not traced this frame, see `rt.checker`) leaves the history as it was
-float3 ptTemporalResolve( float3 light, float3 N, bool smoothSurface, float3 history, float kept, bool sampled ) {
+float3 ptTemporalResolve( float3 light, float3 N, bool smoothSurface, float3 history, float kept, float moment, bool sampled ) {
 	uint width, height, layers;
 	imageColor.GetDimensions( width, height, layers );
 	const uint plane = width * height;
@@ -195,27 +200,33 @@ float3 ptTemporalResolve( float3 light, float3 N, bool smoothSurface, float3 his
 	const float2 size = float2( width, height );
 	const float depth = abs( surface.position.eye.z );
 
-	float limit = float( max( ubo.settings.rt.temporalLength, 1u ) );
+	float limit = float( min( max( ubo.settings.rt.temporalLength, 1u ), 31u ) );
 	if ( smoothSurface ) limit = length( surface.motion * size ) > 0.25 ? 1.0 : min( limit, PT_SMOOTH_FRAMES );
 	float3 resolved = history;
 	float length_ = min( kept, limit );
+	float second = moment;
 	if ( sampled ) {
 		// (a light that is not a number is not kept: it would stay)
 		if ( any( isnan( light ) ) || any( isinf( light ) ) ) light = history;
-		// (a sample that is far above what the place has had is a rare path that found something small and bright: it would stay for as many frames as are kept. It is let in as far as a few times what the place had, a little
-		// less than the light is, which is a bias by the number that `rt.fireflies` says, for a place that has been seen)
-		if ( kept >= 1.0 && ubo.settings.rt.fireflies > 0.0 ) {
-			const float cap = ubo.settings.rt.fireflies * max( luma( history ), 0.05 ), sample = luma( light );
-			if ( sample > cap ) light *= cap / sample;
-		}
+		// (a sample that is far above what the place has shown is a rare path that found something small and bright: it would stay for as many frames as are kept. What the place has shown is its mean and how much it has varied:
+		// the sample is let in as far as `rt.fireflies` times that variation above the mean, a place whose light is rare and strong has shown it and lets more in, and a quiet one that is hit once is not hit twice. The luminance
+		// that the variation is kept from is the sample's up to four times that limit, so that a place learns that it is a rare one)
+		const float sample = luma( light );
+		const float mean = luma( history );
+		const float spread = sqrt( max( moment - mean * mean, 0.0 ) );
+		const float cap = mean + ubo.settings.rt.fireflies * spread + 0.05 * mean + 0.001;
+		const bool limited = kept >= 2.0 && ubo.settings.rt.fireflies > 0.0;
+		light *= ( limited && sample > cap ) ? cap / max( sample, 1.0e-6 ) : 1.0;
+		const float kept_ = limited ? min( sample, 4.0 * cap ) : min( sample, 1.0e4 ); // (a luminance that no light has: the variance of the filter is kept in halves, which stop at 65504)
 		const float alpha = kept > 0.0 ? max( 1.0 / ( kept + 1.0 ), 1.0 / limit ) : 1.0;
 		resolved = lerp( history, light, alpha );
+		second = kept > 0.0 ? lerp( moment, kept_ * kept_, alpha ) : kept_ * kept_;
 		length_ = min( kept + 1.0, limit );
 	}
 	const float2 normalEncoded = encodeNormals( N );
 	ptTemporal[writeBase + uint( surface.pixel.x ) + uint( surface.pixel.y ) * width] = uint4(
 		f32tof16( resolved.r ) | ( f32tof16( resolved.g ) << 16u ),
-		f32tof16( resolved.b ) | ( f32tof16( length_ ) << 16u ),
+		f32tof16( resolved.b ) | ( ptPackKept( length_, sqrt( max( second, 0.0 ) ) ) << 16u ),
 		asuint( depth ),
 		f32tof16( normalEncoded.x ) | ( f32tof16( normalEncoded.y ) << 16u )
 	);
@@ -255,14 +266,14 @@ GIResult giRT() {
 	// (the light of the paths that the frames before made is read first: the tiles of the frame (a workgroup: its waves go together) that are not traced this frame (one in `rt.checker` is, by chance), keep what they had. Not for what is seen
 	// through a surface or in a mirror, which is not kept long, and not where there is none to keep)
 	float3 history = float3( 0 );
-	float kept = 0.0;
+	float kept = 0.0, moment = 0.0;
 	bool traced = true;
 #if !MULTISAMPLING
 	// (what is seen through a surface is not where the surface is: it is kept as a mirror's is)
 	const bool smoothSurface = pixelSurface.material.roughness < PT_SMOOTH || lobe.transmitShare > 0.0;
 	const bool temporal = ubo.settings.rt.temporalLength > 0 && ubo.settings.rt.accumulated == 0xFFFFFFFFu;
 	if ( temporal ) {
-		ptTemporalFetch( N, history, kept );
+		ptTemporalFetch( N, history, kept, moment );
 		if ( ubo.settings.rt.checker > 1u && !smoothSurface && kept >= 1.0 ) {
 			// (by a number that is the tile's for the frame, not by a pattern: the frames a tile is seen at are not always the ones the counter counts, and a pattern of them is then of the same tiles, which are never traced)
 			const uint2 tile = uint2( pixelSurface.pixel ) >> 4u;
@@ -297,11 +308,11 @@ GIResult giRT() {
 	// (what the paths of the frames before made for this place: the light of this frame is only a sample of it. Not for a view that is a mean of its frames already; and a mirror's is kept for a few frames, where it is still)
 	if ( temporal ) {
 		const float3 takes = max( lobe.diffuseWeight + lobe.specular + lobe.transmitWeight, float3( 0.01 ) );
-		gi.diffuse = ptTemporalResolve( ( gi.diffuse + gi.specular ) / takes, N, smoothSurface, history, kept, traced ) * takes;
+		gi.diffuse = ptTemporalResolve( ( gi.diffuse + gi.specular ) / takes, N, smoothSurface, history, kept, moment, traced ) * takes;
 		gi.specular = float3( 0 );
 		if ( !smoothSurface ) {
 			const uint3 q = uint3( clamp( takes * 0.25, 0.0, 1.0 ) * 1023.0 + 0.5 );
-			pixelPathsTaken = q.x | ( q.y << 10u ) | ( q.z << 20u ) | 0x40000000u;
+			pixelPathsTaken = q.x | ( q.y << 10u ) | ( q.z << 20u ) | 0x40000000u | ( ( ubo.settings.proxies.lightTick & 1u ) << 31u ); // (and which of the two frames of the kept light this frame wrote: the filter reads it from here)
 		}
 	}
 #endif

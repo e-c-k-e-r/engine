@@ -50,11 +50,11 @@
 				"maxDistance": 256.0,
 				"skyLight": 0.0,
 				"lightClearance": 0.75,
-				"fireflies": 8.0,
+				"fireflies": 16.0,       // how far above what a place has had of the light of the paths (its mean, and so many times how much it has varied) a new sample may be (0: any): a rare path that finds something small and bright is a firefly that stays frames otherwise; a place that has shown such paths lets them in
 				"checker": 3,         // the tiles of the frame (16 x 16) are traced one in this many frames, and keep the light they had in the others: 2 is half the cost of the paths, with their light a frame older (0 and 1: every tile every frame)
 				"samples": 1,
 				"paths": 2,
-				"temporal": 16,
+				"temporal": 16,        // how many frames of the light of the paths are kept (at the most 31)
 				"filter": 3,
 				"bakedGI": true,
 				"emitters": true,
