@@ -146,6 +146,7 @@ namespace ext {
 				extern UF_API bool vsync;
 				extern UF_API bool hdr;
 				extern UF_API bool culling;
+				extern UF_API bool occlusion; // (builds the pyramid of the frame's depth: the culling does not read it yet, for it needs the camera of the frame before it was made by; needs `culling`)
 				extern UF_API bool bloom;
 				extern UF_API bool dof;
 				extern UF_API bool rt;

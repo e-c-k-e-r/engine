@@ -17,6 +17,7 @@
 //        state    the same, and the recorded bodies are put where they were
 //        input    the recorded controls are fed to the player, who is put at the first pose and left to the simulation (it is only as faithful as the simulation is deterministic)
 //        step     seconds a frame advances the demo (a fixed step plays the same poses on every machine whatever the frame rate; 0 is the time a frame really took, the default of `play`)
+//        shots    a directory that a screenshot of every frame is saved in (00000.png, ...): with a step, the same frames on every run, which is how what depends on the frame before (the culling's depth, the temporal passes) is compared
 //   demo bench <path> [step=s] [warmup=s] [limiter=keep]   play the camera track frame-locked, unthrottled, and write the frame times (and the profiler's zones) of each of its marked segments
 //   demo stop | status | list
 //

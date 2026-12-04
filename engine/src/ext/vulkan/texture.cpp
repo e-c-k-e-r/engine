@@ -216,6 +216,8 @@ void ext::vulkan::Texture::destroy( bool defer ) {
 		ext::vulkan::mutex.lock();
 		device->transient.textures.emplace_back(*this);
 		ext::vulkan::mutex.unlock();
+		// (what was handed over is the queue's to free: a texture that is destroyed again, as a storage is on its way out more than once, would hand over the same image twice)
+		image = VK_NULL_HANDLE; view = VK_NULL_HANDLE; deviceMemory = VK_NULL_HANDLE; allocation = VK_NULL_HANDLE;
 		return;
 	}
 

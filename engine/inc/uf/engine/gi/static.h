@@ -21,6 +21,34 @@ namespace uf {
 		constexpr uint32_t GI_CASCADE_ENTRIES = 32768 * 16 + 4096 * 64 + 512 * 256 + 64 * 1024 + GI_CASCADE_PROBE_COUNT + GI_PROXY_ENTRIES; // what the cascades hold: the light of the faces of the shapes of what moves first (GI_PROXY_ENTRIES: 6 faces of 25 samples for each of 32, which are there when the cascades are not), the probes of each times its directions (16, 64, 256, 1024), and a word for each probe, 1 when it is in the air
 		// how many passes there are: the cascades are an option
 		bool UF_API cascadesOn();
+		// Which of the lights can be seen from each voxel of the grid (`engine.scenes.gi.lightmasks`, default on; common/giradiance.slangh `giLightMaskPass`): made once for the lights that do not move, a part of the voxels a frame, before the
+		// voxels are lit. A voxel has a word for the epoch of the lights its mask was made for and then the mask, a bit for each light of the buffer (`lightWords` words of them: `lights.max` of the config, 32 a word); a mask that is not of
+		// this frame's epoch is not read, and every light is one that can reach the voxel, as it was.
+		constexpr uint32_t GI_LIGHT_PASS = 22; // the bits of the masks, a thread for 4 lights of a voxel
+		constexpr uint32_t GI_LIGHT_DONE_PASS = 23; // and then, when every light of a voxel has had its turn, the epoch the masks are good for
+		constexpr uint32_t GI_LIGHT_SPREAD = 256; // in how many frames the masks of all the voxels are made: a voxel of each brick every frame for each 512 / this
+		bool UF_API lightMasksOn();
+		// How many words a mask has, so how many lights it can say anything of (32 a word: a light past them is never left out). The buffer starts with a word that says (GI_LIGHT_MASK_HEADER) and then has the voxels' masks, each after
+		// its epoch. The words are as many as the entries of the lights' buffer need, a power of two of them, up to the 8 of the 256 entries a buffer has (`lightWordsMax`): a scene of 47 lights has 2, whatever `lights.max` is. The scene says how
+		// many lights it has every frame (`wantLightWords`: the lights of the buffer, which a light that is spawned is one of), and when the masks have no room for them the buffer is made again, bigger (`growLightMasks`, by the graph's
+		// tick: it is never smaller until the grid is uploaded again, so a scene whose lights come and go does not make it again every time). A frame that was recorded with the buffer it had is read with the words it has: they are in it
+		constexpr uint32_t GI_LIGHT_MASK_HEADER = 1;
+		uint32_t UF_API lightWordsMax();
+		uint32_t UF_API lightWordsFor( size_t lights );
+		void UF_API wantLightWords( size_t lights );
+		// the words the masks of `bricks` bricks are to have when they have `current` and the lights need `wanted`: the most that a buffer of `limit` bytes holds (`current` when it cannot grow)
+		uint32_t UF_API lightWordsToGrow( uint32_t current, uint64_t bricks, uint32_t wanted, uint64_t limit );
+		bool UF_API growLightMasks( pod::Graph::Storage& storage ); // whether the buffer is another one (the renderer is to be told: it is bound again)
+		// What the masks depend on: the places, ranges and cones of the lights that do not move (a light with a sun's direction is always a candidate, and so is one that moves), where they are in the buffer. Never 0, which is no epoch
+		uint32_t UF_API lightEpoch( const pod::Light* lights, size_t count );
+		// A light that is not where it was every frame (a lamp that swings, one that a script moves) would have the masks made again for ever: while the epoch keeps changing (3 times, each within 60 frames of the one before) there is
+		// none (0: the masks are not made and not used) until it has stayed as it is for 120 frames
+		struct UF_API LightEpochGuard {
+			uint32_t epoch = 0, changes = 0, since = 0;
+			uint32_t update( uint32_t raw ); // once a frame: the epoch the masks are to be made for
+		};
+		void UF_API setLightEpoch( uint32_t epoch ); // (what the uniforms give the shaders: the last the lights of the frame made)
+		uint32_t UF_API currentLightEpoch(); // (through the guard, once a frame)
 		constexpr uint32_t GI_SCREEN_PASS = 21; // after the cascades: the light the grid gives a pixel, for one pixel in four (`engine.scenes.gi.screen`: 2 is every second pixel across and down, 1 every pixel)
 		uint32_t UF_API screenFactor();
 		bool UF_API screenOn();

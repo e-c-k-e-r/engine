@@ -121,11 +121,14 @@ typealias Joint = column_major float4x4;
 [[vk::binding(36, 0)]] RWStructuredBuffer<uint2> giDynRadiance;
 // what the grid gives a pixel, for one pixel in four (giScreenPass, common/giradiance.slangh)
 [[vk::binding(37, 0)]] RWStructuredBuffer<uint4> giScreen;
+// which of the lights can be seen from each voxel of the grid (common/lightmasks.slangh)
+[[vk::binding(38, 0)]] RWStructuredBuffer<uint> giLightMask;
 #endif
 
 // vertex data is read through physical pointers (`buffer_reference` in GLSL), see populateSurface in functions.slangh
 
 #include "../../../common/functions.slangh"
+#include "../../../common/lightmasks.slangh"
 #include "../../../common/fog.slangh"
 #include "../../../common/light.slangh"
 #include "../../../common/shadows.slangh"
@@ -362,6 +365,19 @@ void giScreenPass( uint2 at ) {
 }
 #endif
 
+// the lights of the tile this thread is in (see lighttiles.slangh), once the surface it has is known: it has barriers, so every thread of the workgroup comes here
+#if LIGHT_TILES
+void tileLights() {
+	const uint2 renderSize = uint2( imageSizeXY( imageColor ) );
+	// (a thread past the frame has no surface, and where nothing was drawn there is none to light: the sky's colour is the skybox's)
+	const bool inside = globalInvocationID.x < renderSize.x && globalInvocationID.y < renderSize.y && !USE_SKYBOX_ON_DIVERGENCE;
+	const bool sky = inside && surface.object.flags.x != 0;
+	tileBuild( ( globalInvocationID.x & 15u ) | ( ( globalInvocationID.y & 15u ) << 4u ), inside && !sky, sky, !surface.material.lightmapped, surface.position.world, length( surface.position.world - surface.ray.origin ) );
+}
+#else
+void tileLights() {}
+#endif
+
 #include "../../../common/ambient.slangh"
 
 void directLighting() {
@@ -378,6 +394,11 @@ void directLighting() {
 	// (and what the grid covers has the light about it from the grid, which the cube was a guess at: its bounce is in the field's, and would be there twice)
 	if ( !surface.material.lightmapped && ( !giStaticCovers( surface.position.world ) || giAmbientInstead ) ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
 	surface.light.rgb += surface.material.indirect.rgb; // add indirect lighting
+#if GI
+	// (what is where the grid is is lit by the lights that can be seen from the voxel it is in, a point in front of it: a surface that no lightmap lights, and that is not the sky's)
+	lightMaskBase = LIGHT_NO_MASK;
+	if ( !surface.material.lightmapped && surface.object.flags.x == 0 && giStaticPresent() ) lightMaskBase = giLightMaskAt( surface.position.world + surface.normal.world * ( giStaticVoxelSize() * 0.75 ) );
+#endif
 #if PBR
 	pbr();
 #elif LAMBERT

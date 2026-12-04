@@ -1,0 +1,156 @@
+// The culling of the draws of a graph, before the pass that draws them (the frame's camera, or the views of a light's shadow map).
+//
+// A draw has `total` instances and draws `instances` of them: this sets it, every time, to `total` when any instance of the draw can be seen by one of the views, and to none when none can. (A draw that is none is
+// still there, in the same place, so the draw index that the frame's ids hold is the one it was: nothing is packed. One that is partly seen draws all of its instances: they are drawn by one command, and the
+// ones it has that are out of view are clipped by the hardware.) The instances are those of the draw's range, `instanceID` on, and their boxes are those of their primitives, in the object's space.
+//
+// What is not culled: a draw whose `total` is not known (0: not made by the graph), what is of the sky (drawn by another camera), what has joints (its box is that of the pose it was made in), what has no box, and
+// a draw of more than MAX_TESTED instances (each is a test of this thread).
+//
+// With `occlusion` (OCCLUSION_CULLING, occlusion.comp.slang): a draw that the frame before's depth has something in front of, over all of the draw's box, is culled as well. The depth is the pyramid of the frame's opaque geometry
+// (a texel of a level is the farthest of the texels under it, 2^level of the frame's pixels across), the camera it was made by is the one the frame before had: the frame's own camera buffer has it after its views, in the place of the
+// fifth (uf::graph::render), none (0) when the camera jumped, and the push constant `aux` has bit 1 for the frame's pass and not the shadow maps' (the depth is of the eye). A box is hidden only by what is in front of all of it by a
+// margin, and the part of the picture that is looked at is where the box was and where it is now, a few pixels bigger: the camera moves in a frame, and what the box would uncover by it is what its new place has under it in the old
+// picture, so it shows a frame late at the worst. Not for what has joints or is of the sky, as with the frustum
+//
+// Only the sides of the view's frustum are used: they are the same for the perspective of the eye, the perspective of a spot, the faces of a point and the box of a sun's cascade, whatever the convention of the
+// depth is (reversed, infinite), which the near and far planes are not, and a point behind a view's eye is outside one of the sides.
+
+// the amount of passes the camera buffer holds, groupshared memory is sized by it
+[[vk::constant_id(0)]] const uint PASSES = 6;
+
+#define COMPUTE 1
+#ifndef OCCLUSION_CULLING
+	#define OCCLUSION_CULLING 0
+#endif
+
+#include "../../common/macros.slangh"
+#include "../../common/structs.slangh"
+
+static const uint MAX_TESTED = 256u;
+
+// GLSL's mat[column] (Slang indexes matrices by row)
+float4 column( float4x4 m, int c ) {
+	return float4(m[0][c], m[1][c], m[2][c], m[3][c]);
+}
+
+struct PushBlock {
+	uint pass;
+	uint passes; // how many views are tested (the eyes, or the views of the light)
+	uint aux;
+};
+[[vk::push_constant]] ConstantBuffer<PushBlock> PushConstant;
+
+// Slang can't size an array inside of a uniform buffer from a specialization constant,
+// so this is always the maximum amount of passes (which PASSES is specialized to anyways)
+struct Camera {
+	Viewport viewport[6];
+};
+[[vk::binding(0, 0)]] ConstantBuffer<Camera> camera;
+
+// (the order of these is the order they are given to the shader, see the culling of bind.cpp: the storage buffers are bound by their place, and every one of them is read here, as one that was not would not be in the shader to be bound)
+[[vk::binding(1, 0)]] RWStructuredBuffer<DrawCommand, Std430DataLayout> drawCommands;
+[[vk::binding(2, 0)]] StructuredBuffer<Instance, Std430DataLayout> instances;
+[[vk::binding(3, 0)]] StructuredBuffer<Object, Std430DataLayout> objects;
+
+#if OCCLUSION_CULLING
+[[vk::binding(4, 0)]] Sampler2D samplerDepth;
+#endif
+
+// the left, right, bottom and top of each view's frustum, `xyz` the way in and `w` the distance (what is inside has a positive distance)
+groupshared float4 sharedPlanes[PASSES][4];
+
+bool sphereInView( float3 centre, float radius, uint passes ) {
+	for ( uint pass = 0; pass < passes; ++pass ) {
+		bool inside = true;
+		[unroll] for ( int p = 0; p < 4; ++p ) {
+			const float4 plane = sharedPlanes[pass][p];
+			if ( dot( plane.xyz, centre ) + plane.w < -radius ) inside = false;
+		}
+		if ( inside ) return true;
+	}
+	return false;
+}
+
+#if OCCLUSION_CULLING
+// whether the draw's box (in the object's space, `bounds`) is behind what the frame before drew, from the camera it had (the fifth of the frame's views: the previous eye). The box is looked for where it was in that picture and where
+// it is in this one (the camera moved, and what is under the part of the picture that the box is in now is what it would uncover): it is hidden only when the depth is in front of it all over the two
+bool boxHidden( Bounds bounds, Object object ) {
+	const float4x4 toClipBefore = mul( mul( camera.viewport[4].projection, camera.viewport[4].view ), object.model );
+	const float4x4 toClipNow = mul( mul( camera.viewport[0].projection, camera.viewport[0].view ), object.model );
+	float2 lo = float2( 1.0e9 ), hi = float2( -1.0e9 );
+	float nearest = 0.0; // (the depth is reversed: the nearest point of the box has the most)
+	[unroll] for ( int k = 0; k < 8; ++k ) {
+		const float4 corner = float4( ( k & 1 ) != 0 ? bounds.max.x : bounds.min.x, ( k & 2 ) != 0 ? bounds.max.y : bounds.min.y, ( k & 4 ) != 0 ? bounds.max.z : bounds.min.z, 1.0 );
+		const float4 clip = mul( toClipBefore, corner ), now = mul( toClipNow, corner );
+		if ( !( clip.w > 1.0e-3 ) || !( now.w > 1.0e-3 ) ) return false; // (at the eye or behind it: nothing is known of where it is)
+		const float3 ndc = clip.xyz / clip.w;
+		const float2 ndcNow = now.xy / now.w;
+		lo = min( lo, min( ndc.xy, ndcNow ) ); hi = max( hi, max( ndc.xy, ndcNow ) );
+		nearest = max( nearest, ndc.z );
+	}
+	uint width, height, levels;
+	samplerDepth.GetDimensions( 0, width, height, levels );
+	const float2 size = float2( width, height );
+	// (a few pixels bigger, and the part that is in the frame: what is outside it is not hidden by anything that is in it)
+	const float2 margin = 8.0 * 2.0 / size;
+	lo = clamp( lo - margin, float2( -1 ), float2( 1 ) ); hi = clamp( hi + margin, float2( -1 ), float2( 1 ) );
+	if ( !( hi.x > lo.x && hi.y > lo.y ) ) return false;
+	const float2 pixels0 = ( lo * 0.5 + 0.5 ) * size, pixels1 = ( hi * 0.5 + 0.5 ) * size; // (where the box is, in the pixels of the frame)
+	const float2 pixels = pixels1 - pixels0;
+	// (the level where the box is a texel across at the most, so that it is in two of them each way at the most, and the four reads have the least of what is all over it)
+	const float level = clamp( ceil( log2( max( max( pixels.x, pixels.y ), 1.0 ) ) ), 0.0, float( levels - 1u ) );
+	// (the texels of that level that the box is over, read as they are: what a filter would do to a depth is a blend of the nearest and the farthest. A texel of a level is 2^level pixels of the frame across, wherever the frame is not a
+	// multiple of that, so it is the pixels that are divided and not the size of the frame by the size of the level, which is cut off, and what is past the last texel is under none of them)
+	const int lod = int( level );
+	const int2 sizeOfLevel = int2( max( width >> lod, 1u ), max( height >> lod, 1u ) );
+	const int2 t0 = int2( floor( max( pixels0, 0.0 ) / exp2( level ) ) ), t1 = int2( floor( max( pixels1 - 0.5, pixels0 ) / exp2( level ) ) );
+	if ( any( t1 >= sizeOfLevel ) ) return false;
+	const float farthest = min( min( samplerDepth.Load( int3( t0.x, t0.y, lod ) ).x, samplerDepth.Load( int3( t1.x, t0.y, lod ) ).x ), min( samplerDepth.Load( int3( t0.x, t1.y, lod ) ).x, samplerDepth.Load( int3( t1.x, t1.y, lod ) ).x ) );
+	// (hidden when what is in front of the box all over is nearer than its nearest point by a margin of the distance)
+	return farthest > nearest * 1.03 + 1.0e-5;
+}
+#endif
+
+bool instanceSeen( Instance instance, uint passes, bool occlusion ) {
+	const Object object = objects[instance.objectID];
+	if ( object.flags.x != 0u ) return true;
+	if ( instance.jointID >= 0 ) return true;
+	const Bounds bounds = instance.bounds;
+	if ( !( bounds.min.x <= bounds.max.x && bounds.min.y <= bounds.max.y && bounds.min.z <= bounds.max.z ) ) return true;
+	const float3 centre = mul( object.model, float4( bounds.center, 1.0 ) ).xyz;
+	const float scale = max( max( length( column( object.model, 0 ).xyz ), length( column( object.model, 1 ).xyz ) ), length( column( object.model, 2 ).xyz ) );
+	const float radius = length( bounds.extent ) * scale;
+	if ( !( radius >= 0.0 ) || !( radius < 1.0e8 ) ) return true; // (not a number, or no end to it)
+	if ( !sphereInView( centre, radius * 1.001 + 0.001, passes ) ) return false;
+#if OCCLUSION_CULLING
+	if ( occlusion && boxHidden( bounds, object ) ) return false;
+#endif
+	return true;
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void main( uint3 dispatchThreadID : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex ) {
+	const uint passes = min( PushConstant.passes, PASSES );
+	if ( groupIndex < passes ) {
+		const float4x4 m = mul( camera.viewport[groupIndex].projection, camera.viewport[groupIndex].view );
+		[unroll] for ( int i = 0; i < 2; ++i ) {
+			float4 plus = m[3] + m[i], minus = m[3] - m[i];
+			sharedPlanes[groupIndex][i * 2 + 0] = plus / length( plus.xyz );
+			sharedPlanes[groupIndex][i * 2 + 1] = minus / length( minus.xyz );
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	const uint draw = dispatchThreadID.x;
+	if ( draw >= drawCommands.getCount() ) return;
+	const DrawCommand command = drawCommands[draw];
+	if ( command.total == 0u || command.total > MAX_TESTED || command.indices == 0u ) return;
+
+	// (what the frame before's depth says of this one: the eye's, which has one view, and a camera that it had)
+	const bool occlusion = OCCLUSION_CULLING != 0 && passes == 1u && ( PushConstant.aux & 2u ) != 0u && abs( camera.viewport[4].projection[0][0] ) > 0.0;
+	bool seen = false;
+	for ( uint i = 0; i < command.total && !seen; ++i ) seen = instanceSeen( instances[command.instanceID + i], passes, occlusion );
+	drawCommands[draw].instances = seen ? command.total : 0u;
+}

@@ -72,9 +72,11 @@ namespace pod {
 		alignas(4) uint32_t instanceID = 0; // starting instance position
 		// extra data for padding
 		alignas(4) uint32_t auxID = 0; // used for storing which grid this belongs to when slicing, otherwise unused
-		alignas(4) uint32_t materialID = 0; // unused
+		alignas(4) uint32_t total = 0; // how many instances the draw has (`instances` is how many of them are drawn: the culling pass sets it to this, or to none), 0 where it is not known: a draw that is not culled
 		alignas(4) uint32_t vertices = 0; // stores vertex count, should be unused
 	};
+	// (the shaders read these as they are laid out here, and the culling pass writes `instances` of what the draw reads: see DrawCommand of common/structs.slangh)
+	static_assert( sizeof(DrawCommand) == 32 && offsetof(DrawCommand, instances) == 4 && offsetof(DrawCommand, instanceID) == 16 && offsetof(DrawCommand, total) == 24 && offsetof(DrawCommand, vertices) == 28, "the draw command is read by shaders" );
 
 	// stores index offsets for LODs
 	struct UF_API LODMetadata {
@@ -1067,7 +1069,7 @@ template<typename T, typename U> void uf::mesh::compile( uf::Mesh& mesh, const u
 			.vertexID = vertexID,
 			.instanceID = instanceID,
 			.auxID = 0,
-			.materialID = 0,
+			.total = 0,
 			.vertices = meshlet.vertices.size(),
 		};
 		// write LOD0

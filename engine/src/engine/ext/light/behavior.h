@@ -38,6 +38,26 @@ namespace ext {
 				bool rendered = false;
 				bool external = false;
 			} renderer;
+			// what its shadow map holds: when it was last drawn (the frame), where the light was and the cascades were then (a key of its place and its direction, and a sun's cascades), and whether something has changed in its reach since (see
+			// ExtSceneBehavior::chooseShadowedLights)
+			struct {
+				uint64_t frame = 0;
+				uint64_t key = 0;
+				bool dirty = true;
+			} drawn;
 		);
+		// A shadow map that nothing changed in the reach of is the same map when it is drawn again: the maps that are drawn in a frame are the ones that were never, then the ones that changed and have gone `starve` frames
+		// without (the longest first), then the rest of the ones that changed, in the order they come in (the nearest first), at most `budget` of them: the nearest are drawn as often as they can be, and the farthest are not kept from it
+		struct ShadowCandidate {
+			size_t index = 0; // (whatever the caller calls it: it is what is given back)
+			bool never = false; // not drawn yet
+			bool dirty = false; // something changed in its reach, or the light did, since it was
+			uint64_t drawn = 0; // when it was (a frame)
+		};
+		// makes the views of the light's shadow map (see the tick)
+		void updateViews( uf::Entity& light );
+		uf::stl::vector<size_t> chooseRedraws( const uf::stl::vector<ShadowCandidate>& candidates, size_t budget, uint64_t now, uint64_t starve );
+		// where a sun's cascades are for an eye (each snapped to the texels of its map, as the maps are made, see the tick): the same key for the eye moving within a texel, another for one that crossed it
+		uint64_t cascadeKey( const uf::stl::vector<float>& cascades, const pod::Quaternion<>& orientation, const pod::Vector3f& eye, size_t resolution );
 	}
 }

@@ -1,0 +1,42 @@
+#pragma once
+
+// Which of the lights can be seen from a voxel of the static grid (the passes that make it are in common/giradiance.slangh, `giLightMaskPass`; what uses it is the lighting of the voxels, `lambert`, and the shading of the surfaces
+// that are where the voxels are, `pbr`). The mask of a voxel is a bit for each light of the buffer, in `giLightMask` after a word that says which epoch of the lights it was made for (see uf::gi::lightEpoch): a mask of another
+// epoch is not read, and every light is one that can reach the voxel. A light that moves, and a sun, are never left out: the mask is of the lights that are where they were when it was made, and of the static world's shadow only.
+// The buffer starts with a word, how many words a mask has (0: there are no masks): it is of the buffer, so that it is always the one its layout is made with, whichever buffer a frame was recorded with (the buffer is made bigger when the
+// scene has more lights than the masks have room for: uf::gi::growLightMasks). A light that is past the room the masks have is never left out
+static const uint LIGHT_NO_MASK = 0xFFFFFFFFu;
+static const uint LIGHT_MASK_HEADER = 1u;
+// where the mask of what is being lit starts (LIGHT_NO_MASK: it has none, which is every surface that is not near the grid, and what is not lit by the grid at all)
+static uint lightMaskBase = LIGHT_NO_MASK;
+
+#if defined(GI) && GI
+// whether the mask says light `light` cannot be seen from where the surface is
+bool lightMasked( uint light ) {
+	if ( lightMaskBase == LIGHT_NO_MASK || light >= giLightMask[0] * 32u ) return false;
+	return ( ( giLightMask[lightMaskBase + ( light >> 5u )] >> ( light & 31u ) ) & 1u ) == 0u;
+}
+// the mask of the voxel of the grid that has a point, LIGHT_NO_MASK where it has none, the grid does not know it or its mask is not for these lights
+uint giLightMaskAt( float3 p ) {
+	const uint words = giLightMask[0];
+	if ( giPages[0] == 0u || words == 0u || ubo.settings.proxies.lightEpoch == 0u ) return LIGHT_NO_MASK;
+	const float brickSize = giStaticBrickSize(), voxelSize = giStaticVoxelSize();
+	const int3 cell = int3( floor( p / brickSize ) );
+	const uint brick = giStaticBrickAt( cell );
+	if ( brick == GI_STATIC_NO_BRICK ) return LIGHT_NO_MASK;
+	const int3 local = clamp( int3( floor( p / voxelSize ) ) - cell * 8, int3( 0 ), int3( 7 ) );
+	const uint voxelIndex = brick * 512u + uint( local.x ) + 8u * ( uint( local.y ) + 8u * uint( local.z ) );
+	if ( ( int( giVoxels[voxelIndex * 3u] << 16 ) >> 16 ) == 32767 ) return LIGHT_NO_MASK;
+	const uint base = LIGHT_MASK_HEADER + voxelIndex * ( words + 1u );
+	return giLightMask[base] == ubo.settings.proxies.lightEpoch ? base + 1u : LIGHT_NO_MASK;
+}
+// the mask of a voxel by its place in the bricks
+uint giLightMaskOfVoxel( uint voxelIndex ) {
+	const uint words = giLightMask[0];
+	if ( words == 0u || ubo.settings.proxies.lightEpoch == 0u ) return LIGHT_NO_MASK;
+	const uint base = LIGHT_MASK_HEADER + voxelIndex * ( words + 1u );
+	return giLightMask[base] == ubo.settings.proxies.lightEpoch ? base + 1u : LIGHT_NO_MASK;
+}
+#else
+bool lightMasked( uint light ) { return false; }
+#endif

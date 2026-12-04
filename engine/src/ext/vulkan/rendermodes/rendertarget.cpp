@@ -394,6 +394,11 @@ void ext::vulkan::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 							descriptor.bind.height = 1;
 							descriptor.bind.depth = 1;
 							descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
+							// (the draws that the passes before this one made, which read what they have set, are done with it before this one sets it again)
+							VkMemoryBarrier before = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+							before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+							before.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+							vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &before, 0, nullptr, 0, nullptr );
 						} else if ( pipeline == uf::renderer::settings::pipelines::names::rt ) {
 							descriptor.bind.width = width;
 							descriptor.bind.height = height;
@@ -403,8 +408,16 @@ void ext::vulkan::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 							UF_MSG_DEBUG_IN(Render, "Aux pipeline: {}", pipeline);
 						}
 						device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, FMT_FORMAT("graphic[{}]", pipeline) );
-						graphic->record( commandBuffer, descriptor, 0, MIN(subpasses,6), frame );
+						// (the culling tests every view of the map: the faces of a point light, the cascades of a sun)
+						graphic->record( commandBuffer, descriptor, 0, pipeline == uf::renderer::settings::pipelines::names::culling ? MIN(renderTarget.views,6) : MIN(subpasses,6), frame );
 					}
+				}
+				// (what the culling set is what the draws read)
+				if ( std::find( metadata.pipelines.begin(), metadata.pipelines.end(), uf::renderer::settings::pipelines::names::culling ) != metadata.pipelines.end() ) {
+					VkMemoryBarrier after = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+					after.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+					after.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+					vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &after, 0, nullptr, 0, nullptr );
 				}
 
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::BEGIN, "renderPass[begin]" );

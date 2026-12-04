@@ -192,4 +192,75 @@ TEST(GiStatic_TheShapesOfTheBodiesAreTheSameWhateverOrderTheyComeIn, {
 	EXPECT_TRUE( uf::gi::proxiesHash( center, extent, rotation, albedo, 3 ) != uf::gi::proxiesHash( center2, extent2, rotation2, albedo2, 3 ) );
 	EXPECT_TRUE( uf::gi::proxiesHash( center, extent, rotation, albedo, 3 ) != uf::gi::proxiesHash( center, extent, rotation, albedo, 2 ) );
 })
+
+TEST(GiStatic_TheMasksAreForTheLightsThatDoNotMove, {
+	pod::Light a = someLight( 1 ), b = someLight( 2 ), c = someLight( 3 );
+	a.type = 1; b.type = 2; c.type = 1;
+	const pod::Light one[] = { a, b, c };
+	const uint32_t epoch = uf::gi::lightEpoch( one, 3 );
+	EXPECT_TRUE( epoch != 0 );
+	EXPECT_EQ( uf::gi::lightEpoch( one, 3 ), epoch );
+	// a light that is not where it was is another epoch, so is one that is in another place of the buffer, and one that went
+	pod::Light moved = b; moved.position.x += 0.01f;
+	const pod::Light movedAll[] = { a, moved, c };
+	EXPECT_TRUE( uf::gi::lightEpoch( movedAll, 3 ) != epoch );
+	const pod::Light swapped[] = { b, a, c };
+	EXPECT_TRUE( uf::gi::lightEpoch( swapped, 3 ) != epoch );
+	EXPECT_TRUE( uf::gi::lightEpoch( one, 2 ) != epoch );
+	// what does not change what can be seen does not: how bright it is, the maps it has
+	pod::Light dimmer = b; dimmer.intensity = 0; dimmer.indexMap = 7;
+	const pod::Light dimmed[] = { a, dimmer, c };
+	EXPECT_EQ( uf::gi::lightEpoch( dimmed, 3 ), epoch );
+	// a light that moves (a negative type) is a candidate wherever it is, and a sun is one whichever way it turns
+	pod::Light dynamic = b; dynamic.type = -2;
+	pod::Light sun = c; sun.type = 4;
+	const pod::Light withDynamic[] = { a, dynamic, sun }, withDynamicMoved[] = { a, [&]{ pod::Light d = dynamic; d.position.y += 5; return d; }(), sun };
+	EXPECT_EQ( uf::gi::lightEpoch( withDynamic, 3 ), uf::gi::lightEpoch( withDynamicMoved, 3 ) );
+	pod::Light turned = sun; turned.direction.x += 0.3f;
+	const pod::Light withSunTurned[] = { a, dynamic, turned };
+	EXPECT_EQ( uf::gi::lightEpoch( withDynamic, 3 ), uf::gi::lightEpoch( withSunTurned, 3 ) );
+	EXPECT_TRUE( uf::gi::lightEpoch( nullptr, 0 ) != 0 );
+})
+
+TEST(GiStatic_TheMasksHaveRoomForTheLightsTheSceneHasAndMoreWhenItGetsThem, {
+	const uint32_t most = uf::gi::lightWordsMax();
+	uint32_t before = 0;
+	for ( size_t lights = 0; lights <= 300; ++lights ) {
+		const uint32_t words = uf::gi::lightWordsFor( lights );
+		EXPECT_TRUE( words >= 1 && words <= most );
+		EXPECT_TRUE( size_t( words ) * 32 >= std::min<size_t>( lights, size_t( most ) * 32 ) ); // (room for every light that the cap lets in)
+		EXPECT_TRUE( words == most || ( words & ( words - 1 ) ) == 0 ); // (a power of two, so that a scene that gets lights one at a time makes the buffer again a few times and not for each)
+		EXPECT_TRUE( words >= before ); // (more lights are never fewer words)
+		before = words;
+	}
+	EXPECT_EQ( uf::gi::lightWordsFor( 1 ), uint32_t( 1 ) );
+	EXPECT_EQ( uf::gi::lightWordsFor( 32 ), uint32_t( 1 ) );
+	if ( most >= 2 ) { EXPECT_EQ( uf::gi::lightWordsFor( 33 ), uint32_t( 2 ) ); EXPECT_EQ( uf::gi::lightWordsFor( 64 ), uint32_t( 2 ) ); }
+	if ( most >= 4 ) EXPECT_EQ( uf::gi::lightWordsFor( 65 ), uint32_t( 4 ) );
+	EXPECT_EQ( uf::gi::lightWordsFor( 100000 ), most );
+	// the masks of 1000 bricks are 6.1 MB with 2 words, 10.2 with 4 and 18.4 with 8: they grow to the lights, never shrink, and stop at what a buffer holds
+	const uint64_t big = 1ull << 30;
+	EXPECT_EQ( uf::gi::lightWordsToGrow( 2, 1000, 1, big ), uint32_t( 2 ) );
+	EXPECT_EQ( uf::gi::lightWordsToGrow( 2, 1000, 2, big ), uint32_t( 2 ) );
+	EXPECT_EQ( uf::gi::lightWordsToGrow( 2, 1000, 4, big ), uint32_t( 4 ) );
+	EXPECT_EQ( uf::gi::lightWordsToGrow( 2, 1000, 8, 12000000 ), uint32_t( 4 ) );
+	EXPECT_EQ( uf::gi::lightWordsToGrow( 2, 1000, 8, 7000000 ), uint32_t( 2 ) );
+	EXPECT_EQ( uf::gi::lightWordsToGrow( 2, 1000, 8, 1000 ), uint32_t( 2 ) );
+})
+
+TEST(GiStatic_TheMasksAreNotMadeForLightsThatKeepChanging, {
+	uf::gi::LightEpochGuard guard;
+	// the lights are what they are: the masks are for them
+	for ( int i = 0; i < 5; ++i ) EXPECT_EQ( guard.update( 11 ), 11u );
+	// one change is made for (a light that was turned on or moved once)
+	EXPECT_EQ( guard.update( 12 ), 12u );
+	for ( int i = 0; i < 10; ++i ) EXPECT_EQ( guard.update( 12 ), 12u );
+	// a light that keeps moving: after the third change in a short while there are none, whatever the epoch is
+	EXPECT_EQ( guard.update( 13 ), 13u );
+	EXPECT_EQ( guard.update( 14 ), 0u );
+	for ( uint32_t e = 15; e < 40; ++e ) EXPECT_EQ( guard.update( e ), 0u );
+	// and when it stops, for a while, they are made again
+	for ( int i = 0; i < 120; ++i ) EXPECT_EQ( guard.update( 40 ), 0u );
+	EXPECT_EQ( guard.update( 40 ), 40u );
+})
 #endif

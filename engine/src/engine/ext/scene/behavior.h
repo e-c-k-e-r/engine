@@ -44,6 +44,8 @@ namespace ext {
 				int samples = 4;
 				int max = 8;
 				uint32_t update = 4;
+				uint32_t refresh = 600; // (frames: a map is drawn again after this long without a reason, 0 for never)
+				bool cache = true; // (a map that nothing changed in the reach of is not drawn again)
 				uint32_t typeMap = 1;
 			} shadow;
 			struct {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "spot.slangh"
+#include "lightmasks.slangh"
 
 void lambert() {
 #if LIGHTING_IN_WORLD_SPACE
@@ -23,6 +24,8 @@ void lambert() {
 	#else
 		// skip if surface is already baked, and this isn't a dynamic light
 		if ( surface.material.lightmapped && lights[i].type >= 0 ) continue;
+		// (a light that is off, and one that the grid says cannot be seen from where the surface is)
+		if ( lights[i].power <= 0.0 || lightMasked( i ) ) continue;
 		// (what is of the sky is not in the world the lights are in: only the sun reaches it)
 		if ( surface.object.flags.x != 0 && !isDirectional( lights[i] ) ) continue;
 	#endif
@@ -47,12 +50,16 @@ void lambert() {
 		}
 		// skip if attenuation factor is too low
 	//	if ( Lattenuation <= LIGHT_POWER_CUTOFF ) continue;
+		// (what cannot light the surface does not look up a shadow map for it: the light is not within its range or cone, or the sun's cascade is not the one that has the surface in it, or the surface turns from it. All of them are
+		// a light of nothing, and what asked for the map first and found it out after was most of the shading of a scene with a light for every room, a lookup for each light for each pixel)
+		const float Lwindow = lightWindow( lights[i], surface.position.world );
+		if ( Lattenuation * Lwindow <= 0.0 || DOT( NORMAL, Li ) <= 0.0 ) continue;
 		// ray cast if our surface is occluded from the light
 		const float Lshadow = shadowFactor( lights[i], 0.0 );
 		// skip if our shadow factor is too low
 //		if ( Lshadow <= LIGHT_POWER_CUTOFF ) continue; // in case of any divergence
 		// light radiance
-		const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow * lightWindow( lights[i], surface.position.world );
+		const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow * Lwindow;
 		// skip if our radiance is too low
 	//	if ( Lr <= LIGHT_POWER_CUTOFF ) continue;
 		// angle of incoming light

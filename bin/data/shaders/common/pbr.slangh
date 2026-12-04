@@ -1,6 +1,8 @@
 #pragma once
 
 #include "spot.slangh"
+#include "lighttiles.slangh"
+#include "lightmasks.slangh"
 
 // the size of a light that has none of its own (a point or a spot, which are points: a highlight of a point is a spike of a pixel that no roughness under about a half can hold, where one of a bulb is a lobe), as a radius in
 // metres, and a directional light's (the sun's is a half of a degree across: 0.0047 of an angle)
@@ -32,7 +34,14 @@ void pbr() {
 	const float3 energy = specularEnergyCompensation( F0, envAB );
 	const float alpha = max( surface.material.roughness * surface.material.roughness, 0.002 );
 #endif
+#if LIGHT_TILES
+	// (the lights that can reach a pixel of the tile, which is every one that can reach any of them: see lighttiles.slangh)
+	const uint lightCount = tileLightCount();
+	for ( uint n = 0; n < lightCount; ++n ) {
+		const uint i = tileLightAt( n );
+#else
 	for ( uint i = 0, shadows = 0; i < MAX_LIGHTS; ++i ) {
+#endif
 	#if BAKING
 		// skip if surface is a dynamic light, we aren't baking dynamic lights
 		if ( lights[i].type < 0 ) continue;
@@ -42,6 +51,8 @@ void pbr() {
 		// skip if surface is already baked, and this isn't a dynamic light
 		// to-do: still calculate specular
 		if ( surface.material.lightmapped && lights[i].type >= 0 ) continue;
+		// (a light that is off, and one that the grid says cannot be seen from where the surface is)
+		if ( lights[i].power <= 0.0 || lightMasked( i ) ) continue;
 		// (what is of the sky is not in the world the lights are in: only the sun reaches it)
 		if ( surface.object.flags.x != 0 && !isDirectional( lights[i] ) ) continue;
 	#endif
@@ -74,12 +85,16 @@ void pbr() {
 		}
 		// skip if attenuation factor is too low
 	//	if ( Lattenuation <= LIGHT_POWER_CUTOFF ) continue;
+		// (what cannot light the surface does not look up a shadow map for it: the light is not within its range or cone, or the sun's cascade is not the one that has the surface in it, or the surface turns from it. All of them are
+		// a light of nothing, and what asked for the map first and found it out after was most of the shading of a scene with a light for every room, a lookup for each light for each pixel)
+		const float Lwindow = lightWindow( lights[i], surface.position.world );
+		if ( Lattenuation * Lwindow <= 0.0 || DOT( NORMAL, Li ) <= 0.0 ) continue;
 		// ray cast if our surface is occluded from the light
 		const float Lshadow = shadowFactor( lights[i], 0.0 );
 		// skip if our shadow factor is too low
 //		if ( Lshadow <= LIGHT_POWER_CUTOFF ) continue; // in case of any divergence
 		// light radiance
-		const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow * lightWindow( lights[i], surface.position.world );
+		const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow * Lwindow;
 		// skip if our radiance is too low
 	//	if ( Lr <= LIGHT_POWER_CUTOFF ) continue;
 		// halfway vector

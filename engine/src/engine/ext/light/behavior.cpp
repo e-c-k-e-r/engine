@@ -71,9 +71,69 @@ namespace {
 }
 
 std::atomic<size_t> ext::LightBehavior::revision{ 0 };
+uf::stl::vector<size_t> ext::LightBehavior::chooseRedraws( const uf::stl::vector<ShadowCandidate>& candidates, size_t budget, uint64_t now, uint64_t starve ) {
+	uf::stl::vector<const ShadowCandidate*> wanted;
+	for ( auto& candidate : candidates ) if ( candidate.never || candidate.dirty ) wanted.emplace_back( &candidate );
+	// (a map that was never drawn is not read until it is, so it goes first; then the ones that have waited too long, the longest first; the rest are as they came, which is the nearest first: the sort is stable)
+	const auto starved = [&]( const ShadowCandidate* c ) { return !c->never && c->drawn + starve <= now; };
+	std::stable_sort( wanted.begin(), wanted.end(), [&]( const ShadowCandidate* l, const ShadowCandidate* r ) {
+		if ( l->never != r->never ) return l->never;
+		const bool sl = starved( l ), sr = starved( r );
+		if ( sl != sr ) return sl;
+		return sl && l->drawn < r->drawn;
+	} );
+	uf::stl::vector<size_t> out;
+	for ( auto* candidate : wanted ) {
+		if ( out.size() >= budget ) break;
+		out.emplace_back( candidate->index );
+	}
+	return out;
+}
+// (the same arithmetic as updateCascades, which makes the views of them: where each is, in whole texels of its map, and how far along the light it is in steps of an eighth of its width, which moves the map's box without moving what is in it)
+uint64_t ext::LightBehavior::cascadeKey( const uf::stl::vector<float>& cascades, const pod::Quaternion<>& orientation, const pod::Vector3f& eye, size_t resolution ) {
+	const pod::Vector3f forward = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 0, 0, 1 } ) );
+	const pod::Vector3f right = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 1, 0, 0 } ) );
+	const pod::Vector3f up = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 0, 1, 0 } ) );
+	uint64_t key = 0xCBF29CE484222325ull;
+	const auto mix = [&]( int64_t value ) { key = ( key ^ uint64_t( value ) ) * 0x100000001B3ull; };
+	for ( size_t i = 0; i < cascades.size() && i < uf::camera::maxViews; ++i ) {
+		const float half = cascades[i] * 1.02f;
+		const float texel = 2.0f * half / std::max<size_t>( resolution, 1 );
+		mix( int64_t( std::floor( uf::vector::dot( eye, right ) / texel ) ) );
+		mix( int64_t( std::floor( uf::vector::dot( eye, up ) / texel ) ) );
+		mix( int64_t( std::floor( uf::vector::dot( eye, forward ) / ( half * 0.125f ) ) ) );
+	}
+	return key;
+}
 UF_BEHAVIOR_REGISTER_CPP(ext::LightBehavior)
 UF_BEHAVIOR_TRAITS_CPP(ext::LightBehavior, ticks = true, renders = false, thread = uf::thread::asyncThreadName)
 #define this (&self)
+// the views of the shadow map: where the light is now (a sun's cascades about the eye, a point's six faces). Made when the map is to be drawn (the scene that chooses the maps to draw makes them as it does, so that the map it draws is of the
+// light where it is: they were made in the tick of the light, after the scene's, which is a frame late for the first time a map is drawn)
+void ext::LightBehavior::updateViews( uf::Entity& self ) {
+#if UF_USE_VULKAN
+	if ( !this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) return;
+	auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
+	if ( metadata.renderer.external ) return;
+	auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
+	auto& camera = this->getComponent<uf::Camera>();
+	auto& pod = camera.data();
+	pod.views = 6;
+	// a sun
+	if ( metadata.shadows && std::abs(metadata.type) == 4 ) {
+		pod.views = metadata.cascades.size();
+		::updateCascades( metadata.cascades, camera, this->getComponent<pod::Transform<>>(), renderMode.width );
+	// omni light
+	} else if ( metadata.shadows && std::abs(metadata.type) == 1 ) {
+		auto transform = camera.getTransform();
+		for ( size_t i = 0; i < 6; ++i ) {
+			transform.orientation = ::rotations[i];
+			auto model = uf::transform::model( transform, false );
+			camera.setView( uf::matrix::inverse( model ), i );
+		}
+	}
+#endif
+}
 void ext::LightBehavior::initialize( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
 	++ext::LightBehavior::revision;
@@ -198,26 +258,7 @@ void ext::LightBehavior::tick( uf::Object& self ) {
 			metadata.renderer.rendered = false;
 		}
 		// skip if we're handling the camera view matrix position ourselves
-		if ( /*renderMode.execute*/ renderMode.metadata.limiter.execute && !metadata.renderer.external ) {
-			auto& camera = this->getComponent<uf::Camera>();
-			auto& pod = camera.data();
-			pod.views = 6;
-			// a sun
-			if ( metadata.shadows && std::abs(metadata.type) == 4 ) {
-				pod.views = metadata.cascades.size();
-				::updateCascades( metadata.cascades, camera, this->getComponent<pod::Transform<>>(), renderMode.width );
-			// omni light
-			} else if ( metadata.shadows && std::abs(metadata.type) == 1 ) {
-				auto transform = camera.getTransform();
-				for ( size_t i = 0; i < 6; ++i ) {
-					transform.orientation = ::rotations[i];
-					auto model = uf::transform::model( transform, false );
-					camera.setView( uf::matrix::inverse( model ), i );
-				}
-			} else {
-			//	camera.update();
-			}
-		}
+		if ( /*renderMode.execute*/ renderMode.metadata.limiter.execute && !metadata.renderer.external ) ext::LightBehavior::updateViews( self );
 	}
 #endif
 	// a light without a shadow map has nothing to do here: asleep until the entity is woken (a render target added is a component change), see uf::scene::registerSleeper

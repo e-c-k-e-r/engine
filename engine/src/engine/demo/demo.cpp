@@ -5,6 +5,7 @@
 #include <uf/ext/ext.h>
 #include <uf/utils/camera/camera.h>
 #include <uf/utils/debug/profile.h>
+#include <uf/utils/io/console.h>
 #include <uf/utils/io/file.h>
 #include <uf/utils/io/vfs.h>
 #include <uf/utils/math/physics.h>
@@ -399,6 +400,8 @@ namespace {
 		float wallMs = 0.0f; // what the last frame took, as it was (the demo's clock is clamped, a benchmark's frame times are not)
 		uf::stl::string path;
 		uf::stl::string filter;
+		uf::stl::string shots; // a directory: the frame of each tick of a play is saved in it (see `shots=`)
+		size_t shotCount = 0;
 		uf::stl::unordered_map<size_t, size_t> tracks; // recording: the entity of a uid has this track
 		Saved saved;
 
@@ -658,6 +661,8 @@ namespace {
 	void playFrame( float dt ) {
 		auto* player = controller();
 		if ( !player ) return;
+		// (what the tick before drew, from the pose it put the player at, and as the frame before it left the depth: the frames of a play that is locked to a step are the same on every run)
+		if ( !session.shots.empty() && !session.first ) uf::console::execute( FMT_FORMAT( "screenshot {}/{:05}.png", session.shots, session.shotCount++ ) );
 		const float end = uf::demo::duration( session.demo );
 		float t = session.time;
 		if ( session.first ) session.first = false; else t += session.step > 0.0f ? session.step : dt;
@@ -739,7 +744,7 @@ pod::DemoInput uf::demo::playInput() {
 
 uf::stl::string uf::demo::command( const uf::stl::string& arguments ) {
 	auto args = words( arguments );
-	if ( args.empty() ) return "demo record [path] [entities=dynamic|all|none|name,name] | stop | mark <name> | play <path> [mode=camera|state|input] [step=s] [loop=1] [restore=0] | bench <path> [step=s] [warmup=s] [limiter=keep] | status | list";
+	if ( args.empty() ) return "demo record [path] [entities=dynamic|all|none|name,name] | stop | mark <name> | play <path> [mode=camera|state|input] [step=s] [loop=1] [restore=0] [shots=dir] | bench <path> [step=s] [warmup=s] [limiter=keep] | status | list";
 	const uf::stl::string verb = args[0];
 	uf::stl::vector<uf::stl::string> positional;
 	uf::stl::unordered_map<uf::stl::string, uf::stl::string> options;
@@ -829,6 +834,14 @@ uf::stl::string uf::demo::command( const uf::stl::string& arguments ) {
 		session.step = bench ? session.demo.step : 0.0f; // (a benchmark is frame-locked: a frame stands for the same time on every machine)
 		if ( options.count( "step" ) ) session.step = std::max( 0.0f, float( std::atof( options["step"].c_str() ) ) );
 		if ( bench && options.count( "warmup" ) ) session.demo.warmup = std::max( 0.0f, float( std::atof( options["warmup"].c_str() ) ) );
+		session.shots = options.count( "shots" ) ? options["shots"] : uf::stl::string();
+		session.shotCount = 0;
+	#if !UF_ENV_DREAMCAST
+		if ( !session.shots.empty() && !bench ) { std::error_code ignored; std::filesystem::create_directories( session.shots.c_str(), ignored ); }
+		else session.shots.clear();
+	#else
+		session.shots.clear();
+	#endif
 		session.first = true;
 		session.time = 0.0f;
 		session.last = std::chrono::steady_clock::now();

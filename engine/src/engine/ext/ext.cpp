@@ -662,6 +662,7 @@ void UF_API uf::initialize() {
 		uf::renderer::settings::pipelines::culling = configRenderPipelinesJson["culling"].as( uf::renderer::settings::pipelines::culling );
 
 	#if UF_USE_VULKAN
+		uf::renderer::settings::pipelines::occlusion = uf::renderer::settings::pipelines::culling && configRenderPipelinesJson["occlusion"].as( uf::renderer::settings::pipelines::occlusion );
 		uf::renderer::settings::pipelines::deferred = configRenderPipelinesJson["deferred"].as( uf::renderer::settings::pipelines::deferred );
 		uf::renderer::settings::pipelines::hdr = configRenderPipelinesJson["hdr"].as( uf::renderer::settings::pipelines::hdr );
 		uf::renderer::settings::pipelines::bloom = configRenderPipelinesJson["bloom"].as( uf::renderer::settings::pipelines::bloom );

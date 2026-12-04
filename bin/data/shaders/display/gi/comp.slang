@@ -11,6 +11,8 @@
 void main( uint3 dispatchThreadID : SV_DispatchThreadID ) {
 	globalInvocationID = dispatchThreadID;
 #if !MULTISAMPLING
+	if ( PushConstant.aux == 22u ) { giLightMaskPass( dispatchThreadID.x + dispatchThreadID.y * GI_PASS_WIDTH ); return; }
+	if ( PushConstant.aux == 23u ) { giLightMaskDone( dispatchThreadID.x + dispatchThreadID.y * GI_PASS_WIDTH ); return; } // (22: the masks of which lights can be seen from the voxels, before they are lit)
 	if ( PushConstant.aux == 21u ) { giScreenPass( dispatchThreadID.xy ); return; } // (21: not one of the passes of giPass, which is told by `aux` too)
 #endif
 	giPass( dispatchThreadID );

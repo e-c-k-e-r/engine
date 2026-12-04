@@ -48,7 +48,8 @@ AF4 SpdLoadSourceImage(ASU2 p, AU1 slice) {
 }
 
 AF4 SpdLoad(ASU2 p, AU1 slice) {
-	uint loadMip = min(6u - 1, MIPS - 1);
+	// (the sixth of the levels that the first stage stores, one for each tile of 64 x 64: SpdStore puts the n-th of them in `outImage[n + 1]`, which is the level after the source one)
+	uint loadMip = min(6u, MIPS - 1);
 	float d = outImage[loadMip][p];
 	return AF4(d, d, d, d);
 }

@@ -415,6 +415,8 @@ void ext::vulkan::RenderMode::bindPipelines( const uf::stl::vector<ext::vulkan::
 			for ( auto& pipeline : metadata.pipelines ) {
 				ext::vulkan::GraphicDescriptor descriptor = bindGraphicDescriptor(graphic.descriptor, currentPass);
 				descriptor.pipeline = pipeline;
+				// (what is dispatched is made to be bound where it is dispatched: a pipeline pushes its constants, and so is recorded, by the point it was made for, which was the draws' for the culling's)
+				if ( pipeline == settings::pipelines::names::culling || pipeline == "skinning" ) descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
 				// ignore invalidated descriptors
 				if ( descriptor.invalidated ) continue;
 				// ignore if pipeline exists for this render mode

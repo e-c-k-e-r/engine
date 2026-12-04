@@ -147,6 +147,7 @@ namespace pod {
 			bool giStaticDirty = false;
 			// how many threads the passes that make the radiance of the grid take (the command buffers are recorded with them)
 			struct GIPass { uint32_t surface = 0, bricks = 0; uint32_t lattice[4] = {}; } giPass;
+			uint32_t giLightWords = 0; // how many words the masks of the lights of the grid have in `giLightMask` (0: none): see uf::gi::growLightMasks
 #endif
 
 			// the lights that make the lightmaps change (Source's styles, Dark's animated lights), and how bright they are
@@ -179,6 +180,7 @@ namespace pod {
 				uf::renderer::Buffer giCascades; // (the radiance cascades: probes with a radiance for each of their directions, made every frame when `engine.scenes.gi.cascades` is set)
 				uf::renderer::Buffer giDynDraws; // (what moves: the instances that are not of the static world, and how many triangles each has: what the pass that voxelizes them reads)
 				uf::renderer::Buffer giDynamic; // (the voxels of what moves, in a volume about the eye: a key for the nearest triangle and the voxel's 3 words, 4 words a voxel, then which bricks have any. Made every frame)
+				uf::renderer::Buffer giLightMask; // (which lights can be seen from each voxel of the static grid: see uf::gi::lightMasksOn)
 				uf::renderer::Buffer giScreen; // (what the grid gives a pixel, for one in four: 16 bytes a sample, see giScreenPass; made as large as the frame is)
 				uf::renderer::Buffer giDynRadiance; // (what they send: a radiance for each voxel and the levels above them, half floats)
 
@@ -210,10 +212,23 @@ namespace pod {
 				// the same for the joints: what the last tick had, which the previous-joints buffer is given when these change (and these once they stop, `jointsSettled`)
 				uf::stl::vector<pod::Matrix4f> joints;
 				bool jointsSettled = false;
+				// where what an object draws is, in the space of the object (x, y, z, and the radius of a sphere that has all of it: w < 0 when it is not known), by the object's place in the buffer; made with the instances
+				// (see the tick), for where what moved was
+				uf::stl::vector<pod::Vector4f> bounds;
+				uf::stl::vector<uint8_t> skinned; // (it has joints: its bounds are those of the pose it was made in)
 				TickCache() = default;
 				TickCache( const TickCache& ) {} // (it points into the storage it was made for: a copy starts without)
-				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; objects.clear(); uploadedValid = false; joints.clear(); jointsSettled = false; return *this; }
+				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; objects.clear(); uploadedValid = false; joints.clear(); jointsSettled = false; bounds.clear(); skinned.clear(); return *this; }
 			} tickCache;
+
+			// What the last tick changed of what is drawn, for whatever keeps a picture of it (a shadow map holds what was in reach of its light: it is drawn again when something in reach changed, see ext::ExtSceneBehavior):
+			// the spheres (world space, x y z and the radius) that every object that moved took before and after, and the ones of the skinned ones whose joints changed, and `all` when what changed has no place (the graph
+			// was made again, an object has no bounds). Made by the tick, under `mutex`: see uf::graph::changedWithin
+			struct Changed {
+				uf::stl::vector<pod::Vector4f> spheres;
+				bool all = false;
+				uint64_t version = 0; // (how many ticks changed any)
+			} changed;
 
 			bool stale = false;
 			bool shouldRebind = false; 
@@ -238,6 +253,8 @@ namespace uf {
 
 namespace uf {
 	namespace graph {
+		// Whether the last tick of the storage changed something that is drawn within `sphere` (x y z and the radius, in the world): what an object that moved, and what has joints that changed, took. True when what changed has no place
+		bool UF_API changedWithin( pod::Graph::Storage& storage, const pod::Vector4f& sphere );
 		pod::Node* UF_API find( pod::Graph& graph, int32_t index );
 		pod::Node* UF_API find( pod::Graph& graph, const uf::stl::string& name );
 

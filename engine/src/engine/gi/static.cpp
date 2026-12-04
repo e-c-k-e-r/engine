@@ -146,6 +146,12 @@ bool uf::gi::screenOn() {
 
 uint32_t uf::gi::warmFrames = 0;
 
+namespace {
+	std::atomic<uint32_t> lightWordsAsked{ 1 }; // (how many words the masks of the lights are asked to have: what the scene's lights need, see uf::gi::wantLightWords)
+	// what the buffer of the masks takes: the word that says how many they have, and a word for the epoch of the mask and the mask for each of the voxels
+	uint64_t lightMaskBytes( uint64_t bricks, uint32_t words ) { return ( uf::gi::GI_LIGHT_MASK_HEADER + bricks * uf::gi::BRICK_VOXELS * ( uint64_t( words ) + 1 ) ) * sizeof(uint32_t); }
+}
+
 bool uf::gi::upload( pod::Graph::Storage& storage ) {
 #if UF_USE_VULKAN
 	if ( !storage.giStaticDirty || !storage.giWorld ) return false;
@@ -166,6 +172,7 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 		static const uint32_t nothing[GI_HEADER_WORDS] = {};
 		const bool changed = storage.giPass.surface != 0 || storage.giPass.bricks != 0;
 		storage.giPass = {};
+		storage.giLightWords = 0;
 		return storage.buffers.giPages.update( (const void*) nothing, sizeof(nothing) ) || changed;
 	}
 
@@ -238,6 +245,17 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	rebuild = storage.buffers.giLattice.update( (const void*) lattice.data(), lattice.size() * sizeof(uint64_t) ) || rebuild;
 	rebuild = storage.buffers.giSurface.update( (const void*) surface.data(), surface.size() * sizeof(uint32_t) ) || rebuild;
 	{
+		// (the masks: the words a mask has, and then for each voxel of each brick a word for the epoch the mask was made for (none yet) and the mask. What the bricks were is not what they are: all of it starts again. The words are as
+		// many as the lights the scene has need now, and as many as a buffer holds: see `growLightMasks`)
+		uint32_t words = lightMasksOn() ? lightWordsAsked.load( std::memory_order_relaxed ) : 0u;
+		while ( words > 1 && lightMaskBytes( bricks.size(), words ) > limit ) words >>= 1;
+		if ( words == 1 && lightMaskBytes( bricks.size(), words ) > limit ) words = 0;
+		storage.giLightWords = words;
+		uf::stl::vector<uint32_t> masks( words ? lightMaskBytes( bricks.size(), words ) / sizeof(uint32_t) : 4, 0u );
+		masks[0] = words;
+		rebuild = storage.buffers.giLightMask.update( (const void*) masks.data(), masks.size() * sizeof(uint32_t) ) || rebuild;
+	}
+	{
 		// (made every frame: it starts as none. Without the cascades it is the light of the shapes of what moves alone)
 		uf::stl::vector<uint64_t> cascades( cascadesOn() ? GI_CASCADE_ENTRIES : GI_PROXY_ENTRIES, 0 );
 		rebuild = storage.buffers.giCascades.update( (const void*) cascades.data(), cascades.size() * sizeof(uint64_t) ) || rebuild;
@@ -255,6 +273,85 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 #else
 	return false;
 #endif
+}
+bool uf::gi::lightMasksOn() {
+#if UF_USE_VULKAN
+	return uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && uf::config["engine"]["scenes"]["gi"]["lightmasks"].as<bool>( true );
+#else
+	return false;
+#endif
+}
+uint32_t uf::gi::lightWordsMax() {
+	// (the buffer of the lights has no more than 256 entries, which is what a tile lists: `lights.max` is of the lights that are on, and the ones that are off keep their entry as well, so it is not what the masks have room for)
+	return 256u / 32u;
+}
+uint32_t uf::gi::lightWordsFor( size_t lights ) {
+	const uint32_t needed = uint32_t( std::min<size_t>( ( lights + 31u ) / 32u, 256u ) );
+	uint32_t words = 1;
+	while ( words < needed ) words <<= 1;
+	return std::min( words, lightWordsMax() );
+}
+namespace {
+	std::atomic<uint32_t> lightEpochNow{ 0 };
+}
+void uf::gi::wantLightWords( size_t lights ) { lightWordsAsked.store( lightWordsFor( lights ), std::memory_order_relaxed ); }
+uint32_t uf::gi::lightWordsToGrow( uint32_t current, uint64_t bricks, uint32_t wanted, uint64_t limit ) {
+	if ( wanted <= current ) return current;
+	uint32_t words = wanted;
+	while ( words > current && lightMaskBytes( bricks, words ) > limit ) words >>= 1; // (the room there is for: the lights past it are not left out)
+	return std::max( words, current );
+}
+bool uf::gi::growLightMasks( pod::Graph::Storage& storage ) {
+#if UF_USE_VULKAN
+	// (no masks, or no grid to have them: `upload` makes them for the lights there are then)
+	if ( storage.giLightWords == 0 || storage.giPass.bricks == 0 ) return false;
+	const uint32_t words = lightWordsToGrow( storage.giLightWords, storage.giPass.bricks, lightWordsAsked.load( std::memory_order_relaxed ), uf::renderer::device.properties.limits.maxStorageBufferRange );
+	if ( words == storage.giLightWords ) return false;
+	// (zero: no voxel has a mask of an epoch yet, and what is read of one that has not is every light, as it was before the masks were made)
+	uf::stl::vector<uint32_t> masks( lightMaskBytes( storage.giPass.bricks, words ) / sizeof(uint32_t), 0u );
+	masks[0] = words;
+	const bool another = storage.buffers.giLightMask.update( (const void*) masks.data(), masks.size() * sizeof(uint32_t) );
+	UF_MSG_INFO( "GI static: the masks of the lights have room for {} lights where they had {} ({:.1f} MiB)", words * 32, storage.giLightWords * 32, double( masks.size() * sizeof(uint32_t) ) / ( 1024.0 * 1024.0 ) );
+	storage.giLightWords = words;
+	return another;
+#else
+	return false;
+#endif
+}
+uint32_t uf::gi::lightEpoch( const pod::Light* lights, size_t count ) {
+	uint64_t hash = 0xCBF29CE484222325ull;
+	const auto feed = [&]( const void* data, size_t size ) {
+		const uint8_t* bytes = (const uint8_t*) data;
+		for ( size_t i = 0; i < size; ++i ) { hash ^= bytes[i]; hash *= 0x100000001B3ull; }
+	};
+	for ( size_t i = 0; i < count; ++i ) {
+		const pod::Light& light = lights[i];
+		// (a light that moves is a candidate for every voxel, a sun is one whatever it is, and the end of the buffer is none: what the masks are made of is where the others are)
+		if ( light.type <= 0 || std::abs( light.type ) == 4 ) continue;
+		feed( &i, sizeof(i) ); feed( &light.type, sizeof(light.type) ); feed( &light.position, sizeof(light.position) ); feed( &light.range, sizeof(light.range) );
+		feed( &light.direction, sizeof(light.direction) ); feed( &light.cosOuter, sizeof(light.cosOuter) );
+	}
+	hash ^= hash >> 33; hash *= 0xFF51AFD7ED558CCDull; hash ^= hash >> 33;
+	const uint32_t epoch = uint32_t( hash ) ^ uint32_t( hash >> 32 );
+	return epoch ? epoch : 1u;
+}
+uint32_t uf::gi::LightEpochGuard::update( uint32_t raw ) {
+	if ( raw != epoch ) {
+		const bool first = epoch == 0; // (the lights as they are first seen are not a change)
+		epoch = raw;
+		changes = first ? 0 : ( since < 60 ? changes + 1 : 1 );
+		since = 0;
+	} else if ( since < 0xFFFFu ) ++since;
+	if ( since >= 120 ) changes = 0;
+	return changes >= 3 ? 0u : raw;
+}
+void uf::gi::setLightEpoch( uint32_t epoch ) { lightEpochNow.store( epoch, std::memory_order_relaxed ); }
+uint32_t uf::gi::currentLightEpoch() {
+	static LightEpochGuard guard;
+	static size_t guardFrame = size_t( -1 );
+	static uint32_t guarded = 0;
+	if ( guardFrame != uf::time::frame ) { guardFrame = uf::time::frame; guarded = guard.update( lightEpochNow.load( std::memory_order_relaxed ) ); } // (the uniforms are made for each graphic that has them: one decision a frame)
+	return guarded;
 }
 bool uf::gi::dynamicActive = false;
 uint32_t uf::gi::dynamicTriangles = 0;

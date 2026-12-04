@@ -253,6 +253,7 @@ void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements
 		if ( !storage.buffers.giDynDraws.buffer ) storage.buffers.giDynDraws.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giDynamic.buffer ) storage.buffers.giDynamic.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giDynRadiance.buffer ) storage.buffers.giDynRadiance.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.giLightMask.buffer ) storage.buffers.giLightMask.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giScreen.buffer ) storage.buffers.giScreen.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 	}
 #endif
@@ -329,6 +330,15 @@ void uf::graph::tick( uf::Object& object ) {
 	storage.shouldRebind = uf::graph::tick( storage );
 	if ( storage.shouldRebind ) ::wakeGraphs( storage );
 }
+bool uf::graph::changedWithin( pod::Graph::Storage& storage, const pod::Vector4f& sphere ) {
+	std::lock_guard<std::mutex> lock( *storage.mutex );
+	if ( storage.changed.all ) return true;
+	for ( const auto& s : storage.changed.spheres ) {
+		const float dx = s.x - sphere.x, dy = s.y - sphere.y, dz = s.z - sphere.z, reach = s.w + sphere.w;
+		if ( dx * dx + dy * dy + dz * dz <= reach * reach ) return true;
+	}
+	return false;
+}
 bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	std::lock_guard<std::mutex> lock(*storage.mutex);
 	bool rebuild = false;
@@ -340,6 +350,11 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Material>, materials);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Texture>, textures);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::DrawCommand>, drawCommands);
+
+	// (what this tick changes of what is drawn is made again each tick: whoever reads it, reads it before the next)
+	storage.changed.spheres.clear();
+	storage.changed.all = false;
+	std::mutex changedMutex; // (the workers that move the objects add to it)
 
 	{ UF_PROFILE_ZONE("graph tick: joints");
 	for ( auto& key : storage.joints.keys ) {
@@ -401,6 +416,19 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 			if ( moved ) {
 				object.model = uf::transform::model( *item.transform );
 				item.flat = flat; item.flatValid = true;
+				// (where it was and where it is: what a shadow map holds of it is wrong in both, as the one is where it was drawn and the other where it should be)
+				if ( i < cache.bounds.size() && cache.bounds[i].w >= 0.0f ) {
+					const auto& local = cache.bounds[i];
+					const pod::Vector3f centre = { local.x, local.y, local.z };
+					const auto sphereOf = [&]( const pod::Matrix4f& model ) {
+						const float scale = std::max( { uf::vector::magnitude( uf::matrix::multiply( model, pod::Vector3f{ 1, 0, 0 }, 0.0f ) ), uf::vector::magnitude( uf::matrix::multiply( model, pod::Vector3f{ 0, 1, 0 }, 0.0f ) ), uf::vector::magnitude( uf::matrix::multiply( model, pod::Vector3f{ 0, 0, 1 }, 0.0f ) ) } );
+						const pod::Vector3f world = uf::matrix::multiply( model, centre, 1.0f );
+						return pod::Vector4f{ world.x, world.y, world.z, local.w * scale };
+					};
+					std::lock_guard<std::mutex> guard( changedMutex );
+					storage.changed.spheres.emplace_back( sphereOf( object.previous ) );
+					storage.changed.spheres.emplace_back( sphereOf( object.model ) );
+				} else storage.changed.all = true;
 				// (what it is lit by, of the light about the place it is in)
 				if ( item.follows ) uf::graph::followAmbient( storage.ambientProbes, flat.position, item.ambientAt, item.ambientValid, object );
 			}
@@ -419,6 +447,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 			uf::thread::wait( tracker );
 		} else for ( size_t i = 0; i < count; ++i ) tick( i );
 		uploadObjects = resync || anyMoved.load( std::memory_order_relaxed );
+		if ( resync ) storage.changed.all = true;
 	}
 
 	{ UF_PROFILE_ZONE("graph tick: upload");
@@ -443,6 +472,14 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 		}
 	#endif
 	}
+	// (what has joints, and whose joints changed, is somewhere about where it was made: bigger than the pose it was made in)
+	if ( jointsChanged ) for ( size_t i = 0; i < tickCache.skinned.size() && i < tickCache.bounds.size(); ++i ) {
+		if ( !tickCache.skinned[i] ) continue;
+		const auto& local = tickCache.bounds[i];
+		if ( local.w < 0.0f ) { storage.changed.all = true; continue; }
+		const pod::Vector3f world = uf::matrix::multiply( tickCache.objects[i].model, pod::Vector3f{ local.x, local.y, local.z }, 1.0f );
+		storage.changed.spheres.emplace_back( pod::Vector4f{ world.x, world.y, world.z, local.w * 2.0f + 1.0f } );
+	}
 	if ( uploadObjects ) {
 		rebuild = storage.buffers.object.update( (const void*) tickCache.objects.data(), tickCache.objects.size() * sizeof(pod::Instance::Object) ) || rebuild;
 		tickCache.uploadedValid = true;
@@ -452,6 +489,53 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	if ( storage.stale ) {
 		storage.flattenedPrimitives.clear();
 		uf::stl::vector<uint32_t> dynamicInstances, dynamicTriangles; // (the instances of what moves, and the triangles of each)
+		// The box of what each draw draws, from its vertices. The importers give a box that is not always one: a slice of the world has the box of its cell, and its triangles are of the cell by their middle, so what a large one has
+		// is beyond it. Whatever tests a draw against a view or against what was in front of it (the culling) would leave out what is outside the box that is in the frame. Done once for a draw (a mark in the box's padding)
+		for ( auto& key : storage.primitives.keys ) {
+			auto& primitives = storage.primitives.map[key];
+			auto& grouped = storage.instances.map[key];
+			if ( primitives.empty() || grouped.size() < primitives.size() ) continue;
+			auto& mesh = storage.meshes.map[key];
+			if ( mesh.buffer_views.size() < primitives.size() ) continue;
+			const size_t instancesOf = grouped.size() / primitives.size();
+			for ( size_t drawID = 0; drawID < primitives.size(); ++drawID ) {
+				if ( grouped[drawID].bounds.padding1 == 1.0f ) continue;
+				const auto& view = mesh.buffer_views[drawID];
+				if ( !view.has( "position" ) || !view["position"].valid() || view.vertex.count == 0 ) continue; // (what is not loaded yet: a graph that streams)
+				pod::Vector3f lo = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() }, hi = { -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max() };
+				for ( size_t v = 0; v < view.vertex.count; ++v ) {
+					const pod::Vector3f p = uf::mesh::fetchVertex( view, view["position"], v );
+					lo = uf::vector::min( lo, p ); hi = uf::vector::max( hi, p );
+				}
+				if ( !( lo.x <= hi.x && lo.y <= hi.y && lo.z <= hi.z ) ) continue;
+				for ( size_t i = 0; i < instancesOf; ++i ) {
+					auto& bounds = grouped[i * primitives.size() + drawID].bounds;
+					bounds.min = lo; bounds.max = hi;
+					bounds.center = ( lo + hi ) * 0.5f; bounds.extent = uf::vector::abs( hi - lo ) * 0.5f;
+					bounds.padding1 = 1.0f; // (made from the vertices)
+				}
+			}
+		}
+		// where what each object draws is (the box of its instances, as a sphere), for where what moves was: see `changed`
+		tickCache.bounds.assign( storage.objects.keys.size(), pod::Vector4f{ 0, 0, 0, -1 } );
+		tickCache.skinned.assign( storage.objects.keys.size(), 0 );
+		{
+			uf::stl::vector<pod::Vector3f> lo( storage.objects.keys.size(), pod::Vector3f{ 1.0e30f, 1.0e30f, 1.0e30f } ), hi( storage.objects.keys.size(), pod::Vector3f{ -1.0e30f, -1.0e30f, -1.0e30f } );
+			uf::stl::vector<uint8_t> unknown( storage.objects.keys.size(), 0 ); // (an instance whose box is not one: nothing is known of where the object is)
+			for ( auto& key : storage.primitives.keys ) for ( auto& instance : storage.instances.map[key] ) {
+				if ( instance.objectID >= lo.size() ) continue;
+				const auto& b = instance.bounds;
+				const float span = b.max.x - b.min.x + b.max.y - b.min.y + b.max.z - b.min.z;
+				if ( !( b.min.x <= b.max.x && b.min.y <= b.max.y && b.min.z <= b.max.z ) || !std::isfinite( span ) || span > 1.0e6f ) { unknown[instance.objectID] = 1; continue; }
+				for ( int a = 0; a < 3; ++a ) { lo[instance.objectID][a] = std::min( lo[instance.objectID][a], b.min[a] ); hi[instance.objectID][a] = std::max( hi[instance.objectID][a], b.max[a] ); }
+				if ( instance.jointID >= 0 ) tickCache.skinned[instance.objectID] = 1;
+			}
+			for ( size_t i = 0; i < lo.size(); ++i ) {
+				if ( unknown[i] || lo[i].x > hi[i].x ) continue;
+				const pod::Vector3f centre = { 0.5f * ( lo[i].x + hi[i].x ), 0.5f * ( lo[i].y + hi[i].y ), 0.5f * ( lo[i].z + hi[i].z ) };
+				tickCache.bounds[i] = pod::Vector4f{ centre.x, centre.y, centre.z, 0.5f * uf::vector::magnitude( pod::Vector3f{ hi[i].x - lo[i].x, hi[i].y - lo[i].y, hi[i].z - lo[i].z } ) };
+			}
+		}
 
 		for ( auto& key : storage.primitives.keys ) {
 			auto& primitives = storage.primitives.map[key];
@@ -471,10 +555,12 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 
 				primitive.drawCommand.instanceID = instances.size();
 				primitive.drawCommand.instances = count;
+				primitive.drawCommand.total = count; // (what the culling gives it back when it is seen)
 
 				if ( commands ) {
 					commands[drawID].instanceID = primitive.drawCommand.instanceID;
 					commands[drawID].instances = primitive.drawCommand.instances;
+					commands[drawID].total = primitive.drawCommand.total;
 				}
 
 				drawCommands.emplace_back( primitive.drawCommand );
@@ -544,7 +630,14 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	}
 
 #if !UF_ENV_DREAMCAST
+	if ( wasStale || rebuild ) storage.changed.all = true;
+	if ( storage.changed.all || !storage.changed.spheres.empty() ) ++storage.changed.version;
 	if ( uploadObjects || jointsChanged || wasStale || rebuild ) uf::gi::dynamicTouched();
+#endif
+
+#if !UF_ENV_DREAMCAST
+	// (a scene with more lights than the masks of the grid have room for, spawned in: the buffer is made bigger, and bound again like any that is)
+	rebuild = uf::gi::growLightMasks( storage ) || rebuild;
 #endif
 
 	if ( rebuild ) {
@@ -580,6 +673,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 				if ( shader.hasStorageAt( 35 ) ) shader.aliasBuffer( "giDynamic", storage.buffers.giDynamic );
 				if ( shader.hasStorageAt( 36 ) ) shader.aliasBuffer( "giDynRadiance", storage.buffers.giDynRadiance );
 				if ( shader.hasStorageAt( 37 ) ) shader.aliasBuffer( "giScreen", storage.buffers.giScreen );
+				if ( shader.hasStorageAt( 38 ) ) shader.aliasBuffer( "giLightMask", storage.buffers.giLightMask );
 			}
 		}
 	#endif
@@ -724,6 +818,30 @@ void uf::graph::render( pod::Graph::Storage& storage ) {
 #endif
 
 #if UF_USE_VULKAN
+	// The eye of the frame before, in the fifth view of the frame's (the views are the eyes, then the sky's, and the sixth is for a second eye): the culling tests the draws against the depth that frame made, from where it saw it. None
+	// (0) the first frames, and when the camera jumped (a cut, a teleport): what is behind what was in front of the eye in another place is not hidden
+	if ( renderMode->getType() == "Deferred" ) {
+		struct Eyes { pod::Matrix4f view[2], projection[2]; bool valid = false; };
+		static Eyes now, before;
+		static size_t frame = size_t( -1 ), frames = 0;
+		if ( frame != uf::time::frame ) {
+			frame = uf::time::frame; before = now;
+			for ( size_t eye = 0; eye < 2; ++eye ) { now.view[eye] = viewport.matrices[eye].view; now.projection[eye] = viewport.matrices[eye].projection; }
+			now.valid = true;
+			frames = before.valid ? frames + 1 : 0;
+			if ( frames > 0 ) {
+				const auto place = [&]( const pod::Matrix4f& view ) { return uf::matrix::multiply( uf::matrix::inverse( view ), pod::Vector3f{ 0, 0, 0 }, 1.0f ); };
+				const auto ahead = [&]( const pod::Matrix4f& view ) { return uf::matrix::multiply( uf::matrix::inverse( view ), pod::Vector3f{ 0, 0, 1 }, 0.0f ); };
+				const bool jumped = uf::vector::magnitude( place( now.view[0] ) - place( before.view[0] ) ) > 2.0f || uf::vector::dot( uf::vector::normalize( ahead( now.view[0] ) ), uf::vector::normalize( ahead( before.view[0] ) ) ) < 0.94f;
+				if ( jumped ) frames = 0;
+			}
+		}
+		for ( size_t eye = 0; eye < 2; ++eye ) {
+			auto& slot = viewport.matrices[4 + eye];
+			if ( frames > 1 ) { slot.view = before.view[eye]; slot.projection = before.projection[eye]; }
+			else { slot.view = pod::Matrix4f{}; slot.projection = pod::Matrix4f{}; } // (all zeros: the shader takes it for none)
+		}
+	}
 	if ( renderMode->hasBuffer("camera") ) {
 		auto& buffer = renderMode->getBuffer("camera");
 		buffer.update( (const void*) &viewport, sizeof(pod::Camera::Viewports) );
@@ -801,6 +919,7 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 		storage.buffers.giCascades.destroy(true);
 		storage.buffers.giDynDraws.destroy(true);
 		storage.buffers.giDynamic.destroy(true);
+		storage.buffers.giLightMask.destroy(true);
 		storage.buffers.giScreen.destroy(true);
 		storage.buffers.giDynRadiance.destroy(true);
 		storage.buffers.depthPyramid.destroy(true);

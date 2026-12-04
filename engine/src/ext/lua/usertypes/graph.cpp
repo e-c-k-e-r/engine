@@ -41,7 +41,7 @@ UF_LUA_REGISTER_USERTYPE(pod::DrawCommand,
 	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::DrawCommand::indexID),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::DrawCommand::vertexID),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::DrawCommand::instanceID),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::DrawCommand::materialID)
+	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::DrawCommand::total)
 )
 
 UF_LUA_REGISTER_USERTYPE(pod::Instance,

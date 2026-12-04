@@ -198,7 +198,9 @@ void giLitPass( uint index, uint kind, uint tick ) {
 		baked = decodeRGBE( sampleTexture( lightmapTexture, st, 0.0 ) ).rgb;
 	}
 
+	lightMaskBase = kind == 0u ? giLightMaskOfVoxel( brick * 512u + local ) : LIGHT_NO_MASK; // (the lights that can be seen from the voxel: what the pass for them made)
 	lambert();
+	lightMaskBase = LIGHT_NO_MASK;
 	if ( surface.material.lightmapped ) {
 		const float3 F0 = lerp( float3( 0.04 ), albedo, metallic ); // (the fresnel at normal incidence: the eye is not known here)
 		surface.light.rgb += ( float3( 1.0 ) - F0 ) * ( 1.0 - metallic ) * albedo * baked;
@@ -217,6 +219,108 @@ void giLitPass( uint index, uint kind, uint tick ) {
 	if ( kind == 0u ) giRadiance[brick * GI_ENTRIES + local] = giPack( float4( radiance, 1.0 ) );
 	else if ( kind == 1u ) giDynRadiance[index] = giPack( float4( radiance, 1.0 ) );
 	else giCascades[GI_PROXY_BASE + index] = giPack( float4( radiance, 1.0 ) );
+}
+
+// Which of the lights can be seen from the voxels (pass 22, before they are lit): a thread is a voxel of a brick, and in a frame there are 512 / GI_LIGHT_SPREAD of the voxels of a brick that have their turn (see
+// uf::gi::lightEpoch): they are all made in that many frames, and the passes that read a mask take every light for a voxel that has none yet. The mask has a bit for each light of the buffer: one that moves, and a sun, is always
+// there; the others by whether a ray from the nearest point of the voxel's surface, or from the four points a voxel's width about it, goes to the light through the field (not to its place: the last half metre may be the lamp it
+// is in). The field is the static world's: what moves is not in the mask, and has the shadow maps (the lights that have maps are what gives the edge of a shadow its softness: a mask only leaves out what cannot be seen at all)
+static const uint GI_LIGHT_SPREAD = 256u; // (a voxel of a brick every this many frames: a thread is one of the 512 / GI_LIGHT_SPREAD voxels that a brick has in a frame)
+// whether something solid is in the way of a ray through the static field (the field near it is read at a point, as the tightest of what it says: a voxel's width of fuzz about a surface is what a cone trace wants, and it would
+// close a ray that goes along a wall). The bricks that are not there are crossed a cell at a time. How far it got when it was stopped, -1 when it was not
+float giLightRay( float3 origin, float3 direction, float tMax ) {
+	const float brickSize = giStaticBrickSize(), voxelSize = giStaticVoxelSize();
+	const float3 d = float3( abs( direction.x ) < 1.0e-6 ? 1.0e-6 : direction.x, abs( direction.y ) < 1.0e-6 ? 1.0e-6 : direction.y, abs( direction.z ) < 1.0e-6 ? 1.0e-6 : direction.z );
+	float t = 0.0;
+	int3 seen = int3( 0x7FFFFFFF );
+	uint brick = GI_STATIC_NO_BRICK;
+	for ( uint i = 0u; i < 96u && t < tMax; ++i ) {
+		const float3 p = origin + direction * t;
+		const int3 cell = int3( floor( p / brickSize ) );
+		if ( any( cell != seen ) ) { seen = cell; brick = giStaticBrickAt( cell ); }
+		if ( brick == GI_STATIC_NO_BRICK ) {
+			const float3 next = ( float3( cell ) + float3( d.x > 0 ? 1.0 : 0.0, d.y > 0 ? 1.0 : 0.0, d.z > 0 ? 1.0 : 0.0 ) ) * brickSize;
+			const float3 toNext = ( next - p ) / d;
+			t += max( min( toNext.x, min( toNext.y, toNext.z ) ), 1.0e-4 ) + voxelSize * 0.01;
+			continue;
+		}
+		const float distance = giStaticWorldDistance( p );
+		if ( distance < voxelSize * 0.16 ) return t;
+		t += max( distance * 0.9, voxelSize * 0.25 );
+	}
+	return -1.0;
+}
+// whether a light can be seen from a point of a surface, or from where the surface is within a voxel of it all about: it is not left out while a point that is a voxel to a side of it sees it (the edge of a shadow is hard at
+// a voxel, and the lights that have shadow maps give it its softness: it is only the ones that cannot be seen at all that are left out)
+bool giLightVisible( Light light, float3 surfacePoint, float3 normal ) {
+	if ( light.type <= 0 || isDirectional( light ) ) return true;
+	const float voxelSize = giStaticVoxelSize();
+	const float3 centre = surfacePoint + normal * ( voxelSize * 0.6 );
+	const float3 toLight = light.position - centre;
+	const float reach = length( toLight );
+	if ( reach < 1.0e-3 ) return true;
+	// (out of its range, or outside its cone: with what the points of the voxel and the rays' starts are off by)
+	if ( light.radius > 0.0 && reach > light.radius * 1.02 + 1.0 ) return false;
+	if ( light.cosOuter > -1.0 && reach > 1.0 && dot( -toLight / reach, light.direction ) < light.cosOuter - 0.05 ) return false;
+	const float3 side = normalize( orthogonal( normal ) ) * voxelSize;
+	const float3 up = cross( normalize( normal ), normalize( side ) ) * voxelSize;
+	for ( uint k = 0u; k < 5u; ++k ) {
+		const float3 o = centre + ( k == 1u ? side : ( k == 2u ? -side : ( k == 3u ? up : ( k == 4u ? -up : float3( 0 ) ) ) ) );
+		const float3 to = light.position - o;
+		const float distance = length( to );
+		if ( distance - 0.5 <= 0.0 ) return true;
+		const float stopped = giLightRay( o, to / distance, distance - 0.5 );
+		if ( stopped < 0.0 ) return true;
+		// (a ray that was stopped most of the way to the light is the stop of every ray about it, as they come together there: they need not be tried)
+		if ( k == 0u && stopped > ( distance - 0.5 ) * 0.8 ) return false;
+	}
+	return false;
+}
+// The voxel a thread is for, and whether it is one that has a mask (a voxel within a voxel of a surface: what is lit, and what a surface is given the mask of; the others have none, and the passes that read one take every light
+// for them): its place in the bricks and its nearest point of the surface. `slot` is the n-th of the voxels that have their turn in this frame
+bool giLightMaskVoxel( uint slot, out uint voxelIndex, out float3 origin, out float3 normal ) {
+	const uint perBrick = 512u / GI_LIGHT_SPREAD;
+	const uint brick = slot / perBrick;
+	voxelIndex = 0u; origin = float3( 0 ); normal = float3( 0, 1, 0 );
+	if ( brick >= giPages[10] ) return false;
+	// (a voxel of the brick a thread, a different one every frame: in GI_LIGHT_SPREAD frames all of them have had their turn)
+	const uint local = ( ubo.settings.proxies.lightTick % GI_LIGHT_SPREAD ) + GI_LIGHT_SPREAD * ( slot % perBrick );
+	voxelIndex = brick * 512u + local;
+	const float voxelSize = giStaticVoxelSize();
+	const uint3 packed = giVoxelWords( voxelIndex );
+	const int word = int( packed.x << 16 ) >> 16;
+	if ( word == 32767 || abs( float( word ) / 32766.0 * giStaticBand() ) > voxelSize * 1.1 ) return false;
+	normal = giStaticDecodeNormal( packed.y & 0xFFFFu );
+	const int3 cell = giBrickCell( brick );
+	const int3 l = int3( int( local & 7u ), int( ( local >> 3 ) & 7u ), int( local >> 6 ) );
+	origin = ( float3( cell * 8 + l ) + 0.5 ) * voxelSize - normal * ( float( word ) / 32766.0 * giStaticBand() ); // (the nearest point of the surface)
+	return true;
+}
+// pass 22: a thread is 4 lights of a voxel (in a mask, the bits of 4 lights are a nibble of a word that nothing else writes: the nibble is cleared and set, as the thread's own)
+void giLightMaskPass( uint index ) {
+	const uint words = giLightMask[0], epoch = ubo.settings.proxies.lightEpoch; // (the pass is dispatched for the most words the masks can have: the threads of a mask that has fewer find no voxel)
+	if ( words == 0u || epoch == 0u || !giStaticPresent() ) return;
+	const uint groups = words * 8u;
+	uint voxelIndex; float3 origin, normal;
+	if ( !giLightMaskVoxel( index / groups, voxelIndex, origin, normal ) ) return;
+	const uint base = LIGHT_MASK_HEADER + voxelIndex * ( words + 1u );
+	if ( giLightMask[base] == epoch ) return;
+	const uint g = index % groups, w = g >> 3u, first = ( g & 7u ) * 4u;
+	const uint count = min( uint( MAX_LIGHTS ), words * 32u );
+	uint bits = 0u;
+	for ( uint j = 0u; j < 4u; ++j ) {
+		const uint i = w * 32u + first + j;
+		if ( i < count && giLightVisible( lights[i], origin, normal ) ) bits |= 1u << ( first + j );
+	}
+	InterlockedAnd( giLightMask[base + 1u + w], ~( 0xFu << first ) );
+	InterlockedOr( giLightMask[base + 1u + w], bits );
+}
+// pass 23: the voxels that had their turn are good for the lights of this epoch, once every light of them has had it (the mask is read after, and not by the pass that makes it)
+void giLightMaskDone( uint index ) {
+	const uint words = giLightMask[0], epoch = ubo.settings.proxies.lightEpoch;
+	if ( words == 0u || epoch == 0u || !giStaticPresent() ) return;
+	uint voxelIndex; float3 origin, normal;
+	if ( giLightMaskVoxel( index, voxelIndex, origin, normal ) ) giLightMask[LIGHT_MASK_HEADER + voxelIndex * ( words + 1u )] = epoch;
 }
 
 // the levels of a brick, each made of the voxels under it (the opacity the greatest of them, the radiance the average of what has any weighted by it). The voxels are lit a part of them a frame (see giLitPass), so the
