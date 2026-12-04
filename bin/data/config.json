@@ -124,7 +124,7 @@
 					"occlusion": false,   // (needs `culling`) the frame's opaque depth is reduced to a pyramid, and what the frame before drew in front of a draw hides it (the draw is tested where it was and where it is, so a camera that moves shows what it uncovers a frame late at the worst): see graph/cull. The same picture as with none, and a pass of its own for the pyramid (0.07 ms on the dark scene), so it is off
 					"culling": false,     // the draws of a graphic that has many (the world's) are culled by the views of the camera and of each shadow map before they are drawn: the same picture, and nothing that can be measured on the scenes of the Source engine and the dark scene (the geometry buffers' fill is the `geometry` zone of the profile: 0.2 ms of a frame of 3 to 7 ms; the lights reach most of a building, and a shadow map is mostly its clear and its fill, not its geometry), so it is off. A scene that is bound by its geometry is what it is for
 					"bloom": true,
-					"dof": true,
+					"dof": false,         // (the blur of what is out of focus: off while the pictures are compared, see `scenes.lights.dof` for its settings)
 					"rt": false,
 					"fsr": false,
 					"postProcess": false // "postProcess.chromab" // false

@@ -85,6 +85,34 @@ namespace graphdetail {
 		shader.metadata.aliases.buffers.clear();
 	}
 
+#if UF_USE_VULKAN
+	// What the skinning pass reads and writes, bound in the order of the bindings of its shader: the joints are the storage's, and are made again when they grow (what the pass was bound to is then not what holds them: the
+	// vertices the acceleration structure is refit from were posed by the joints it was first bound to), and the vertices are the graphic's own
+	void bindSkinning( pod::Graph::Storage& storage, uf::renderer::Graphic& graphic, uf::Mesh& mesh ) {
+		if ( !graphic.material.hasShader("compute", "skinning") || graphic.metadata.buffers.count("vertexSkinned") == 0 ) return;
+		auto& shader = graphic.material.getShader("compute", "skinning");
+
+		// (the instance that tells where the joints of the skin are: the first draw's, as the acceleration structure's is. The pass reads it from the instances, as the draws do: the place of a skin in the joints is the skins' before it)
+		struct PushConstant {
+			uint32_t instanceID;
+			uint32_t vertexCount;
+		};
+		auto& pushConstant = shader.pushConstants.front().get<PushConstant>();
+		pushConstant = {
+			.instanceID = mesh.indirect.count && !mesh.indirect.attributes.empty() ? ( (const pod::DrawCommand*) mesh.indirect.attributes.front().pointer )[0].instanceID : 0u,
+			.vertexCount = (uint32_t) mesh.vertex.count,
+		};
+
+		resetBuffers( shader );
+		shader.aliasBuffer( "joint", storage.buffers.joint );
+		shader.aliasBuffer( "vertexPositionBuffer", graphic.buffers.at( graphic.metadata.buffers.at("vertex[position]") ) );
+		shader.aliasBuffer( "vertexJointsBuffer", graphic.buffers.at( graphic.metadata.buffers.at("vertex[joints]") ) );
+		shader.aliasBuffer( "vertexWeightsBuffer", graphic.buffers.at( graphic.metadata.buffers.at("vertex[weights]") ) );
+		shader.aliasBuffer( "vertexOutPosition", graphic.buffers.at( graphic.metadata.buffers.at("vertexSkinned") ) );
+		shader.aliasBuffer( "instance", storage.buffers.instance );
+	}
+#endif
+
 	bool bindTextures( pod::Graph& graph, uf::renderer::Graphic& graphic ) {
 		auto& storage = uf::graph::getStorage( graph );
 		bool changed = false;
@@ -333,24 +361,8 @@ namespace graphdetail {
 
 				auto& shader = graphic.material.getShader("compute", "skinning");
 
-				struct PushConstant {
-					uint32_t jointID;
-					uint32_t vertexCount;
-				};
-
-				auto& pushConstant = shader.pushConstants.front().get<PushConstant>();
-				pushConstant = {
-					.jointID = (uint32_t) primitives.front().instance.jointID,
-					.vertexCount = (uint32_t) mesh.vertex.count,
-				};
-
-				// bind buffers
-				resetBuffers( shader );
-				shader.aliasBuffer( "joint", storage.buffers.joint );
-				shader.aliasBuffer( "vertexPositionBuffer", vertexPositionBuffer );
-				shader.aliasBuffer( "vertexJointsBuffer", vertexJointsBuffer );
-				shader.aliasBuffer( "vertexWeightsBuffer", vertexWeightsBuffer );
-				shader.aliasBuffer( "vertexOutPosition", vertexOutPosition );
+				// bind buffers (and the instance that its joints are by)
+				bindSkinning( storage, graphic, mesh );
 			}
 
 			graphic.generateBottomAccelerationStructures();
@@ -464,6 +476,8 @@ namespace graphdetail {
 				shader.aliasBuffer( "light", storage.buffers.light );
 			}
 		}
+		// skinning pipeline (made again when the joints and the instances were)
+		bindSkinning( storage, graphic, mesh );
 		#endif
 	}
 
