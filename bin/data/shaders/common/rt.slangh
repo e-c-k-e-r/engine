@@ -3,6 +3,27 @@
 
 static RayTracePayload payload;
 
+// the numbers a path uses (the stop of a ray by what it meets is by chance too: see rtStopsAt)
+static uint ptState;
+
+uint ptHash( uint v ) {
+	const uint state = v * 747796405u + 2891336453u;
+	const uint word = ( ( state >> ( ( state >> 28u ) + 4u ) ) ^ state ) * 277803737u;
+	return ( word >> 22u ) ^ word;
+}
+// the numbers a path uses: a pixel's, for a frame (a sequence that is not the next pixel's or the next frame's)
+void ptSeed( float2 pixel, uint frame ) {
+	ptState = ptHash( uint( pixel.x ) ^ ( uint( pixel.y ) << 16u ) ) ^ ptHash( frame * 0x9E3779B9u + 0x85EBCA6Bu );
+}
+float ptRand() {
+	ptState = ptHash( ptState );
+	return float( ptState >> 8u ) * ( 1.0 / 16777216.0 );
+}
+
+// whether a ray that meets a blended surface is stopped by chance, by how much of the surface there is (the paths: the light that comes through a pane is what was not stopped, as the picture of it is what shows through), or by
+// where it is more than half there (the shadows of the lights of the shading, which are not by chance)
+static bool rtStochasticAlpha = false;
+
 // Whether a ray stops at the triangle it found. The geometry of a draw is opaque, and stops it, unless the draw's material is masked (an alpha test, as the raster has it) or blended (what is more than half there is there): those are
 // the instances the TLAS has as not opaque (see Graphic::updateTopAccelerationStructure), and a ray asks here, with the alpha of the albedo where it is on the triangle
 bool rtStopsAt( uint instanceID, uint primitiveID, float2 attributes ) {
@@ -24,7 +45,8 @@ bool rtStopsAt( uint instanceID, uint primitiveID, float2 attributes ) {
 		const float2 uv = uv0 * ( 1.0 - attributes.x - attributes.y ) + uv1 * attributes.x + uv2 * attributes.y;
 		alpha = sampleTexture( material.indexAlbedo, wrap( uv ), 0.0 ).a;
 	}
-	return material.modeAlpha == 2 ? alpha >= abs( material.factorAlphaCutoff ) : alpha >= 0.5;
+	if ( material.modeAlpha == 2 ) return alpha >= abs( material.factorAlphaCutoff );
+	return rtStochasticAlpha ? ptRand() < alpha : alpha >= 0.5;
 }
 
 // A ray (inline ray tracing: ray queries rather than a trace pipeline, so this works from compute). What it found is in `payload`: the instance and the triangle, where in it, and how far along the ray
@@ -58,7 +80,8 @@ void trace( Ray ray, float tMin, float tMax ) {
 // What a ray makes of the world as the pixel's surface would see it, in the one way (see ptRadiance): the light along it, from a place it meets (lit as the paths light the places they meet) or the sky
 float4 traceStep( Ray ray ) {
 	const Surface previousSurface = surface;
-	const float3 radiance = ptRadiance( ray, max( ubo.settings.rt.paths, 1u ), 0.0 );
+	const PtLobe none = {};
+	const float3 radiance = ptRadiance( ray, max( ubo.settings.rt.paths, 1u ), 0.0, none, false );
 	surface = previousSurface;
 	return float4( radiance, 1.0 );
 }
@@ -82,13 +105,15 @@ float shadowFactorRT( Light light, float def ) {
 }
 
 #if !MULTISAMPLING
-// How rough a surface is to have the light of its paths kept (a mirror shows what is where it looks, which is not what was there when the camera was elsewhere)
+// How rough a surface is to have the light of its paths kept as the others' are. A mirror shows what is where it looks, which is not what was there when the camera was elsewhere (the history is of the place of the surface): its
+// light is kept for a few frames (PT_SMOOTH_FRAMES) and where the surface has not moved on the screen, and is not filtered by the neighbours that show something else
 static const float PT_SMOOTH = 0.15;
+static const float PT_SMOOTH_FRAMES = 4.0;
 
 // The light the paths made for this pixel, with what they made for the place it was at in the frames before: the history is read (the frame before's, at where the motion says the place was: the four pixels about it, each
 // if it is of the same place, by its distance from the camera and the way it faces) and the pixel's own light is added to it by the weight of one frame in the frames there have been (not less than 1 / `rt.temporal`), and put in
 // the history for the frame after. What the paths made is `light`, divided by what the surface takes of it so that a texture is not smeared with the places it moves over: this does not know of it, and the caller multiplies it again
-float3 ptTemporalResolve( float3 light, float3 N ) {
+float3 ptTemporalResolve( float3 light, float3 N, bool smoothSurface ) {
 	uint width, height, layers;
 	imageColor.GetDimensions( width, height, layers );
 	const uint plane = width * height;
@@ -123,9 +148,16 @@ float3 ptTemporalResolve( float3 light, float3 N ) {
 		history = sum / weightSum;
 		kept = lengthSum / weightSum;
 	}
-	const float limit = float( max( ubo.settings.rt.temporalLength, 1u ) );
+	float limit = float( max( ubo.settings.rt.temporalLength, 1u ) );
+	if ( smoothSurface ) limit = length( surface.motion * size ) > 0.25 ? 1.0 : min( limit, PT_SMOOTH_FRAMES );
 	// (a light that is not a number is not kept: it would stay)
 	if ( any( isnan( light ) ) || any( isinf( light ) ) ) light = history;
+	// (a sample that is far above what the place has had is a rare path that found something small and bright: it would stay for as many frames as are kept. It is let in as far as a few times what the place had, a little
+	// less than the light is, which is a bias by the number that `rt.fireflies` says, for a place that has been seen)
+	if ( kept >= 1.0 && ubo.settings.rt.fireflies > 0.0 ) {
+		const float cap = ubo.settings.rt.fireflies * max( luma( history ), 0.05 ), sample = luma( light );
+		if ( sample > cap ) light *= cap / sample;
+	}
 	const float alpha = kept > 0.0 ? max( 1.0 / ( kept + 1.0 ), 1.0 / limit ) : 1.0;
 	const float3 resolved = lerp( history, light, alpha );
 	const float2 normalEncoded = encodeNormals( N );
@@ -160,16 +192,21 @@ GIResult giRT() {
 	const float origin = ptOffset( distance );
 
 	ptSeed( pixelSurface.pixel, ubo.settings.proxies.lightTick );
+	rtStochasticAlpha = true;
 	float3 diffuse = float3( 0 ), specular = float3( 0 );
 	[loop]
 	for ( uint s = 0; s < samples; ++s ) {
+		// (what glows lights the surface by the picking of a point of it, see ptEmitter: what the way that is taken finds of it is a share of it)
+		float3 picked = ptEmitter( lobe, P, distance );
+		if ( any( isnan( picked ) ) || any( isinf( picked ) ) ) picked = float3( 0 );
+		diffuse += picked;
 		float3 L, weight;
 		bool isSpecular;
 		if ( !ptSample( lobe, L, weight, isSpecular ) ) continue;
 		Ray ray;
 		ray.origin = P + N * origin;
 		ray.direction = L;
-		float3 radiance = ptRadiance( ray, vertices, distance ) * weight;
+		float3 radiance = ptRadiance( ray, vertices, distance, lobe, true ) * weight;
 		if ( any( isnan( radiance ) ) || any( isinf( radiance ) ) ) radiance = float3( 0 );
 		if ( isSpecular ) specular += radiance;
 		else diffuse += radiance;
@@ -181,13 +218,16 @@ GIResult giRT() {
 	gi.diffuse = diffuse * scale;
 	gi.specular = specular * scale;
 #if !MULTISAMPLING
-	// (what the paths of the frames before made for this place: the light of this frame is only a sample of it. Not for a mirror, and not for a view that is a mean of its frames already)
-	if ( ubo.settings.rt.temporalLength > 0 && ubo.settings.rt.accumulated == 0xFFFFFFFFu && pixelSurface.material.roughness >= PT_SMOOTH ) {
+	// (what the paths of the frames before made for this place: the light of this frame is only a sample of it. Not for a view that is a mean of its frames already; and a mirror's is kept for a few frames, where it is still)
+	if ( ubo.settings.rt.temporalLength > 0 && ubo.settings.rt.accumulated == 0xFFFFFFFFu ) {
+		const bool smoothSurface = pixelSurface.material.roughness < PT_SMOOTH;
 		const float3 takes = max( lobe.diffuseWeight + lobe.specular, float3( 0.01 ) );
-		gi.diffuse = ptTemporalResolve( ( gi.diffuse + gi.specular ) / takes, N ) * takes;
+		gi.diffuse = ptTemporalResolve( ( gi.diffuse + gi.specular ) / takes, N, smoothSurface ) * takes;
 		gi.specular = float3( 0 );
-		const uint3 q = uint3( clamp( takes * 0.25, 0.0, 1.0 ) * 1023.0 + 0.5 );
-		pixelPathsTaken = q.x | ( q.y << 10u ) | ( q.z << 20u ) | 0x40000000u;
+		if ( !smoothSurface ) {
+			const uint3 q = uint3( clamp( takes * 0.25, 0.0, 1.0 ) * 1023.0 + 0.5 );
+			pixelPathsTaken = q.x | ( q.y << 10u ) | ( q.z << 20u ) | 0x40000000u;
+		}
 	}
 #endif
 
@@ -197,10 +237,12 @@ GIResult giRT() {
 		Ray ray;
 		ray.direction = pixelSurface.ray.direction;
 		ray.origin = P + ray.direction * origin;
-		const float3 behind = ptRadiance( ray, vertices, distance );
+		const PtLobe none = {};
+		const float3 behind = ptRadiance( ray, vertices, distance, none, false );
 		surface = pixelSurface;
 		gi.transmitted = ( 1.0 - pixelSurface.material.albedo.a ) * behind;
 		gi.hasTransmitted = true;
 	}
+	rtStochasticAlpha = false;
 	return gi;
 }

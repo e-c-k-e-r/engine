@@ -292,7 +292,7 @@ struct SettingsRayTrace {
 	uint lightmapsHaveGI;    // 1 when what is baked into the lightmaps is all the light that comes to a place (a Source map's are: its light, and what it bounces), 0 when it is only the light of the lights (the engine's own bake)
 
 	float lightClearance;    // how near a light what is in the way of a ray to it is not in the way: a bulb is in its fixture, which a map puts about the light's place (metres)
-	uint padding3;
+	float fireflies;         // how many times what a place has had of the light of the paths a new sample may be, at the most, where it is kept (0: any)
 	uint padding4;
 	uint padding5;
 };

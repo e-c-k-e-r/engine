@@ -158,6 +158,10 @@ typealias Joint = column_major float4x4;
 #endif
 // how far from the camera the pixel's surface was in the frame before, along the way it looked (see populateSurface)
 static float pixelPreviousDepth = 0.0;
+// the draws that glow, for the paths to light a place by one of them (see ptEmitterSample): the count of them and the weight of them all, then for each of them its instance, its triangles, the weight of those before it and its own
+#if RT
+[[vk::binding(42, 0)]] StructuredBuffer<uint4> ptEmitters;
+#endif
 // what ptAux has for the pixel (see ptTemporalResolve)
 static uint pixelPathsTaken = 0u;
 #if RT

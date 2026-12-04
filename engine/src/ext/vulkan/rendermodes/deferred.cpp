@@ -701,6 +701,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		if ( shader.hasStorageAt( 39 ) ) shader.aliasBuffer( "ptHistory", storage.buffers.ptHistory );
 		if ( shader.hasStorageAt( 40 ) ) shader.aliasBuffer( "ptTemporal", storage.buffers.ptTemporal );
 		if ( shader.hasStorageAt( 41 ) ) shader.aliasBuffer( "ptAux", storage.buffers.ptAux );
+		if ( shader.hasStorageAt( 42 ) ) shader.aliasBuffer( "ptEmitters", storage.buffers.ptEmitters );
 	}
 
 	// (re)initialize pipelines

@@ -5,25 +5,9 @@
 // (one of them, picked by how much it gives, and a ray to it to see if it is hidden) and by what the place glows with (its emission, what is baked into its lightmap) before it goes on the same way; what it meets nothing of is the sky.
 // The light of a path is what it finds along it, each part times what the reflections along the way take of it. Units are the engine's (see pbr.slangh): a light's radiance is the radiance of the surface that it lights without the 1 / pi
 // of the brdf (a lambert of albedo 1 under an irradiance E sends back E), so a cosine weighted ray that finds radiance L takes `albedo * L` of it, and the sky is a radiance as it is. A point or a spot is a point and has no size to be hit by
-// a ray (what it lights is the lights'), and what glows is hit by the paths and by nothing else (no light is sampled from it: a small bright thing is noisy, and more rays are the way to get it clean).
+// a ray (what it lights is the lights'), and what glows is a light too, by a point of it (see ptEmitterPropose) as well as by the paths that meet it.
 // What a path does not have of its own, what it needs from the others: `trace` (rt.slangh) for the world, `populateSurface` for what it meets, `pbrBrdf` for the reflection. A vertex of a path is a hit that is lit: with `vertices` of them
 // a path has the surface's light that comes to it directly from what it meets (1), the light that comes to that from what it meets (2), and so on
-
-static uint ptState;
-
-uint ptHash( uint v ) {
-	const uint state = v * 747796405u + 2891336453u;
-	const uint word = ( ( state >> ( ( state >> 28u ) + 4u ) ) ^ state ) * 277803737u;
-	return ( word >> 22u ) ^ word;
-}
-// the numbers a path uses: a pixel's, for a frame (a sequence that is not the next pixel's or the next frame's)
-void ptSeed( float2 pixel, uint frame ) {
-	ptState = ptHash( uint( pixel.x ) ^ ( uint( pixel.y ) << 16u ) ) ^ ptHash( frame * 0x9E3779B9u + 0x85EBCA6Bu );
-}
-float ptRand() {
-	ptState = ptHash( ptState );
-	return float( ptState >> 8u ) * ( 1.0 / 16777216.0 );
-}
 
 // how far off its surface a ray starts, along the normal: what is known of where the surface is is less the farther it is from the eye (the pixel's position is made from the depth), and a ray that starts inside it finds it
 float ptOffset( float distance ) {
@@ -167,6 +151,168 @@ float ptLight( uint i, float3 P, float3 N, out float3 Li, out float distance ) {
 	return scale * lights[i].power * lightWindow( lights[i], P );
 }
 
+// ---- what glows
+// The draws that glow are a list (`ptEmitters`, made by the graph's tick): a place is lit by one triangle of one of them, picked by the luminance of what it glows with (and a point of it), with a ray to see if it is hidden. What
+// a ray that goes by the lobes of the surface finds of them by chance has a share of it, as it is as likely to be found that way as the other (the power heuristic): the two give the light that comes from them where each is
+// good, the picking where the lobe is wide, the lobe where it is narrow
+
+// the draw (its place in the list, from 1) of an instance that glows, or 0 for one that does not, or that the list does not have
+uint ptEmitterOf( uint instanceID ) {
+	uint lo = 1u, hi = ptEmitters[0].x + 1u;
+	while ( lo < hi ) {
+		const uint mid = ( lo + hi ) >> 1u;
+		const uint at = ptEmitters[mid].x;
+		if ( at == instanceID ) return mid;
+		if ( at < instanceID ) lo = mid + 1u;
+		else hi = mid;
+	}
+	return 0u;
+}
+
+// the corners of a triangle of a draw, in the world (the bind pose: a draw that is skinned is not in the list), and false if there are none
+bool ptTriangle( uint instanceID, uint primitiveID, out float3 a, out float3 b, out float3 c ) {
+	a = b = c = float3( 0 );
+	const InstanceAddresses ad = addresses[instanceID];
+	if ( !isValidAddress( ad.index ) || !isValidAddress( ad.position ) ) return false;
+	const DrawCommand drawCommand = ( (DrawCommand*) ad.indirect )[ad.drawID];
+	const uint triangleID = primitiveID + ( drawCommand.indexID / 3 );
+	uint* indexBuffer = (uint*) ad.index;
+	const uint3 indices = uint3( indexBuffer[triangleID * 3 + 0], indexBuffer[triangleID * 3 + 1], indexBuffer[triangleID * 3 + 2] ) + drawCommand.vertexID;
+	float* buf = (float*) ad.position;
+	const float4x4 model = objects[instances[instanceID].objectID].model;
+	a = mul( model, float4( buf[indices.x * 3 + 0], buf[indices.x * 3 + 1], buf[indices.x * 3 + 2], 1.0 ) ).xyz;
+	b = mul( model, float4( buf[indices.y * 3 + 0], buf[indices.y * 3 + 1], buf[indices.y * 3 + 2], 1.0 ) ).xyz;
+	c = mul( model, float4( buf[indices.z * 3 + 0], buf[indices.z * 3 + 1], buf[indices.z * 3 + 2], 1.0 ) ).xyz;
+	return true;
+}
+
+// The density, by the solid angle, with which ptSample() goes the way it does (it chooses a lobe, and a way by it): the diffuse's is the cosine over pi, the specular's is of the visible normals (Heitz) that the way is the reflection of
+float ptPdf( PtLobe l, float3 L ) {
+	const float cosL = dot( l.N, L );
+	if ( cosL <= 0.0 ) return 0.0;
+	float pdf = ( 1.0 - l.specularShare ) * cosL / PI;
+	const float3 H = normalize( l.V + L );
+	const float NdotH = dot( l.N, H );
+	if ( NdotH > 0.0 && l.specularShare > 0.0 ) {
+		const float NdotV = max( dot( l.N, l.V ), 1.0e-3 );
+		const float a2 = l.alpha * l.alpha;
+		const float d = NdotH * NdotH * ( a2 - 1.0 ) + 1.0;
+		pdf += l.specularShare * ( a2 / ( PI * d * d ) ) / ( 4.0 * ( 1.0 + ptLambda( l.alpha, NdotV ) ) * NdotV );
+	}
+	return pdf;
+}
+
+// The density, by the solid angle at a place, of picking the point of a triangle that is `t` away along the way `direction` (the weight of the triangle of the weight of them all, over its area, with the cosine and the distance
+// that make it by the solid angle), and 0 if it is not in the list
+float ptEmitterPdf( uint instanceID, uint primitiveID, float t, float3 direction ) {
+	const uint entry = ptEmitterOf( instanceID );
+	if ( entry == 0u ) return 0.0;
+	float3 a, b, c;
+	if ( !ptTriangle( instanceID, primitiveID, a, b, c ) ) return 0.0;
+	const float3 n = cross( b - a, c - a );
+	const float area2 = length( n );
+	const float cosL = abs( dot( n, direction ) ) / max( area2, 1.0e-12 );
+	if ( area2 <= 1.0e-10 || cosL <= 1.0e-5 ) return 0.0;
+	return ( asfloat( ptEmitters[entry].w ) / asfloat( ptEmitters[0].z ) ) * ( 2.0 / area2 ) * ( t * t ) / cosL;
+}
+
+// The share of what a surface glows with that is its own, where a way by the lobes of the place before it (`previous`, the way is `direction`) found it, `t` away: the rest is what the picking gives (see ptEmitter)
+float ptEmissionShare( PtLobe previous, float3 direction, RayTracePayload hit, float t ) {
+	const float picked = ptEmitterPdf( hit.instanceID, hit.primitiveID, t, direction );
+	if ( picked <= 0.0 ) return 1.0;
+	const float lobe = ptPdf( previous, direction );
+	return ( lobe * lobe ) / max( lobe * lobe + picked * picked, 1.0e-30 );
+}
+
+// A point of one of what glows, for a place (`origin` is where its rays start): a triangle picked by the weight of them (the luminance of what each glows with), a point of it by the area. False if there is none, or the point is
+// turned from the place. `weight` is what it gives the place by a colour and no brdf (the cosine and the density, with the share of it that is the picking's, see ptEmissionShare): it is what the reservoir of ptDirect picks by, as it
+// picks a light by its colour, power and cosine
+struct PtEmitterPoint {
+	uint instance;
+	uint primitive;
+	float3 bary;
+	float3 Li;
+	float t;
+	float cosN;
+	float pdf;    // (by the solid angle at the place)
+	float share;
+	float weight;
+};
+bool ptEmitterPropose( PtLobe l, float3 origin, out PtEmitterPoint p ) {
+	p = (PtEmitterPoint) 0;
+	const uint count = ptEmitters[0].x;
+	if ( count == 0u ) return false;
+	const float total = asfloat( ptEmitters[0].z );
+	const float r = ptRand() * total;
+	// (the first draw that the weight picked is of, by its running sum)
+	uint lo = 1u, hi = count;
+	while ( lo < hi ) {
+		const uint mid = ( lo + hi ) >> 1u;
+		if ( asfloat( ptEmitters[mid].z ) > r ) hi = mid;
+		else lo = mid + 1u;
+	}
+	const uint4 entry = ptEmitters[lo];
+	const float before = lo > 1u ? asfloat( ptEmitters[lo - 1u].z ) : 0.0;
+	const float weight = asfloat( entry.w );
+	const float u1 = ptRand(), u2 = ptRand();
+	if ( !( weight > 0.0 ) ) return false;
+	p.instance = entry.x;
+	p.primitive = min( uint( max( r - before, 0.0 ) / weight ), entry.y - 1u );
+	float3 a, b, c;
+	if ( !ptTriangle( p.instance, p.primitive, a, b, c ) ) return false;
+	const float3 n = cross( b - a, c - a );
+	const float area2 = length( n );
+	if ( area2 <= 1.0e-10 ) return false;
+	const float su = sqrt( u1 );
+	p.bary = float3( 1.0 - su, su * ( 1.0 - u2 ), su * u2 );
+	const float3 toX = a * p.bary.x + b * p.bary.y + c * p.bary.z - origin;
+	p.t = length( toX );
+	if ( p.t <= 1.0e-4 ) return false;
+	p.Li = toX / p.t;
+	p.cosN = dot( l.N, p.Li );
+	const float cosL = abs( dot( n, p.Li ) ) / area2;
+	if ( p.cosN <= 0.0 || cosL <= 1.0e-5 ) return false;
+	p.pdf = ( weight / total ) * ( 2.0 / area2 ) * ( p.t * p.t ) / cosL;
+	if ( !( p.pdf > 1.0e-12 ) ) return false;
+	const float lobe = ptPdf( l, p.Li );
+	p.share = ( p.pdf * p.pdf ) / max( p.pdf * p.pdf + lobe * lobe, 1.0e-30 );
+	p.weight = luma( materials[instances[p.instance].materialID].colorEmissive.rgb ) * p.cosN * p.share / ( PI * p.pdf );
+	return p.weight > 0.0;
+}
+
+// The light that a point of what glows gives the place (see ptEmitterPropose), if nothing is between: the brdf, the cosine and what it glows with there over the density of the point, of the share of it that is the picking's.
+// What it glows with is a colour, unless the material has a map of it or glows by its albedo, which are of the point: the surface of the point is made then, as a ray that met it would (the surface that is read is lost)
+float3 ptEmitterLight( PtLobe l, float3 origin, float distanceFromEye, PtEmitterPoint p ) {
+	if ( !visibleRT( origin, p.Li, p.t - ptOffset( distanceFromEye + p.t ) - 0.002 * p.t ) ) return float3( 0 );
+	const Material material = materials[instances[p.instance].materialID];
+	float3 Le = material.colorEmissive.rgb;
+	if ( material.modeAlpha == 3 || validTextureIndex( material.indexEmissive ) ) {
+		RayTracePayload hit;
+		hit.hit = true;
+		hit.instanceID = p.instance;
+		hit.primitiveID = p.primitive;
+		hit.attributes = p.bary.yz;
+		hit.t = p.t;
+		surface.position.world = origin + p.Li * p.t;
+		surface.position.eye = mul( VIEW_MATRIX, float4( surface.position.world, 1.0 ) ).xyz;
+		surfaceIsHit = true;
+		populateSurface( hit );
+		surfaceIsHit = false;
+		Le = surfaceEmission;
+	}
+	if ( max3( Le ) <= 0.0 ) return float3( 0 );
+	// (the brdf of a light that is not a point: its lobe is not widened)
+	return pbrBrdf( l.N, l.V, p.Li, 1.0e6, false, l.F0, l.energy, l.alpha, l.albedo, l.metallic ) * Le * ( p.cosN * p.share / ( PI * p.pdf ) );
+}
+
+// The light a surface is given of what glows alone (what has no lights to share the ray with: the pixel's own, whose lights are the shading's)
+float3 ptEmitter( PtLobe l, float3 P, float distanceFromEye ) {
+	PtEmitterPoint p;
+	const float3 origin = P + l.N * ptOffset( distanceFromEye );
+	if ( !ptEmitterPropose( l, origin, p ) ) return float3( 0 );
+	return ptEmitterLight( l, origin, distanceFromEye, p );
+}
+
 // The light a surface is given directly, of one of the lights that is picked by how much each gives it (the share of it the surface has of the light as the loop of pbr() sums it: the brdf, the cosine and the radiance, here
 // divided by the chance of the light picked), if nothing is between. A surface that is lightmapped has the lights that are baked in its lightmap, and has the others (what is not baked) here
 float3 ptDirect( PtLobe l, float3 P, float distanceFromEye, bool lightmapped ) {
@@ -187,7 +333,18 @@ float3 ptDirect( PtLobe l, float3 P, float distanceFromEye, bool lightmapped ) {
 			chosenWeight = w;
 		}
 	}
-	if ( chosen < 0 ) return float3( 0 );
+	// (what glows is one more of them: a point of it, which a light has no use of being picked beside, as a ray to each would be two)
+	PtEmitterPoint glow;
+	const float3 glowOrigin = P + l.N * ptOffset( distanceFromEye );
+	if ( ptEmitterPropose( l, glowOrigin, glow ) ) {
+		total += glow.weight;
+		if ( ptRand() * total < glow.weight ) {
+			chosen = -2;
+			chosenWeight = glow.weight;
+		}
+	}
+	if ( chosen == -1 ) return float3( 0 );
+	if ( chosen == -2 ) return ptEmitterLight( l, glowOrigin, distanceFromEye, glow ) * ( total / chosenWeight );
 
 	float3 Li;
 	float distance;
@@ -203,7 +360,7 @@ float3 ptDirect( PtLobe l, float3 P, float distanceFromEye, bool lightmapped ) {
 // ---- the path
 // The light that comes along a ray (to its origin): `vertices` of the places it meets, one after another, lit by the lights, by what they glow with and by what the paths that leave them find. `distance` is how far the ray
 // has come from the eye already (what the surfaces it meets are textured at, and what its offsets are). The surface is the one that is last met: the caller's has to be kept
-float3 ptRadiance( Ray ray, uint vertices, float distance ) {
+float3 ptRadiance( Ray ray, uint vertices, float distance, PtLobe previous, bool followsLobe ) {
 	float3 radiance = float3( 0 );
 	float3 throughput = float3( 1 );
 	[loop]
@@ -214,6 +371,7 @@ float3 ptRadiance( Ray ray, uint vertices, float distance ) {
 			break;
 		}
 		distance += payload.t;
+		const RayTracePayload hit = payload;
 		surface.position.world = ray.origin + ray.direction * payload.t;
 		surface.position.eye = mul( VIEW_MATRIX, float4( surface.position.world, 1.0 ) ).xyz;
 		surfaceIsHit = true;
@@ -230,11 +388,18 @@ float3 ptRadiance( Ray ray, uint vertices, float distance ) {
 		const float3 P = surface.position.world;
 		const PtLobe lobe = ptLobe( N, -ray.direction );
 
-		radiance += throughput * ( surface.light.rgb + ptDirect( lobe, P, distance, surface.material.lightmapped ) );
+		// (what the surface glows with, where the way here was one that the picking of what glows (ptEmitter) could have made too, is a share of it: the rest of it is what the picking gives, by the place before)
+		const float3 emission = surfaceEmission;
+		const float share = followsLobe && max3( emission ) > 0.0 ? ptEmissionShare( previous, ray.direction, hit, hit.t ) : 1.0;
+		// (the surface of the place is read before the light of it is: what glows that is picked for it may make its own surface of the point)
+		const bool lightmapped = surface.material.lightmapped;
+		const float3 ambient = surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion;
+		const float3 light = surface.light.rgb - emission * ( 1.0 - share );
+		radiance += throughput * ( light + ptDirect( lobe, P, distance, lightmapped ) );
 		// (a lightmap that has the light that comes to its place from all about it is the end of the path: what a path could find from there is in it. And the shading of what has one adds the scene's ambient light to it, which
 		// is part of what the place sends back: it is here too, where it is not what the path finds where it meets nothing)
-		if ( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u ) {
-			radiance += throughput * surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion;
+		if ( lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u ) {
+			radiance += throughput * ambient;
 			break;
 		}
 		if ( v + 1 == vertices ) break;
@@ -252,6 +417,8 @@ float3 ptRadiance( Ray ray, uint vertices, float distance ) {
 		if ( max3( throughput ) <= 0.0 ) break;
 		ray.origin = P + N * ptOffset( distance );
 		ray.direction = L;
+		previous = lobe;
+		followsLobe = true;
 	}
 	return radiance;
 }

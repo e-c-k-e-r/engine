@@ -124,6 +124,7 @@ void ext::RayTraceSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Se
 	/*this->*/settings.maxDistance = serializer["rt"]["maxDistance"].as(/*this->*/settings.maxDistance);
 	/*this->*/settings.skyLight = serializer["rt"]["skyLight"].as(/*this->*/settings.skyLight);
 	/*this->*/settings.lightClearance = serializer["rt"]["lightClearance"].as(/*this->*/settings.lightClearance);
+	/*this->*/settings.fireflies = serializer["rt"]["fireflies"].as(/*this->*/settings.fireflies);
 	/*this->*/settings.samples = serializer["rt"]["samples"].as(/*this->*/settings.samples);
 	/*this->*/settings.paths = serializer["rt"]["paths"].as(/*this->*/settings.paths);
 	/*this->*/settings.temporal = serializer["rt"]["temporal"].as(/*this->*/settings.temporal);

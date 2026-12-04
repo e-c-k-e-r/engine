@@ -28,6 +28,7 @@ namespace ext {
 			struct {
 				float maxDistance = 256.0;  // the farthest a ray goes (what is farther is the sky)
 				float lightClearance = 0.75; // what is within this far of a light is not in the way of a ray to it (a bulb is in a fixture, which a map puts about the light's place)
+				float fireflies = 8.0;      // how many times what a place has had of the light of the paths a new sample may be (0: any): a rare path that finds something small and bright is a firefly that stays frames otherwise
 				float skyLight = 0.0;       // how much of the sky's cube the paths find (the ambient light is always found): the cube is a picture, and the ambient is what the scene says the sky gives
 
 				uint32_t samples = 1;       // paths a pixel a frame

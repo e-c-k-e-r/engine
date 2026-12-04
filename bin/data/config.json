@@ -50,11 +50,13 @@
 				"maxDistance": 256.0,
 				"skyLight": 0.0,
 				"lightClearance": 0.75,
+				"fireflies": 8.0,
 				"samples": 1,
 				"paths": 2,
 				"temporal": 16,
 				"filter": 3,
 				"bakedGI": true,
+				"emitters": true,
 				"accumulate": false,
 				"accumulateLimit": 0
 			}

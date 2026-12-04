@@ -186,6 +186,7 @@ namespace pod {
 				uf::renderer::Buffer ptFilter; // (the passes of the filter of that light, two of them in turn, 8 bytes a pixel each: see display/pt/filter.comp.slang)
 				uf::renderer::Buffer ptAux; // (what the surface of each pixel takes of that light, and whether the pixel has any: 4 bytes a pixel)
 				uf::renderer::Buffer ptTemporal; // (what the paths made for the pixels of this frame and the one before, 16 bytes each: the light, and where it is, so that the next frame knows what it can have of it)
+				uf::renderer::Buffer ptEmitters; // (the draws that glow, for the paths that pick one of them to light a place by: 16 bytes each, a header first. See `ptEmitterSample`)
 				uf::renderer::Buffer ptHistory; // (what the paths of a view that stands still have added up to, 16 bytes a pixel: see `rt.accumulate`; made as large as the frame is)
 
 				uf::renderer::Texture2D depthPyramid;

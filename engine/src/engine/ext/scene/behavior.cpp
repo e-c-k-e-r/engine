@@ -1262,7 +1262,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 				alignas(4) uint lightmapsHaveGI;
 
 				alignas(4) float lightClearance;
-				alignas(4) uint padding3;
+				alignas(4) float fireflies;
 				alignas(4) uint padding4;
 				alignas(4) uint padding5;
 			} rt;
@@ -1456,6 +1456,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.lightmapsHaveGI = metadataRt.settings.bakedGI ? 1u : 0u,
 
 			.lightClearance = metadataRt.settings.lightClearance,
+			.fireflies = metadataRt.settings.fireflies,
 		};
 		// (what moves, as the shapes the physics has of it: see uf::gi::gatherProxies)
 		uniforms.settings.proxies = {};

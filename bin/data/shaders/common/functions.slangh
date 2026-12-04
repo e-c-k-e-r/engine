@@ -391,6 +391,7 @@ float3 decodeBarycentrics( float2 attributes ) {
 // Whether the surface is where a ray met the world (a path's vertex, see pt.slangh) and not what a pixel of the frame shows: its position is the ray's, its barycentrics are what the ray found (not what its position says of the pixel's
 // triangle), and what is of the eye (the neighbours' texels for the derivatives of the uv, the reflection of the eye in a cubemap) is not what the pixel's neighbours and eye are for it
 static bool surfaceIsHit = false;
+static float3 surfaceEmission = float3( 0 ); // (what the surface glows with, of what its light is: the rest of it is what the lightmap and the lights give. See ptRadiance)
 void populateSurfaceMaterial() {
 	const Material material = materials[surface.instance.materialID >= materials.getCount() ? 0 : surface.instance.materialID];
 	surface.material.albedo = material.colorBase;
@@ -422,6 +423,7 @@ void populateSurfaceMaterial() {
 	if ( validTextureIndex( material.indexEmissive ) ) {
 		surface.light *= sampleTexture( material.indexEmissive );
 	}
+	surfaceEmission = surface.light.rgb;
 	// Cubemap
 	int cubemapIndex = -1;
 	if ( 0 <= surface.instance.cubemapID ) cubemapIndex = surface.instance.cubemapID; // instance takes priority over material
