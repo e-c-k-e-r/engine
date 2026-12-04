@@ -397,6 +397,19 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			material.factorOcclusion = m.occlusionTexture.strength;
 			material.factorAlphaCutoff = m.alphaCutoff;
 
+			// (what goes through the surface, and what it bends it by: the extensions of the material that say so)
+			if ( auto found = m.extensions.find( "KHR_materials_transmission" ); found != m.extensions.end() && found->second.IsObject() ) {
+				const auto& extension = found->second;
+				if ( extension.Has( "transmissionFactor" ) ) material.factorTransmission = (float) extension.Get( "transmissionFactor" ).GetNumberAsDouble();
+				if ( extension.Has( "transmissionTexture" ) && extension.Get( "transmissionTexture" ).Has( "index" ) ) material.indexTransmission = extension.Get( "transmissionTexture" ).Get( "index" ).GetNumberAsInt();
+			}
+			if ( auto found = m.extensions.find( "KHR_materials_ior" ); found != m.extensions.end() && found->second.IsObject() && found->second.Has( "ior" ) ) {
+				material.factorIor = (float) found->second.Get( "ior" ).GetNumberAsDouble();
+			}
+			if ( auto found = m.extensions.find( "KHR_materials_volume" ); found != m.extensions.end() && found->second.IsObject() && found->second.Has( "thicknessFactor" ) ) {
+				material.factorThickness = (float) found->second.Get( "thicknessFactor" ).GetNumberAsDouble();
+			}
+
 			const auto mode = uf::string::lowercase( graph.metadata["renderer"]["alpha mode"].as<uf::stl::string>(m.alphaMode) );
 			if ( mode == "opaque" ) material.modeAlpha = 0;
 			else if ( mode == "blend" ) material.modeAlpha = 1;

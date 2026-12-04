@@ -91,6 +91,12 @@ struct Material {
 	int indexCubemap;
 	int modeCull;
 	int modeAlpha;
+
+	// what goes through the surface (see pod::Material)
+	float factorTransmission;
+	float factorIor;
+	float factorThickness;
+	int indexTransmission;
 };
 
 struct Texture {
@@ -192,6 +198,13 @@ struct SurfaceMaterial {
 	float roughness;
 	float occlusion;
 	bool lightmapped;
+
+	// what a dielectric reflects of the light that comes straight at it (from the index of refraction: 0.04 for 1.5), and the index
+	float f0;
+	float ior;
+	// what the surface lets through of what it scatters, by colour (the paths follow it: see pt.slangh), whether it bounds a solid (which bends what goes through it) or is thin (which does not). The albedo is what is left of it
+	float3 transmit;
+	bool solid;
 };
 
 struct Surface {

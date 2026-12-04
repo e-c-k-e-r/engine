@@ -285,6 +285,10 @@ void populateSurface() {
 	surface.material.metallic = 1;
 	surface.material.roughness = 0;
 	surface.material.occlusion = 0;
+	surface.material.f0 = 0.04;
+	surface.material.ior = 1.5;
+	surface.material.transmit = float3(0);
+	surface.material.solid = false;
 
 	float depth = IMAGE_LOAD(samplerDepth).r;
 	{

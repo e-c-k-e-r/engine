@@ -33,6 +33,14 @@ namespace pod {
 		int32_t indexCubemap = -1;
 		int32_t modeCull = -1;
 		int32_t modeAlpha = -1;
+
+		// glTF's KHR_materials_transmission, _ior and _volume: how much of what the surface scatters goes through it instead (the share of its diffuse, by `indexTransmission`'s red where it has a map), the index of refraction of
+		// the dielectric (the surface reflects ((ior - 1) / (ior + 1))^2 of the light that comes straight at it: 0.04 for the 1.5 that is the default), and how thick the volume is that it bounds (0 is a thin surface, which the
+		// light goes through in the way it came; more is a solid, which it bends). Only the paths of `rt` follow it
+		float factorTransmission = 0.0f;
+		float factorIor = 1.5f;
+		float factorThickness = 0.0f;
+		int32_t indexTransmission = -1;
 	};
 	
 	struct UF_API Texture {

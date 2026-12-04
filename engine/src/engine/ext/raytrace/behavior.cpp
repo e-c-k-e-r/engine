@@ -46,8 +46,11 @@ void ext::RayTraceSceneBehavior::tick( uf::Object& self ) {
 	// (which materials are not opaque: the instances' `materialID` is the place of the material in the storage)
 	uf::stl::vector<int32_t> notOpaque; notOpaque.reserve( storage.materials.keys.size() );
 	for ( auto& key : storage.materials.keys ) {
-		const auto mode = storage.materials.map[key].modeAlpha;
-		notOpaque.emplace_back( mode == pod::Material::AlphaMode::MASK || mode == pod::Material::AlphaMode::BLEND ? 1 : 0 );
+		const auto& material = storage.materials.map[key];
+		const auto mode = material.modeAlpha;
+		// (a thin glass that is clear is one too: the rays of the lights go through it, see rtClearGlass)
+		const bool thinGlass = material.factorTransmission > 0.0f && material.factorThickness <= 0.0f && material.factorRoughness <= 0.15f;
+		notOpaque.emplace_back( mode == pod::Material::AlphaMode::MASK || mode == pod::Material::AlphaMode::BLEND || thinGlass ? 1 : 0 );
 	}
 
 	static uf::stl::vector<pod::Matrix4f> previousModels;

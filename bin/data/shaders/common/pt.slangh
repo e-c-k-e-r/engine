@@ -23,9 +23,10 @@ float3 ptEnvironment( float3 direction ) {
 	return radiance;
 }
 
-// whether nothing stops a ray (what the shadow of a light is made of): the geometry of the draws is opaque unless the material is masked or blended, which stop it where the alpha is (see rtStopsAt)
-bool visibleRT( float3 origin, float3 direction, float tMax ) {
-	if ( tMax <= 0.0 ) return true;
+// what a ray lets through (what the shadow of a light is made of): all of it where nothing stops it, none where something does, and what the clear glass in the way lets through, by colour, where there is some: the geometry of the draws
+// is opaque unless the material is masked or blended, which stop it where the alpha is (see rtStopsAt)
+float3 transmittanceRT( float3 origin, float3 direction, float tMax ) {
+	if ( tMax <= 0.0 ) return float3( 1 );
 
 	RayDesc desc;
 	desc.Origin = origin;
@@ -36,11 +37,15 @@ bool visibleRT( float3 origin, float3 direction, float tMax ) {
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER> rayQuery;
 	rayQuery.TraceRayInline( tlas, RAY_FLAG_NONE, 0xFF, desc );
 
+	float3 through = float3( 1 );
 	while ( rayQuery.Proceed() ) {
-		if ( rayQuery.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && rtStopsAt( rayQuery.CandidateInstanceID(), rayQuery.CandidatePrimitiveIndex(), rayQuery.CandidateTriangleBarycentrics() ) ) rayQuery.CommitNonOpaqueTriangleHit();
+		if ( rayQuery.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE ) continue;
+		float3 glass;
+		if ( rtClearGlass( materials[instances[rayQuery.CandidateInstanceID()].materialID], glass ) ) through *= glass;
+		else if ( rtStopsAt( rayQuery.CandidateInstanceID(), rayQuery.CandidatePrimitiveIndex(), rayQuery.CandidateTriangleBarycentrics() ) ) rayQuery.CommitNonOpaqueTriangleHit();
 	}
 
-	return rayQuery.CommittedStatus() == COMMITTED_NOTHING;
+	return rayQuery.CommittedStatus() == COMMITTED_NOTHING ? through : float3( 0 );
 }
 
 // ---- the reflection of the surface a path is at: what it is (the lobes that make it and what each takes), as the paths use it
@@ -55,23 +60,55 @@ struct PtLobe {
 	float3 diffuseWeight;  // what a diffuse bounce takes of the light that comes to it (what the specular does not take, of the albedo)
 	float3 specular;       // what the specular's takes of it, on the average
 	float specularShare;   // the chance that a path goes the way of the specular: its share of what the surface sends back
+	float3 transmit;       // what the surface lets through, by colour (see SurfaceMaterial)
+	float3 transmitWeight; // what a way through the surface takes of the light that comes to it
+	float transmitShare;   // the chance that a path goes through the surface (the rest of what is not the specular's is the diffuse's)
+	float ior;
+	bool solid;            // the surface bounds a solid, which bends what goes through it (what does not is thin, and the light goes straight)
+	bool inside;           // (the path is in that solid: it meets its surface from within)
 };
 
-PtLobe ptLobe( float3 N, float3 V ) {
+// What a dielectric reflects of the light that comes at it by the angle with its normal, by the fresnel equations (unpolarized), where `eta` is the index of the medium the light goes into over that of the one it comes from: all of
+// it when it cannot go in (the light that is in a glass, at an angle that the glass does not let out)
+float ptFresnel( float cosI, float eta ) {
+	const float c = max( cosI, 1.0e-4 );
+	const float sinT2 = ( 1.0 - c * c ) / ( eta * eta );
+	if ( sinT2 >= 1.0 ) return 1.0;
+	const float cosT = sqrt( 1.0 - sinT2 );
+	const float rs = ( c - eta * cosT ) / ( c + eta * cosT );
+	const float rp = ( eta * c - cosT ) / ( eta * c + cosT );
+	return 0.5 * ( rs * rs + rp * rp );
+}
+
+PtLobe ptLobe( float3 N, float3 V, bool inside ) {
 	PtLobe l;
 	l.N = N;
 	l.V = V;
 	l.albedo = surface.material.albedo.rgb;
 	l.metallic = surface.material.metallic;
-	l.F0 = lerp( float3( 0.04 ), l.albedo, l.metallic );
+	l.F0 = lerp( float3( surface.material.f0 ), l.albedo, l.metallic );
 	l.alpha = max( surface.material.roughness * surface.material.roughness, 0.002 );
 	const float2 envAB = envBRDFApprox( surface.material.roughness, saturate( dot( N, V ) ) );
 	l.energy = specularEnergyCompensation( l.F0, envAB );
-	const float3 specular = l.F0 * envAB.x + envAB.y;
+	float3 specular = l.F0 * envAB.x + envAB.y;
+	l.transmit = surface.material.transmit;
+	l.ior = surface.material.ior;
+	l.inside = inside;
+	l.solid = surface.material.solid && max3( l.transmit ) > 0.0;
+	// (a solid has its fresnel by the angle and by the indices on its two sides, and the way out of it is not always there)
+	if ( l.solid ) specular = float3( ptFresnel( dot( N, V ), inside ? 1.0 / l.ior : l.ior ) );
 	l.diffuseWeight = l.albedo * ( 1.0 - l.metallic ) * max( float3( 1.0 ) - specular, float3( 0.0 ) );
+	l.transmitWeight = l.transmit * max( float3( 1.0 ) - specular, float3( 0.0 ) );
 	l.specular = specular * l.energy;
-	const float d = luma( l.diffuseWeight ), s = luma( specular * l.energy );
+	const float d = luma( l.diffuseWeight ), s = luma( specular * l.energy ), t = luma( l.transmitWeight );
 	l.specularShare = s <= 0.0 ? 0.0 : ( d <= 0.0 ? 1.0 : clamp( s / ( s + d ), 0.05, 0.95 ) ); // (a lobe that is there is chosen sometimes)
+	l.transmitShare = 0.0;
+	if ( t > 0.0 ) {
+		const float sum = d + s + t;
+		const float shareS = s > 0.0 ? max( s / sum, 0.05 ) : 0.0, shareD = d > 0.0 ? max( d / sum, 0.05 ) : 0.0, shareT = max( t / sum, 0.05 );
+		l.specularShare = shareS / ( shareS + shareD + shareT );
+		l.transmitShare = shareT / ( shareS + shareD + shareT );
+	}
 	return l;
 }
 
@@ -82,19 +119,24 @@ float ptLambda( float alpha, float cosTheta ) {
 
 // The way a path goes on from a surface, and what it takes of what it finds that way (the reflection times the cosine over the density of the way, which is the density of the lobe times the chance of choosing it): the diffuse's
 // is a direction by the cosine (so what it takes is the lobe's weight over the chance), the specular's one of the normals of the surface that the eye can see (Heitz, "Sampling the GGX Distribution of Visible Normals"), the
-// fresnel of the angle with it, and what the shadowing of the lobe leaves of it. False when it goes into the surface
-bool ptSample( PtLobe l, out float3 L, out float3 weight, out bool specular ) {
+// fresnel of the angle with it, and what the shadowing of the lobe leaves of it. False when it goes into the surface. A surface that lets light through has a way through it too (`transmit`): by the same normals, for a thin
+// surface the way the reflection goes mirrored in the plane of it (the light goes on as it came, as wide as the roughness makes it), for a solid the way that the normal bends it by the indices of the two sides (Snell's law; what
+// is bent into a denser medium is brighter by the square of the ratio of the indices, as radiance is, and is dimmer by it on the way out)
+bool ptSample( PtLobe l, out float3 L, out float3 weight, out bool specular, out bool transmit ) {
 	L = float3( 0 );
 	weight = float3( 0 );
+	transmit = false;
 	float3 T, B;
 	tangentBitangent( l.N, T, B );
 	const float u1 = ptRand(), u2 = ptRand();
-	specular = ptRand() < l.specularShare;
-	if ( !specular ) {
+	const float pick = ptRand();
+	specular = pick < l.specularShare;
+	transmit = !specular && pick < l.specularShare + l.transmitShare;
+	if ( !specular && !transmit ) {
 		const float phi = 2.0 * PI * u1;
 		const float r = sqrt( u2 );
 		L = normalize( T * ( r * cos( phi ) ) + B * ( r * sin( phi ) ) + l.N * sqrt( max( 1.0 - u2, 0.0 ) ) );
-		weight = l.diffuseWeight / ( 1.0 - l.specularShare );
+		weight = l.diffuseWeight / max( 1.0 - l.specularShare - l.transmitShare, 1.0e-4 );
 		return true;
 	}
 	// (the eye in the frame of the surface, and stretched by the width of the lobe to the one of a lobe that is round)
@@ -113,12 +155,35 @@ bool ptSample( PtLobe l, out float3 L, out float3 weight, out bool specular ) {
 	const float3 Nh = t1 * T1 + t2 * T2 + sqrt( max( 1.0 - t1 * t1 - t2 * t2, 0.0 ) ) * Vh;
 	const float3 H = normalize( float3( l.alpha * Nh.x, l.alpha * Nh.y, max( Nh.z, 0.0 ) ) );
 	const float VdotH = dot( Ve, H );
-	const float3 Lt = 2.0 * VdotH * H - Ve;
-	if ( Lt.z <= 0.0 ) return false;
+	const float3 Lr = 2.0 * VdotH * H - Ve;
+	const float lambdaV = ptLambda( l.alpha, Ve.z );
+	if ( !transmit ) {
+		if ( Lr.z <= 0.0 ) return false;
+		L = normalize( T * Lr.x + B * Lr.y + l.N * Lr.z );
+		const float lambdaL = ptLambda( l.alpha, Lr.z );
+		const float3 F = l.solid ? float3( ptFresnel( saturate( VdotH ), l.inside ? 1.0 / l.ior : l.ior ) ) : fresnelSchlick( l.F0, saturate( VdotH ) );
+		weight = F * l.energy * ( ( 1.0 + lambdaV ) / ( 1.0 + lambdaV + lambdaL ) ) / l.specularShare;
+		return true;
+	}
+	// (through the surface)
+	if ( VdotH <= 0.0 ) return false;
+	float3 Lt;
+	float3 F;
+	float radiance = 1.0;
+	if ( l.solid ) {
+		const float eta = l.inside ? 1.0 / l.ior : l.ior; // (the index of what the light goes into over that of what it comes from)
+		F = float3( ptFresnel( saturate( VdotH ), eta ) );
+		Lt = refract( -Ve, H, 1.0 / eta );
+		if ( dot( Lt, Lt ) <= 0.0 || Lt.z >= 0.0 ) return false;
+		radiance = 1.0 / ( eta * eta );
+	} else {
+		if ( Lr.z <= 0.0 ) return false;
+		F = fresnelSchlick( l.F0, saturate( VdotH ) );
+		Lt = float3( Lr.x, Lr.y, -Lr.z );
+	}
 	L = normalize( T * Lt.x + B * Lt.y + l.N * Lt.z );
-	const float lambdaV = ptLambda( l.alpha, Ve.z ), lambdaL = ptLambda( l.alpha, Lt.z );
-	const float3 F = fresnelSchlick( l.F0, saturate( VdotH ) );
-	weight = F * l.energy * ( ( 1.0 + lambdaV ) / ( 1.0 + lambdaV + lambdaL ) ) / l.specularShare;
+	const float lambdaL = ptLambda( l.alpha, abs( Lt.z ) );
+	weight = l.transmit * max( float3( 1.0 ) - F, float3( 0.0 ) ) * ( radiance * ( 1.0 + lambdaV ) / ( 1.0 + lambdaV + lambdaL ) ) / l.transmitShare;
 	return true;
 }
 
@@ -190,7 +255,7 @@ bool ptTriangle( uint instanceID, uint primitiveID, out float3 a, out float3 b, 
 float ptPdf( PtLobe l, float3 L ) {
 	const float cosL = dot( l.N, L );
 	if ( cosL <= 0.0 ) return 0.0;
-	float pdf = ( 1.0 - l.specularShare ) * cosL / PI;
+	float pdf = ( 1.0 - l.specularShare - l.transmitShare ) * cosL / PI;
 	const float3 H = normalize( l.V + L );
 	const float NdotH = dot( l.N, H );
 	if ( NdotH > 0.0 && l.specularShare > 0.0 ) {
@@ -283,7 +348,8 @@ bool ptEmitterPropose( PtLobe l, float3 origin, out PtEmitterPoint p ) {
 // The light that a point of what glows gives the place (see ptEmitterPropose), if nothing is between: the brdf, the cosine and what it glows with there over the density of the point, of the share of it that is the picking's.
 // What it glows with is a colour, unless the material has a map of it or glows by its albedo, which are of the point: the surface of the point is made then, as a ray that met it would (the surface that is read is lost)
 float3 ptEmitterLight( PtLobe l, float3 origin, float distanceFromEye, PtEmitterPoint p ) {
-	if ( !visibleRT( origin, p.Li, p.t - ptOffset( distanceFromEye + p.t ) - 0.002 * p.t ) ) return float3( 0 );
+	const float3 through = transmittanceRT( origin, p.Li, p.t - ptOffset( distanceFromEye + p.t ) - 0.002 * p.t );
+	if ( max3( through ) <= 0.0 ) return float3( 0 );
 	const Material material = materials[instances[p.instance].materialID];
 	float3 Le = material.colorEmissive.rgb;
 	if ( material.modeAlpha == 3 || validTextureIndex( material.indexEmissive ) ) {
@@ -302,7 +368,7 @@ float3 ptEmitterLight( PtLobe l, float3 origin, float distanceFromEye, PtEmitter
 	}
 	if ( max3( Le ) <= 0.0 ) return float3( 0 );
 	// (the brdf of a light that is not a point: its lobe is not widened)
-	return pbrBrdf( l.N, l.V, p.Li, 1.0e6, false, l.F0, l.energy, l.alpha, l.albedo, l.metallic ) * Le * ( p.cosN * p.share / ( PI * p.pdf ) );
+	return pbrBrdf( l.N, l.V, p.Li, 1.0e6, false, l.F0, l.energy, l.alpha, l.albedo, l.metallic ) * Le * through * ( p.cosN * p.share / ( PI * p.pdf ) );
 }
 
 // The light a surface is given of what glows alone (what has no lights to share the ray with: the pixel's own, whose lights are the shading's)
@@ -352,25 +418,31 @@ float3 ptDirect( PtLobe l, float3 P, float distanceFromEye, bool lightmapped ) {
 	const float off = ptOffset( distanceFromEye );
 	const bool sun = isDirectional( lights[chosen] );
 	// (a bulb is in a fixture, which is about the light's place: what is that near it is not between it and a surface)
-	if ( !visibleRT( P + l.N * off, Li, sun ? distance : distance - ubo.settings.rt.lightClearance ) ) return float3( 0 );
-	const float3 Lr = lights[chosen].color.rgb * scale;
+	const float3 through = transmittanceRT( P + l.N * off, Li, sun ? distance : distance - ubo.settings.rt.lightClearance );
+	if ( max3( through ) <= 0.0 ) return float3( 0 );
+	const float3 Lr = lights[chosen].color.rgb * scale * through;
 	return pbrBrdf( l.N, l.V, Li, distance, sun, l.F0, l.energy, l.alpha, l.albedo, l.metallic ) * Lr * dot( l.N, Li ) * ( total / chosenWeight );
 }
 
 // ---- the path
 // The light that comes along a ray (to its origin): `vertices` of the places it meets, one after another, lit by the lights, by what they glow with and by what the paths that leave them find. `distance` is how far the ray
-// has come from the eye already (what the surfaces it meets are textured at, and what its offsets are). The surface is the one that is last met: the caller's has to be kept
+// has come from the eye already (what the surfaces it meets are textured at, and what its offsets are). The surface is the one that is last met: the caller's has to be kept. A place that the path goes through (a glass) is not
+// one of the `vertices` (it is still lit, by the lights that its surface reflects), to as many as PT_THROUGH of them: a ball of glass has two before what is behind it
+static const uint PT_THROUGH = 8;
 float3 ptRadiance( Ray ray, uint vertices, float distance, PtLobe previous, bool followsLobe ) {
 	float3 radiance = float3( 0 );
 	float3 throughput = float3( 1 );
+	uint lit = 0;
+	float segment = 0.0; // (how far the ray has come from the place whose lobe it left by: what the picking of what glows has it at, see ptEmissionShare)
 	[loop]
-	for ( uint v = 0; v < vertices; ++v ) {
+	for ( uint step = 0; step < vertices + PT_THROUGH; ++step ) {
 		trace( ray, 0.0, ubo.settings.rt.maxDistance );
 		if ( !payload.hit ) {
 			radiance += throughput * ptEnvironment( ray.direction );
 			break;
 		}
 		distance += payload.t;
+		segment += payload.t;
 		const RayTracePayload hit = payload;
 		surface.position.world = ray.origin + ray.direction * payload.t;
 		surface.position.eye = mul( VIEW_MATRIX, float4( surface.position.world, 1.0 ) ).xyz;
@@ -384,13 +456,14 @@ float3 ptRadiance( Ray ray, uint vertices, float distance, PtLobe previous, bool
 		}
 		float3 N = surface.normal.world;
 		N = dot( N, N ) > 0.0 && !any( isnan( N ) ) ? normalize( N ) : -ray.direction;
-		if ( dot( N, ray.direction ) > 0.0 ) N = -N; // (a surface is seen from the side the ray is on)
+		const bool inside = dot( N, ray.direction ) > 0.0; // (a surface is seen from the side the ray is on: a solid's from within)
+		if ( inside ) N = -N;
 		const float3 P = surface.position.world;
-		const PtLobe lobe = ptLobe( N, -ray.direction );
+		const PtLobe lobe = ptLobe( N, -ray.direction, inside );
 
 		// (what the surface glows with, where the way here was one that the picking of what glows (ptEmitter) could have made too, is a share of it: the rest of it is what the picking gives, by the place before)
 		const float3 emission = surfaceEmission;
-		const float share = followsLobe && max3( emission ) > 0.0 ? ptEmissionShare( previous, ray.direction, hit, hit.t ) : 1.0;
+		const float share = followsLobe && max3( emission ) > 0.0 ? ptEmissionShare( previous, ray.direction, hit, segment ) : 1.0;
 		// (the surface of the place is read before the light of it is: what glows that is picked for it may make its own surface of the point)
 		const bool lightmapped = surface.material.lightmapped;
 		const float3 ambient = surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion;
@@ -402,23 +475,30 @@ float3 ptRadiance( Ray ray, uint vertices, float distance, PtLobe previous, bool
 			radiance += throughput * ambient;
 			break;
 		}
-		if ( v + 1 == vertices ) break;
+		// (the last place of a path has nothing that goes on from it, unless what goes on goes through it: that is not a place of the path)
+		if ( max3( lobe.transmit ) <= 0.0 && lit + 1 >= vertices ) break;
 
 		float3 L, weight;
-		bool specular;
-		if ( !ptSample( lobe, L, weight, specular ) ) break;
+		bool specular, transmit;
+		if ( !ptSample( lobe, L, weight, specular, transmit ) ) break;
 		throughput *= weight;
 		// (what would add little is cut short, and what is left of it is made up for)
-		if ( v >= 1 ) {
+		if ( lit >= 1 ) {
 			const float keep = clamp( max3( throughput ), 0.05, 1.0 );
 			if ( ptRand() > keep ) break;
 			throughput /= keep;
 		}
+		if ( !transmit && ++lit >= vertices ) break;
 		if ( max3( throughput ) <= 0.0 ) break;
-		ray.origin = P + N * ptOffset( distance );
+		// (a way through the surface starts on the other side of it. What it finds is by the picking of what glows if the glass is clear: that goes through it, and the lobe it left by is the one before, which a ray that goes on the way it
+		// came has still; a glass that is not clear has the picking stopped, and what a ray finds there is all of it)
+		ray.origin = P + ( transmit ? -N : N ) * ptOffset( distance );
 		ray.direction = L;
+		float3 clear;
+		if ( transmit && !lobe.solid && rtClearGlass( materials[instances[hit.instanceID].materialID], clear ) ) continue; // (the surface is not the one of the place if what glows was picked with one of its own: the draw is)
+		segment = 0.0;
 		previous = lobe;
-		followsLobe = true;
+		followsLobe = !transmit;
 	}
 	return radiance;
 }

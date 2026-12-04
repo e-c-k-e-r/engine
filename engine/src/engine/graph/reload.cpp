@@ -301,6 +301,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 					registerTexture(material.indexEmissive, true, visible, node.index);
 					registerTexture(material.indexOcclusion, true, visible, node.index);
 					registerTexture(material.indexMetallicRoughness, true, visible, node.index);
+					registerTexture(material.indexTransmission, true, visible, node.index);
 					registerTexture(material.indexCubemap, true, visible, node.index);
 				}
 			}

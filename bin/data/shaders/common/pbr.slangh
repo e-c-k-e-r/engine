@@ -42,7 +42,7 @@ void pbr() {
 	// per-surface, not per-light, compute once
 
 	// Fresnel reflectance for a dieletric 
-	const float3 F0 = lerp(float3(0.04), surface.material.albedo.rgb, surface.material.metallic); 
+	const float3 F0 = lerp(float3(surface.material.f0), surface.material.albedo.rgb, surface.material.metallic); 
 	// outcoming light from surface to eye
 	const float3 Lo = normalize( -POSITION );
 	// angle of outcoming light

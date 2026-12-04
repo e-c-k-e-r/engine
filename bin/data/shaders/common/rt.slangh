@@ -24,6 +24,16 @@ float ptRand() {
 // where it is more than half there (the shadows of the lights of the shading, which are not by chance)
 static bool rtStochasticAlpha = false;
 
+// A thin glass that is clear (a transmission, no thickness, and a roughness that does not scatter what goes through it, `RT_CLEAR_GLASS`) is no stop to what is a ray to a light or to what glows (it is not what the paths meet: they
+// go through it, which is the same way, see ptRadiance): what comes through it is what its colour and its reflection let through. `through` is that. A glass that is not clear is opaque to those rays, and the paths alone find
+// what is behind it (see Graphic::updateTopAccelerationStructure for the draws that the TLAS has as not opaque)
+static const float RT_CLEAR_GLASS = 0.15;
+bool rtClearGlass( Material material, out float3 through ) {
+	const float ior = max( material.factorIor, 1.0 ), f0 = ( ior - 1.0 ) / ( ior + 1.0 );
+	through = material.colorBase.rgb * saturate( material.factorTransmission * ( 1.0 - material.factorMetallic ) ) * ( 1.0 - f0 * f0 );
+	return material.factorTransmission > 0.0 && material.factorThickness <= 0.0 && material.factorRoughness <= RT_CLEAR_GLASS && material.modeAlpha != 1 && material.modeAlpha != 2;
+}
+
 // Whether a ray stops at the triangle it found. The geometry of a draw is opaque, and stops it, unless the draw's material is masked (an alpha test, as the raster has it) or blended (what is more than half there is there): those are
 // the instances the TLAS has as not opaque (see Graphic::updateTopAccelerationStructure), and a ray asks here, with the alpha of the albedo where it is on the triangle
 bool rtStopsAt( uint instanceID, uint primitiveID, float2 attributes ) {
@@ -86,7 +96,7 @@ float4 traceStep( Ray ray ) {
 	return float4( radiance, 1.0 );
 }
 
-// A light's shadow, for the surface the shading is of: a ray to the light (a sun's comes the way its light travels), from off the surface, that what stops it casts
+// A light's shadow, for the surface the shading is of: a ray to the light (a sun's comes the way its light travels), from off the surface, that what stops it casts (what a clear glass lets through of it is a share of it)
 float shadowFactorRT( Light light, float def ) {
 	const float3 P = surface.position.world;
 	float3 direction;
@@ -101,7 +111,7 @@ float shadowFactorRT( Light light, float def ) {
 		tMax = distance - ubo.settings.rt.lightClearance; // (a bulb is in a fixture, which is about the light's place: what is that near it is not between it and a surface)
 	}
 	const float off = ptOffset( length( P - surface.ray.origin ) );
-	return visibleRT( P + surface.normal.world * off, direction, tMax ) ? 1.0 : 0.0;
+	return luma( transmittanceRT( P + surface.normal.world * off, direction, tMax ) );
 }
 
 #if !MULTISAMPLING
@@ -188,7 +198,13 @@ GIResult giRT() {
 	float3 N = pixelSurface.normal.world;
 	const float3 V = -pixelSurface.ray.direction;
 	const float distance = length( P - pixelSurface.ray.origin );
-	const PtLobe lobe = ptLobe( N, V );
+	// (a solid that the eye is in has its normal turned to it)
+	bool inside = false;
+	if ( pixelSurface.material.solid && dot( N, V ) < 0.0 ) {
+		N = -N;
+		inside = true;
+	}
+	const PtLobe lobe = ptLobe( N, V, inside );
 	const float origin = ptOffset( distance );
 
 	ptSeed( pixelSurface.pixel, ubo.settings.proxies.lightTick );
@@ -201,12 +217,12 @@ GIResult giRT() {
 		if ( any( isnan( picked ) ) || any( isinf( picked ) ) ) picked = float3( 0 );
 		diffuse += picked;
 		float3 L, weight;
-		bool isSpecular;
-		if ( !ptSample( lobe, L, weight, isSpecular ) ) continue;
+		bool isSpecular, isTransmit;
+		if ( !ptSample( lobe, L, weight, isSpecular, isTransmit ) ) continue;
 		Ray ray;
-		ray.origin = P + N * origin;
+		ray.origin = P + ( isTransmit ? -N : N ) * origin; // (a way through the surface starts on the other side of it, and nothing that is found by it is found by the picking of what glows)
 		ray.direction = L;
-		float3 radiance = ptRadiance( ray, vertices, distance, lobe, true ) * weight;
+		float3 radiance = ptRadiance( ray, vertices, distance, lobe, !isTransmit ) * weight;
 		if ( any( isnan( radiance ) ) || any( isinf( radiance ) ) ) radiance = float3( 0 );
 		if ( isSpecular ) specular += radiance;
 		else diffuse += radiance;
@@ -220,8 +236,9 @@ GIResult giRT() {
 #if !MULTISAMPLING
 	// (what the paths of the frames before made for this place: the light of this frame is only a sample of it. Not for a view that is a mean of its frames already; and a mirror's is kept for a few frames, where it is still)
 	if ( ubo.settings.rt.temporalLength > 0 && ubo.settings.rt.accumulated == 0xFFFFFFFFu ) {
-		const bool smoothSurface = pixelSurface.material.roughness < PT_SMOOTH;
-		const float3 takes = max( lobe.diffuseWeight + lobe.specular, float3( 0.01 ) );
+		// (what is seen through a surface is not where the surface is: it is kept as a mirror's is)
+		const bool smoothSurface = pixelSurface.material.roughness < PT_SMOOTH || lobe.transmitShare > 0.0;
+		const float3 takes = max( lobe.diffuseWeight + lobe.specular + lobe.transmitWeight, float3( 0.01 ) );
 		gi.diffuse = ptTemporalResolve( ( gi.diffuse + gi.specular ) / takes, N, smoothSurface ) * takes;
 		gi.specular = float3( 0 );
 		if ( !smoothSurface ) {

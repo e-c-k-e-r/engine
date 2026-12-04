@@ -763,6 +763,7 @@ void uf::graph::aggregate( uf::Object& object, pod::Graph::Storage& storage ) {
 			if ( mat.indexEmissive >= 0 ) mat.indexEmissive += offsetTextures;
 			if ( mat.indexOcclusion >= 0 ) mat.indexOcclusion += offsetTextures;
 			if ( mat.indexMetallicRoughness >= 0 ) mat.indexMetallicRoughness += offsetTextures;
+			if ( mat.indexTransmission >= 0 ) mat.indexTransmission += offsetTextures;
 			materials.emplace_back( mat );
 		}
 

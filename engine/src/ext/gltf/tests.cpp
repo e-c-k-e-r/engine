@@ -86,4 +86,39 @@ TEST(Vrm_AModelsSpringBonesRunOnItsNodesAndHangFromTheirHead, {
 	EXPECT_GT( uf::vector::norm( after - pod::Quaternion<>{ 0, 0, 0, 1 } ), 0.01f ); // (the bone is turned against its head: it lagged)
 	EXPECT_TRUE( graph.rig.groups.size() == 1 && graph.rig.groups[0].bones.size() == 2 );
 })
+namespace {
+	// a model of one node, with the materials that are given (glTF's JSON of them)
+	struct Materials {
+		uf::stl::string path;
+		pod::Graph graph;
+		Materials( const char* materials ) {
+			path = FMT_FORMAT( "/tmp/uf_material_test_{}.gltf", (int) ( (size_t) this & 0xFFFFFF ) );
+			std::ofstream( path.c_str() ) << FMT_FORMAT( R"({{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"name":"node"}}],"materials":{}}})", materials );
+			uf::Serializer metadata;
+			metadata["exporter"]["enabled"] = false;
+			ext::gltf::load( graph, path, metadata );
+		}
+		~Materials() { std::remove( path.c_str() ); if ( graph.storage ) delete graph.storage; }
+		pod::Material& operator[]( size_t i ) { return uf::graph::getStorage( graph ).materials[graph.materials[i]]; }
+	};
+}
+
+TEST(Gltf_AMaterialHasWhatGoesThroughItAndWhatBendsItFromItsExtensions, {
+	Materials model( R"([
+		{"name":"glass","pbrMetallicRoughness":{"baseColorFactor":[0.9,0.95,1.0,1.0],"metallicFactor":0.0,"roughnessFactor":0.05},
+			"extensions":{"KHR_materials_transmission":{"transmissionFactor":0.75},"KHR_materials_ior":{"ior":1.33},"KHR_materials_volume":{"thicknessFactor":0.2}}},
+		{"name":"plain","pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1]}},
+		{"name":"mapped","extensions":{"KHR_materials_transmission":{"transmissionFactor":1.0,"transmissionTexture":{"index":0}}}}])" );
+	EXPECT_TRUE( model.graph.materials.size() == 3 );
+	if ( model.graph.materials.size() != 3 ) return;
+	EXPECT_NEAR( model[0].factorTransmission, 0.75f, 1.0e-6f );
+	EXPECT_NEAR( model[0].factorIor, 1.33f, 1.0e-6f );
+	EXPECT_NEAR( model[0].factorThickness, 0.2f, 1.0e-6f );
+	EXPECT_TRUE( model[0].indexTransmission == -1 );
+	// (a material with none of them is a thin dielectric of 1.5 that nothing goes through, as glTF has it)
+	EXPECT_NEAR( model[1].factorTransmission, 0.0f, 1.0e-6f );
+	EXPECT_NEAR( model[1].factorIor, 1.5f, 1.0e-6f );
+	EXPECT_NEAR( model[1].factorThickness, 0.0f, 1.0e-6f );
+	EXPECT_TRUE( model[2].indexTransmission == 0 );
+})
 #endif

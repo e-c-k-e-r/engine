@@ -188,6 +188,7 @@ void giLitPass( uint index, uint kind, uint tick ) {
 	surface.material.roughness = 1.0;
 	surface.material.occlusion = 1.0;
 	surface.material.lightmapped = false;
+	surface.material.f0 = 0.04;
 
 	// What a lightmap has is the light of the world that was baked into it, and it is what the surface is lit by where it is: the same as the shading does it (the lights it was baked from are not given again: lambert
 	// skips them for what is lightmapped, and it is only the dynamic ones that it adds). The light styles that move the lightmaps are in the texture, so the field follows them

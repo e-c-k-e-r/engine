@@ -209,3 +209,40 @@ TEST(GraphPose_AJointOfADeepChainIsWhereItsParentsPutIt, {
 	EXPECT_LT( worst, 1.0e-3f );
 	for ( auto& node : graph.nodes ) node.transform.reference = NULL;
 })
+
+TEST(GraphCache_AMaterialOfACacheFromBeforeTheTransmissionIsReadAsFarAsItWentAndTheRestAreTheDefaults, {
+	// (80 bytes a material, as every cache that was written before the transmission, the index of refraction and the thickness: they are what the fields up to `modeAlpha` are)
+	constexpr size_t legacy = 80;
+	pod::Material a, b;
+	a.colorBase = { 0.5f, 0.25f, 0.125f, 1.0f }; a.factorMetallic = 0.3f; a.factorRoughness = 0.6f; a.indexAlbedo = 7; a.modeAlpha = 2; a.factorAlphaCutoff = 0.4f;
+	b.colorEmissive = { 4.0f, 3.0f, 2.0f, 0.0f }; b.indexMetallicRoughness = 11; b.modeCull = 0; b.modeAlpha = 3;
+	uf::stl::vector<uint8_t> bytes( 2 * legacy );
+	std::memcpy( bytes.data(), &a, legacy );
+	std::memcpy( bytes.data() + legacy, &b, legacy );
+	auto materials = uf::graph::unpackMaterials( bytes.data(), bytes.size(), 2 );
+	EXPECT_TRUE( materials.size() == 2 );
+	if ( materials.size() != 2 ) return;
+	EXPECT_NEAR( materials[0].colorBase.y, 0.25f, 1.0e-6f );
+	EXPECT_NEAR( materials[0].factorMetallic, 0.3f, 1.0e-6f );
+	EXPECT_NEAR( materials[0].factorAlphaCutoff, 0.4f, 1.0e-6f );
+	EXPECT_TRUE( materials[0].indexAlbedo == 7 && materials[0].modeAlpha == 2 );
+	EXPECT_NEAR( materials[1].colorEmissive.x, 4.0f, 1.0e-6f );
+	EXPECT_TRUE( materials[1].indexMetallicRoughness == 11 && materials[1].modeCull == 0 && materials[1].modeAlpha == 3 );
+	// (what the cache had no room for is a surface that nothing goes through, of the index that glTF has by default)
+	for ( auto& material : materials ) {
+		EXPECT_NEAR( material.factorTransmission, 0.0f, 1.0e-6f );
+		EXPECT_NEAR( material.factorIor, 1.5f, 1.0e-6f );
+		EXPECT_NEAR( material.factorThickness, 0.0f, 1.0e-6f );
+		EXPECT_TRUE( material.indexTransmission == -1 );
+	}
+	// (a cache that has them is read whole)
+	a.factorTransmission = 0.75f; a.factorIor = 1.33f; a.factorThickness = 0.2f; a.indexTransmission = 5;
+	uf::stl::vector<uint8_t> whole( sizeof(pod::Material) );
+	std::memcpy( whole.data(), &a, sizeof(pod::Material) );
+	materials = uf::graph::unpackMaterials( whole.data(), whole.size(), 1 );
+	EXPECT_TRUE( materials.size() == 1 && materials[0].indexTransmission == 5 );
+	if ( materials.size() == 1 ) EXPECT_NEAR( materials[0].factorIor, 1.33f, 1.0e-6f );
+	// (and what is smaller than a material of the first kind is not a cache of them)
+	EXPECT_TRUE( uf::graph::unpackMaterials( bytes.data(), legacy - 1, 1 ).empty() );
+	EXPECT_TRUE( uf::graph::unpackMaterials( bytes.data(), 0, 0 ).empty() );
+})

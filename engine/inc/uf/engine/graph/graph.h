@@ -311,6 +311,9 @@ namespace uf {
 		// What a graph keeps of its probes when it is saved (the probes as they are, one after the other), and the other way
 		bool UF_API packAmbientProbes( const pod::AmbientProbes& probes, uf::stl::vector<uint8_t>& blob );
 		bool UF_API unpackAmbientProbes( const uf::stl::vector<uint8_t>& blob, pod::AmbientProbes& probes );
+		// The materials of a graph's cache: `count` of them in `bytes`. The size of one in the file is the one it was written with, so a cache from before the materials had a transmission (80 bytes) is read as far as it goes and the rest
+		// of each are the defaults; empty when a material would be smaller than that (it is not a cache of materials)
+		uf::stl::vector<pod::Material> UF_API unpackMaterials( const uint8_t* data, size_t bytes, size_t count );
 		bool UF_API followAmbient( const pod::AmbientProbes& probes, const pod::Vector3f& position, pod::Vector3f& at, bool& valid, pod::Instance::Object& object, float step = 0.5f );
 		size_t UF_API updateLightmaps( pod::Graph::Storage&, bool upload = true );
 		void UF_API override( pod::Graph& );
