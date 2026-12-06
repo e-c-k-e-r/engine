@@ -81,4 +81,52 @@ TEST(Vrm_AModelsSpringBonesRunOnItsNodesAndHangFromTheirHead, {
 	EXPECT_GT( uf::vector::norm( after - pod::Quaternion<>{ 0, 0, 0, 1 } ), 0.01f );
 	EXPECT_TRUE( graph.rig.groups.size() == 1 && graph.rig.groups[0].bones.size() == 2 );
 })
+namespace {
+	// a model of one node, with the materials that are given (glTF's JSON of them)
+	struct Materials {
+		uf::stl::string path;
+		pod::Graph graph;
+		Materials( const char* materials ) {
+			path = FMT_FORMAT( "/tmp/uf_material_test_{}.gltf", (int) ( (size_t) this & 0xFFFFFF ) );
+			std::ofstream( path.c_str() ) << FMT_FORMAT( R"({{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"name":"node"}}],"materials":{}}})", materials );
+			uf::Serializer metadata;
+			metadata["exporter"]["enabled"] = false;
+			ext::gltf::load( graph, path, metadata );
+		}
+		~Materials() { std::remove( path.c_str() ); if ( graph.storage ) delete graph.storage; }
+		pod::Material& operator[]( size_t i ) { return uf::graph::getStorage( graph ).materials[graph.materials[i]]; }
+	};
+}
+
+TEST(Gltf_AMaterialHasWhatGoesThroughItAndWhatBendsItFromItsExtensions, {
+	Materials model( R"([
+		{"name":"glass","pbrMetallicRoughness":{"baseColorFactor":[0.9,0.95,1.0,1.0],"metallicFactor":0.0,"roughnessFactor":0.05},
+			"extensions":{"KHR_materials_transmission":{"transmissionFactor":0.75},"KHR_materials_ior":{"ior":1.33},"KHR_materials_volume":{"thicknessFactor":0.2}}},
+		{"name":"plain","pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1]}},
+		{"name":"mapped","extensions":{"KHR_materials_transmission":{"transmissionFactor":1.0,"transmissionTexture":{"index":0}}}},
+		{"name":"tinted","emissiveFactor":[1.0,0.5,0.25],"extensions":{"KHR_materials_volume":{"thicknessFactor":0.5,"attenuationDistance":2.0,"attenuationColor":[0.5,0.25,1.0]},"KHR_materials_emissive_strength":{"emissiveStrength":10.0}}},
+		{"name":"clear","extensions":{"KHR_materials_volume":{"thicknessFactor":0.5}}}])" );
+	EXPECT_TRUE( model.graph.materials.size() == 5 );
+	if ( model.graph.materials.size() != 5 ) return;
+	// absorption per metre is ln(left) over distance: a half in two metres is ln(2) / 2, none without a distance or colour taken
+	EXPECT_NEAR( model[3].factorAbsorption.x, std::log( 2.0f ) / 2.0f, 1.0e-5f );
+	EXPECT_NEAR( model[3].factorAbsorption.y, std::log( 4.0f ) / 2.0f, 1.0e-5f );
+	EXPECT_NEAR( model[3].factorAbsorption.z, 0.0f, 1.0e-5f );
+	EXPECT_NEAR( model[3].factorThickness, 0.5f, 1.0e-6f );
+	EXPECT_NEAR( model[4].factorAbsorption.x + model[4].factorAbsorption.y + model[4].factorAbsorption.z, 0.0f, 1.0e-6f );
+	EXPECT_NEAR( model[0].factorAbsorption.x, 0.0f, 1.0e-6f );
+	// emission above one: colour times strength
+	EXPECT_NEAR( model[3].colorEmissive.x, 10.0f, 1.0e-5f );
+	EXPECT_NEAR( model[3].colorEmissive.y, 5.0f, 1.0e-5f );
+	EXPECT_NEAR( model[3].colorEmissive.z, 2.5f, 1.0e-5f );
+	EXPECT_NEAR( model[0].colorEmissive.x, 0.0f, 1.0e-6f );
+	EXPECT_NEAR( model[0].factorTransmission, 0.75f, 1.0e-6f );
+	EXPECT_NEAR( model[0].factorIor, 1.33f, 1.0e-6f );
+	EXPECT_NEAR( model[0].factorThickness, 0.2f, 1.0e-6f );
+	EXPECT_TRUE( model[0].indexTransmission == -1 );
+	EXPECT_NEAR( model[1].factorTransmission, 0.0f, 1.0e-6f );
+	EXPECT_NEAR( model[1].factorIor, 1.5f, 1.0e-6f );
+	EXPECT_NEAR( model[1].factorThickness, 0.0f, 1.0e-6f );
+	EXPECT_TRUE( model[2].indexTransmission == 0 );
+})
 #endif

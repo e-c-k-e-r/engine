@@ -1,0 +1,507 @@
+#pragma once
+
+// light from the rest of the world by paths: reflect, hit, light by lights and emission, repeat
+
+// ray start offset along the normal, grows with distance as the depth position gets less exact
+float ptOffset( float distance ) {
+	return 0.002 + 0.0002 * distance;
+}
+
+// light from nothing hit: scene ambient and the sky cube by `rt.skyLight`
+float3 ptEnvironment( float3 direction ) {
+	float3 radiance = ubo.settings.lighting.ambient.rgb;
+	const int index = int( ubo.settings.lighting.indexSkybox );
+	if ( ubo.settings.rt.skyLight > 0.0 && 0 <= index && index < int( CUBEMAPS ) ) radiance += samplerCubemaps[index].SampleLevel( direction, 0 ).rgb * ubo.settings.rt.skyLight;
+	return radiance;
+}
+
+float3 transmittanceRT( float3 origin, float3 direction, float tMax, bool light ) {
+	if ( tMax <= 0.0 ) return float3( 1 );
+
+	RayDesc desc;
+	desc.Origin = origin;
+	desc.TMin = 0.0;
+	desc.Direction = direction;
+	desc.TMax = tMax;
+
+	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER> rayQuery;
+	rayQuery.TraceRayInline( tlas, RAY_FLAG_NONE, 0xFF, desc );
+
+	float3 through = float3( 1 );
+	while ( rayQuery.Proceed() ) {
+		if ( rayQuery.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE ) continue;
+		float3 glass;
+		if ( rtGlassThrough( rayQuery.CandidateInstanceID(), rayQuery.CandidatePrimitiveIndex(), rayQuery.CandidateTriangleBarycentrics(), light, glass ) ) through *= glass;
+		else if ( rtStopsAt( rayQuery.CandidateInstanceID(), rayQuery.CandidatePrimitiveIndex(), rayQuery.CandidateTriangleBarycentrics() ) ) rayQuery.CommitNonOpaqueTriangleHit();
+	}
+
+	return rayQuery.CommittedStatus() == COMMITTED_NOTHING ? through : float3( 0 );
+}
+
+struct PtLobe {
+	float3 N;
+	float3 V; // to where the path came from
+	float3 F0;
+	float3 albedo;
+	float metallic;
+	float alpha;
+	float3 energy;
+	float3 diffuseWeight;
+	float3 specular;
+	float specularShare;
+	float3 transmit;
+	float3 transmitWeight;
+	float transmitShare;
+	float ior;
+	bool solid;
+	bool inside;
+	uint kind;
+};
+
+// fresnel reflectance of a dielectric, unpolarized; all of it past the critical angle
+float ptFresnel( float cosI, float eta ) {
+	const float c = max( cosI, 1.0e-4 );
+	const float sinT2 = ( 1.0 - c * c ) / ( eta * eta );
+	if ( sinT2 >= 1.0 ) return 1.0;
+	const float cosT = sqrt( 1.0 - sinT2 );
+	const float rs = ( c - eta * cosT ) / ( c + eta * cosT );
+	const float rp = ( eta * c - cosT ) / ( eta * c + cosT );
+	return 0.5 * ( rs * rs + rp * rp );
+}
+
+PtLobe ptLobe( float3 N, float3 V, bool inside ) {
+	PtLobe l;
+	l.N = N;
+	l.V = V;
+	l.albedo = surface.material.albedo.rgb;
+	l.metallic = surface.material.metallic;
+	l.F0 = lerp( float3( surface.material.f0 ), l.albedo, l.metallic );
+	l.alpha = max( surface.material.roughness * surface.material.roughness, 0.002 );
+	const float2 envAB = envBRDFApprox( surface.material.roughness, saturate( dot( N, V ) ) );
+	l.energy = specularEnergyCompensation( l.F0, envAB );
+	float3 specular = l.F0 * envAB.x + envAB.y;
+	l.transmit = surface.material.transmit;
+	l.ior = surface.material.ior;
+	l.inside = inside;
+	l.kind = 0u;
+	l.solid = surface.material.solid && max3( l.transmit ) > 0.0;
+	// solid: fresnel by the angle and both indices, the way out is not always there
+	if ( l.solid ) specular = float3( ptFresnel( dot( N, V ), inside ? 1.0 / l.ior : l.ior ) );
+	l.diffuseWeight = l.albedo * ( 1.0 - l.metallic ) * max( float3( 1.0 ) - specular, float3( 0.0 ) );
+	if ( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u ) l.diffuseWeight = float3( 0 );
+	l.transmitWeight = l.transmit * max( float3( 1.0 ) - specular, float3( 0.0 ) );
+	l.specular = specular * l.energy;
+	const float d = luma( l.diffuseWeight ), s = luma( specular * l.energy ), t = luma( l.transmitWeight );
+	l.specularShare = s <= 0.0 ? 0.0 : ( d <= 0.0 ? 1.0 : clamp( s / ( s + d ), 0.05, 0.95 ) ); // a lobe that is there is chosen sometimes
+	l.transmitShare = 0.0;
+	if ( t > 0.0 ) {
+		const float sum = d + s + t;
+		const float shareS = s > 0.0 ? max( s / sum, 0.05 ) : 0.0, shareD = d > 0.0 ? max( d / sum, 0.05 ) : 0.0, shareT = max( t / sum, 0.05 );
+		l.specularShare = shareS / ( shareS + shareD + shareT );
+		l.transmitShare = shareT / ( shareS + shareD + shareT );
+	}
+	return l;
+}
+
+// one lobe at a time, so each is kept and filtered its own way
+PtLobe ptLobeOf( PtLobe l, uint kind ) {
+	l.kind = kind;
+	l.transmitShare = 0.0;
+	l.specularShare = kind == 2u ? 1.0 : 0.0;
+	return l;
+}
+// the brdf of the lobes that the paths are for (see ptLobeOf)
+float3 ptBrdf( PtLobe l, float3 Li, float distance, bool sun ) {
+	float3 diffuse, specular;
+	pbrBrdfLobes( l.N, l.V, Li, distance, sun, l.F0, l.energy, l.alpha, l.albedo, l.metallic, diffuse, specular );
+	return l.kind == 1u ? diffuse : ( l.kind == 2u ? specular : diffuse + specular );
+}
+
+float ptLambda( float alpha, float cosTheta ) {
+	const float c2 = max( cosTheta * cosTheta, 1.0e-6 );
+	return 0.5 * ( sqrt( 1.0 + alpha * alpha * ( 1.0 - c2 ) / c2 ) - 1.0 );
+}
+
+// where a path goes on and its throughput (reflection * cosine / density)
+bool ptSample( PtLobe l, out float3 L, out float3 weight, out bool specular, out bool transmit ) {
+	L = float3( 0 );
+	weight = float3( 0 );
+	transmit = false;
+	float3 T, B;
+	tangentBitangent( l.N, T, B );
+	const float u1 = ptRand(), u2 = ptRand();
+	const float pick = ptRand();
+	specular = pick < l.specularShare;
+	transmit = !specular && pick < l.specularShare + l.transmitShare;
+	if ( !specular && !transmit ) {
+		const float phi = 2.0 * PI * u1;
+		const float r = sqrt( u2 );
+		L = normalize( T * ( r * cos( phi ) ) + B * ( r * sin( phi ) ) + l.N * sqrt( max( 1.0 - u2, 0.0 ) ) );
+		weight = l.diffuseWeight / max( 1.0 - l.specularShare - l.transmitShare, 1.0e-4 );
+		return true;
+	}
+	// eye in the surface frame, stretched to a round lobe
+	float3 Ve = float3( dot( l.V, T ), dot( l.V, B ), max( dot( l.V, l.N ), 1.0e-3 ) );
+	Ve = normalize( Ve );
+	const float3 Vh = normalize( float3( l.alpha * Ve.x, l.alpha * Ve.y, Ve.z ) );
+	const float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+	const float3 T1 = lensq > 0.0 ? float3( -Vh.y, Vh.x, 0.0 ) * rsqrt( lensq ) : float3( 1, 0, 0 );
+	const float3 T2 = cross( Vh, T1 );
+	const float r = sqrt( u1 );
+	const float phi = 2.0 * PI * u2;
+	const float t1 = r * cos( phi );
+	float t2 = r * sin( phi );
+	const float s = 0.5 * ( 1.0 + Vh.z );
+	t2 = ( 1.0 - s ) * sqrt( max( 1.0 - t1 * t1, 0.0 ) ) + s * t2;
+	const float3 Nh = t1 * T1 + t2 * T2 + sqrt( max( 1.0 - t1 * t1 - t2 * t2, 0.0 ) ) * Vh;
+	const float3 H = normalize( float3( l.alpha * Nh.x, l.alpha * Nh.y, max( Nh.z, 0.0 ) ) );
+	const float VdotH = dot( Ve, H );
+	const float3 Lr = 2.0 * VdotH * H - Ve;
+	const float lambdaV = ptLambda( l.alpha, Ve.z );
+	if ( !transmit ) {
+		if ( Lr.z <= 0.0 ) return false;
+		L = normalize( T * Lr.x + B * Lr.y + l.N * Lr.z );
+		const float lambdaL = ptLambda( l.alpha, Lr.z );
+		const float3 F = l.solid ? float3( ptFresnel( saturate( VdotH ), l.inside ? 1.0 / l.ior : l.ior ) ) : fresnelSchlick( l.F0, saturate( VdotH ) );
+		weight = F * l.energy * ( ( 1.0 + lambdaV ) / ( 1.0 + lambdaV + lambdaL ) ) / l.specularShare;
+		return true;
+	}
+	if ( VdotH <= 0.0 ) return false;
+	float3 Lt;
+	float3 F;
+	float radiance = 1.0;
+	if ( l.solid ) {
+		const float eta = l.inside ? 1.0 / l.ior : l.ior;
+		F = float3( ptFresnel( saturate( VdotH ), eta ) );
+		Lt = refract( -Ve, H, 1.0 / eta );
+		if ( dot( Lt, Lt ) <= 0.0 || Lt.z >= 0.0 ) return false;
+		radiance = 1.0 / ( eta * eta );
+	} else {
+		if ( Lr.z <= 0.0 ) return false;
+		F = fresnelSchlick( l.F0, saturate( VdotH ) );
+		Lt = float3( Lr.x, Lr.y, -Lr.z );
+	}
+	L = normalize( T * Lt.x + B * Lt.y + l.N * Lt.z );
+	const float lambdaL = ptLambda( l.alpha, abs( Lt.z ) );
+	weight = l.transmit * max( float3( 1.0 ) - F, float3( 0.0 ) ) * ( radiance * ( 1.0 + lambdaV ) / ( 1.0 + lambdaV + lambdaL ) ) / l.transmitShare;
+	return true;
+}
+
+float ptLight( uint i, float3 P, float3 N, out float3 Li, out float distance ) {
+	Li = float3( 0 );
+	distance = 0.0;
+	if ( lights[i].power <= 0.0 ) return 0.0;
+	float scale = 1.0;
+	if ( isDirectional( lights[i] ) ) {
+		Li = -normalize( lights[i].direction );
+		distance = ubo.settings.rt.maxDistance;
+		if ( dot( N, Li ) <= 0.0 ) return 0.0;
+	} else {
+		const float3 toLight = lights[i].position - P;
+		const float magnitude = dot( toLight, toLight );
+		const float radius2 = lights[i].radius * lights[i].radius;
+		if ( radius2 > 0.0 ) {
+			const float over = magnitude / radius2;
+			if ( over >= 1.0 ) return 0.0;
+			scale = ( 1.0 - over * over ) * ( 1.0 - over * over );
+		}
+		distance = sqrt( magnitude );
+		Li = toLight / max( distance, 1.0e-6 );
+		if ( dot( N, Li ) <= 0.0 ) return 0.0;
+		scale *= lightFalloff( lights[i], magnitude );
+	}
+	return scale * lights[i].power * lightWindow( lights[i], P );
+}
+
+// ---- what glows
+// emitters are picked by luminance and a point of a triangle, with a ray for visibility; lobe hits are weighted by the power heuristic
+
+// draw of an instance that glows, 0 if none
+uint ptEmitterOf( uint instanceID ) {
+	uint lo = 1u, hi = ptEmitters[0].x + 1u;
+	while ( lo < hi ) {
+		const uint mid = ( lo + hi ) >> 1u;
+		const uint at = ptEmitters[mid].x;
+		if ( at == instanceID ) return mid;
+		if ( at < instanceID ) lo = mid + 1u;
+		else hi = mid;
+	}
+	return 0u;
+}
+
+// corners of a draw's triangle in world space (bind pose, skinned draws aren't listed)
+bool ptTriangle( uint instanceID, uint primitiveID, out float3 a, out float3 b, out float3 c ) {
+	a = b = c = float3( 0 );
+	const InstanceAddresses ad = addresses[instanceID];
+	if ( !isValidAddress( ad.index ) || !isValidAddress( ad.position ) ) return false;
+	const DrawCommand drawCommand = ( (DrawCommand*) ad.indirect )[ad.drawID];
+	const uint triangleID = primitiveID + ( drawCommand.indexID / 3 );
+	uint* indexBuffer = (uint*) ad.index;
+	const uint3 indices = uint3( indexBuffer[triangleID * 3 + 0], indexBuffer[triangleID * 3 + 1], indexBuffer[triangleID * 3 + 2] ) + drawCommand.vertexID;
+	float* buf = (float*) ad.position;
+	const float4x4 model = objects[instances[instanceID].objectID].model;
+	a = mul( model, float4( buf[indices.x * 3 + 0], buf[indices.x * 3 + 1], buf[indices.x * 3 + 2], 1.0 ) ).xyz;
+	b = mul( model, float4( buf[indices.y * 3 + 0], buf[indices.y * 3 + 1], buf[indices.y * 3 + 2], 1.0 ) ).xyz;
+	c = mul( model, float4( buf[indices.z * 3 + 0], buf[indices.z * 3 + 1], buf[indices.z * 3 + 2], 1.0 ) ).xyz;
+	return true;
+}
+
+// solid angle density of ptSample(): diffuse cosine / pi, specular visible normals (Heitz)
+float ptPdf( PtLobe l, float3 L ) {
+	const float cosL = dot( l.N, L );
+	if ( cosL <= 0.0 ) return 0.0;
+	float pdf = ( 1.0 - l.specularShare - l.transmitShare ) * cosL / PI;
+	const float3 H = normalize( l.V + L );
+	const float NdotH = dot( l.N, H );
+	if ( NdotH > 0.0 && l.specularShare > 0.0 ) {
+		const float NdotV = max( dot( l.N, l.V ), 1.0e-3 );
+		const float a2 = l.alpha * l.alpha;
+		const float d = NdotH * NdotH * ( a2 - 1.0 ) + 1.0;
+		pdf += l.specularShare * ( a2 / ( PI * d * d ) ) / ( 4.0 * ( 1.0 + ptLambda( l.alpha, NdotV ) ) * NdotV );
+	}
+	return pdf;
+}
+
+// solid angle density of picking the point `t` along `direction`, 0 if not in the list
+float ptEmitterPdf( uint instanceID, uint primitiveID, float t, float3 direction ) {
+	const uint entry = ptEmitterOf( instanceID );
+	if ( entry == 0u ) return 0.0;
+	float3 a, b, c;
+	if ( !ptTriangle( instanceID, primitiveID, a, b, c ) ) return 0.0;
+	const float3 n = cross( b - a, c - a );
+	const float area2 = length( n );
+	const float cosL = abs( dot( n, direction ) ) / max( area2, 1.0e-12 );
+	if ( area2 <= 1.0e-10 || cosL <= 1.0e-5 ) return 0.0;
+	return ( asfloat( ptEmitters[entry].w ) / asfloat( ptEmitters[0].z ) ) * ( 2.0 / area2 ) * ( t * t ) / cosL;
+}
+
+// share of the glow that is its own, where the previous lobe's path found it `t` away
+float ptEmissionShare( PtLobe previous, float3 direction, RayTracePayload hit, float t ) {
+	const float picked = ptEmitterPdf( hit.instanceID, hit.primitiveID, t, direction );
+	if ( picked <= 0.0 ) return 1.0;
+	const float lobe = ptPdf( previous, direction );
+	return ( lobe * lobe ) / max( lobe * lobe + picked * picked, 1.0e-30 );
+}
+
+// point on an emitter for `origin`: triangle picked by luminance, point by area; false if none
+struct PtEmitterPoint {
+	uint instance;
+	uint primitive;
+	float3 bary;
+	float3 Li;
+	float t;
+	float cosN;
+	float pdf; // by the solid angle at the place
+	float share;
+	float weight;
+};
+bool ptEmitterPropose( PtLobe l, float3 origin, out PtEmitterPoint p ) {
+	p = (PtEmitterPoint) 0;
+	const uint count = ptEmitters[0].x;
+	if ( count == 0u ) return false;
+	const float total = asfloat( ptEmitters[0].z );
+	const float r = ptRand() * total;
+	uint lo = 1u, hi = count;
+	while ( lo < hi ) {
+		const uint mid = ( lo + hi ) >> 1u;
+		if ( asfloat( ptEmitters[mid].z ) > r ) hi = mid;
+		else lo = mid + 1u;
+	}
+	const uint4 entry = ptEmitters[lo];
+	const float before = lo > 1u ? asfloat( ptEmitters[lo - 1u].z ) : 0.0;
+	const float weight = asfloat( entry.w );
+	const float u1 = ptRand(), u2 = ptRand();
+	if ( !( weight > 0.0 ) ) return false;
+	p.instance = entry.x;
+	p.primitive = min( uint( max( r - before, 0.0 ) / weight ), entry.y - 1u );
+	float3 a, b, c;
+	if ( !ptTriangle( p.instance, p.primitive, a, b, c ) ) return false;
+	const float3 n = cross( b - a, c - a );
+	const float area2 = length( n );
+	if ( area2 <= 1.0e-10 ) return false;
+	const float su = sqrt( u1 );
+	p.bary = float3( 1.0 - su, su * ( 1.0 - u2 ), su * u2 );
+	const float3 toX = a * p.bary.x + b * p.bary.y + c * p.bary.z - origin;
+	p.t = length( toX );
+	if ( p.t <= 1.0e-4 ) return false;
+	p.Li = toX / p.t;
+	p.cosN = dot( l.N, p.Li );
+	const float cosL = abs( dot( n, p.Li ) ) / area2;
+	if ( p.cosN <= 0.0 || cosL <= 1.0e-5 ) return false;
+	p.pdf = ( weight / total ) * ( 2.0 / area2 ) * ( p.t * p.t ) / cosL;
+	if ( !( p.pdf > 1.0e-12 ) ) return false;
+	const float lobe = ptPdf( l, p.Li );
+	p.share = ( p.pdf * p.pdf ) / max( p.pdf * p.pdf + lobe * lobe, 1.0e-30 );
+	p.weight = luma( materials[instances[p.instance].materialID].colorEmissive.rgb ) * p.cosN * p.share / ( PI * p.pdf );
+	return p.weight > 0.0;
+}
+
+// light of a point of an emitter, over the density of the point
+float3 ptEmitterLight( PtLobe l, float3 origin, float distanceFromEye, PtEmitterPoint p ) {
+	const float3 through = transmittanceRT( origin, p.Li, p.t - ptOffset( distanceFromEye + p.t ) - 0.002 * p.t, false );
+	if ( max3( through ) <= 0.0 ) return float3( 0 );
+	const Material material = materials[instances[p.instance].materialID];
+	float3 Le = material.colorEmissive.rgb;
+	if ( material.modeAlpha == 3 || validTextureIndex( material.indexEmissive ) ) {
+		RayTracePayload hit;
+		hit.hit = true;
+		hit.instanceID = p.instance;
+		hit.primitiveID = p.primitive;
+		hit.attributes = p.bary.yz;
+		hit.t = p.t;
+		surface.position.world = origin + p.Li * p.t;
+		surface.position.eye = mul( VIEW_MATRIX, float4( surface.position.world, 1.0 ) ).xyz;
+		surfaceIsHit = true;
+		populateSurface( hit );
+		surfaceIsHit = false;
+		Le = surfaceEmission;
+	}
+	if ( max3( Le ) <= 0.0 ) return float3( 0 );
+	// non-point lights keep the lobe unwidened
+	return ptBrdf( l, p.Li, 1.0e6, false ) * Le * through * ( p.cosN * p.share / ( PI * p.pdf ) );
+}
+
+// light from what glows alone, lights the shading owns are left out
+float3 ptEmitter( PtLobe l, float3 P, float distanceFromEye ) {
+	PtEmitterPoint p;
+	const float3 origin = P + l.N * ptOffset( distanceFromEye );
+	if ( !ptEmitterPropose( l, origin, p ) ) return float3( 0 );
+	return ptEmitterLight( l, origin, distanceFromEye, p );
+}
+
+// direct light from one light picked by contribution, divided by its chance
+float3 ptDirect( PtLobe l, float3 P, float distanceFromEye, bool lightmapped ) {
+	float total = 0.0, chosenWeight = 0.0;
+	int chosen = -1;
+	const uint count = MAX_LIGHTS;
+	for ( uint i = 0; i < count; ++i ) {
+		if ( lightmapped && lights[i].type >= 0 ) continue;
+		float3 Li;
+		float distance;
+		const float scale = ptLight( i, P, l.N, Li, distance );
+		if ( scale <= 0.0 ) continue;
+		const float w = luma( lights[i].color.rgb ) * scale * dot( l.N, Li );
+		if ( w <= 0.0 ) continue;
+		total += w;
+		if ( ptRand() * total < w ) {
+			chosen = int( i );
+			chosenWeight = w;
+		}
+	}
+	PtEmitterPoint glow;
+	const float3 glowOrigin = P + l.N * ptOffset( distanceFromEye );
+	if ( ptEmitterPropose( l, glowOrigin, glow ) ) {
+		total += glow.weight;
+		if ( ptRand() * total < glow.weight ) {
+			chosen = -2;
+			chosenWeight = glow.weight;
+		}
+	}
+	if ( chosen == -1 ) return float3( 0 );
+	if ( chosen == -2 ) return ptEmitterLight( l, glowOrigin, distanceFromEye, glow ) * ( total / chosenWeight );
+
+	float3 Li;
+	float distance;
+	const float scale = ptLight( uint( chosen ), P, l.N, Li, distance );
+	const float off = ptOffset( distanceFromEye );
+	const bool sun = isDirectional( lights[chosen] );
+	const float3 through = transmittanceRT( P + l.N * off, Li, sun ? distance : distance - ubo.settings.rt.lightClearance, true );
+	if ( max3( through ) <= 0.0 ) return float3( 0 );
+	const float3 Lr = lights[chosen].color.rgb * scale * through;
+	return ptBrdf( l, Li, distance, sun ) * Lr * dot( l.N, Li ) * ( total / chosenWeight );
+}
+
+// ---- the path
+// light along a ray in `vertices` places, up to PT_THROUGH glass places are not counted; the caller's surface is kept
+static const uint PT_THROUGH = 8;
+static float ptFirstHit = 0.0;
+static float ptTailPrev = 0.0, ptTailLast = 0.0, ptTailNext = 0.0;
+static float3 ptTailEnd = float3( 0 );
+static bool ptTailEnded = false;
+// last point, its facing and diffuse throughput, see rt.tailGrid
+static float3 ptTailPoint = float3( 0 ), ptTailNormal = float3( 0, 1, 0 ), ptTailWeight = float3( 0 );
+static bool ptTailHasEnd = false;
+static const uint PT_TAIL = 6;
+float3 ptRadiance( Ray ray, uint vertices, float distance, PtLobe previous, bool followsLobe ) {
+	float3 radiance = float3( 0 );
+	float3 throughput = float3( 1 );
+	uint lit = 0;
+	float segment = 0.0;
+	[loop]
+	for ( uint step = 0; step < vertices + PT_THROUGH + PT_TAIL; ++step ) {
+		trace( ray, 0.0, ubo.settings.rt.maxDistance );
+		if ( step == 0 ) ptFirstHit = payload.hit ? payload.t : ubo.settings.rt.maxDistance;
+		if ( !payload.hit ) {
+			radiance += throughput * ptEnvironment( ray.direction );
+			break;
+		}
+		distance += payload.t;
+		segment += payload.t;
+		const RayTracePayload hit = payload;
+		surface.position.world = ray.origin + ray.direction * payload.t;
+		surface.position.eye = mul( VIEW_MATRIX, float4( surface.position.world, 1.0 ) ).xyz;
+		surfaceIsHit = true;
+		populateSurface( payload );
+		surfaceIsHit = false;
+		if ( surface.object.flags.x != 0 ) {
+			radiance += throughput * ptEnvironment( ray.direction );
+			break;
+		}
+		float3 N = surface.normal.world;
+		N = dot( N, N ) > 0.0 && !any( isnan( N ) ) ? normalize( N ) : -ray.direction;
+		const bool inside = dot( N, ray.direction ) > 0.0;
+		if ( inside ) N = -N;
+		// attenuate light through a solid by distance and absorption
+		if ( inside && surface.material.solid ) throughput *= exp( -surface.material.absorption * hit.t );
+		const float3 P = surface.position.world;
+		const PtLobe lobe = ptLobe( N, -ray.direction, inside );
+
+		const float3 emission = surfaceEmission;
+		const float share = followsLobe && max3( emission ) > 0.0 ? ptEmissionShare( previous, ray.direction, hit, segment ) : 1.0;
+		const bool lightmapped = surface.material.lightmapped;
+		const float3 ambient = surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion;
+		const float3 light = surface.light.rgb - emission * ( 1.0 - share );
+		const float3 contribution = throughput * ( light + ptDirect( lobe, P, distance, lightmapped ) );
+		radiance += contribution;
+		const float3 reflected = max( contribution - throughput * emission * share, float3( 0 ) );
+		const bool baked = lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u && max3( lobe.transmit ) <= 0.0;
+		if ( max3( lobe.transmit ) <= 0.0 && !baked ) {
+			const uint base = ubo.settings.rt.paths;
+			if ( lit + 2 == base ) ptTailPrev = luma( reflected );
+			if ( lit + 1 == base ) ptTailLast = luma( reflected );
+			if ( lit == base ) ptTailNext = luma( reflected );
+			if ( lit + 1 == vertices ) { ptTailEnd = reflected; ptTailPoint = P; ptTailNormal = N; ptTailWeight = throughput * lobe.diffuseWeight; ptTailHasEnd = true; }
+		}
+		// a lightmap ends the path, and shading adds the scene's ambient to it so add it here too
+		if ( lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u ) {
+			radiance += throughput * ambient;
+			if ( max3( lobe.transmit ) <= 0.0 ) { ptTailEnded = true; break; }
+		}
+		// the last place of a path goes on only by chance, made up for in the weight
+		if ( max3( lobe.transmit ) <= 0.0 && lit + 1 >= vertices ) {
+			const float tail = ubo.settings.rt.tail;
+			if ( tail <= 0.0 || ptRand() >= tail ) break;
+			throughput /= tail;
+		}
+
+		float3 L, weight;
+		bool specular, transmit;
+		if ( !ptSample( lobe, L, weight, specular, transmit ) ) break;
+		throughput *= weight;
+		if ( lit >= 1 ) {
+			const float keep = clamp( max3( throughput ), 0.05, 1.0 );
+			if ( ptRand() > keep ) break;
+			throughput /= keep;
+		}
+		if ( !transmit && ++lit >= vertices + ( ubo.settings.rt.tail > 0.0 ? PT_TAIL : 0u ) ) break;
+		if ( max3( throughput ) <= 0.0 ) break;
+		// a path through the surface starts on the other side
+		ray.origin = P + ( transmit ? -N : N ) * ptOffset( distance );
+		ray.direction = L;
+		if ( transmit && !lobe.solid && rtIsClearGlass( materials[instances[hit.instanceID].materialID] ) ) continue;
+		segment = 0.0;
+		previous = lobe;
+		followsLobe = !transmit;
+	}
+	return radiance;
+}

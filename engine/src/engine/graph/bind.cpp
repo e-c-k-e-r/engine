@@ -85,6 +85,32 @@ namespace graphdetail {
 		shader.metadata.aliases.buffers.clear();
 	}
 
+#if UF_USE_VULKAN
+	// skinning pass bindings in shader order, joints can regrow so the refit vertices follow
+	void bindSkinning( pod::Graph::Storage& storage, uf::renderer::Graphic& graphic, uf::Mesh& mesh ) {
+		if ( !graphic.material.hasShader("compute", "skinning") || graphic.metadata.buffers.count("vertexSkinned") == 0 ) return;
+		auto& shader = graphic.material.getShader("compute", "skinning");
+
+		struct PushConstant {
+			uint32_t instanceID;
+			uint32_t vertexCount;
+		};
+		auto& pushConstant = shader.pushConstants.front().get<PushConstant>();
+		pushConstant = {
+			.instanceID = mesh.indirect.count && !mesh.indirect.attributes.empty() ? ( (const pod::DrawCommand*) mesh.indirect.attributes.front().pointer )[0].instanceID : 0u,
+			.vertexCount = (uint32_t) mesh.vertex.count,
+		};
+
+		resetBuffers( shader );
+		shader.aliasBuffer( "joint", storage.buffers.joint );
+		shader.aliasBuffer( "vertexPositionBuffer", graphic.buffers.at( graphic.metadata.buffers.at("vertex[position]") ) );
+		shader.aliasBuffer( "vertexJointsBuffer", graphic.buffers.at( graphic.metadata.buffers.at("vertex[joints]") ) );
+		shader.aliasBuffer( "vertexWeightsBuffer", graphic.buffers.at( graphic.metadata.buffers.at("vertex[weights]") ) );
+		shader.aliasBuffer( "vertexOutPosition", graphic.buffers.at( graphic.metadata.buffers.at("vertexSkinned") ) );
+		shader.aliasBuffer( "instance", storage.buffers.instance );
+	}
+#endif
+
 	bool bindTextures( pod::Graph& graph, uf::renderer::Graphic& graphic ) {
 		auto& storage = uf::graph::getStorage( graph );
 		bool changed = false;
@@ -333,24 +359,8 @@ namespace graphdetail {
 
 				auto& shader = graphic.material.getShader("compute", "skinning");
 
-				struct PushConstant {
-					uint32_t jointID;
-					uint32_t vertexCount;
-				};
-
-				auto& pushConstant = shader.pushConstants.front().get<PushConstant>();
-				pushConstant = {
-					.jointID = (uint32_t) primitives.front().instance.jointID,
-					.vertexCount = (uint32_t) mesh.vertex.count,
-				};
-
-				// bind buffers
-				resetBuffers( shader );
-				shader.aliasBuffer( "joint", storage.buffers.joint );
-				shader.aliasBuffer( "vertexPositionBuffer", vertexPositionBuffer );
-				shader.aliasBuffer( "vertexJointsBuffer", vertexJointsBuffer );
-				shader.aliasBuffer( "vertexWeightsBuffer", vertexWeightsBuffer );
-				shader.aliasBuffer( "vertexOutPosition", vertexOutPosition );
+				// bind buffers (and the instance that its joints are by)
+				bindSkinning( storage, graphic, mesh );
 			}
 
 			graphic.generateBottomAccelerationStructures();
@@ -463,6 +473,8 @@ namespace graphdetail {
 				shader.aliasBuffer( "light", storage.buffers.light );
 			}
 		}
+		// skinning pipeline (made again when the joints and the instances were)
+		bindSkinning( storage, graphic, mesh );
 		#endif
 	}
 

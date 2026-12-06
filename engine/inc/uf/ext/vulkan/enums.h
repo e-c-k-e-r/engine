@@ -70,9 +70,6 @@ namespace ext {
 				static const type_t GEOMETRY = VK_SHADER_STAGE_GEOMETRY_BIT;
 				static const type_t FRAGMENT = VK_SHADER_STAGE_FRAGMENT_BIT;
 				static const type_t COMPUTE = VK_SHADER_STAGE_COMPUTE_BIT;
-				static const type_t RAY_GEN = VK_SHADER_STAGE_RAYGEN_BIT_KHR;
-				static const type_t RAY_MISS = VK_SHADER_STAGE_MISS_BIT_KHR;
-				static const type_t RAY_HIT = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR;
 				static const type_t ALL_GRAPHICS = VK_SHADER_STAGE_ALL_GRAPHICS;
 				static const type_t ALL = VK_SHADER_STAGE_ALL;
 			}

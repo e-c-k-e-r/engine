@@ -181,6 +181,13 @@ namespace pod {
 				uf::renderer::Buffer giLightMask;
 				uf::renderer::Buffer giScreen;
 				uf::renderer::Buffer giDynRadiance;
+				uf::renderer::Buffer ptFilter;
+				uf::renderer::Buffer ptAux;
+				uf::renderer::Buffer ptSparse;
+				uf::renderer::Buffer ptSpecular;
+				uf::renderer::Buffer ptTemporal;
+				uf::renderer::Buffer ptEmitters;
+				uf::renderer::Buffer ptHistory;
 
 				uf::renderer::Texture2D depthPyramid;
 			} buffers;
@@ -297,6 +304,8 @@ namespace uf {
 		// What a graph keeps of its probes when it is saved (the probes as they are, one after the other), and the other way
 		bool UF_API packAmbientProbes( const pod::AmbientProbes& probes, uf::stl::vector<uint8_t>& blob );
 		bool UF_API unpackAmbientProbes( const uf::stl::vector<uint8_t>& blob, pod::AmbientProbes& probes );
+		// materials of a graph's cache, `count` of them in `bytes`; older caches (80 bytes) read as far as they go, rest default
+		uf::stl::vector<pod::Material> UF_API unpackMaterials( const uint8_t* data, size_t bytes, size_t count );
 		bool UF_API followAmbient( const pod::AmbientProbes& probes, const pod::Vector3f& position, pod::Vector3f& at, bool& valid, pod::Instance::Object& object, float step = 0.5f );
 		size_t UF_API updateLightmaps( pod::Graph::Storage&, bool upload = true );
 		void UF_API override( pod::Graph& );

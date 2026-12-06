@@ -312,6 +312,18 @@ namespace {
 	}
 }
 
+// material size in caches from before transmission, ior and thickness
+static constexpr size_t LEGACY_MATERIAL_SIZE = 80;
+static_assert( sizeof(pod::Material) >= LEGACY_MATERIAL_SIZE && offsetof(pod::Material, factorTransmission) == LEGACY_MATERIAL_SIZE, "what a material has after the fields of the cache before it is what the reader leaves as the defaults" );
+uf::stl::vector<pod::Material> uf::graph::unpackMaterials( const uint8_t* data, size_t bytes, size_t count ) {
+	uf::stl::vector<pod::Material> materials;
+	if ( count == 0 || bytes / count < LEGACY_MATERIAL_SIZE ) return materials;
+	const size_t stride = bytes / count;
+	materials.resize( count );
+	for ( size_t i = 0; i < count; ++i ) std::memcpy( &materials[i], data + i * stride, std::min( stride, sizeof(pod::Material) ) );
+	return materials;
+}
+
 void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const uf::Serializer& metadata ) {
 	const uf::stl::string extension = uf::string::lowercase( uf::io::extension( filename ) );
 #if UF_USE_GLTF
@@ -399,15 +411,16 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			uf::stl::vector<uint8_t> ioBuf;
 
 			if (uf::io::readAsBuffer(ioBuf, directory + binName)) {
-				pod::Material* rawMaterials = reinterpret_cast<pod::Material*>(ioBuf.data());
 				auto names = node["names"].as<uf::stl::vector<uf::stl::string>>();
 
 				graph.materials.reserve(names.size());
 				storage.materials.reserve(names.size());
 
-				for (size_t i = 0; i < names.size(); ++i) {
+				const auto materials = uf::graph::unpackMaterials( ioBuf.data(), ioBuf.size(), names.size() );
+				if ( materials.size() != names.size() ) UF_MSG_WARNING("The materials of {} are not whole", directory);
+				for (size_t i = 0; i < materials.size(); ++i) {
 					auto name = key + names[i];
-					storage.materials[name] = rawMaterials[i];
+					storage.materials[name] = materials[i];
 					graph.materials.emplace_back(name);
 				}
 			}

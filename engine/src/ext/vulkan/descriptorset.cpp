@@ -39,16 +39,6 @@ void ext::vulkan::DescriptorSets::record( const Graphic& graphic, const GraphicD
 		if ( shader->descriptor.stage == VK_SHADER_STAGE_COMPUTE_BIT ) {
 			if ( descriptor.bind.point == VK_PIPELINE_BIND_POINT_COMPUTE ) bound = true;
 			else continue;
-		// raytrace shaders
-		} else if (
-			shader->descriptor.stage == VK_SHADER_STAGE_RAYGEN_BIT_KHR ||
-			shader->descriptor.stage == VK_SHADER_STAGE_MISS_BIT_KHR ||
-			shader->descriptor.stage == VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR ||
-			shader->descriptor.stage == VK_SHADER_STAGE_ANY_HIT_BIT_KHR ||
-			shader->descriptor.stage == VK_SHADER_STAGE_INTERSECTION_BIT_KHR
-		) {
-			if ( descriptor.bind.point == VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR ) bound = true;
-			else continue;
 		// anything else
 		} else {
 			if ( descriptor.bind.point == VK_PIPELINE_BIND_POINT_GRAPHICS ) bound = true;
@@ -250,8 +240,7 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 		}
 
 		if ( infos.accelerationStructure.empty() ) {
-			uf::stl::string renderModeName = uf::renderer::hasRenderMode("Compute:RT", true) ? "Compute:RT" : "";
-			auto& blitter = uf::renderer::getRenderMode(renderModeName, true).getBlitter();
+			auto& blitter = uf::renderer::getRenderMode("", true).getBlitter();
 			if ( !blitter.accelerationStructures.tops.empty() ) {
 				infos.tlases.emplace_back(blitter.accelerationStructures.tops.front());
 			}

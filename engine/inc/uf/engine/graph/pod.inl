@@ -33,6 +33,15 @@ namespace pod {
 		int32_t indexCubemap = -1;
 		int32_t modeCull = -1;
 		int32_t modeAlpha = -1;
+
+		// glTF KHR_materials_transmission/_ior/_volume: share of diffuse through, ior, thickness (0 is thin)
+		// only `rt` paths follow it
+		float factorTransmission = 0.0f;
+		float factorIor = 1.5f;
+		float factorThickness = 0.0f;
+		int32_t indexTransmission = -1;
+
+		pod::Vector4f factorAbsorption = { 0, 0, 0, 0 };
 	};
 	
 	struct UF_API Texture {

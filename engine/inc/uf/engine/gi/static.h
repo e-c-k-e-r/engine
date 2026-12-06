@@ -73,6 +73,8 @@ namespace uf {
 		};
 		// redo the volume when a draw moved, came or went, until it has been still a while
 		void UF_API dynamicTouched();
+		// bumps when what is drawn moves, for what is kept of a still view (`rt.accumulate`)
+		uint64_t UF_API dynamicVersion();
 		// whether nothing that lights the field changed for IDLE_FRAMES, so passes run at 1/IDLE_SPREAD
 		constexpr uint32_t IDLE_FRAMES = 120;
 		constexpr uint32_t IDLE_SPREAD = 16;
@@ -98,6 +100,8 @@ namespace uf {
 		// Of the one mesh `meshID` is (what is called when a graph has loaded or changed one: they come after the graph is processed), or of every mesh of the graph when it is -1. Nothing is done unless
 		// `engine.scenes.gi.static` is set. Returns how many slices were made again or dropped.
 		size_t UF_API meshChanged( pod::Graph& graph, int32_t meshID = -1 );
+		// whether a material's draws are there for light: masked/blended with no albedo texture and alpha under cutoff is not (tool brushes)
+		bool UF_API stopsLight( pod::Graph::Storage& storage, int32_t materialID );
 		// uploads the grid to the shaders, true when a buffer was remade
 		bool UF_API upload( pod::Graph::Storage& storage );
 		// frames left after a grid is made in which all its surface radiance is made each frame, so the field fills

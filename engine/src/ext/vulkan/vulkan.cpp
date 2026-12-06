@@ -777,6 +777,28 @@ void ext::vulkan::render() {
 		VK_UNREGISTER_HANDLE( as.handle );
 	}
 	transient.ass.clear();
+
+	// retired: the structure first, then its memory once every frame in flight is done
+	{
+		ext::vulkan::mutex.lock();
+		auto retired = std::move( device.retired );
+		device.retired.clear();
+		ext::vulkan::mutex.unlock();
+		uf::stl::vector<ext::vulkan::Device::Retired> kept;
+		for ( auto& r : retired ) {
+			if ( r.frames > 0 ) { --r.frames; kept.emplace_back( r ); continue; }
+			if ( r.handle != VK_NULL_HANDLE ) {
+				uf::renderer::vkDestroyAccelerationStructureKHR(device, r.handle, nullptr);
+				VK_UNREGISTER_HANDLE( r.handle );
+			}
+			r.buffer.destroy(false);
+		}
+		if ( !kept.empty() ) {
+			ext::vulkan::mutex.lock();
+			device.retired.insert( device.retired.end(), kept.begin(), kept.end() );
+			ext::vulkan::mutex.unlock();
+		}
+	}
 }
 void ext::vulkan::destroy( bool soft ) {
 	soft = false;

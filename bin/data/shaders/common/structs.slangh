@@ -91,6 +91,14 @@ struct Material {
 	int indexCubemap;
 	int modeCull;
 	int modeAlpha;
+
+	// what goes through the surface (see pod::Material)
+	float factorTransmission;
+	float factorIor;
+	float factorThickness;
+	int indexTransmission;
+
+	float4 factorAbsorption;
 };
 
 struct Texture {
@@ -190,6 +198,15 @@ struct SurfaceMaterial {
 	float roughness;
 	float occlusion;
 	bool lightmapped;
+
+	// reflectance at normal incidence, from the ior (0.04 for 1.5), and the ior
+	float f0;
+	float ior;
+	// colour the surface lets through, a solid bends it and a thin one does not
+	float3 transmit;
+	bool solid;
+	// what a solid absorbs in a metre, by colour
+	float3 absorption;
 };
 
 struct Surface {
@@ -279,14 +296,34 @@ struct SettingsBloom {
 	uint padding;
 };
 struct SettingsRayTrace {
-	float2 defaultRayBounds;
-	float alphaTestOffset;
-	float padding1;
+	float maxDistance;
+	float skyLight;
+	uint accumulated;
+	uint accumulateLimit;
 
-	uint samples;
-	uint paths;
-	uint frameAccumulationMinimum;
-	uint padding2;
+	uint samples; // paths a pixel a frame
+	uint paths; // how many places a path meets
+	uint temporalLength;
+	uint lightmapsHaveGI;
+
+	float lightClearance;
+	float fireflies;
+	uint checker;
+	uint sparse;
+
+	float tail;
+	float field;
+	uint split;
+	float extrapolate;
+
+	float lagFrom;
+	float lagOver;
+	float lagKeeps;
+	float lightShare;
+	uint padding7;
+	uint calibrate;
+	uint padding8;
+	float tailGrid;
 };
 
 // shapes of the dynamic bodies for the grid: centre, shape (1 sphere, 2 box, 3 capsule along y), half extents
@@ -341,5 +378,6 @@ struct RayTracePayload {
 	uint instanceID;
 	uint primitiveID;
 	float2 attributes;
+	float t; // how far along the ray the hit is
 //	Triangle triangle;
 };

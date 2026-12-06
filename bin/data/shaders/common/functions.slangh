@@ -385,6 +385,9 @@ float3 decodeBarycentrics( float2 attributes ) {
 	);
 }
 #if DEFERRED_SAMPLING
+// surface is a ray hit (path vertex), not a frame pixel: no neighbour derivatives, no eye reflection
+static bool surfaceIsHit = false;
+static float3 surfaceEmission = float3( 0 );
 void populateSurfaceMaterial() {
 	const Material material = materials[surface.instance.materialID >= materials.getCount() ? 0 : surface.instance.materialID];
 	surface.material.albedo = material.colorBase;
@@ -392,6 +395,11 @@ void populateSurfaceMaterial() {
 	surface.material.roughness = material.factorRoughness;
 	surface.material.occlusion = material.factorOcclusion;
 	surface.material.lightmapped = false;
+	surface.material.ior = max( material.factorIor, 1.0 );
+	surface.material.f0 = ( ( surface.material.ior - 1.0 ) / ( surface.material.ior + 1.0 ) ) * ( ( surface.material.ior - 1.0 ) / ( surface.material.ior + 1.0 ) );
+	surface.material.transmit = float3( 0 );
+	surface.material.solid = false;
+	surface.material.absorption = float3( 0 );
 	surface.light = material.colorEmissive;
 
 	if ( validTextureIndex( material.indexAlbedo ) ) {
@@ -416,12 +424,13 @@ void populateSurfaceMaterial() {
 	if ( validTextureIndex( material.indexEmissive ) ) {
 		surface.light *= sampleTexture( material.indexEmissive );
 	}
+	surfaceEmission = surface.light.rgb;
 	// Cubemap
 	int cubemapIndex = -1;
 	if ( 0 <= surface.instance.cubemapID ) cubemapIndex = surface.instance.cubemapID; // instance takes priority over material
 	else if ( 0 <= material.indexCubemap ) cubemapIndex = material.indexCubemap;
 
-	if ( 0 <= cubemapIndex && surface.material.roughness < 1.0 ) {
+	if ( 0 <= cubemapIndex && surface.material.roughness < 1.0 && !surfaceIsHit ) {
 		const Texture cubemap = textures[cubemapIndex];
 
 		float3 V = normalize(surface.position.eye);
@@ -437,7 +446,7 @@ void populateSurfaceMaterial() {
 		float mipLevel = surface.material.roughness * mipLevels(int2(cubemapWidth, cubemapHeight));
 		float3 reflection = samplerCubemaps[NONUNIFORM(cubemap.index)].SampleLevel(worldR, mipLevel).rgb;
 
-		float3 F0 = lerp(float3(0.04), surface.material.albedo.rgb, surface.material.metallic);
+		float3 F0 = lerp(float3(surface.material.f0), surface.material.albedo.rgb, surface.material.metallic);
 		float cosTheta = max(dot(N, -V), 0.0);
 		float3 F = F0 + (max(float3(1.0 - surface.material.roughness), F0) - F0) * pow(1.0 - cosTheta, 5.0);
 
@@ -458,6 +467,19 @@ void populateSurfaceMaterial() {
 		float occ = sampleTexture( material.indexOcclusion ).r;
 		surface.material.occlusion = lerp(1.0, occ, material.factorOcclusion);
 	}
+#if RT
+	// share of the diffuse goes through (KHR_materials_transmission), tinted by the surface colour
+	// not for blended or masked, their alpha already lets light through
+	if ( material.factorTransmission > 0.0 && material.modeAlpha == 0 && ubo.settings.rt.samples > 0 && ubo.settings.rt.paths > 0 ) {
+		float transmission = saturate( material.factorTransmission );
+		if ( validTextureIndex( material.indexTransmission ) ) transmission *= sampleTexture( material.indexTransmission ).r;
+		transmission *= 1.0 - surface.material.metallic;
+		surface.material.transmit = surface.material.albedo.rgb * transmission;
+		surface.material.albedo.rgb *= 1.0 - transmission;
+		surface.material.solid = material.factorThickness > 0.0;
+		if ( surface.material.solid ) surface.material.absorption = material.factorAbsorption.rgb;
+	}
+#endif
 	// Normal mapping
 	if ( validTextureIndex( material.indexNormal ) && any(surface.tangent.world != float3(0)) ) {
 		const float3 mapped = mul(surface.tbn, normalize( sampleTexture( material.indexNormal ).xyz * 2.0 - float3(1.0)));
@@ -473,7 +495,7 @@ void populateSurfaceMaterial() {
 		surface.material.lightmapped = true; // light.a > 0.001;
 		float4 light = decodeRGBE( sampleTexture( surface.instance.lightmapID, surface.st.xy, 0.0 ) );
 
-		const float3 F0 = lerp(float3(0.04), surface.material.albedo.rgb, surface.material.metallic);
+		const float3 F0 = lerp(float3(surface.material.f0), surface.material.albedo.rgb, surface.material.metallic);
 		const float3 Lo = normalize(-surface.position.eye);
 		const float cosLo = max(0.0, dot(surface.normal.eye, Lo));
 		const float3 F = F0 + (max(float3(1.0 - surface.material.roughness), F0) - F0) * pow(clamp(1.0 - cosLo, 0.0, 1.0), 5.0);
@@ -613,7 +635,7 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 		const float3 c = mul( surface.object.model, float4( points[2].position, 1 ) ).xyz;
 		surface.position.world = skyPoint( surface.fragCoord, a, normalize( cross( b - a, c - a ) ) );
 	}
-	{
+	if ( !surfaceIsHit ) {
 		const float3 p = mul(inverse( surface.object.model ), float4(surface.position.world, 1)).xyz;
 	
 		const float3 a = points[0].position;
@@ -790,8 +812,10 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 		}
 	#endif
 
-		FETCH_NEIGHBOR_UV( offsetX, surface.dUvDx );
-		FETCH_NEIGHBOR_UV( offsetY, surface.dUvDy );
+		if ( !surfaceIsHit ) {
+			FETCH_NEIGHBOR_UV( offsetX, surface.dUvDx );
+			FETCH_NEIGHBOR_UV( offsetY, surface.dUvDy );
+		}
 
 		#undef FETCH_NEIGHBOR_UV
 #endif

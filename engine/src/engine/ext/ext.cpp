@@ -47,6 +47,7 @@
 #include <uf/ext/ffx/fsr.h>
 #include <uf/ext/imgui/imgui.h>
 #include <uf/ext/vall_e/vall_e.h>
+#include "raytrace/behavior.h"
 #include <uf/ext/valve/vpk.h>
 
 #if UF_USE_OPENVR && UF_USE_VULKAN
@@ -852,6 +853,11 @@ void UF_API uf::tick() {
 	/* Update entities */ {
 		UF_PROFILE_ZONE("scene tick");
 		uf::scene::tick();
+	}
+	/* The TLAS holds the matrices that the graph just made for the objects the frame draws: ticked with the scene it held the ones of the frame before, where a crate that moves is drawn in one place and its shadows are of another */ {
+		UF_PROFILE_ZONE("raytrace tick");
+		auto& scene = uf::scene::getCurrentScene();
+		if ( uf::renderer::settings::pipelines::rt && scene.hasComponent<ext::RayTraceSceneBehavior::Metadata>() ) ext::RayTraceSceneBehavior::tick( scene );
 	}
 	/* Start the async physics steps (they run while the renderer ticks) */ {
 		UF_PROFILE_ZONE("physics dispatch");

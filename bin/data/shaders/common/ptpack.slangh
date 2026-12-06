@@ -1,0 +1,17 @@
+#pragma once
+
+// history entry per pixel: frame count (5 bits, up to 31) and luminance deviation (11 bits, log)
+static const float PT_MOMENT_MIN = 1.0 / 1024.0;
+static const float PT_MOMENT_OCTAVES = 24.0;
+
+uint ptPackKept( float kept, float rms ) {
+	const uint frames = uint( clamp( kept + 0.5, 0.0, 31.0 ) );
+	const uint root = uint( saturate( ( log2( max( rms, PT_MOMENT_MIN ) ) + 10.0 ) / PT_MOMENT_OCTAVES ) * 2047.0 + 0.5 );
+	return frames | ( root << 5u );
+}
+float ptUnpackKept( uint packed ) {
+	return float( packed & 31u );
+}
+float ptUnpackRms( uint packed ) {
+	return exp2( float( ( packed >> 5u ) & 2047u ) * ( PT_MOMENT_OCTAVES / 2047.0 ) - 10.0 );
+}

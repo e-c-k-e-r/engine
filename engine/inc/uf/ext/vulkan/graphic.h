@@ -27,8 +27,6 @@ namespace ext {
 			uf::stl::vector<VkDescriptorSetLayout> descriptorSetLayouts;
 			GraphicDescriptor descriptor = {};
 
-			uf::stl::vector<VkStridedDeviceAddressRegionKHR> sbtEntries;
-
 			void initialize( const Graphic& graphic );
 			void initialize( const Graphic& graphic, const GraphicDescriptor& descriptor );
 			void record( const Graphic& graphic, VkCommandBuffer, size_t = 0, size_t = 0, size_t = 0, uint32_t constant = 0xFFFFFFFFu ) const;
@@ -117,6 +115,17 @@ namespace ext {
 			struct {
 				uf::stl::vector<uf::renderer::AccelerationStructure> bottoms;
 				uf::stl::vector<uf::renderer::AccelerationStructure> tops;
+
+				// BLASes that follow what moves (skinned, built to be refit) and what each is refit from, in order of `bottoms`
+				struct Refit {
+					VkAccelerationStructureGeometryKHR geometry{};
+					VkAccelerationStructureBuildRangeInfoKHR range{};
+				};
+				uf::stl::vector<Refit> refits;
+
+				// TLAS has room for `capacity` instances, built from the first `instances` each frame
+				size_t capacity = 0;
+				uint32_t instances = 0;
 			} accelerationStructures;
 
 			~Graphic();
@@ -131,7 +140,11 @@ namespace ext {
 			bool updateMesh( uf::Mesh& mesh );
 			// raytrace
 			void generateBottomAccelerationStructures();
-			void generateTopAccelerationStructure( const uf::stl::vector<uf::renderer::Graphic*>&, const uf::stl::vector<pod::Instance>&, const uf::stl::vector<pod::Matrix4f>&  );
+			// the scene's one TLAS, made empty with room for `capacity` so readers always have one and grown when needed
+			void initializeTopAccelerationStructure( size_t capacity );
+			void updateTopAccelerationStructure( const uf::stl::vector<uf::renderer::Graphic*>&, const uf::stl::vector<pod::Instance>&, const uf::stl::vector<pod::Matrix4f>&, const uf::stl::vector<int32_t>& notOpaque );
+			void recordBottomAccelerationStructures( VkCommandBuffer ) const;
+			void recordTopAccelerationStructure( VkCommandBuffer ) const;
 
 			void initializePipeline();
 			Pipeline& initializePipeline( const GraphicDescriptor& descriptor );

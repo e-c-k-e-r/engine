@@ -205,14 +205,22 @@ TEST(GiStatic_TheMasksAreForTheLightsThatDoNotMove, {
 	pod::Light dimmer = b; dimmer.intensity = 0; dimmer.indexMap = 7;
 	const pod::Light dimmed[] = { a, dimmer, c };
 	EXPECT_EQ( uf::gi::lightEpoch( dimmed, 3 ), epoch );
-	// a light that moves (a negative type) is a candidate wherever it is, and a sun is one whichever way it turns
+	// a light that moves (a negative type) is a candidate wherever it is, and whichever way it turns
 	pod::Light dynamic = b; dynamic.type = -2;
 	pod::Light sun = c; sun.type = 4;
-	const pod::Light withDynamic[] = { a, dynamic, sun }, withDynamicMoved[] = { a, [&]{ pod::Light d = dynamic; d.position.y += 5; return d; }(), sun };
+	const pod::Light withDynamic[] = { a, dynamic, sun }, withDynamicMoved[] = { a, [&]{ pod::Light d = dynamic; d.position.y += 5; d.direction.x += 0.3f; return d; }(), sun };
 	EXPECT_EQ( uf::gi::lightEpoch( withDynamic, 3 ), uf::gi::lightEpoch( withDynamicMoved, 3 ) );
+	// a sun not declared to move gets masks for its turn, not the engine's placement
 	pod::Light turned = sun; turned.direction.x += 0.3f;
 	const pod::Light withSunTurned[] = { a, dynamic, turned };
-	EXPECT_EQ( uf::gi::lightEpoch( withDynamic, 3 ), uf::gi::lightEpoch( withSunTurned, 3 ) );
+	EXPECT_TRUE( uf::gi::lightEpoch( withDynamic, 3 ) != uf::gi::lightEpoch( withSunTurned, 3 ) );
+	pod::Light carried = sun; carried.position.x += 40.0f; carried.range = 3.0f;
+	const pod::Light withSunCarried[] = { a, dynamic, carried };
+	EXPECT_EQ( uf::gi::lightEpoch( withDynamic, 3 ), uf::gi::lightEpoch( withSunCarried, 3 ) );
+	// and one that is declared to is a light that moves
+	pod::Light movingSun = turned; movingSun.type = -4;
+	const pod::Light withMovingSun[] = { a, dynamic, movingSun }, withMovingSunTurned[] = { a, dynamic, [&]{ pod::Light d = movingSun; d.direction.y += 0.3f; return d; }() };
+	EXPECT_EQ( uf::gi::lightEpoch( withMovingSun, 3 ), uf::gi::lightEpoch( withMovingSunTurned, 3 ) );
 	EXPECT_TRUE( uf::gi::lightEpoch( nullptr, 0 ) != 0 );
 })
 

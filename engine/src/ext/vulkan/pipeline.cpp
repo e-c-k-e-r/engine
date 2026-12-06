@@ -154,94 +154,6 @@ void ext::vulkan::Pipeline::initialize( const Graphic& graphic, const GraphicDes
 		VK_CHECK_RESULT(vkCreatePipelineLayout(device, &pPipelineLayoutCreateInfo, nullptr, &pipelineLayout));
 		VK_REGISTER_HANDLE( pipelineLayout );
 	}
-	// raytrace
-	{
-		uf::stl::vector<VkRayTracingShaderGroupCreateInfoKHR> shaderGroups;
-		for ( auto* shader : shaders ) {
-			if (!(
-				shader->descriptor.stage == VK_SHADER_STAGE_RAYGEN_BIT_KHR ||
-				shader->descriptor.stage == VK_SHADER_STAGE_MISS_BIT_KHR ||
-				shader->descriptor.stage == VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR ||
-				shader->descriptor.stage == VK_SHADER_STAGE_ANY_HIT_BIT_KHR ||
-				shader->descriptor.stage == VK_SHADER_STAGE_INTERSECTION_BIT_KHR
-			)) continue;
-			
-			size_t shaderID = static_cast<uint32_t>(shaderDescriptors.size());
-			bool isHit = shader->descriptor.stage & (VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR | VK_SHADER_STAGE_INTERSECTION_BIT_KHR);
-
-			auto& shaderGroup = shaderGroups.emplace_back();
-			shaderGroup.sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR;
-			shaderGroup.type = !isHit ? VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR : VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR;
-			shaderGroup.generalShader = !isHit ? shaderID : VK_SHADER_UNUSED_KHR;
-			
-			shaderGroup.closestHitShader = (shader->descriptor.stage & VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR) ? shaderID : VK_SHADER_UNUSED_KHR;
-			shaderGroup.anyHitShader = (shader->descriptor.stage & VK_SHADER_STAGE_ANY_HIT_BIT_KHR) ? shaderID : VK_SHADER_UNUSED_KHR;
-			shaderGroup.intersectionShader = (shader->descriptor.stage & VK_SHADER_STAGE_INTERSECTION_BIT_KHR) ? shaderID : VK_SHADER_UNUSED_KHR;
-			
-			shaderDescriptors.emplace_back(shader->descriptor);
-		}
-
-		if ( !shaderGroups.empty() ) {
-			VkRayTracingPipelineCreateInfoKHR rayTracingPipelineCI{};
-			rayTracingPipelineCI.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR;
-			rayTracingPipelineCI.stageCount = static_cast<uint32_t>(shaderDescriptors.size());
-			rayTracingPipelineCI.pStages = shaderDescriptors.data();
-			rayTracingPipelineCI.groupCount = static_cast<uint32_t>(shaderGroups.size());
-			rayTracingPipelineCI.pGroups = shaderGroups.data();
-			rayTracingPipelineCI.maxPipelineRayRecursionDepth = 1;
-			rayTracingPipelineCI.layout = pipelineLayout;
-			VK_CHECK_RESULT(vkCreateRayTracingPipelinesKHR(device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &rayTracingPipelineCI, nullptr, &pipeline));
-			VK_REGISTER_HANDLE( pipeline );
-
-			VkPhysicalDeviceRayTracingPipelinePropertiesKHR rayTracingPipelineProperties{};
-			rayTracingPipelineProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR;
-
-			VkPhysicalDeviceProperties2 deviceProperties2{};
-			deviceProperties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-			deviceProperties2.pNext = &rayTracingPipelineProperties;
-
-			vkGetPhysicalDeviceProperties2(device.physicalDevice, &deviceProperties2);
-
-			const uint32_t handleSize = rayTracingPipelineProperties.shaderGroupHandleSize;
-			const uint32_t handleSizeAligned = ALIGNED_SIZE(rayTracingPipelineProperties.shaderGroupHandleSize, rayTracingPipelineProperties.shaderGroupHandleAlignment);
-			const uint32_t groupCount = static_cast<uint32_t>(shaderGroups.size());
-			const uint32_t sbtSize = groupCount * handleSizeAligned;
-			const VkBufferUsageFlags bufferUsageFlags = VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-
-			uf::stl::vector<uint8_t> shaderHandleStorage(sbtSize);
-			VK_CHECK_RESULT(vkGetRayTracingShaderGroupHandlesKHR(device, pipeline, 0, groupCount, sbtSize, shaderHandleStorage.data()));
-
-			requestedAlignment = rayTracingPipelineProperties.shaderGroupBaseAlignment;
-			size_t raygenBufferIndex = initializeBuffer((const void*) (shaderHandleStorage.data() + handleSizeAligned * 0), handleSize, bufferUsageFlags);
-			size_t raymissBufferIndex = initializeBuffer((const void*) (shaderHandleStorage.data() + handleSizeAligned * 1), handleSize, bufferUsageFlags);
-			size_t rayhitBufferIndex = initializeBuffer((const void*) (shaderHandleStorage.data() + handleSizeAligned * 2), handleSize, bufferUsageFlags);
-			requestedAlignment = 0;
-
-			Buffer raygenBuffer = buffers[raygenBufferIndex].alias();
-			Buffer raymissBuffer = buffers[raymissBufferIndex].alias();
-			Buffer rayhitBuffer = buffers[rayhitBufferIndex].alias();
-
-			auto& raygenShaderSbtEntry = sbtEntries.emplace_back();
-			raygenShaderSbtEntry.deviceAddress = raygenBuffer.getAddress();
-			raygenShaderSbtEntry.stride = handleSizeAligned;
-			raygenShaderSbtEntry.size = handleSizeAligned;
-
-			auto& raymissShaderSbtEntry = sbtEntries.emplace_back();
-			raymissShaderSbtEntry.deviceAddress = raymissBuffer.getAddress();
-			raymissShaderSbtEntry.stride = handleSizeAligned;
-			raymissShaderSbtEntry.size = handleSizeAligned;
-
-			auto& rayhitShaderSbtEntry = sbtEntries.emplace_back();
-			rayhitShaderSbtEntry.deviceAddress = rayhitBuffer.getAddress();
-			rayhitShaderSbtEntry.stride = handleSizeAligned;
-			rayhitShaderSbtEntry.size = handleSizeAligned;
-
-			auto& raycallShaderSbtEntry = sbtEntries.emplace_back();
-			
-			return;
-		}
-	}
-
 	// Compute
 	for ( auto* shader : shaders ) {
 		if ( shader->descriptor.stage != VK_SHADER_STAGE_COMPUTE_BIT ) continue;
@@ -434,20 +346,6 @@ void ext::vulkan::Pipeline::record( const Graphic& graphic, VkCommandBuffer comm
 				bound = true;
 			} else {
 				bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
-				continue;
-			}
-		// raytrace shaders
-		} else if (
-			shader->descriptor.stage == VK_SHADER_STAGE_RAYGEN_BIT_KHR ||
-			shader->descriptor.stage == VK_SHADER_STAGE_MISS_BIT_KHR ||
-			shader->descriptor.stage == VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR ||
-			shader->descriptor.stage == VK_SHADER_STAGE_ANY_HIT_BIT_KHR ||
-			shader->descriptor.stage == VK_SHADER_STAGE_INTERSECTION_BIT_KHR
-		) {
-			if ( descriptor.bind.point == VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR ) {
-				bound = true;
-			} else {
-				bindPoint = VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR;
 				continue;
 			}
 		// anything else

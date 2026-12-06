@@ -231,7 +231,7 @@ void ext::vulkan::BaseRenderMode::_record() {
 		imageMemoryBarrier.subresourceRange.layerCount = 1;
 		imageMemoryBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 
-		uf::stl::vector<RenderMode*> layers = ext::vulkan::getRenderModes(uf::stl::vector<uf::stl::string>{"Deferred", "Compute:RT", "RenderTarget"}, false);
+		uf::stl::vector<RenderMode*> layers = ext::vulkan::getRenderModes(uf::stl::vector<uf::stl::string>{"Deferred", "RenderTarget"}, false);
 
 		float depthClear = uf::matrix::reverseInfiniteProjection ? 0.0f : 1.0f;
 		for ( auto graphic : graphics ) {

@@ -307,6 +307,8 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 
 		blitter.initialize( "Swapchain" );
 		blitter.initializeMesh( mesh );
+		// scene TLAS is the blitter's: empty so shading has one before the scene has anything
+		if ( settings::pipelines::rt && ( blitter.accelerationStructures.tops.empty() || blitter.accelerationStructures.tops[0].handle == VK_NULL_HANDLE ) ) blitter.initializeTopAccelerationStructure( 16384 );
 
 		{
 			uf::stl::string vertexShaderFilename = uf::io::root+"/shaders/display/renderTarget/vert.spv";
@@ -429,6 +431,43 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			}
 		}
 		
+		// paths for one pixel in `rt.sparse` by `rt.sparse` (ptPathsPass, display/pt/paths.comp.slang) before the shading, which gathers them
+		// a shader of its own like the GI's passes, same header
+		if ( settings::pipelines::rt && msaa <= 1 && metadata.eyes == 1 && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 && uf::config["engine"]["scenes"]["rt"]["sparse"].as<size_t>( 1 ) > 1 ) {
+			const bool giPaths = uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false );
+			blitter.material.attachShader(uf::io::resolveURI(uf::io::root+( giPaths ? "/shaders/display/pt/paths.gi.comp.spv" : "/shaders/display/pt/paths.comp.spv" )), uf::renderer::enums::Shader::COMPUTE, "pt-paths");
+			auto& shader = blitter.material.getShader("compute", "pt-paths");
+			const size_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(512);
+			const size_t maxTexturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(128);
+			shader.setSpecializationConstants({
+				{ "TEXTURES", maxTextures2D },
+				{ "CUBEMAPS", maxTexturesCube },
+			});
+			shader.setDescriptorCounts({
+				{ "samplerTextures", maxTextures2D },
+				{ "samplerCubemaps", maxTexturesCube },
+			});
+			shader.aliasAttachment("id", this);
+		#if BARYCENTRIC
+			#if !BARYCENTRIC_CALCULATE
+				shader.aliasAttachment("bary", this);
+			#endif
+		#else
+			shader.aliasAttachment("uv", this);
+			shader.aliasAttachment("normal", this);
+		#endif
+			shader.aliasAttachment("depth", this, VK_IMAGE_LAYOUT_GENERAL);
+			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
+			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
+			shader.aliasAttachment("motion", this, VK_IMAGE_LAYOUT_GENERAL);
+		}
+
+		if ( settings::pipelines::rt && msaa <= 1 && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 && uf::config["engine"]["scenes"]["rt"]["filter"].as<size_t>( 0 ) > 0 ) {
+			blitter.material.attachShader(uf::io::resolveURI(uf::io::root+"/shaders/display/pt/filter.comp.spv"), uf::renderer::enums::Shader::COMPUTE, "pt-filter");
+			auto& shader = blitter.material.getShader("compute", "pt-filter");
+			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
+		}
+
 		if ( settings::pipelines::bloom ) {
 			uf::stl::string computeShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/display/bloom/down.comp.spv");
 			blitter.material.attachShader(computeShaderFilename, uf::renderer::enums::Shader::COMPUTE, "bloom-down");
@@ -643,7 +682,15 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		}
 	}
 
-	for ( const char* shaderName : { "deferred", "deferred-gi", "gi" } ) if ( blitter.material.hasShader("compute", shaderName) ) {
+	if ( blitter.material.hasShader("compute", "pt-filter") ) {
+		auto& shader = blitter.material.getShader("compute", "pt-filter");
+		shader.metadata.aliases.buffers.clear();
+		shader.aliasBuffer( "ptTemporal", storage.buffers.ptTemporal );
+		shader.aliasBuffer( "ptFilter", storage.buffers.ptFilter );
+		shader.aliasBuffer( "ptAux", storage.buffers.ptAux );
+	}
+
+	for ( const char* shaderName : { "deferred", "deferred-gi", "gi", "pt-paths" } ) if ( blitter.material.hasShader("compute", shaderName) ) {
 		auto& shader = blitter.material.getShader("compute", shaderName);
 
 		shader.metadata.aliases.buffers.clear();
@@ -670,6 +717,12 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		if ( shader.hasStorageAt( 36 ) ) shader.aliasBuffer( "giDynRadiance", storage.buffers.giDynRadiance );
 		if ( shader.hasStorageAt( 37 ) ) shader.aliasBuffer( "giScreen", storage.buffers.giScreen );
 		if ( shader.hasStorageAt( 38 ) ) shader.aliasBuffer( "giLightMask", storage.buffers.giLightMask );
+		if ( shader.hasStorageAt( 39 ) ) shader.aliasBuffer( "ptHistory", storage.buffers.ptHistory );
+		if ( shader.hasStorageAt( 40 ) ) shader.aliasBuffer( "ptTemporal", storage.buffers.ptTemporal );
+		if ( shader.hasStorageAt( 41 ) ) shader.aliasBuffer( "ptAux", storage.buffers.ptAux );
+		if ( shader.hasStorageAt( 42 ) ) shader.aliasBuffer( "ptEmitters", storage.buffers.ptEmitters );
+		if ( shader.hasStorageAt( 43 ) ) shader.aliasBuffer( "ptSparse", storage.buffers.ptSparse );
+		if ( shader.hasStorageAt( 44 ) ) shader.aliasBuffer( "ptSpecular", storage.buffers.ptSpecular );
 	}
 
 	// (re)initialize pipelines
@@ -702,6 +755,22 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 					blitter.update( passes );
 				}
 			}
+		}
+
+		if ( blitter.material.hasShader("compute", "pt-filter") ) {
+			descriptor.aux = {};
+			descriptor.pipeline = "pt-filter";
+			descriptor.subpass = 0;
+			descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
+			blitter.update( descriptor );
+		}
+
+		if ( blitter.material.hasShader("compute", "pt-paths") ) {
+			descriptor.aux = {};
+			descriptor.pipeline = "pt-paths";
+			descriptor.subpass = 0;
+			descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
+			blitter.update( descriptor );
 		}
 
 		if ( settings::pipelines::bloom ) {
@@ -814,6 +883,25 @@ void ext::vulkan::DeferredRenderMode::tick() {
 		if ( storage.buffers.giScreen.update( nullptr, VkDeviceSize( ( width + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) * VkDeviceSize( ( height + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) * 16 ) ) rebuild = true;
 	}
 
+	// path history of a still view (`rt.accumulate`): a float per channel per pixel kept across frames, a buffer not an image since render target images are cleared each frame
+	// a larger frame is a new buffer, shaders are bound again
+	if ( uf::renderer::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && storage.buffers.ptHistory.buffer && uf::config["engine"]["scenes"]["rt"]["accumulate"].as<bool>( false ) ) {
+		if ( storage.buffers.ptHistory.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
+	}
+
+	if ( uf::renderer::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && storage.buffers.ptTemporal.buffer && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 ) {
+		if ( storage.buffers.ptTemporal.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 32 ) ) rebuild = true;
+		if ( storage.buffers.ptFilter.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
+		if ( storage.buffers.ptAux.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 4 ) ) rebuild = true;
+		if ( storage.buffers.ptSpecular.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
+		// the pass that makes paths for some pixels: 16 bytes for each of the n by n of the frame
+		const size_t screen = std::clamp<size_t>( uf::config["engine"]["scenes"]["rt"]["sparse"].as<size_t>( 1 ), 1, 4 );
+		if ( screen > 1 ) {
+			const VkDeviceSize cellsX = ( width + screen - 1 ) / screen, cellsY = ( height + screen - 1 ) / screen;
+			if ( storage.buffers.ptSparse.update( nullptr, ( cellsX * cellsY + ( ( cellsX + 15 ) / 16 ) * ( ( cellsY + 15 ) / 16 ) ) * 16 ) ) rebuild = true;
+		}
+	}
+
 	// rebuild rendertarget
 	if ( resized ) {
 		this->resized = false;
@@ -849,6 +937,10 @@ void ext::vulkan::DeferredRenderMode::render() {
 	{
 		VkQueue queue = device->getQueue( QueueEnum::GRAPHICS );
 		auto lock = device->lockQueue( queue );
+		// TLAS is built here from the copied instance buffer, one not copied names a missing BLAS
+		ext::vulkan::Device::UploadsSubmit uploads;
+		// draw and shade also read the buffers copied into: the TLAS and the objects' matrices must agree
+		if ( settings::pipelines::rt ) device->submitAfterUploads( submitInfo, uploads, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT );
 		VkResult res = vkQueueSubmit( queue, 1, &submitInfo, fences[states::currentBuffer]);
 		VK_CHECK_QUEUE_CHECKPOINT( queue, res );
 	}
@@ -1039,6 +1131,19 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				);
 			}
 
+			// acceleration structures that follow what moves (skinned, refit from this frame's skinning) and the scene's from the host's instances
+			if ( settings::pipelines::rt ) {
+				VkMemoryBarrier skinned = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+				skinned.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+				skinned.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+				vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1, &skinned, 0, nullptr, 0, nullptr );
+				for ( auto graphic : graphics ) {
+					if ( graphic->descriptor.renderMode != this->getName() ) continue;
+					graphic->recordBottomAccelerationStructures( commandBuffer );
+				}
+				blitter.recordTopAccelerationStructure( commandBuffer );
+			}
+
 			// pre-renderpass commands
 			VK_COMMAND_BUFFER_CALLBACK( CALLBACK_BEGIN, commandBuffer, frame, {
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "callback[begin]" );
@@ -1180,7 +1285,29 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 					vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &giDone, 0, nullptr, 0, nullptr );
 				}
 
-				// dispatch compute shader				
+				// paths of one pixel in `rt.sparse` by `rt.sparse`, before the shading
+				if ( blitter.material.hasShader("compute", "pt-paths") ) {
+					const uint32_t screen = std::clamp<uint32_t>( uf::config["engine"]["scenes"]["rt"]["sparse"].as<size_t>( 1 ), 2, 4 );
+					VkMemoryBarrier pathsBarrier = {};
+					pathsBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+					pathsBarrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+					pathsBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+					vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &pathsBarrier, 0, nullptr, 0, nullptr );
+					ext::vulkan::GraphicDescriptor pathsDescriptor = descriptor;
+					pathsDescriptor.pipeline = "pt-paths";
+					pathsDescriptor.bind.width = ( width + screen - 1 ) / screen;
+					pathsDescriptor.bind.height = ( height + screen - 1 ) / screen;
+					pathsDescriptor.bind.depth = 1;
+					device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "pt[paths]" );
+					blitter.record(commandBuffer, pathsDescriptor, 0, 0, frame);
+					this->gpuMark( commandBuffer, frame, "pt paths" );
+					VkMemoryBarrier pathsDone = {};
+					pathsDone.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+					pathsDone.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+					pathsDone.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+					vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &pathsDone, 0, nullptr, 0, nullptr );
+				}
+
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "deferred" );
 				blitter.record(commandBuffer, descriptor, 0, 0, frame);
 				this->gpuMark( commandBuffer, frame, "deferred shading" );
@@ -1188,6 +1315,33 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				// transition attachments back to shader read layouts
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
 				::transitionAttachmentsFrom( this, shader, commandBuffer, frame );
+			}
+
+			// filter of the paths' light: a pass per tap spread (1, 2, 4 pixels apart), the last puts the light in the frame
+			if ( blitter.material.hasShader("compute", "pt-filter") ) {
+				auto& shader = blitter.material.getShader("compute", "pt-filter");
+				ext::vulkan::GraphicDescriptor descriptor = blitter.descriptor;
+				descriptor.renderMode = "";
+				descriptor.pipeline = "pt-filter";
+				descriptor.bind.width = width;
+				descriptor.bind.height = height;
+				descriptor.bind.depth = metadata.eyes;
+				descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
+				descriptor.subpass = 0;
+
+				::computeBarrier( commandBuffer );
+				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
+				::transitionAttachmentsTo( this, shader, commandBuffer, frame );
+				const uint32_t passes = std::min<uint32_t>( uf::config["engine"]["scenes"]["rt"]["filter"].as<size_t>( 0 ), 3 );
+				for ( uint32_t pass = 0; pass < passes; ++pass ) {
+					descriptor.constant = pass | ( pass + 1 == passes ? 0x100u : 0u );
+					device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "pt[filter]" );
+					blitter.record( commandBuffer, descriptor );
+					::computeBarrier( commandBuffer );
+				}
+				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
+				::transitionAttachmentsFrom( this, shader, commandBuffer, frame );
+				this->gpuMark( commandBuffer, frame, "pt filter" );
 			}
 
 			// construct depth pyramid, forward writes blended depth which hides nothing, next frame culls by it

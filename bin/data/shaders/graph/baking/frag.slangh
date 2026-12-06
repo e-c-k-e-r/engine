@@ -127,6 +127,7 @@ void main( FragmentInput input, uint primitiveID : SV_PrimitiveID ) {
 	surface.material.metallic = material.factorMetallic;
 	surface.material.roughness = material.factorRoughness;
 	surface.material.occlusion = material.factorOcclusion;
+	surface.material.f0 = 0.04;
 	surface.light = material.colorEmissive;
 
 	// Emissive mapping

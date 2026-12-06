@@ -255,6 +255,13 @@ void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements
 		if ( !storage.buffers.giDynRadiance.buffer ) storage.buffers.giDynRadiance.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giLightMask.buffer ) storage.buffers.giLightMask.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 		if ( !storage.buffers.giScreen.buffer ) storage.buffers.giScreen.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.ptHistory.buffer ) storage.buffers.ptHistory.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.ptEmitters.buffer ) storage.buffers.ptEmitters.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.ptTemporal.buffer ) storage.buffers.ptTemporal.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.ptFilter.buffer ) storage.buffers.ptFilter.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.ptAux.buffer ) storage.buffers.ptAux.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.ptSparse.buffer ) storage.buffers.ptSparse.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
+		if ( !storage.buffers.ptSpecular.buffer ) storage.buffers.ptSpecular.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE );
 	}
 #endif
 }
@@ -337,6 +344,30 @@ bool uf::graph::changedWithin( pod::Graph::Storage& storage, const pod::Vector4f
 	}
 	return false;
 }
+#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+// The draws that glow (a material with an emission, that is not of the sky, nor skinned: where its triangles are is not known to the paths, which are of the bind pose, so what moves with a skin is found by chance only), for the paths
+// that pick one to light a place by (see `ptEmitterSample` in pt.slangh). The first of the 16 bytes is how many there are, and the weight of them all (the sum of what each triangle gives); each of them is its instance, its triangles, the
+// weight of it and of those before it (the weight of a triangle is the luminance of what it glows with). A scene has few of them: the most that are kept is `EMITTERS`. True when the buffer had to be made again
+static constexpr size_t EMITTERS = 4096;
+static bool updateEmitters( pod::Graph::Storage& storage, const uf::stl::vector<pod::Instance>& instances, const uf::stl::vector<uint32_t>& triangles, const uf::stl::vector<pod::Material>& materials, const uf::stl::vector<pod::Instance::Object>& objects ) {
+	struct Emitter { uint32_t instance, triangles; float cumulative, weight; };
+	uf::stl::vector<Emitter> list( 1, Emitter{ 0, 0, 0.0f, 0.0f } );
+	float total = 0.0f;
+	for ( size_t i = 0; i < instances.size() && i < triangles.size() && list.size() <= EMITTERS; ++i ) {
+		const auto& instance = instances[i];
+		if ( triangles[i] == 0 || instance.jointID >= 0 || instance.materialID >= materials.size() ) continue;
+		if ( instance.objectID < objects.size() && objects[instance.objectID].sky != 0 ) continue;
+		const auto& e = materials[instance.materialID].colorEmissive;
+		const float weight = 0.2126f * e.x + 0.7152f * e.y + 0.0722f * e.z;
+		if ( !( weight > 0.0f ) || !std::isfinite( weight ) ) continue;
+		total += weight * float( triangles[i] );
+		list.push_back( Emitter{ uint32_t( i ), triangles[i], total, weight } );
+	}
+	if ( !uf::config["engine"]["scenes"]["rt"]["emitters"].as<bool>( true ) ) { list.resize( 1 ); total = 0.0f; }
+	list[0] = Emitter{ uint32_t( list.size() - 1 ), 0, total, 0.0f };
+	return storage.buffers.ptEmitters.update( (const void*) list.data(), list.size() * sizeof(Emitter) );
+}
+#endif
 bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	std::lock_guard<std::mutex> lock(*storage.mutex);
 	bool rebuild = false;
@@ -348,6 +379,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Material>, materials);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Texture>, textures);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::DrawCommand>, drawCommands);
+	STATIC_THREAD_LOCAL(uf::stl::vector<uint32_t>, emitterTriangles);
 
 	storage.changed.spheres.clear();
 	storage.changed.all = false;
@@ -564,7 +596,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 						auto entityIt = storage.entities.map.find( keyedID( grouped[strideIndex].objectID ) );
 						if ( entityIt != storage.entities.map.end() && entityIt->second ) {
 							auto& entity = *entityIt->second;
-							if ( !( entity.getName() == "worldspawn" || entity.getName() == "skybox" || entity.getComponent<uf::Serializer>()["gi"]["static"].as<bool>( false ) ) ) {
+							if ( !( entity.getName() == "worldspawn" || entity.getName() == "skybox" || entity.getComponent<uf::Serializer>()["gi"]["static"].as<bool>( false ) ) && uf::gi::stopsLight( storage, grouped[strideIndex].materialID ) ) {
 								dynamicInstances.emplace_back( uint32_t( instances.size() ) );
 								dynamicTriangles.emplace_back( primitive.drawCommand.indices / 3 );
 							}
@@ -574,6 +606,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 
 					auto& p = storage.flattenedPrimitives.emplace_back( primitive );
 					p.instance = instances.emplace_back( grouped[strideIndex] );
+					emitterTriangles.emplace_back( primitive.drawCommand.indices / 3 );
 					addresses.emplace_back( primitive.addresses );
 				}
 			}
@@ -610,6 +643,9 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 		rebuild = storage.buffers.lodMetadata.update( (const void*) lodMetadata.data(), lodMetadata.size() * sizeof(pod::LODMetadata) ) || rebuild;
 		rebuild = storage.buffers.material.update( (const void*) materials.data(), materials.size() * sizeof(pod::Material) ) || rebuild;
 		rebuild = storage.buffers.texture.update( (const void*) textures.data(), textures.size() * sizeof(pod::Texture) ) || rebuild;
+#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+		rebuild = updateEmitters( storage, instances, emitterTriangles, materials, tickCache.objects ) || rebuild;
+#endif
 #if !UF_ENV_DREAMCAST
 		rebuild = uf::gi::upload( storage ) || rebuild;
 		rebuild = uf::gi::dynamics( storage, dynamicInstances, dynamicTriangles ) || rebuild;
@@ -636,7 +672,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 		if ( uf::renderer::hasRenderMode("", true) ) {
 			auto& renderMode = uf::renderer::getRenderMode("", true);
 			auto& blitter = renderMode.getBlitter();
-			for ( const char* shaderName : { "deferred", "deferred-gi", "gi" } ) if ( blitter.material.hasShader("compute", shaderName) || blitter.material.hasShader("fragment", shaderName) ) {
+			for ( const char* shaderName : { "deferred", "deferred-gi", "gi", "pt-paths" } ) if ( blitter.material.hasShader("compute", shaderName) || blitter.material.hasShader("fragment", shaderName) ) {
 				auto& shader = blitter.material.getShader(blitter.material.hasShader("compute", shaderName) ? "compute" : "fragment", shaderName);
 
 				shader.metadata.aliases.buffers.clear();
@@ -661,7 +697,14 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 				if ( shader.hasStorageAt( 35 ) ) shader.aliasBuffer( "giDynamic", storage.buffers.giDynamic );
 				if ( shader.hasStorageAt( 36 ) ) shader.aliasBuffer( "giDynRadiance", storage.buffers.giDynRadiance );
 				if ( shader.hasStorageAt( 37 ) ) shader.aliasBuffer( "giScreen", storage.buffers.giScreen );
+				// (in the order of the bindings: the buffers are matched to them by it)
 				if ( shader.hasStorageAt( 38 ) ) shader.aliasBuffer( "giLightMask", storage.buffers.giLightMask );
+				if ( shader.hasStorageAt( 39 ) ) shader.aliasBuffer( "ptHistory", storage.buffers.ptHistory );
+				if ( shader.hasStorageAt( 40 ) ) shader.aliasBuffer( "ptTemporal", storage.buffers.ptTemporal );
+				if ( shader.hasStorageAt( 41 ) ) shader.aliasBuffer( "ptAux", storage.buffers.ptAux );
+				if ( shader.hasStorageAt( 42 ) ) shader.aliasBuffer( "ptEmitters", storage.buffers.ptEmitters );
+				if ( shader.hasStorageAt( 43 ) ) shader.aliasBuffer( "ptSparse", storage.buffers.ptSparse );
+				if ( shader.hasStorageAt( 44 ) ) shader.aliasBuffer( "ptSpecular", storage.buffers.ptSpecular );
 			}
 		}
 	#endif
@@ -682,6 +725,7 @@ void uf::graph::aggregate( uf::Object& object, pod::Graph::Storage& storage ) {
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Material>, materials);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Texture>, textures);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::DrawCommand>, drawCommands);
+	STATIC_THREAD_LOCAL(uf::stl::vector<uint32_t>, emitterTriangles);
 
 	auto entities = object.as<uf::Scene>().getGraph();
 	for ( auto entity : entities ) {
@@ -711,6 +755,7 @@ void uf::graph::aggregate( uf::Object& object, pod::Graph::Storage& storage ) {
 			if ( mat.indexEmissive >= 0 ) mat.indexEmissive += offsetTextures;
 			if ( mat.indexOcclusion >= 0 ) mat.indexOcclusion += offsetTextures;
 			if ( mat.indexMetallicRoughness >= 0 ) mat.indexMetallicRoughness += offsetTextures;
+			if ( mat.indexTransmission >= 0 ) mat.indexTransmission += offsetTextures;
 			materials.emplace_back( mat );
 		}
 
@@ -730,6 +775,7 @@ void uf::graph::aggregate( uf::Object& object, pod::Graph::Storage& storage ) {
 
 				drawCommands.emplace_back( primitive.drawCommand );
 				instances.emplace_back( primitive.instance );
+				emitterTriangles.emplace_back( primitive.drawCommand.indices / 3 );
 				lodMetadata.emplace_back( primitive.lod );
 				addresses.emplace_back( primitive.addresses );
 			}
@@ -744,6 +790,9 @@ void uf::graph::aggregate( uf::Object& object, pod::Graph::Storage& storage ) {
 	rebuild = storage.buffers.material.update( (const void*) materials.data(), materials.size() * sizeof(pod::Material) ) || rebuild;
 	rebuild = storage.buffers.texture.update( (const void*) textures.data(), textures.size() * sizeof(pod::Texture) ) || rebuild;
 	rebuild = storage.buffers.object.update( (const void*) objects.data(), objects.size() * sizeof(pod::Instance::Object) ) || rebuild;
+#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+	rebuild = updateEmitters( storage, instances, emitterTriangles, materials, objects ) || rebuild;
+#endif
 	storage.tickCache.uploadedValid = false;
 
 	if ( !joints.empty() ) {
@@ -908,6 +957,13 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 		storage.buffers.giDynamic.destroy(true);
 		storage.buffers.giLightMask.destroy(true);
 		storage.buffers.giScreen.destroy(true);
+		storage.buffers.ptHistory.destroy(true);
+		storage.buffers.ptTemporal.destroy(true);
+		storage.buffers.ptFilter.destroy(true);
+		storage.buffers.ptAux.destroy(true);
+		storage.buffers.ptSparse.destroy(true);
+		storage.buffers.ptSpecular.destroy(true);
+		storage.buffers.ptEmitters.destroy(true);
 		storage.buffers.giDynRadiance.destroy(true);
 		storage.buffers.depthPyramid.destroy(true);
 	}

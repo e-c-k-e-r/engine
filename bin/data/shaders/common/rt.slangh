@@ -1,14 +1,87 @@
 // RT
 #include "gi.slangh"
+#include "ptpack.slangh"
 
 static RayTracePayload payload;
 
-// ray queries (inline ray tracing) are used rather than a separate trace pipeline, so this works from compute
+// the numbers a path uses (the stop of a ray by what it meets is by chance too: see rtStopsAt)
+static uint ptState;
+
+uint ptHash( uint v ) {
+	const uint state = v * 747796405u + 2891336453u;
+	const uint word = ( ( state >> ( ( state >> 28u ) + 4u ) ) ^ state ) * 277803737u;
+	return ( word >> 22u ) ^ word;
+}
+void ptSeed( float2 pixel, uint frame ) {
+	ptState = ptHash( uint( pixel.x ) ^ ( uint( pixel.y ) << 16u ) ) ^ ptHash( frame * 0x9E3779B9u + 0x85EBCA6Bu );
+}
+float ptRand() {
+	ptState = ptHash( ptState );
+	return float( ptState >> 8u ) * ( 1.0 / 16777216.0 );
+}
+
+static bool rtStochasticAlpha = false;
+
+// uv of a hit point, false for a draw with no texcoords
+bool rtUV( uint instanceID, uint primitiveID, float2 attributes, out float2 uv ) {
+	uv = float2( 0 );
+	const InstanceAddresses instanceAddresses = addresses[instanceID];
+	if ( !isValidAddress( instanceAddresses.index ) || !isValidAddress( instanceAddresses.uv ) ) return false;
+	const DrawCommand drawCommand = ((DrawCommand*) instanceAddresses.indirect)[instanceAddresses.drawID];
+	const uint triangleID = primitiveID + (drawCommand.indexID / 3);
+	uint* indexBuffer = (uint*) instanceAddresses.index;
+	const uint3 indices = uint3( indexBuffer[triangleID*3+0], indexBuffer[triangleID*3+1], indexBuffer[triangleID*3+2] ) + drawCommand.vertexID;
+	float* uvBuffer = (float*) instanceAddresses.uv;
+	const float2 uv0 = float2( uvBuffer[indices.x*2+0], uvBuffer[indices.x*2+1] );
+	const float2 uv1 = float2( uvBuffer[indices.y*2+0], uvBuffer[indices.y*2+1] );
+	const float2 uv2 = float2( uvBuffer[indices.z*2+0], uvBuffer[indices.z*2+1] );
+	uv = wrap( uv0 * ( 1.0 - attributes.x - attributes.y ) + uv1 * attributes.x + uv2 * attributes.y );
+	return true;
+}
+
+// clear thin glass doesn't stop shadow or glow rays, paths go through it
+static const float RT_CLEAR_GLASS = 0.15;
+bool rtIsClearGlass( Material material ) {
+	return material.factorTransmission > 0.0 && material.factorThickness <= 0.0 && material.factorRoughness <= RT_CLEAR_GLASS && material.modeAlpha == 0;
+}
+
+bool rtGlassThrough( uint instanceID, uint primitiveID, float2 attributes, bool light, out float3 through ) {
+	through = float3( 1 );
+	const Material material = materials[instances[instanceID].materialID];
+	if ( !( material.factorTransmission > 0.0 && material.modeAlpha == 0 ) ) return false;
+	const bool solid = material.factorThickness > 0.0;
+	if ( solid ? !light : material.factorRoughness > RT_CLEAR_GLASS ) return false;
+	const float ior = max( material.factorIor, 1.0 ), f0 = ( ior - 1.0 ) / ( ior + 1.0 );
+	float3 color = material.colorBase.rgb;
+	float transmission = material.factorTransmission;
+	float2 uv;
+	if ( ( validTextureIndex( material.indexAlbedo ) || validTextureIndex( material.indexTransmission ) ) && rtUV( instanceID, primitiveID, attributes, uv ) ) {
+		if ( validTextureIndex( material.indexAlbedo ) ) color *= sampleTexture( material.indexAlbedo, uv, 0.0 ).rgb;
+		if ( validTextureIndex( material.indexTransmission ) ) transmission *= sampleTexture( material.indexTransmission, uv, 0.0 ).r;
+	}
+	through = color * saturate( transmission * ( 1.0 - material.factorMetallic ) ) * ( 1.0 - f0 * f0 );
+	if ( solid ) through *= exp( -0.5 * material.factorAbsorption.rgb * material.factorThickness );
+	return true;
+}
+
+// whether a ray stops at a triangle, not for masked or blended materials under half alpha
+bool rtStopsAt( uint instanceID, uint primitiveID, float2 attributes ) {
+	const Instance instance = instances[instanceID];
+	const Material material = materials[instance.materialID];
+	if ( material.modeAlpha != 1 && material.modeAlpha != 2 ) return true;
+
+	float alpha = material.colorBase.a;
+	float2 uv;
+	if ( validTextureIndex( material.indexAlbedo ) && rtUV( instanceID, primitiveID, attributes, uv ) ) alpha = sampleTexture( material.indexAlbedo, uv, 0.0 ).a;
+	if ( material.modeAlpha == 2 ) return alpha >= abs( material.factorAlphaCutoff );
+	return rtStochasticAlpha ? ptRand() < alpha : alpha >= 0.5;
+}
+
+// inline ray query (works from compute); `payload` has instance, triangle, barycentrics, distance
 void trace( Ray ray, float tMin, float tMax ) {
 	uint cullMask = 0xFF;
 
 	payload.hit = false;
-	surface.position.eye.z = tMax;
 
 	RayDesc desc;
 	desc.Origin = ray.origin;
@@ -16,152 +89,588 @@ void trace( Ray ray, float tMin, float tMax ) {
 	desc.Direction = ray.direction;
 	desc.TMax = tMax;
 
-	RayQuery<RAY_FLAG_FORCE_OPAQUE> rayQuery;
+	RayQuery<RAY_FLAG_NONE> rayQuery;
 	rayQuery.TraceRayInline(tlas, RAY_FLAG_NONE, cullMask, desc);
 
-	while ( rayQuery.Proceed() );
+	while ( rayQuery.Proceed() ) {
+		if ( rayQuery.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && rtStopsAt( rayQuery.CandidateInstanceID(), rayQuery.CandidatePrimitiveIndex(), rayQuery.CandidateTriangleBarycentrics() ) ) rayQuery.CommitNonOpaqueTriangleHit();
+	}
 
 	payload.hit = rayQuery.CommittedStatus() != COMMITTED_NOTHING;
 	payload.instanceID = rayQuery.CommittedRayInstanceCustomIndex(); // rayQuery.CommittedRayInstanceId();
 	payload.primitiveID = rayQuery.CommittedPrimitiveIndex();
 	payload.attributes = rayQuery.CommittedTriangleBarycentrics();
-}
-void trace( Ray ray, float tMin ) {
-	trace( ray, tMin, ubo.settings.rt.defaultRayBounds.y );
+	payload.t = rayQuery.CommittedRayT();
 }
 
-void trace( Ray ray ) {
-	trace( ray, ubo.settings.rt.defaultRayBounds.x, ubo.settings.rt.defaultRayBounds.y );
-}
+#include "pt.slangh"
 
 float4 traceStep( Ray ray ) {
-	Surface previousSurface = surface;
-	float eyeDepth = 0;
-	float4 outFrag = float4(0);
-
-	// initial condition
-	{
-		trace( ray );
-
-		if ( payload.hit ) {
-			populateSurface( payload );
-			directLighting();
-		} else if (  0 <= ubo.settings.lighting.indexSkybox && ubo.settings.lighting.indexSkybox < CUBEMAPS ) {
-			surface.fragment = samplerCubemaps[ubo.settings.lighting.indexSkybox].SampleLevel( ray.direction, 0 );
-			surface.fragment.a = 4096;
-			surface.position.eye.z /= 8;
-		} else {
-			surface.fragment = float4(ubo.settings.lighting.ambient.rgb, 0.5);
-		}
-	#if FOG
-		fog( ray, surface.fragment.rgb, surface.fragment.a );
-	#endif
-		outFrag = surface.fragment;
-		eyeDepth = surface.position.eye.z;
-	}
-
+	const Surface previousSurface = surface;
+	const PtLobe none = {};
+	const float3 radiance = ptRadiance( ray, max( ubo.settings.rt.paths, 1u ), 0.0, none, false );
 	surface = previousSurface;
-	return outFrag;
+	return float4( radiance, 1.0 );
 }
 
+// shadow ray to the light, a sun's goes the way its light travels
 float shadowFactorRT( Light light, float def ) {
-	Ray ray;
-	ray.origin = surface.position.world;
-	ray.direction = light.position - ray.origin;
-
-	float tMin = ubo.settings.rt.defaultRayBounds.x;
-	float tMax = length(ray.direction) - ubo.settings.rt.defaultRayBounds.x;
-	
-	ray.direction = normalize(ray.direction);
-
-	uint cullMask = 0xFF;
-
-	RayDesc desc;
-	desc.Origin = ray.origin;
-	desc.TMin = tMin;
-	desc.Direction = ray.direction;
-	desc.TMax = tMax;
-
-	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER> rayQuery;
-	rayQuery.TraceRayInline(tlas, RAY_FLAG_NONE, cullMask, desc);
-
-	while ( rayQuery.Proceed() );
-
-	return rayQuery.CommittedStatus() == COMMITTED_NOTHING ? 1.0 : 0.0;
+	const float3 P = surface.position.world;
+	float3 direction;
+	float tMax;
+	if ( isDirectional( light ) ) {
+		direction = -normalize( light.direction );
+		tMax = ubo.settings.rt.maxDistance;
+	} else {
+		const float3 toLight = light.position - P;
+		const float distance = length( toLight );
+		direction = toLight / max( distance, 1.0e-6 );
+		tMax = distance - ubo.settings.rt.lightClearance;
+	}
+	const float off = ptOffset( length( P - surface.ray.origin ) );
+	return luma( transmittanceRT( P + surface.normal.world * off, direction, tMax, true ) );
 }
 
-// what the rays say of the world about a surface (see gi.slangh)
+#if !MULTISAMPLING
+// roughness above which paths are kept like the others, mirrors only keep PT_SMOOTH_FRAMES
+static const float PT_SMOOTH = 0.15;
+static const float PT_SMOOTH_FRAMES = 4.0;
+
+// history of the paths' light: reproject, take the four pixels of the same place
+void ptTemporalFetchBy( float3 N, float2 motion, float previousDepth, bool specular, out float3 history, out float kept, out float moment ) {
+	uint width, height, layers;
+	imageColor.GetDimensions( width, height, layers );
+	const uint plane = width * height;
+	const uint parity = ubo.settings.proxies.lightTick & 1u;
+	const uint readBase = ( 1u - parity ) * plane * layers + surface.pass * plane;
+	const float2 size = float2( width, height );
+	const float2 where = ( surface.pixel + 0.5 + motion * size ) - 0.5;
+	const int2 corner = int2( floor( where ) );
+	const float2 f = where - floor( where );
+	const float wasDepth = max( previousDepth, 0.0001 );
+
+	float3 sum = float3( 0 );
+	float lengthSum = 0.0, momentSum = 0.0, weightSum = 0.0;
+	[unroll]
+	for ( uint i = 0; i < 4; ++i ) {
+		const int2 q = corner + int2( i & 1u, i >> 1u );
+		if ( q.x < 0 || q.y < 0 || q.x >= int( width ) || q.y >= int( height ) ) continue;
+		uint4 h = ptTemporal[readBase + q.x + q.y * width];
+		if ( specular ) h.xy = ptSpecular[readBase + q.x + q.y * width];
+		const float otherDepth = asfloat( h.z );
+		const float3 otherNormal = decodeNormals( float2( f16tof32( h.w & 0xFFFFu ), f16tof32( h.w >> 16u ) ) );
+		const float samePlace = ( abs( otherDepth - wasDepth ) <= 0.05 * wasDepth && dot( otherNormal, N ) > 0.8 && ptUnpackKept( h.y >> 16u ) > 0.0 ) ? 1.0 : 0.0;
+		const float w = samePlace * ( ( i & 1u ) != 0u ? f.x : 1.0 - f.x ) * ( ( i >> 1u ) != 0u ? f.y : 1.0 - f.y );
+		sum += float3( f16tof32( h.x & 0xFFFFu ), f16tof32( h.x >> 16u ), f16tof32( h.y & 0xFFFFu ) ) * w;
+		lengthSum += ptUnpackKept( h.y >> 16u ) * w;
+		const float rms = ptUnpackRms( h.y >> 16u );
+		momentSum += rms * rms * w;
+		weightSum += w;
+	}
+	history = float3( 0 );
+	kept = 0.0;
+	moment = 0.0;
+	if ( weightSum > 0.001 ) {
+		history = sum / weightSum;
+		kept = lengthSum / weightSum;
+		moment = momentSum / weightSum;
+	}
+}
+void ptTemporalFetch( float3 N, out float3 history, out float kept, out float moment ) {
+	ptTemporalFetchBy( N, surface.motion, pixelPreviousDepth, false, history, kept, moment );
+}
+// where a reflection was last frame: where the reflected thing was, not the mirror
+float2 ptVirtualMotion( float3 eye, float3 direction, float distance, float reflected ) {
+	const float3 virtualPoint = eye + direction * ( distance + reflected );
+	float4 previous = mul( ubo.eyes[surface.pass].previous, float4( virtualPoint, 1 ) );
+	float4 current = mul( ubo.eyes[surface.pass].model, float4( virtualPoint, 1 ) );
+	if ( previous.w <= 0.0 || current.w <= 0.0 ) return surface.motion;
+	return ( previous.xy / previous.w - current.xy / current.w ) * 0.5;
+}
+
+// accumulate this pixel's light into the history, divided by albedo so textures don't smear
+float3 ptTemporalResolve( float3 light, float3 N, bool smoothSurface, float3 history, float kept, float moment, bool sampled, float virtualPixels, bool specular, float lag, float3 extra ) {
+	uint width, height, layers;
+	imageColor.GetDimensions( width, height, layers );
+	const uint plane = width * height;
+	const uint parity = ubo.settings.proxies.lightTick & 1u;
+	const uint writeBase = parity * plane * layers + surface.pass * plane;
+	const float2 size = float2( width, height );
+	const float depth = abs( surface.position.eye.z );
+
+	float limit = float( min( max( ubo.settings.rt.temporalLength, 1u ), 31u ) );
+	limit = min( limit, lerp( limit, ubo.settings.rt.lagKeeps, lag ) );
+	if ( smoothSurface ) {
+		// follow a reflection as far as the mirror's curve allows, fewer frames the faster the eye moves
+		if ( virtualPixels >= 0.0 ) limit = min( limit, virtualPixels < 3.0 ? lerp( 16.0, PT_SMOOTH_FRAMES, saturate( ( virtualPixels - 0.5 ) / 2.5 ) ) : lerp( PT_SMOOTH_FRAMES, 1.0, saturate( ( virtualPixels - 3.0 ) / 6.0 ) ) );
+		else limit = length( surface.motion * size ) > 0.25 ? 1.0 : min( limit, PT_SMOOTH_FRAMES );
+	}
+	float3 resolved = history;
+	float length_ = min( kept, limit );
+	float second = moment;
+	if ( sampled ) {
+		if ( any( isnan( light ) ) || any( isinf( light ) ) ) light = history;
+		if ( any( isnan( extra ) ) || any( isinf( extra ) ) ) extra = float3( 0 );
+		// clamp fireflies: let a sample in up to rt.fireflies times the variation above the mean
+		const float sample = luma( light );
+		const float mean = luma( history );
+		const float spread = sqrt( max( moment - mean * mean, 0.0 ) );
+		const float cap = mean + ubo.settings.rt.fireflies * spread + 0.05 * mean + 0.001;
+		const bool limited = kept >= 2.0 && ubo.settings.rt.fireflies > 0.0;
+		light *= ( limited && sample > cap ) ? cap / max( sample, 1.0e-6 ) : 1.0;
+		light += extra;
+		const float total = luma( light );
+		const float kept_ = limited ? min( total, 4.0 * cap + luma( extra ) ) : min( total, 1.0e4 );
+		const float alpha = kept > 0.0 ? max( 1.0 / ( kept + 1.0 ), 1.0 / limit ) : 1.0;
+		resolved = lerp( history, light, alpha );
+		second = kept > 0.0 ? lerp( moment, kept_ * kept_, alpha ) : kept_ * kept_;
+		length_ = min( kept + 1.0, limit );
+	}
+	const float2 normalEncoded = encodeNormals( N );
+	const uint2 kept2 = uint2(
+		f32tof16( resolved.r ) | ( f32tof16( resolved.g ) << 16u ),
+		f32tof16( resolved.b ) | ( ptPackKept( length_, sqrt( max( second, 0.0 ) ) ) << 16u )
+	);
+	const uint at = writeBase + uint( surface.pixel.x ) + uint( surface.pixel.y ) * width;
+	if ( specular ) ptSpecular[at] = kept2;
+	else ptTemporal[at] = uint4( kept2, asuint( depth ), f32tof16( normalEncoded.x ) | ( f32tof16( normalEncoded.y ) << 16u ) );
+	return resolved;
+}
+#endif
+
+// what the paths past rt.paths add, each bounce a ratio of the last (1 is Aitken)
+static const float PT_TAIL_FALL = 0.88;
+struct PtTail { float ratio; float scale; };
+bool ptTailAllowed() {
+#if !MULTISAMPLING
+	return !( ubo.settings.rt.extrapolate <= 0.0 || ubo.settings.rt.sparse < 2u || ubo.settings.rt.paths < 2u || ubo.settings.rt.tail > 0.0 || ubo.settings.rt.temporalLength == 0u || ubo.settings.rt.accumulated != 0xFFFFFFFFu );
+#else
+	return false;
+#endif
+}
+PtTail ptTailAt( float2 pixel ) {
+	PtTail t;
+	t.ratio = 0.0;
+	t.scale = 1.0;
+#if !MULTISAMPLING
+	if ( !ptTailAllowed() ) return t;
+	const uint factor = clamp( ubo.settings.rt.sparse, 2u, 4u );
+	uint width, height, layers;
+	imageColor.GetDimensions( width, height, layers );
+	const uint2 cells = uint2( ( width + factor - 1u ) / factor, ( height + factor - 1u ) / factor );
+	const uint2 tiles = uint2( ( cells.x + 15u ) >> 4u, ( cells.y + 15u ) >> 4u );
+	const float2 u = ( pixel + 0.5 ) / float( factor * 16u ) - 0.5;
+	const float2 floored = floor( u );
+	const float2 f = u - floored;
+	const int2 lo = clamp( int2( floored ), int2( 0 ), int2( tiles ) - 1 ), hi = clamp( int2( floored ) + 1, int2( 0 ), int2( tiles ) - 1 );
+	float total = 0.0, ratio = 0.0, fall = 0.0, fallWeight = 0.0;
+	[unroll]
+	for ( uint k = 0u; k < 4u; ++k ) {
+		const int2 id = int2( ( k & 1u ) != 0u ? hi.x : lo.x, ( k >> 1u ) != 0u ? hi.y : lo.y );
+		const float w = ( ( k & 1u ) != 0u ? f.x : 1.0 - f.x ) * ( ( k >> 1u ) != 0u ? f.y : 1.0 - f.y );
+		const uint4 e = ptSparse[cells.x * cells.y + uint( id.x ) + uint( id.y ) * tiles.x];
+		if ( w <= 0.0 || ( ubo.settings.proxies.lightTick - e.y ) >= 32u ) continue;
+		const float a = f16tof32( e.z & 0xFFFFu ), b = f16tof32( e.z >> 16u );
+		ratio += w * ( isfinite( a ) ? saturate( a ) : 0.0 );
+		total += w;
+		if ( isfinite( b ) && b > 0.0 ) { fall += w * min( b, 1.2 ); fallWeight += w; }
+	}
+	if ( total <= 0.0 ) return t;
+	const float decay = ubo.settings.rt.calibrate > 0u ? ( fall + PT_TAIL_FALL * ( total - fallWeight ) ) / total : PT_TAIL_FALL;
+	t.ratio = min( decay * ratio / total, 0.9 );
+	float scale = 0.0, scaleWeight = 0.0;
+	[unroll]
+	for ( int j = -1; j <= 2; ++j ) [unroll] for ( int i = -1; i <= 2; ++i ) {
+		const int2 id = int2( floored ) + int2( i, j );
+		if ( any( id < 0 ) || any( id >= int2( tiles ) ) ) continue;
+		const float w = max( 0.0, 1.0 - abs( float( i ) - f.x ) * 0.5 ) * max( 0.0, 1.0 - abs( float( j ) - f.y ) * 0.5 );
+		const uint4 e = ptSparse[cells.x * cells.y + uint( id.x ) + uint( id.y ) * tiles.x];
+		if ( w <= 0.0 || ( ubo.settings.proxies.lightTick - e.y ) >= 32u ) continue;
+		const float q = f16tof32( e.w & 0xFFFFu );
+		if ( isfinite( q ) && q > 0.0 ) { scale += w * q; scaleWeight += w; }
+	}
+	t.scale = scaleWeight > 0.0 ? clamp( scale / scaleWeight, 0.25, 4.0 ) : 1.0;
+#endif
+	return t;
+}
+// sums over the last call's samples for the pass, and whether the tile goes a place deeper
+static float3 ptTailSumLum = float3( 0 ), ptTailSumRGB = float3( 0 );
+static uint ptDeeper = 0u;
+
+// light the paths make: `rt.samples` paths of `rt.paths` bounces, averaged
+float3 ptSurfaceLight( Surface pixelSurface, PtLobe lobe, float3 P, float3 N, float distance, float origin ) {
+	const uint samples = ubo.settings.rt.samples;
+	const uint vertices = ubo.settings.rt.paths + ptDeeper;
+	float3 light = float3( 0 );
+	const PtTail tail = ptTailAt( pixelSurface.pixel );
+#if GI
+	const bool ptTailGridOn = ubo.settings.rt.tailGrid > 0.0 && ptTailAllowed() && giStaticPresent() && giCascadesOn();
+#endif
+	const float gain = tail.ratio / max( 1.0 - ubo.settings.rt.extrapolate * tail.ratio, 0.1 );
+	ptTailSumLum = float3( 0 );
+	ptTailSumRGB = float3( 0 );
+	[loop]
+	for ( uint s = 0; s < samples; ++s ) {
+		float3 picked = ptEmitter( lobe, P, distance );
+		if ( any( isnan( picked ) ) || any( isinf( picked ) ) ) picked = float3( 0 );
+		light += picked;
+		float3 L, weight;
+		bool isSpecular, isTransmit;
+		if ( !ptSample( lobe, L, weight, isSpecular, isTransmit ) ) continue;
+		Ray ray;
+		ray.origin = P + ( isTransmit ? -N : N ) * origin;
+		ray.direction = L;
+		ptTailPrev = 0.0;
+		ptTailLast = 0.0;
+		ptTailNext = 0.0;
+		ptTailEnd = float3( 0 );
+		ptTailEnded = false;
+		ptTailHasEnd = false;
+		float3 radiance = ptRadiance( ray, vertices, distance, lobe, !isTransmit );
+		float3 added = ptTailEnd * gain;
+		float tailOwn = 0.0, tailFromGrid = 0.0;
+#if GI
+		// light from beyond the last place, read from the grid: smooth where the paths' own is noisy
+		if ( ptTailGridOn && ptTailHasEnd && !ptTailEnded ) {
+			float coverage;
+			const float4 fromGrid = giCascadeGatherLight( ptTailPoint, ptTailNormal, coverage );
+			if ( fromGrid.a >= 0.0 && coverage > 0.0 ) {
+				const float3 grid = ptTailWeight * fromGrid.rgb;
+				if ( ptDeeper == 0u ) { tailOwn = luma( added * weight ); tailFromGrid = luma( grid * weight ); }
+				added = lerp( added, grid * tail.scale, saturate( ubo.settings.rt.tailGrid ) * saturate( coverage ) );
+			}
+		}
+#endif
+		radiance = ( radiance + added ) * weight;
+		if ( any( isnan( radiance ) ) || any( isinf( radiance ) ) ) radiance = float3( 0 );
+		else if ( isfinite( ptTailPrev + ptTailLast + ptTailNext ) && isfinite( tailOwn + tailFromGrid ) ) {
+			ptTailSumLum += float3( ptTailPrev, ptTailLast, ptTailNext ) * luma( weight );
+			ptTailSumRGB += float3( tailOwn, tailFromGrid, 0.0 );
+		}
+		light += radiance;
+	}
+	surface = pixelSurface;
+	return light / float( samples );
+}
+
+#if !MULTISAMPLING
+uint4 ptSparsePack( float3 light, float depth, float3 N, uint2 offset ) {
+	const float2 oct = encodeNormals( N );
+	return uint4(
+		f32tof16( light.r ) | ( f32tof16( light.g ) << 16u ),
+		f32tof16( light.b ) | ( 0x10000u | ( offset.x << 17u ) | ( offset.y << 19u ) ),
+		asuint( depth ),
+		f32tof16( oct.x ) | ( f32tof16( oct.y ) << 16u )
+	);
+}
+
+#if PT_PATHS_PASS
+// per tile sums of how far the samples are from what the places had, see ptPathsPass
+groupshared float ptLagNumerator[256];
+groupshared float ptLagDenominator[256];
+groupshared float ptLagCount[256];
+groupshared float ptLagSigned[256];
+groupshared float ptTailPrevious[256];
+groupshared float ptTailFinal[256];
+groupshared float ptTailCount[256];
+groupshared float ptTailNextSum[256];
+groupshared float ptTailRed[256];
+groupshared float ptTailGreen[256];
+#endif
+// how many tiles (16 x 16 of the cells that the pass is for) there are across the frame
+uint ptSparseTilesAcross( uint2 cells ) { return ( cells.x + 15u ) >> 4u; }
+
+// what the pass makes for a pixel, and how far the tile's light is from its history
+void ptPathsPass( uint2 at, uint local ) {
+	const uint factor = clamp( ubo.settings.rt.sparse, 2u, 4u );
+	uint width, height, layers;
+	imageColor.GetDimensions( width, height, layers );
+	const uint2 cells = uint2( ( width + factor - 1u ) / factor, ( height + factor - 1u ) / factor );
+	const bool inside = at.x < cells.x && at.y < cells.y;
+	const uint index = at.x + cells.x * at.y;
+	// tiles not traced this frame make no sample and keep their light
+	const uint checker = ubo.settings.rt.checker;
+	if ( checker > 1u ) {
+		const uint2 tile = at >> 4u;
+		if ( ( ptHash( ( tile.x | ( tile.y << 12u ) ) ^ ptHash( ubo.settings.proxies.lightTick * 0x9E3779B9u + 0x7F4A7C15u ) ) % checker ) != 0u ) {
+			if ( inside ) ptSparse[index] = uint4( 0, 0, 0, 0 );
+			return;
+		}
+	}
+	// a tile of the frame goes one bounce deeper to measure the falloff of the ratio
+	const uint2 tileOf = at >> 4u;
+	const bool calibrating = ubo.settings.rt.calibrate > 0u && ubo.settings.rt.extrapolate > 0.0 && ubo.settings.rt.paths >= 2u
+		&& ( ptHash( ( tileOf.x | ( tileOf.y << 12u ) ) ^ ptHash( ubo.settings.proxies.lightTick * 0x85EBCA6Bu + 0xC2B2AE35u ) ) % ubo.settings.rt.calibrate ) == 0u;
+	uint4 made = uint4( 0, 0, 0, 0 );
+	float lagNumerator = 0.0, lagDenominator = 0.0, lagCount = 0.0, lagSigned = 0.0;
+	float tailPrevious = 0.0, tailFinal = 0.0, tailNext = 0.0, tailCount = 0.0;
+	float3 tailColor = float3( 0 );
+	if ( inside ) {
+	const uint h = ptHash( index ^ ptHash( ubo.settings.proxies.lightTick * 0x9E3779B9u + 0x2545F491u ) );
+	const uint2 offset = uint2( h % factor, ( h >> 8u ) % factor );
+	globalInvocationID = uint3( min( at * factor + offset, uint2( width - 1u, height - 1u ) ), 0u );
+	populateSurface();
+	const uint samples = ubo.settings.rt.samples;
+	const uint vertices = ubo.settings.rt.paths;
+	const bool wanted = samples > 0u && vertices > 0u && ubo.settings.rt.temporalLength > 0u && ubo.settings.rt.accumulated == 0xFFFFFFFFu
+		&& surface.object.flags.x == 0 && !USE_SKYBOX_ON_DIVERGENCE
+		&& !( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u && max3( surface.material.transmit ) <= 0.0 );
+	if ( wanted ) {
+		const Surface pixelSurface = surface;
+		const float3 P = pixelSurface.position.world;
+		float3 N = pixelSurface.normal.world;
+		const float3 V = -pixelSurface.ray.direction;
+		const float distance = length( P - pixelSurface.ray.origin );
+		bool inside = false;
+		if ( pixelSurface.material.solid && dot( N, V ) < 0.0 ) {
+			N = -N;
+			inside = true;
+		}
+		const PtLobe lobe = ptLobe( N, V, inside );
+		const bool split = ( ubo.settings.rt.split != 0u || luma( lobe.diffuseWeight ) <= 0.0 ) && pixelSurface.material.roughness < PT_SMOOTH && lobe.transmitShare <= 0.0;
+		if ( !( pixelSurface.material.roughness < PT_SMOOTH || lobe.transmitShare > 0.0 ) || ( split && luma( lobe.diffuseWeight ) > 0.0 ) ) {
+			ptSeed( pixelSurface.pixel, ubo.settings.proxies.lightTick );
+			rtStochasticAlpha = true;
+			const PtLobe lobeD = split ? ptLobeOf( lobe, 1u ) : lobe;
+			const float3 takes = split ? max( lobe.diffuseWeight, float3( 0.01 ) ) : max( lobe.diffuseWeight + lobe.specular + lobe.transmitWeight, float3( 0.01 ) );
+			ptDeeper = calibrating ? 1u : 0u;
+			const float3 light = ptSurfaceLight( pixelSurface, lobeD, P, N, distance, ptOffset( distance ) ) / takes;
+			rtStochasticAlpha = false;
+			ptDeeper = 0u;
+			tailPrevious = ptTailSumLum.x / float( samples );
+			tailFinal = ptTailSumLum.y / float( samples );
+			tailNext = ptTailSumLum.z / float( samples );
+			tailColor = ptTailSumRGB / float( samples );
+			tailCount = 1.0;
+			made = ptSparsePack( light, abs( pixelSurface.position.eye.z ), pixelSurface.normal.world, offset );
+			// the place's history, only if it has enough frames to give a variance
+			float3 history;
+			float kept, moment;
+			ptTemporalFetch( N, history, kept, moment );
+			if ( kept >= 4.0 ) {
+				const float had = luma( history );
+				const float spread2 = max( moment - had * had, 0.0 );
+				const float expected = spread2 * ( 1.0 + 1.0 / kept ) + 9.0e-4 * had * had + 1.0e-5;
+				const float d = luma( light ) - had;
+				lagNumerator = min( d * d, 16.0 * expected );
+				lagSigned = clamp( d, -4.0 * sqrt( expected ), 4.0 * sqrt( expected ) );
+				lagDenominator = expected;
+				lagCount = 1.0;
+			}
+		}
+	}
+	}
+	if ( inside ) ptSparse[index] = made;
+#if PT_PATHS_PASS
+	ptLagNumerator[local] = lagNumerator;
+	ptLagDenominator[local] = lagDenominator;
+	ptLagCount[local] = lagCount;
+	ptLagSigned[local] = lagSigned;
+	ptTailPrevious[local] = tailPrevious;
+	ptTailFinal[local] = tailFinal;
+	ptTailCount[local] = tailCount;
+	ptTailNextSum[local] = tailNext;
+	ptTailRed[local] = tailColor.r;
+	ptTailGreen[local] = tailColor.g;
+	GroupMemoryBarrierWithGroupSync();
+	[unroll]
+	for ( uint stride = 128u; stride > 0u; stride >>= 1u ) {
+		if ( local < stride ) {
+			ptLagNumerator[local] += ptLagNumerator[local + stride];
+			ptLagDenominator[local] += ptLagDenominator[local + stride];
+			ptLagCount[local] += ptLagCount[local + stride];
+			ptLagSigned[local] += ptLagSigned[local + stride];
+			ptTailPrevious[local] += ptTailPrevious[local + stride];
+			ptTailFinal[local] += ptTailFinal[local + stride];
+			ptTailCount[local] += ptTailCount[local + stride];
+			ptTailNextSum[local] += ptTailNextSum[local + stride];
+			ptTailRed[local] += ptTailRed[local + stride];
+			ptTailGreen[local] += ptTailGreen[local + stride];
+		}
+		GroupMemoryBarrierWithGroupSync();
+	}
+	if ( local == 0u ) {
+		const uint2 tile = at >> 4u;
+		const float score = ptLagCount[0] >= 16.0 ? max( ptLagNumerator[0] / max( ptLagDenominator[0], 1.0e-9 ), ptLagSigned[0] * ptLagSigned[0] / max( ptLagDenominator[0], 1.0e-9 ) ) : 0.0;
+		const uint entry = cells.x * cells.y + tile.x + tile.y * ptSparseTilesAcross( cells );
+		// tile's measured ratio of last place's light to the one before, blended over frames
+		const uint4 before = ptSparse[entry];
+		const bool fresh = ( ubo.settings.proxies.lightTick - before.y ) < 32u;
+		const float hadA = f16tof32( before.z & 0xFFFFu ), hadB = f16tof32( before.z >> 16u );
+		const float had = fresh && isfinite( hadA ) ? saturate( hadA ) : 0.0;
+		const float hadFall = fresh && isfinite( hadB ) ? clamp( hadB, 0.0, 1.2 ) : 0.0;
+		const float hadScaleRaw = f16tof32( before.w & 0xFFFFu );
+		const float hadScale = fresh && isfinite( hadScaleRaw ) ? clamp( hadScaleRaw, 0.0, 8.0 ) : 0.0;
+		const float count = ptTailCount[0];
+		const bool measured = count >= 16.0 && ptTailPrevious[0] > 1.0e-5 * count;
+		const float ratio = measured ? saturate( ptTailFinal[0] / ptTailPrevious[0] ) : had * 0.8;
+		float fall = hadFall;
+		if ( calibrating && measured && ptTailFinal[0] > 1.0e-5 * count ) {
+			const float d = clamp( ( ptTailNextSum[0] / ptTailFinal[0] ) / max( ratio, 1.0e-4 ), 0.2, 1.2 );
+			fall = hadFall > 0.0 ? lerp( hadFall, d, 0.5 ) : d;
+		}
+		const bool scaled = !calibrating && count >= 16.0 && ptTailGreen[0] > 1.0e-5 * count;
+		const float scaleNow = scaled ? clamp( ptTailRed[0] / ptTailGreen[0], 0.0, 8.0 ) : hadScale;
+		const float scale = scaled && hadScale > 0.0 ? lerp( hadScale, scaleNow, 0.25 ) : scaleNow;
+		ptSparse[entry] = uint4( asuint( score ), ubo.settings.proxies.lightTick, f32tof16( measured && had > 0.0 ? lerp( had, ratio, 0.35 ) : ratio ) | ( f32tof16( fall ) << 16u ), f32tof16( scale ) );
+	}
+#endif
+}
+
+// how much a tile's light differs from the places' light, 0-1; 0 if not made this frame
+float ptSparseLag( float2 pixel ) {
+	const uint factor = clamp( ubo.settings.rt.sparse, 2u, 4u );
+	uint width, height, layers;
+	imageColor.GetDimensions( width, height, layers );
+	const uint2 cells = uint2( ( width + factor - 1u ) / factor, ( height + factor - 1u ) / factor );
+	const uint2 tile = ( uint2( pixel ) / factor ) >> 4u;
+	const uint4 e = ptSparse[cells.x * cells.y + tile.x + tile.y * ptSparseTilesAcross( cells )];
+	return e.y == ubo.settings.proxies.lightTick ? saturate( ( asfloat( e.x ) - ubo.settings.rt.lagFrom ) / ubo.settings.rt.lagOver ) : 0.0;
+}
+
+// light of the n by n samples about the pixel, weighted by distance and by same place (depth, facing)
+// `weight` is how much of a sample there was
+float3 ptSparseGather( float3 N, float depth, float2 pixel, out float weight ) {
+	const int factor = int( clamp( ubo.settings.rt.sparse, 2u, 4u ) );
+	uint width, height, layers;
+	imageColor.GetDimensions( width, height, layers );
+	const int2 cells = int2( ( int( width ) + factor - 1 ) / factor, ( int( height ) + factor - 1 ) / factor );
+	const int2 home = int2( pixel ) / factor;
+	const float sigma = 0.75 * float( factor );
+	float3 sum = float3( 0 );
+	weight = 0.0;
+	[unroll]
+	for ( int y = -1; y <= 1; ++y ) {
+		[unroll]
+		for ( int x = -1; x <= 1; ++x ) {
+			const int2 cell = home + int2( x, y );
+			if ( cell.x < 0 || cell.y < 0 || cell.x >= cells.x || cell.y >= cells.y ) continue;
+			const uint4 e = ptSparse[cell.x + cells.x * cell.y];
+			if ( ( e.y & 0x10000u ) == 0u ) continue;
+			const float2 where = float2( cell * factor + int2( ( e.y >> 17u ) & 3u, ( e.y >> 19u ) & 3u ) );
+			const float3 other = decodeNormals( float2( f16tof32( e.w & 0xFFFFu ), f16tof32( e.w >> 16u ) ) );
+			const float2 d = where - pixel;
+			const float w = exp( -dot( d, d ) / ( 2.0 * sigma * sigma ) ) * exp( -abs( asfloat( e.z ) - depth ) / ( 0.03 * depth + 1.0e-3 ) ) * pow( max( dot( other, N ), 0.0 ), 16.0 );
+			sum += float3( f16tof32( e.x & 0xFFFFu ), f16tof32( e.x >> 16u ), f16tof32( e.y & 0xFFFFu ) ) * w;
+			weight += w;
+		}
+	}
+	return weight > 1.0e-6 ? sum / weight : float3( 0 );
+}
+#endif
+
+// paths from the surface lit at each place, diffuse and specular denoised together
 GIResult giRT() {
 	GIResult gi = giNothing();
+	const uint samples = ubo.settings.rt.samples;
+	const uint vertices = ubo.settings.rt.paths;
+	if ( samples == 0 || vertices == 0 ) return gi;
+	// lightmapped surfaces skip paths, unless a way through or the reflection isn't baked
+	if ( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u && max3( surface.material.transmit ) <= 0.0 ) return gi;
 	gi.weight = 1.0; // a ray goes anywhere
-	const float3 P = surface.position.world;
-	const float3 N = surface.normal.world;
 
-	const float3 right = normalize(orthogonal(N));
-	const float3 up = normalize(cross(right, N));
+	const Surface pixelSurface = surface;
+	const float3 P = pixelSurface.position.world;
+	float3 N = pixelSurface.normal.world;
+	const float3 V = -pixelSurface.ray.direction;
+	const float distance = length( P - pixelSurface.ray.origin );
+	bool inside = false;
+	if ( pixelSurface.material.solid && dot( N, V ) < 0.0 ) {
+		N = -N;
+		inside = true;
+	}
+	const PtLobe lobe = ptLobe( N, V, inside );
+	const float origin = ptOffset( distance );
 
-	const uint CONES_COUNT = 6;
-	const float3 CONES[6] = {
-		N,
-		normalize(N + 0.0f * right + 0.866025f * up),
-		normalize(N + 0.823639f * right + 0.267617f * up),
-		normalize(N + 0.509037f * right + -0.7006629f * up),
-		normalize(N + -0.50937f * right + -0.7006629f * up),
-		normalize(N + -0.823639f * right + 0.267617f * up),
-	};
-
-
-	const float DIFFUSE_CONE_APERTURE = 2.0 * 0.57735f;
-	const float DIFFUSE_INDIRECT_FACTOR = 0; // 1.0f / float(CONES_COUNT) * 0.125f;
-	
-	const float SPECULAR_CONE_APERTURE = clamp(tan(PI * 0.5f * surface.material.roughness), 0.0174533f, PI); // tan( R * PI * 0.5f * 0.1f );
-	const float SPECULAR_INDIRECT_FACTOR = (1.0 - surface.material.metallic) * (1.0 - surface.material.roughness); // * 0.25; // 1.0f;
-	
-	float4 indirectDiffuse = float4(0);
-	float4 indirectSpecular = float4(0);
-
-//	outFragColor.rgb = voxelConeTrace( surface.ray, 0 ).rgb; return;
-	if ( DIFFUSE_INDIRECT_FACTOR > 0.0f ) {
-		float weight = PI * 0.25f;
-		for ( uint i = 0; i < CONES_COUNT; ++i ) {
-			Ray ray;
-			ray.direction = CONES[i].xyz;
-			ray.origin = P; // + ray.direction;
-			indirectDiffuse += traceStep( ray/*, DIFFUSE_CONE_APERTURE*/ ) * weight;
-			weight = PI * 0.15f;
+	ptSeed( pixelSurface.pixel, ubo.settings.proxies.lightTick );
+	rtStochasticAlpha = true;
+	float3 history = float3( 0 );
+	float kept = 0.0, moment = 0.0;
+	bool traced = true;
+	float3 gathered = float3( 0 );
+	bool gatheredOn = false;
+#if !MULTISAMPLING
+	const bool smoothSurface = pixelSurface.material.roughness < PT_SMOOTH || lobe.transmitShare > 0.0;
+	const bool temporal = ubo.settings.rt.temporalLength > 0 && ubo.settings.rt.accumulated == 0xFFFFFFFFu;
+	// smooth surfaces keep the diffuse lobe apart from the reflection, which is sharp
+	const bool hasDiffuse = luma( lobe.diffuseWeight ) > 0.0;
+	const bool split = temporal && ( ubo.settings.rt.split != 0u || !hasDiffuse ) && pixelSurface.material.roughness < PT_SMOOTH && lobe.transmitShare <= 0.0;
+	const bool bySurface = !smoothSurface || ( split && hasDiffuse );
+	const PtLobe lobeD = split ? ptLobeOf( lobe, 1u ) : lobe;
+	const float3 takes = split ? max( lobe.diffuseWeight, float3( 0.01 ) ) : max( lobe.diffuseWeight + lobe.specular + lobe.transmitWeight, float3( 0.01 ) );
+	if ( temporal && ( !split || hasDiffuse ) ) ptTemporalFetch( N, history, kept, moment );
+	if ( temporal && bySurface ) {
+		if ( ubo.settings.rt.sparse > 1u ) {
+			float weight;
+			gathered = ptSparseGather( pixelSurface.normal.world, abs( pixelSurface.position.eye.z ), pixelSurface.pixel, weight );
+			gatheredOn = weight > 0.05;
+			if ( !gatheredOn && kept >= 1.0 ) traced = false;
+		} else if ( ubo.settings.rt.checker > 1u && kept >= 1.0 ) {
+			const uint2 tile = uint2( pixelSurface.pixel ) >> 4u;
+			traced = ( ptHash( ( tile.x | ( tile.y << 12u ) ) ^ ptHash( ubo.settings.proxies.lightTick * 0x9E3779B9u + 0x7F4A7C15u ) ) % ubo.settings.rt.checker ) == 0u;
 		}
-		indirectDiffuse.rgb *= surface.material.albedo.rgb;
-		gi.visibility *= 1.0 - clamp(indirectDiffuse.a, 0.0, 1.0);
-	// 	outFragColor.rgb = indirectDiffuse.rgb; return;
-	//	outFragColor.rgb = float3(surface.material.occlusion); return;
 	}
-	if ( SPECULAR_INDIRECT_FACTOR > 0.0f ) {
-		const float3 R = reflect( normalize(P - surface.ray.origin), N );
-		Ray ray;
-		ray.direction = R;
-		ray.origin = P; // + ray.direction;
-		indirectSpecular = traceStep( ray/*, SPECULAR_CONE_APERTURE*/ );
-		indirectSpecular.rgb *= surface.material.albedo.rgb;
-	// 	outFragColor.rgb = indirectSpecular.rgb; return;
+#endif
+	// weakest lights are stood for by one, its light goes with the paths'; see pbrWeakLights
+	float3 weak = float3( 0 );
+#if !MULTISAMPLING
+	if ( temporal && !smoothSurface ) {
+		lightMaskPrepare();
+		weak = pbrWeakLights( traced || gatheredOn );
 	}
+#endif
+	float3 light = float3( 0 );
+#if !MULTISAMPLING
+	if ( traced && !gatheredOn && ( !split || hasDiffuse ) ) light = ptSurfaceLight( pixelSurface, lobeD, P, N, distance, origin ) * pixelSurface.material.occlusion;
+#else
+	light = ptSurfaceLight( pixelSurface, lobe, P, N, distance, origin ) * pixelSurface.material.occlusion;
+#endif
+	surface = pixelSurface;
+	gi.diffuse = light;
+	gi.specular = float3( 0 );
+#if !MULTISAMPLING
+	if ( temporal ) {
+		float3 diffuse = float3( 0 );
+		if ( !split || hasDiffuse ) {
+			const float3 incoming = gatheredOn ? gathered * pixelSurface.material.occlusion : light / takes;
+			diffuse = ptTemporalResolve( incoming, N, !bySurface, history, kept, moment, traced || gatheredOn, -1.0, false, gatheredOn ? ptSparseLag( pixelSurface.pixel ) : 0.0, weak / takes ) * takes;
+			if ( bySurface ) {
+				const uint3 q = uint3( clamp( takes * 0.25, 0.0, 1.0 ) * 1023.0 + 0.5 );
+				pixelPathsTaken = q.x | ( q.y << 10u ) | ( q.z << 20u ) | 0x40000000u | ( ( ubo.settings.proxies.lightTick & 1u ) << 31u );
+			}
+		} else {
+			ptTemporalResolve( float3( 0 ), N, true, float3( 0 ), 0.0, 0.0, false, -1.0, false, 0.0, float3( 0 ) );
+		}
+		gi.diffuse = diffuse;
+		if ( split ) {
+			const PtLobe lobeS = ptLobeOf( lobe, 2u );
+			const float3 takesS = max( lobe.specular, float3( 0.01 ) );
+			const float3 incoming = ptSurfaceLight( pixelSurface, lobeS, P, N, distance, origin ) * pixelSurface.material.occlusion / takesS;
+			surface = pixelSurface;
+			const float2 virtualMotion = ptVirtualMotion( pixelSurface.ray.origin, normalize( pixelSurface.ray.direction ), distance, ptFirstHit );
+			float3 historyS;
+			float keptS, momentS;
+			ptTemporalFetchBy( N, virtualMotion, pixelPreviousDepth, true, historyS, keptS, momentS );
+			const float virtualPixels = keptS >= 1.0 ? length( virtualMotion * float2( imageSizeXY( imageColor ) ) ) : -1.0;
+			gi.diffuse += ptTemporalResolve( incoming, N, true, historyS, keptS, momentS, true, virtualPixels, true, 0.0, float3( 0 ) ) * takesS;
+		} else if ( smoothSurface ) {
+			uint width, height, layers;
+			imageColor.GetDimensions( width, height, layers );
+			ptSpecular[( ubo.settings.proxies.lightTick & 1u ) * width * height * layers + surface.pass * width * height + uint( pixelSurface.pixel.x ) + uint( pixelSurface.pixel.y ) * width] = uint2( 0, 0 );
+		}
+	}
+#endif
 
-	indirectDiffuse *= DIFFUSE_INDIRECT_FACTOR;
-	indirectSpecular *= SPECULAR_INDIRECT_FACTOR;
-
-
-	gi.diffuse = indirectDiffuse.rgb;
-	gi.specular = indirectSpecular.rgb;
-//	outFragColor.rgb = surface.material.indirect.rgb; return;
-	
-	// deferred sampling doesn't have a blended albedo buffer
-	// in place we'll just cone trace behind the window
-	if ( surface.material.albedo.a < 1.0 ) {
+	if ( pixelSurface.material.albedo.a < 1.0 && materials[pixelSurface.instance.materialID].modeAlpha == 1 ) {
 		Ray ray;
-		ray.direction = surface.ray.direction;
-		ray.origin = surface.position.world + ray.direction;
-		float4 radiance = traceStep( ray/*, surface.material.albedo.a * 0.5*/ );
-		gi.transmitted = (1.0 - surface.material.albedo.a) * radiance.rgb;
+		ray.direction = pixelSurface.ray.direction;
+		ray.origin = P + ray.direction * origin;
+		const PtLobe none = {};
+		const float3 behind = ptRadiance( ray, vertices, distance, none, false );
+		surface = pixelSurface;
+		gi.transmitted = ( 1.0 - pixelSurface.material.albedo.a ) * behind;
 		gi.hasTransmitted = true;
 	}
+	rtStochasticAlpha = false;
 	return gi;
 }

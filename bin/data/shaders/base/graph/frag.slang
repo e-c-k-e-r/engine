@@ -116,6 +116,7 @@ float4 main( FragmentInput input, uint primitiveID : SV_PrimitiveID ) : SV_Targe
 	surface.material.roughness = material.factorRoughness;
 	surface.material.occlusion = material.factorOcclusion;
 	surface.material.lightmapped = false;
+	surface.material.f0 = 0.04;
 	surface.light = material.colorEmissive;
 
 	if ( validTextureIndex( material.indexAlbedo ) ) {

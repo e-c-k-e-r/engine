@@ -8,6 +8,150 @@
 static const float LIGHT_SOURCE_RADIUS = 0.1;
 static const float SUN_ANGULAR_RADIUS = 0.0047;
 
+#if !BAKING
+// what a surface scatters of one light, without the radiance and cosine (caller's)
+void pbrBrdfLobes( float3 N, float3 Lo, float3 Li, float Ldistance, bool sun, float3 F0, float3 energy, float alpha, float3 albedo, float metallic, out float3 diffuse, out float3 specular ) {
+	const float3 Lh = normalize(Li + Lo);
+	const float cosLi = dot(N, Li);
+	const float cosLo = dot(N, Lo);
+	const float cosLh = dot(N, Lh);
+	// Fresnel term for direct lighting
+	const float3 F = fresnelSchlick(F0, dot(Lh, Lo));
+	diffuse = lerp(float3(1.0) - F, float3(0), metallic) * albedo;
+	// widen the lobe by the light's angular size, keep it as strong as it was
+	const float widen = sun ? SUN_ANGULAR_RADIUS * 0.5 : LIGHT_SOURCE_RADIUS / ( 2.0 * max( Ldistance, 0.01 ) );
+	const float alphaLight = saturate( alpha + widen );
+	const float D = ndfGGXAlpha( cosLh, alphaLight ) * ( alpha * alpha ) / ( alphaLight * alphaLight );
+	specular = F * ( D * visSmithGGXCorrelated( max( cosLi, 0.0 ), max( cosLo, 0.0 ), alpha ) * PI ) * energy;
+}
+float3 pbrBrdf( float3 N, float3 Lo, float3 Li, float Ldistance, bool sun, float3 F0, float3 energy, float alpha, float3 albedo, float metallic ) {
+	float3 diffuse, specular;
+	pbrBrdfLobes( N, Lo, Li, Ldistance, sun, F0, energy, alpha, albedo, metallic, diffuse, specular );
+	return diffuse + specular;
+}
+#endif
+
+#if RT && !BAKING && !MULTISAMPLING
+// weak lights are merged into one picked by chance
+static bool pbrWeakTaken = false; // the weak lights of this pixel are giRT's
+static uint pbrWeakBits[8];
+static const uint PBR_WEAK_SURVIVORS = 128u;
+static bool pbrKnown = false;
+static uint pbrKnownCount = 0u;
+static uint pbrKnownLights[PBR_WEAK_SURVIVORS];
+
+// what a light gives the surface with no shadow and no brdf (luminance), 0 if not for it
+float pbrLightWeight( uint i ) {
+	if ( surface.material.lightmapped && lights[i].type >= 0 ) return 0.0;
+	if ( lights[i].power <= 0.0 || lightMasked( i ) ) return 0.0;
+	if ( surface.object.flags.x != 0 && !isDirectional( lights[i] ) ) return 0.0;
+	float3 Li = lights[i].position - surface.position.world;
+	const float3 N = surface.normal.world;
+	const float Lmagnitude = dot( Li, Li );
+	Li = Li * rsqrt( max( Lmagnitude, 1.0e-12 ) );
+	const float radius2 = lights[i].radius * lights[i].radius;
+	float window = 1.0;
+	if ( radius2 > 0.0 ) {
+		const float distOverRadius = Lmagnitude / radius2;
+		window = max( 0.0, 1.0 - distOverRadius * distOverRadius );
+		window = window * window;
+	}
+	float Lattenuation = window * lightFalloff( lights[i], Lmagnitude );
+	if ( isDirectional( lights[i] ) ) {
+		Li = -normalize( lights[i].direction );
+		Lattenuation = 1.0;
+	}
+	const float Lwindow = lightWindow( lights[i], surface.position.world );
+	const float cosLi = dot( N, Li );
+	if ( Lattenuation * Lwindow <= 0.0 || cosLi <= 0.0 ) return 0.0;
+	return luma( lights[i].color.rgb ) * lights[i].power * Lattenuation * Lwindow * cosLi;
+}
+
+// a 0-1 number per pixel, light and frame (stateless)
+float pbrChance( uint i ) {
+	uint state = ( uint( surface.pixel.x ) * 0x9E3779B1u ) ^ ( uint( surface.pixel.y ) * 0x85EBCA77u ) ^ ( ubo.settings.proxies.lightTick * 0xC2B2AE3Du ) ^ ( i * 0x27D4EB2Fu );
+	state ^= state >> 15u; state *= 0x2C1B3C6Du; state ^= state >> 12u; state *= 0x297A2D39u; state ^= state >> 15u;
+	return float( state >> 8u ) * ( 1.0 / 16777216.0 );
+}
+
+float3 pbrLightGives( uint i ) {
+	const float3 POSITION = surface.position.world;
+	const float3 NORMAL = surface.normal.world;
+	const float3 F0 = lerp( float3( surface.material.f0 ), surface.material.albedo.rgb, surface.material.metallic );
+	const float2 envAB = envBRDFApprox( surface.material.roughness, saturate( dot( NORMAL, normalize( surface.ray.origin - POSITION ) ) ) );
+	const float3 energy = specularEnergyCompensation( F0, envAB );
+	const float alpha = max( surface.material.roughness * surface.material.roughness, 0.002 );
+	float3 Li = lights[i].position - POSITION;
+	const float Lmagnitude = dot( Li, Li );
+	const float Ldistance = sqrt( Lmagnitude );
+	Li = Li / Ldistance;
+	const float radius2 = lights[i].radius * lights[i].radius;
+	float window = 1.0f;
+	if ( radius2 > 0.0f ) {
+		const float distOverRadius = Lmagnitude / radius2;
+		window = max( 0.0, 1.0 - ( distOverRadius * distOverRadius ) );
+		window = window * window;
+	}
+	float Lattenuation = window * lightFalloff( lights[i], Lmagnitude );
+	if ( isDirectional( lights[i] ) ) {
+		Li = -normalize( lights[i].direction );
+		Lattenuation = 1.0;
+	}
+	const float Lwindow = lightWindow( lights[i], POSITION );
+	const float cosLi = dot( NORMAL, Li );
+	if ( Lattenuation * Lwindow <= 0.0 || cosLi <= 0.0 ) return float3( 0 );
+	const float Lshadow = shadowFactor( lights[i], 0.0 );
+	const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow * Lwindow;
+	return pbrBrdf( NORMAL, normalize( surface.ray.origin - POSITION ), Li, Ldistance, isDirectional( lights[i] ), F0, energy, alpha, surface.material.albedo.rgb, surface.material.metallic ) * Lr * cosLi;
+}
+
+// light of the weak lights as one sample, zero when not traced this frame
+float3 pbrWeakLights( bool trace ) {
+	pbrWeakTaken = false;
+	pbrKnown = false;
+	const float share = ubo.settings.rt.lightShare;
+	const uint lightCount = MAX_LIGHTS;
+	if ( share <= 0.0 || lightCount > 256u ) return float3( 0 );
+	// lights that give it anything, once for here and pbr()
+	float weights[PBR_WEAK_SURVIVORS];
+	uint count = 0u;
+	float total = 0.0;
+	for ( uint i = 0; i < lightCount; ++i ) {
+		const float w = pbrLightWeight( i );
+		if ( w <= 0.0 ) continue;
+		if ( count >= PBR_WEAK_SURVIVORS ) return float3( 0 );
+		pbrKnownLights[count] = i;
+		weights[count] = w;
+		++count;
+		total += w;
+	}
+	pbrKnown = true;
+	pbrKnownCount = count;
+	if ( count < 3u ) return float3( 0 );
+	const float cut = share * total;
+	uint bits[8] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+	float weakTotal = 0.0, chosenWeight = 0.0;
+	uint weakCount = 0u, chosen = 0u;
+	for ( uint k = 0u; k < count; ++k ) {
+		const float w = weights[k];
+		const uint i = pbrKnownLights[k];
+		if ( w >= cut || isDirectional( lights[i] ) ) continue;
+		bits[i >> 5u] |= 1u << ( i & 31u );
+		weakCount++;
+		weakTotal += w;
+		if ( pbrChance( i ) * weakTotal < w ) {
+			chosen = i;
+			chosenWeight = w;
+		}
+	}
+	if ( weakCount < 2u ) return float3( 0 );
+	pbrWeakTaken = true;
+	for ( uint b = 0u; b < 8u; ++b ) pbrWeakBits[b] = bits[b];
+	if ( !trace ) return float3( 0 );
+	return pbrLightGives( chosen ) * ( weakTotal / chosenWeight );
+}
+#endif
+
 void pbr() {
 #if LIGHTING_IN_WORLD_SPACE
 	const float3 POSITION = surface.position.world;
@@ -19,7 +163,7 @@ void pbr() {
 	// per-surface, not per-light, compute once
 
 	// Fresnel reflectance for a dieletric 
-	const float3 F0 = lerp(float3(0.04), surface.material.albedo.rgb, surface.material.metallic); 
+	const float3 F0 = lerp(float3(surface.material.f0), surface.material.albedo.rgb, surface.material.metallic); 
 	// outcoming light from surface to eye
 	const float3 Lo = normalize( -POSITION );
 	// angle of outcoming light
@@ -38,7 +182,13 @@ void pbr() {
 	for ( uint n = 0; n < lightCount; ++n ) {
 		const uint i = tileLightAt( n );
 #else
+	#if RT && !BAKING && !MULTISAMPLING
+	const uint lightLoop = pbrKnown ? pbrKnownCount : uint( MAX_LIGHTS );
+	for ( uint n = 0, shadows = 0; n < lightLoop; ++n ) {
+		const uint i = pbrKnown ? pbrKnownLights[n] : n;
+	#else
 	for ( uint i = 0, shadows = 0; i < MAX_LIGHTS; ++i ) {
+	#endif
 #endif
 	#if BAKING
 		// skip if surface is a dynamic light, we aren't baking dynamic lights
@@ -84,6 +234,9 @@ void pbr() {
 		// skip the shadow map lookup for what cannot light the surface
 		const float Lwindow = lightWindow( lights[i], surface.position.world );
 		if ( Lattenuation * Lwindow <= 0.0 || DOT( NORMAL, Li ) <= 0.0 ) continue;
+	#if RT && !BAKING && !MULTISAMPLING
+		if ( pbrWeakTaken && ( ( pbrWeakBits[i >> 5u] >> ( i & 31u ) ) & 1u ) != 0u ) continue;
+	#endif
 		// ray cast if our surface is occluded from the light
 		const float Lshadow = shadowFactor( lights[i], 0.0 );
 		// skip if our shadow factor is too low
@@ -92,35 +245,27 @@ void pbr() {
 		const float3 Lr = lights[i].color.rgb * lights[i].power * Lattenuation * Lshadow * Lwindow;
 		// skip if our radiance is too low
 	//	if ( Lr <= LIGHT_POWER_CUTOFF ) continue;
-		// halfway vector
-		const float3 Lh = normalize(Li + Lo);
 		// angle of incoming light
 		const float cosLi = DOT(NORMAL, Li);
+	#if BAKING
+		// halfway vector
+		const float3 Lh = normalize(Li + Lo);
 		// angle of halfway light vector
 		const float cosLh = DOT(NORMAL, Lh);
-	
 		// Fresnel term for direct lighting
 		const float3 F = fresnelSchlick(F0, DOT(Lh, Lo));
-	#if BAKING
 		// Distribution for specular lighting
 		const float D = ndfGGX( cosLh, surface.material.roughness * Rs);
 		// Geometric attenuation for specular lighting
 		const float G = gaSchlickGGX(cosLi, cosLo, surface.material.roughness * Rs);
-	#endif
 
 		// final lighting
 		const float3 diffuse = lerp(float3(1.0) - F, float3(0), surface.material.metallic) * surface.material.albedo.rgb;
-	#if BAKING
 		const float3 specular = (F * D * G) / max(EPSILON, 4.0 * cosLi * cosLo);
-	#else
-		// widen the lobe by the light's angular size, keep it as strong as it was
-		const float widen = isDirectional( lights[i] ) ? SUN_ANGULAR_RADIUS * 0.5 : LIGHT_SOURCE_RADIUS / ( 2.0 * max( Ldistance, 0.01 ) );
-		const float alphaLight = saturate( alpha + widen );
-		const float D = ndfGGXAlpha( cosLh, alphaLight ) * ( alpha * alpha ) / ( alphaLight * alphaLight );
-		const float3 specular = F * ( D * visSmithGGXCorrelated( max( cosLi, 0.0 ), max( cosLo, 0.0 ), alpha ) * PI ) * energy;
-	#endif
-
 		surface.light.rgb += (diffuse + specular) * Lr * cosLi;
+	#else
+		surface.light.rgb += pbrBrdf( NORMAL, Lo, Li, Ldistance, isDirectional( lights[i] ), F0, energy, alpha, surface.material.albedo.rgb, surface.material.metallic ) * Lr * cosLi;
+	#endif
 		surface.light.a += lights[i].power * Lattenuation * Lshadow;
 	}
 }

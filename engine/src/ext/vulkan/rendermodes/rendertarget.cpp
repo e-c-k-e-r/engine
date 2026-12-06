@@ -67,10 +67,6 @@ void ext::vulkan::RenderTargetRenderMode::initialize( Device& device ) {
 				true
 			);
 		}
-	} else if ( metadata.type == settings::pipelines::names::rt )  {
-		UF_EXCEPTION("unimplemented");
-	} else if ( metadata.type == "full" ) {
-		UF_EXCEPTION("unimplemented");
 	} else {
 		struct {
 			size_t color, depth;

@@ -68,7 +68,12 @@ UF_LUA_REGISTER_USERTYPE(pod::Material,
 	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::indexOcclusion),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::indexMetallicRoughness),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::modeCull),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::modeAlpha)
+	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::modeAlpha),
+	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::factorTransmission),
+	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::factorIor),
+	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::factorThickness),
+	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::indexTransmission),
+	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::factorAbsorption)
 )
 
 UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::Graph,

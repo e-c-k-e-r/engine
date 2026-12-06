@@ -1,6 +1,7 @@
 #pragma once
 
 #include <uf/ext/vulkan/vk.h>
+#include <atomic>
 #include <uf/ext/vulkan/buffer.h>
 #include <uf/utils/window/window.h>
 #include <uf/utils/thread/thread.h>
@@ -23,6 +24,7 @@ namespace ext {
 			VkCommandBuffer handle{VK_NULL_HANDLE};
 			VkFence fence{VK_NULL_HANDLE};
 			uf::thread::id_t threadId{uf::thread::current_id()};
+			bool afterUploads{false};
 			
 			pod::Checkpoint* checkpoint = NULL;
 
@@ -122,6 +124,14 @@ namespace ext {
 				uf::stl::vector<Texture> textures;
 			} transient;
 
+			struct Retired {
+				VkAccelerationStructureKHR handle = VK_NULL_HANDLE;
+				Buffer buffer = {};
+				uint32_t frames = 0;
+			};
+			uf::stl::vector<Retired> retired;
+			void retire( VkAccelerationStructureKHR handle, Buffer* buffer = NULL );
+
 			struct {
 				uf::stl::stack<VkFence> fences;
 				uf::stl::unordered_map<QueueEnum, uf::stl::unordered_map<uf::thread::id_t, uf::stl::stack<VkCommandBuffer>>> commandBuffers;
@@ -165,6 +175,28 @@ namespace ext {
 
 			VkFence getFence();
 			void destroyFence( VkFence );
+
+			// a copy that isn't waited on is done when the timeline reaches its value, copies to the transfer queue signal the next in submission order
+			struct {
+				struct Counter {
+					std::atomic<uint64_t> value{0};
+					Counter() = default;
+					Counter( const Counter& other ) : value( other.value.load() ) {}
+					Counter& operator=( const Counter& other ) { value = other.value.load(); return *this; }
+					uint64_t next() { return ++value; }
+					uint64_t last() const { return value.load(); }
+				};
+				VkSemaphore semaphore = VK_NULL_HANDLE;
+				Counter submitted;
+			} uploads;
+			// submit info for the timeline, must live until vkQueueSubmit
+			struct UploadsSubmit {
+				VkTimelineSemaphoreSubmitInfo timeline{ VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
+				uint64_t signalValue = 0, waitValue = 0;
+				VkPipelineStageFlags waitStage = 0;
+			};
+			void signalUploads( VkSubmitInfo& submitInfo, UploadsSubmit& uploads );
+			void submitAfterUploads( VkSubmitInfo& submitInfo, UploadsSubmit& uploads, VkPipelineStageFlags stage );
 
 			ext::vulkan::Buffer createBuffer(
 				const void* data,

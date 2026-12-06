@@ -720,6 +720,10 @@ void ext::vulkan::Device::flushCommandBuffer( ext::vulkan::CommandBuffer& comman
 	auto queue = getQueue( commandBuffer.queueType, commandBuffer.threadId );
 	{
 		auto lock = this->lockQueue( queue );
+
+		UploadsSubmit uploads;
+		if ( !commandBuffer.immediate && commandBuffer.queueType == QueueEnum::TRANSFER ) this->signalUploads( submitInfo, uploads );
+		if ( commandBuffer.afterUploads ) this->submitAfterUploads( submitInfo, uploads, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT );
 		VK_CHECK_RESULT(vkQueueSubmit( queue, 1, &submitInfo, fence));
 
 		if ( commandBuffer.immediate ) {
@@ -765,6 +769,46 @@ VkFence ext::vulkan::Device::getFence() {
 	VK_CHECK_RESULT(vkCreateFence( this->logicalDevice, &fenceCreateInfo, nullptr, &fence ) );
 	VK_REGISTER_HANDLE( fence );
 	return fence;
+}
+void ext::vulkan::Device::retire( VkAccelerationStructureKHR handle, Buffer* buffer ) {
+	if ( handle == VK_NULL_HANDLE && ( !buffer || !buffer->buffer ) ) return;
+	Retired retired;
+	retired.handle = handle;
+	if ( buffer && !buffer->aliased ) {
+		retired.buffer = *buffer;
+		buffer->buffer = VK_NULL_HANDLE;
+		buffer->memory = VK_NULL_HANDLE;
+		buffer->descriptor = {};
+		buffer->stride = {};
+		buffer->address = {};
+		buffer->mapped = {};
+		buffer->allocation = {};
+	}
+	retired.frames = ext::vulkan::swapchain.buffers + 2;
+	ext::vulkan::mutex.lock();
+	this->retired.emplace_back( retired );
+	ext::vulkan::mutex.unlock();
+}
+void ext::vulkan::Device::signalUploads( VkSubmitInfo& submitInfo, UploadsSubmit& uploads ) {
+	if ( this->uploads.semaphore == VK_NULL_HANDLE ) return;
+	uploads.signalValue = this->uploads.submitted.next();
+	uploads.timeline.signalSemaphoreValueCount = 1;
+	uploads.timeline.pSignalSemaphoreValues = &uploads.signalValue;
+	submitInfo.signalSemaphoreCount = 1;
+	submitInfo.pSignalSemaphores = &this->uploads.semaphore;
+	submitInfo.pNext = &uploads.timeline;
+}
+void ext::vulkan::Device::submitAfterUploads( VkSubmitInfo& submitInfo, UploadsSubmit& uploads, VkPipelineStageFlags stage ) {
+	if ( this->uploads.semaphore == VK_NULL_HANDLE ) return;
+	if ( ( uploads.waitValue = this->uploads.submitted.last() ) == 0 ) return;
+	UF_ASSERT( submitInfo.waitSemaphoreCount == 0 );
+	uploads.waitStage = stage;
+	uploads.timeline.waitSemaphoreValueCount = 1;
+	uploads.timeline.pWaitSemaphoreValues = &uploads.waitValue;
+	submitInfo.waitSemaphoreCount = 1;
+	submitInfo.pWaitSemaphores = &this->uploads.semaphore;
+	submitInfo.pWaitDstStageMask = &uploads.waitStage;
+	submitInfo.pNext = &uploads.timeline;
 }
 void ext::vulkan::Device::destroyFence( VkFence fence ) {
 //	vkDestroyFence( this->logicalDevice, fence, nullptr );
@@ -964,7 +1008,6 @@ namespace {
 		VkPhysicalDeviceBufferDeviceAddressFeatures bufferDeviceAddressFeatures{};
 		VkPhysicalDeviceShaderDrawParametersFeatures shaderDrawParametersFeatures{};
 		VkPhysicalDeviceRobustness2FeaturesEXT robustnessFeatures{};
-		VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracingPipelineFeatures{};
 		VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{};
 		VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures{};
 		VkPhysicalDeviceShaderClockFeaturesKHR shaderClockFeatures{};
@@ -982,7 +1025,6 @@ namespace {
 		auto& bufferDeviceAddressFeatures = features.bufferDeviceAddressFeatures;
 		auto& shaderDrawParametersFeatures = features.shaderDrawParametersFeatures;
 		auto& robustnessFeatures = features.robustnessFeatures;
-		auto& rayTracingPipelineFeatures = features.rayTracingPipelineFeatures;
 		auto& rayQueryFeatures = features.rayQueryFeatures;
 		auto& accelerationStructureFeatures = features.accelerationStructureFeatures;
 		auto& shaderClockFeatures = features.shaderClockFeatures;
@@ -1077,12 +1119,6 @@ namespace {
 			fragmentShaderBarycentricFeatures.fragmentShaderBarycentric = VK_TRUE;
 			chain.push( &fragmentShaderBarycentricFeatures );
 			VK_VALIDATION_MESSAGE("Enabled feature chain: {}", "fragmentShaderBarycentricFeatures" );
-		}
-		if ( ext::vulkan::settings::requested::featureChain["rayTracingPipeline"].as<bool>(false) && extensions.enabled.device[VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME] ) {
-			rayTracingPipelineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
-			rayTracingPipelineFeatures.rayTracingPipeline = VK_TRUE;
-			chain.push( &rayTracingPipelineFeatures );
-			VK_VALIDATION_MESSAGE("Enabled feature chain: {}", "rayTracingPipelineFeatures" );
 		}
 		if ( ext::vulkan::settings::requested::featureChain["rayQuery"].as<bool>(false) && extensions.enabled.device[VK_KHR_RAY_QUERY_EXTENSION_NAME] ) {
 			rayQueryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
@@ -1511,6 +1547,17 @@ void ext::vulkan::Device::createLogicalDevice( const uf::stl::vector<VkPhysicalD
 	if ( vkCreateDevice( this->physicalDevice, &deviceCreateInfo, nullptr, &this->logicalDevice) != VK_SUCCESS ) UF_EXCEPTION("Vulkan error: failed to create logical device!"); 
 	VK_REGISTER_HANDLE( this->logicalDevice );
 
+	// the timeline that the uploads signal (see `uploads`)
+	if ( featureStructs.physicalDeviceVulkan12Features.timelineSemaphore == VK_TRUE ) {
+		VkSemaphoreTypeCreateInfo type{ VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
+		type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+		type.initialValue = 0;
+		VkSemaphoreCreateInfo createInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+		createInfo.pNext = &type;
+		VK_CHECK_RESULT( vkCreateSemaphore( this->logicalDevice, &createInfo, nullptr, &this->uploads.semaphore ) );
+		VK_REGISTER_HANDLE( this->uploads.semaphore );
+	} else UF_MSG_ERROR("Vulkan: no timeline semaphores: what is built from the buffers that were just uploaded is not waited for them");
+
 	{
 		ext::json::Value payload = ext::json::array();
 		for ( auto& s : deviceExtensions ) {
@@ -1751,9 +1798,6 @@ void ext::vulkan::Device::loadFunctions() {
 		vkDestroyAccelerationStructureKHR = reinterpret_cast<PFN_vkDestroyAccelerationStructureKHR>(vkGetDeviceProcAddr(device, "vkDestroyAccelerationStructureKHR"));
 		vkGetAccelerationStructureBuildSizesKHR = reinterpret_cast<PFN_vkGetAccelerationStructureBuildSizesKHR>(vkGetDeviceProcAddr(device, "vkGetAccelerationStructureBuildSizesKHR"));
 		vkGetAccelerationStructureDeviceAddressKHR = reinterpret_cast<PFN_vkGetAccelerationStructureDeviceAddressKHR>(vkGetDeviceProcAddr(device, "vkGetAccelerationStructureDeviceAddressKHR"));
-		vkCmdTraceRaysKHR = reinterpret_cast<PFN_vkCmdTraceRaysKHR>(vkGetDeviceProcAddr(device, "vkCmdTraceRaysKHR"));
-		vkGetRayTracingShaderGroupHandlesKHR = reinterpret_cast<PFN_vkGetRayTracingShaderGroupHandlesKHR>(vkGetDeviceProcAddr(device, "vkGetRayTracingShaderGroupHandlesKHR"));
-		vkCreateRayTracingPipelinesKHR = reinterpret_cast<PFN_vkCreateRayTracingPipelinesKHR>(vkGetDeviceProcAddr(device, "vkCreateRayTracingPipelinesKHR"));
 		vkCmdWriteAccelerationStructuresPropertiesKHR = reinterpret_cast<PFN_vkCmdWriteAccelerationStructuresPropertiesKHR>(vkGetDeviceProcAddr(device, "vkCmdWriteAccelerationStructuresPropertiesKHR"));
 		vkCmdCopyAccelerationStructureKHR = reinterpret_cast<PFN_vkCmdCopyAccelerationStructureKHR>(vkGetDeviceProcAddr(device, "vkCmdCopyAccelerationStructureKHR"));
 		
@@ -1839,7 +1883,16 @@ void ext::vulkan::Device::destroy() {
 	for ( auto& pair : Pipeline::pipelines ) pair.second.destroy();
 	Pipeline::pipelines.clear();
 
-	// pipelines may have deferred their SBT buffers into transient.buffers above
+	// what was retired, which nothing is running on any more
+	for ( auto& r : this->retired ) {
+		if ( r.handle != VK_NULL_HANDLE ) {
+			uf::renderer::vkDestroyAccelerationStructureKHR( this->logicalDevice, r.handle, nullptr );
+			VK_UNREGISTER_HANDLE( r.handle );
+		}
+		r.buffer.destroy(false);
+	}
+	this->retired.clear();
+
 	for ( auto& buffer : this->transient.buffers ) {
 		buffer.destroy(false);
 	}
@@ -1882,6 +1935,12 @@ void ext::vulkan::Device::destroy() {
 		allocator = nullptr;
 	}
 
+	if ( this->uploads.semaphore != VK_NULL_HANDLE ) {
+		vkDestroySemaphore( this->logicalDevice, this->uploads.semaphore, nullptr );
+		VK_UNREGISTER_HANDLE( this->uploads.semaphore );
+		this->uploads.semaphore = VK_NULL_HANDLE;
+		this->uploads.submitted.value = 0;
+	}
 	if ( this->logicalDevice ) {
 		vkDestroyDevice( this->logicalDevice, nullptr );
 		VK_UNREGISTER_HANDLE( this->logicalDevice );

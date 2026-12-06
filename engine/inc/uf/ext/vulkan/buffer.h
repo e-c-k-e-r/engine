@@ -75,6 +75,7 @@ namespace ext {
 			Buffer buffer{};
 
 			size_t instanceID{};
+			uint32_t instances = 1;
 			bool aliased = false;
 		};
 	}

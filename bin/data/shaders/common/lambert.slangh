@@ -40,8 +40,16 @@ void lambert() {
 		const float Ldistance = sqrt(Lmagnitude);
 		// "free" normalization, since we need to compute the above values anyways
 		Li = Li / Ldistance;
+		// smooth windowing to nothing at the light's radius, as pbr() and the paths have it
+		const float radius2 = lights[i].radius * lights[i].radius;
+		float window = 1.0f;
+		if ( radius2 > 0.0f ) {
+			const float distOverRadius = Lmagnitude / radius2;
+			window = max( 0.0, 1.0 - ( distOverRadius * distOverRadius ) );
+			window = window * window;
+		}
 		// attenuation factor
-		float Lattenuation = lightFalloff( lights[i], Lmagnitude );
+		float Lattenuation = window * lightFalloff( lights[i], Lmagnitude );
 		if ( isDirectional( lights[i] ) ) {
 			Li = directionToLight( lights[i] );
 			Lattenuation = 1.0;

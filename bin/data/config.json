@@ -47,15 +47,30 @@
 				}
 			},
 			"rt": {
-			//	"size": [ 1280, 720 ],
-				"full": false,
-				"filter": "nearest",
-				"defaultRayBounds": [ 0.75, 256.0 ],
-				"alphaTestOffset": 0.05,
+				"maxDistance": 256.0,
+				"skyLight": 0.0,
+				"lightClearance": 0.75,
+				"fireflies": 16.0,       // how far above what a place has had of the light of the paths (its mean, and so many times how much it has varied) a new sample may be (0: any): a rare path that finds something small and bright is a firefly that stays frames otherwise; a place that has shown such paths lets them in
+				"tail": 0.0,          // the chance that a path goes on from its last place, with what it finds made up for by it: the places beyond `paths` that a path of any length finds (0: it stops at its last place: two bounces are 87% of the light of a bright room, and 0.5 is all of it, for 3 to 4 ms of 16 there: a wave of paths goes on as long as its longest does)
+				"extrapolate": 1.0,    // the light of the last place of a path is carried on by the places beyond it that a path of any length would have, as the ones before gave one to the next (a tile of the paths measures that: the light of the last place over the light of the one before): each place beyond gives the one before it this much of the ratio that the one before it gave (1: the same ratio all the way, which is Aitken's estimate; less: a ratio that falls; 0: a path stops at its last place, which loses a fifth of the indirect light of a room that takes half of it with each)
+				"tailGrid": 1.0,      // how much of that tail is, where the grid's radiance cascades have the place that a path ends at, the light that they have about it (smooth: the rare paths that end beside a lamp have a thousand times the light of the rest, and the tail of one of them is a lump); where they do not it is the ratio's (0: the ratio's always)
+				"calibrate": 4,       // one tile of the paths in this many goes one place deeper and measures how the ratio of the places beyond falls from one to the next, which `extrapolate` then carries on by, in place of a constant fall (0: none)
+				"field": 0.0,         // how much of the grid's light (the radiance cascades) a place that the paths made the light of has, by the weight of the paths' (0: none, the paths are the picture; 1: the mean of the two, which was brighter than the converged picture by half in a Source map)
+				"lightShare": 0.1,    // the lights of a surface that give it less than this share of what all of them give it (0.1: a tenth) are looked at as one, chosen by chance among them by what they give, with one shadow ray, and its light is kept over the frames and filtered like the paths' (0: each has a shadow ray of its own)
+				"lagFrom": 14.0,       // how far the light that the paths made for a tile is from the light its places had kept, where 1 is as far as the noise of it says, before the tile keeps fewer frames of it
+				"lagOver": 28.0,       // and by how much more it is all of the way to `lagKeeps`
+				"lagKeeps": 3.0,      // how many frames a tile keeps of what it had where it is wholly different (`temporal` where it is not): the light that a lamp that moved gave is not what is kept for long
+				"split": 1,           // a smooth surface that lets nothing through (a metal, a mirror, a glossy dielectric) has the light of its diffuse lobe and of its reflection kept apart: the diffuse's as a rough surface's is, and the reflection's by where what it shows was. A glossy dielectric's reflection is sharp and its diffuse light is as noisy as any (0: together for those that have a diffuse lobe)
+				"sparse": 2,          // the paths are made for one pixel in this many across and down (2: one in four, at the most 4), by a pass of their own before the shading: the pixels about each have what it made, by how far it is and whether it is of the same place. Where the cost of the paths goes down by the square of it, and what they see of the small is left to the filter (1: every pixel, in the shading)
+				"checker": 3,         // the tiles of the frame are traced one in this many frames, and keep the light they had in the others: 2 is half the cost of the paths, with their light a frame older (0 and 1: every tile every frame). A tile is 16 x 16 pixels, or 16 x 16 of the places that `sparse` makes paths for
 				"samples": 1,
 				"paths": 2,
-				"frameAccumulationMinimum": 0,
-				"readyTimer": 3
+				"temporal": 16,        // how many frames of the light of the paths are kept (at the most 31)
+				"filter": 3,
+				"bakedGI": true,
+				"emitters": true,
+				"accumulate": false,
+				"accumulateLimit": 0
 			}
 		},
 		"graph": {
@@ -121,7 +136,7 @@
 					"occlusion": false,   // (needs `culling`) the frame's opaque depth is reduced to a pyramid, and what the frame before drew in front of a draw hides it (the draw is tested where it was and where it is, so a camera that moves shows what it uncovers a frame late at the worst): see graph/cull. The same picture as with none, and a pass of its own for the pyramid (0.07 ms on the dark scene), so it is off
 					"culling": false,     // the draws of a graphic that has many (the world's) are culled by the views of the camera and of each shadow map before they are drawn: the same picture, and nothing that can be measured on the scenes of the Source engine and the dark scene (the geometry buffers' fill is the `geometry` zone of the profile: 0.2 ms of a frame of 3 to 7 ms; the lights reach most of a building, and a shadow map is mostly its clear and its fill, not its geometry), so it is off. A scene that is bound by its geometry is what it is for
 					"bloom": true,
-					"dof": true,
+					"dof": false,         // (the blur of what is out of focus: off while the pictures are compared, see `scenes.lights.dof` for its settings)
 					"rt": false,
 					"fsr": false,
 					"postProcess": false // "postProcess.chromab" // false
@@ -230,7 +245,6 @@
 								,"VK_KHR_shader_clock"
 								,"VK_EXT_subgroup_size_control"
 								,"VK_KHR_acceleration_structure"
-								,"VK_KHR_ray_tracing_pipeline"
 								,"VK_KHR_ray_query"
 
 							//	,"VK_AMD_shader_explicit_vertex_parameter"
@@ -252,7 +266,6 @@
 							// for advanced gbuffer
 							,"fragmentShaderBarycentric"
 							// for ray-tracing
-							,"rayTracingPipeline"
 							,"rayQuery"
 							,"accelerationStructure"
 							// for FSR2

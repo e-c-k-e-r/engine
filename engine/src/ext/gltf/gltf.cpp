@@ -396,6 +396,30 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			material.factorOcclusion = m.occlusionTexture.strength;
 			material.factorAlphaCutoff = m.alphaCutoff;
 
+			if ( auto found = m.extensions.find( "KHR_materials_transmission" ); found != m.extensions.end() && found->second.IsObject() ) {
+				const auto& extension = found->second;
+				if ( extension.Has( "transmissionFactor" ) ) material.factorTransmission = (float) extension.Get( "transmissionFactor" ).GetNumberAsDouble();
+				if ( extension.Has( "transmissionTexture" ) && extension.Get( "transmissionTexture" ).Has( "index" ) ) material.indexTransmission = extension.Get( "transmissionTexture" ).Get( "index" ).GetNumberAsInt();
+			}
+			if ( auto found = m.extensions.find( "KHR_materials_ior" ); found != m.extensions.end() && found->second.IsObject() && found->second.Has( "ior" ) ) {
+				material.factorIor = (float) found->second.Get( "ior" ).GetNumberAsDouble();
+			}
+			if ( auto found = m.extensions.find( "KHR_materials_volume" ); found != m.extensions.end() && found->second.IsObject() ) {
+				const auto& extension = found->second;
+				if ( extension.Has( "thicknessFactor" ) ) material.factorThickness = (float) extension.Get( "thicknessFactor" ).GetNumberAsDouble();
+				// absorption per metre is the log of the colour over the distance, none without one
+				if ( extension.Has( "attenuationDistance" ) ) {
+					const float distance = (float) extension.Get( "attenuationDistance" ).GetNumberAsDouble();
+					float color[3] = { 1.0f, 1.0f, 1.0f };
+					if ( extension.Has( "attenuationColor" ) && extension.Get( "attenuationColor" ).IsArray() && extension.Get( "attenuationColor" ).ArrayLen() >= 3 ) for ( int i = 0; i < 3; ++i ) color[i] = (float) extension.Get( "attenuationColor" ).Get( i ).GetNumberAsDouble();
+					if ( distance > 0.0f && std::isfinite( distance ) ) material.factorAbsorption = { -std::log( std::max( color[0], 1.0e-4f ) ) / distance, -std::log( std::max( color[1], 1.0e-4f ) ) / distance, -std::log( std::max( color[2], 1.0e-4f ) ) / distance, 0.0f };
+				}
+			}
+			if ( auto found = m.extensions.find( "KHR_materials_emissive_strength" ); found != m.extensions.end() && found->second.IsObject() && found->second.Has( "emissiveStrength" ) ) {
+				const float strength = (float) found->second.Get( "emissiveStrength" ).GetNumberAsDouble();
+				material.colorEmissive.x *= strength; material.colorEmissive.y *= strength; material.colorEmissive.z *= strength;
+			}
+
 			const auto mode = uf::string::lowercase( graph.metadata["renderer"]["alpha mode"].as<uf::stl::string>(m.alphaMode) );
 			if ( mode == "opaque" ) material.modeAlpha = 0;
 			else if ( mode == "blend" ) material.modeAlpha = 1;

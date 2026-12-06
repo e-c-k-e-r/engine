@@ -440,6 +440,11 @@ void uf::graph::process( pod::Graph& graph ) {
 			material.factorRoughness = tag["material"]["fRoughness"].as(material.factorRoughness);
 			material.factorOcclusion = tag["material"]["fOcclusion"].as(material.factorOcclusion);
 			material.factorAlphaCutoff = tag["material"]["fAlphaCutoff"].as(material.factorAlphaCutoff);
+			material.factorTransmission = tag["material"]["fTransmission"].as(material.factorTransmission);
+			material.factorIor = tag["material"]["fIor"].as(material.factorIor);
+			material.factorThickness = tag["material"]["fThickness"].as(material.factorThickness);
+			material.indexTransmission = tag["material"]["iTransmission"].as(material.indexTransmission);
+			material.factorAbsorption = uf::vector::decode( tag["material"]["absorption"], material.factorAbsorption );
 			if ( tag["material"]["iAlbedo"].is<uf::stl::string>() ) {
 				auto keyName = tag["material"]["iAlbedo"].as<uf::stl::string>();
 				if ( storage.textures.map.count(keyName) > 0 ) {
@@ -558,7 +563,7 @@ void uf::graph::process( pod::Graph& graph ) {
 		});
 		auto& keys = storage.textures.keys;
 		auto& indices = storage.textures.indices;
-		int32_t* IDs[] = { &material.indexAlbedo, &material.indexNormal, &material.indexEmissive, &material.indexOcclusion, &material.indexMetallicRoughness, &material.indexCubemap };
+		int32_t* IDs[] = { &material.indexAlbedo, &material.indexNormal, &material.indexEmissive, &material.indexOcclusion, &material.indexMetallicRoughness, &material.indexTransmission, &material.indexCubemap };
 		for ( auto* pointer : IDs ) {
 			auto& ID = *pointer;
 			if ( !(0 <= ID && ID < graph.textures.size()) ) continue;

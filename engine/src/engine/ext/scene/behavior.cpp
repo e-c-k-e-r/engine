@@ -1238,14 +1238,34 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			} bloom;
 
 			struct RT {
-				alignas(8) pod::Vector2f defaultRayBounds;
-				alignas(4) float alphaTestOffset;
-				alignas(4) float padding1;
+				alignas(4) float maxDistance;
+				alignas(4) float skyLight;
+				alignas(4) uint accumulated;
+				alignas(4) uint accumulateLimit;
 
 				alignas(4) uint samples;
 				alignas(4) uint paths;
-				alignas(4) uint frameAccumulationMinimum;
-				alignas(4) uint padding2;
+				alignas(4) uint temporalLength;
+				alignas(4) uint lightmapsHaveGI;
+
+				alignas(4) float lightClearance;
+				alignas(4) float fireflies;
+				alignas(4) uint checker;
+				alignas(4) uint sparse;
+
+				alignas(4) float tail;
+				alignas(4) float field;
+				alignas(4) uint split;
+				alignas(4) float extrapolate;
+
+				alignas(4) float lagFrom;
+				alignas(4) float lagOver;
+				alignas(4) float lagKeeps;
+				alignas(4) float lightShare;
+				alignas(4) uint padding7;
+				alignas(4) uint calibrate;
+				alignas(4) uint padding8;
+				alignas(4) float tailGrid;
 			} rt;
 
 			struct Proxies {
@@ -1402,13 +1422,56 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.gamma = metadata.light.gamma,
 			.threshold = metadata.bloom.threshold,
 		};
+		uint32_t accumulated = 0xFFFFFFFFu;
+		if ( metadataRt.settings.accumulate ) {
+			auto& state = metadataRt.accumulation;
+			if ( state.frame != uf::time::frame ) {
+				state.frame = uf::time::frame;
+				uint64_t hash = 0xcbf29ce484222325ull;
+				const auto mix = [&]( const void* data, size_t size ) { const uint8_t* bytes = (const uint8_t*) data; for ( size_t i = 0; i < size; ++i ) hash = ( hash ^ bytes[i] ) * 0x100000001B3ull; };
+				for ( auto i = 0; i < 2; ++i ) { mix( &uniforms.matrices[i].view, sizeof(uniforms.matrices[i].view) ); mix( &uniforms.matrices[i].projection, sizeof(uniforms.matrices[i].projection) ); }
+				if ( !storage.lights.empty() ) mix( storage.lights.data(), storage.lights.size() * sizeof(storage.lights[0]) );
+				mix( &metadataRt.epoch, sizeof(metadataRt.epoch) );
+				{ const uint64_t drawn = uf::gi::dynamicVersion(); mix( &drawn, sizeof(drawn) ); }
+				mix( &metadataRt.settings.samples, sizeof(metadataRt.settings.samples) ); mix( &metadataRt.settings.paths, sizeof(metadataRt.settings.paths) );
+				mix( &metadata.light.ambient, sizeof(metadata.light.ambient) ); mix( &indexSkybox, sizeof(indexSkybox) );
+				state.count = hash == state.hash ? state.count + 1 : 0;
+				state.hash = hash;
+			}
+			accumulated = state.count;
+		}
+		// paths for one pixel in n by n, only when the paths' light is kept, not multisampled and one eye
+		bool sparse = metadataRt.settings.sparse > 1 && metadataRt.settings.temporal > 0 && ext::vulkan::settings::msaa <= 1;
+	#if UF_USE_OPENVR
+		if ( ext::openvr::enabled ) sparse = false;
+	#endif
 		uniforms.settings.rt = UniformDescriptor::Settings::RT{
-			.defaultRayBounds = metadataRt.settings.defaultRayBounds, // { 0.001, 4096.0 },
-			.alphaTestOffset = metadataRt.settings.alphaTestOffset, //0.001,
+			.maxDistance = metadataRt.settings.maxDistance,
+			.skyLight = metadataRt.settings.skyLight,
+			.accumulated = accumulated,
+			.accumulateLimit = metadataRt.settings.accumulateLimit,
 
 			.samples = metadataRt.settings.samples, // 1,
 			.paths = metadataRt.settings.paths, // 1,
-			.frameAccumulationMinimum = metadataRt.settings.frameAccumulationMinimum, // 0,
+			.temporalLength = metadataRt.settings.temporal,
+			.lightmapsHaveGI = metadataRt.settings.bakedGI ? 1u : 0u,
+
+			.lightClearance = metadataRt.settings.lightClearance,
+			.fireflies = metadataRt.settings.fireflies,
+			.checker = metadataRt.settings.checker,
+			.sparse = sparse ? metadataRt.settings.sparse : 0u,
+
+			.tail = metadataRt.settings.tail,
+			.field = metadataRt.settings.field,
+			.split = metadataRt.settings.split,
+			.extrapolate = metadataRt.settings.extrapolate,
+
+			.lagFrom = metadataRt.settings.lagFrom,
+			.lagOver = metadataRt.settings.lagOver,
+			.lagKeeps = metadataRt.settings.lagKeeps,
+			.lightShare = metadataRt.settings.lightShare,
+			.calibrate = metadataRt.settings.calibrate,
+			.tailGrid = metadataRt.settings.tailGrid,
 		};
 		uniforms.settings.proxies = {};
 		uniforms.settings.proxies.count = uf::gi::gatherProxies( uniforms.settings.proxies.center, uniforms.settings.proxies.extent, uniforms.settings.proxies.rotation, uniforms.settings.proxies.albedo, uf::gi::PROXIES, camera.getEye( 0 ) );
@@ -1449,7 +1512,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			auto descriptor = graphic.descriptor;
 			graphic.getDescriptorSet( descriptor ).update( graphic, descriptor, filter );
 		}
-		if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi" } ) if ( graphic.material.hasShader( shaderType, name ) ) graphic.updateDescriptorSets( name, filter );
+		if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi", "pt-filter", "pt-paths" } ) if ( graphic.material.hasShader( shaderType, name ) ) graphic.updateDescriptorSets( name, filter );
 	}
 
 	if ( !shader.hasUniform("UBO") ) return;
@@ -1458,7 +1521,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 //	if ( controller.getName() == "Player" ) UF_MSG_DEBUG("frame={}, camera={}", uf::time::frame, uf::matrix::toString( uniforms.matrices[0].view ));
 
 	shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
-	if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi" } ) if ( graphic.material.hasShader( shaderType, name ) ) {
+	if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi", "pt-filter", "pt-paths" } ) if ( graphic.material.hasShader( shaderType, name ) ) {
 		auto& giShader = graphic.material.getShader( shaderType, name );
 		if ( giShader.hasUniform("UBO") ) giShader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), giShader.getUniformBuffer("UBO") );
 	}

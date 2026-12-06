@@ -1,10 +1,6 @@
 #pragma once
 
-// Which of the lights can be seen from a voxel of the static grid (the passes that make it are in common/giradiance.slangh, `giLightMaskPass`; what uses it is the lighting of the voxels, `lambert`, and the shading of the surfaces
-// that are where the voxels are, `pbr`). The mask of a voxel is a bit for each light of the buffer, in `giLightMask` after a word that says which epoch of the lights it was made for (see uf::gi::lightEpoch): a mask of another
-// epoch is not read, and every light is one that can reach the voxel. A light that moves, and a sun, are never left out: the mask is of the lights that are where they were when it was made, and of the static world's shadow only.
-// The buffer starts with a word, how many words a mask has (0: there are no masks): it is of the buffer, so that it is always the one its layout is made with, whichever buffer a frame was recorded with (the buffer is made bigger when the
-// scene has more lights than the masks have room for: uf::gi::growLightMasks). A light that is past the room the masks have is never left out
+// which lights a static-grid voxel can see, one bit per light, after an epoch word
 static const uint LIGHT_NO_MASK = 0xFFFFFFFFu;
 static const uint LIGHT_MASK_HEADER = 1u;
 static uint lightMaskBase = LIGHT_NO_MASK;
@@ -36,6 +32,15 @@ uint giLightMaskOfVoxel( uint voxelIndex ) {
 	const uint base = LIGHT_MASK_HEADER + voxelIndex * ( words + 1u );
 	return giLightMask[base] == ubo.settings.proxies.lightEpoch ? base + 1u : LIGHT_NO_MASK;
 }
+// which lights see the surface is worked out once, by whichever asks first
+static bool lightMaskPrepared = false;
+void lightMaskPrepare() {
+	lightMaskBase = LIGHT_NO_MASK;
+	if ( !surface.material.lightmapped && surface.object.flags.x == 0 && giStaticPresent() ) lightMaskBase = giLightMaskAt( surface.position.world + surface.normal.world * ( giStaticVoxelSize() * 0.75 ) );
+	lightMaskPrepared = true;
+}
 #else
 bool lightMasked( uint light ) { return false; }
+static bool lightMaskPrepared = false;
+void lightMaskPrepare() { lightMaskPrepared = true; }
 #endif

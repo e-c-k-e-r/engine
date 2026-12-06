@@ -103,6 +103,18 @@ typealias Joint = column_major float4x4;
 #endif
 
 // GI code and bindings only exist in the gi.*comp builds
+#if RT && !MULTISAMPLING
+// history of the paths, a float4 per pixel, a buffer since render target images are cleared every frame
+[[vk::binding(39, 0)]] RWStructuredBuffer<float4> ptHistory;
+#endif
+#if RT && !MULTISAMPLING
+[[vk::binding(40, 0)]] RWStructuredBuffer<uint4> ptTemporal;
+[[vk::binding(41, 0)]] RWStructuredBuffer<uint> ptAux;
+// paths made for one pixel in n by n, 16 bytes each
+[[vk::binding(43, 0)]] RWStructuredBuffer<uint4> ptSparse;
+// reflection light of surfaces with a diffuse lobe too, kept apart: two frames, 8 bytes each
+[[vk::binding(44, 0)]] RWStructuredBuffer<uint2> ptSpecular;
+#endif
 #if GI
 [[vk::binding(28, 0)]] StructuredBuffer<uint> giPages;
 [[vk::binding(29, 0)]] StructuredBuffer<uint> giVoxels; // 3 words a voxel: see giVoxelWords
@@ -138,6 +150,15 @@ typealias Joint = column_major float4x4;
 	static bool giAmbientInstead = false;
 	void giDynBegin() {}
 #endif
+// camera distance of the pixel's surface last frame
+static float pixelPreviousDepth = 0.0;
+// draws that glow, for ptEmitterSample: count, total weight, then per draw its instance, triangles, prior weight and own
+#if RT
+[[vk::binding(42, 0)]] StructuredBuffer<uint4> ptEmitters;
+#endif
+// what ptAux has for the pixel (see ptTemporalResolve)
+static uint pixelPathsTaken = 0u;
+static bool USE_SKYBOX_ON_DIVERGENCE = false;
 #if RT
 	#include "../../../common/rt.slangh"
 #endif
@@ -149,7 +170,6 @@ typealias Joint = column_major float4x4;
 #endif
 #define IMAGE_STORE(X, Y) X[globalInvocationID] = (Y)
 
-static bool USE_SKYBOX_ON_DIVERGENCE = false;
 
 void postProcess() {
 #if GI && GI_DEBUG
@@ -165,6 +185,23 @@ void postProcess() {
 #endif
 #if FOG
 	fog( surface.ray, surface.fragment.rgb, surface.fragment.a );
+#endif
+#if RT && !MULTISAMPLING
+	// a view that stands still is the mean of its frames, which is the reference and what lightmaps bake from
+	if ( ubo.settings.rt.accumulated != 0xFFFFFFFFu ) {
+		const uint frames = ubo.settings.rt.accumulateLimit > 0 ? min( ubo.settings.rt.accumulated, ubo.settings.rt.accumulateLimit ) : ubo.settings.rt.accumulated;
+		const uint2 historySize = uint2( imageSizeXY( imageColor ) );
+		const uint historyIndex = globalInvocationID.x + historySize.x * ( globalInvocationID.y + historySize.y * globalInvocationID.z );
+		const float3 previous = frames > 0 ? ptHistory[historyIndex].rgb : surface.fragment.rgb;
+		float3 mean = previous;
+		if ( !any( isnan( surface.fragment.rgb ) ) && !any( isinf( surface.fragment.rgb ) ) ) mean = frames > 0 ? lerp( previous, surface.fragment.rgb, 1.0 / float( frames + 1 ) ) : surface.fragment.rgb;
+		if ( globalInvocationID.x < historySize.x && globalInvocationID.y < historySize.y ) ptHistory[historyIndex] = float4( mean, 1.0 );
+		surface.fragment.rgb = mean;
+	}
+	if ( ubo.settings.rt.temporalLength > 0 ) {
+		const uint2 auxSize = uint2( imageSizeXY( imageColor ) );
+		if ( globalInvocationID.x < auxSize.x && globalInvocationID.y < auxSize.y ) ptAux[globalInvocationID.x + auxSize.x * ( globalInvocationID.y + auxSize.y * globalInvocationID.z )] = pixelPathsTaken;
+	}
 #endif
 	float brightness = luma(surface.fragment.rgb);
 	bool bloom = brightness > ubo.settings.bloom.threshold;
@@ -237,6 +274,11 @@ void populateSurface() {
 	surface.material.metallic = 1;
 	surface.material.roughness = 0;
 	surface.material.occlusion = 0;
+	surface.material.f0 = 0.04;
+	surface.material.ior = 1.5;
+	surface.material.transmit = float3(0);
+	surface.material.solid = false;
+	surface.material.absorption = float3(0);
 
 	float depth = IMAGE_LOAD(samplerDepth).r;
 	{
@@ -325,6 +367,7 @@ void populateSurface() {
 		else previousWorld = mul(surface.object.previous, previousWorld);
 		float4 pNDC = mul(ubo.eyes[surface.pass].previous, previousWorld);
 		float4 cNDC = mul(ubo.eyes[surface.pass].model, float4(surface.position.world, 1));
+		pixelPreviousDepth = pNDC.w;
 		pNDC /= pNDC.w;
 		cNDC /= cNDC.w;
 
@@ -384,13 +427,18 @@ void directLighting() {
 	}
 #endif
 
-	surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
-	if ( !surface.material.lightmapped && ( !giStaticCovers( surface.position.world ) || giAmbientInstead ) ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
-	surface.light.rgb += surface.material.indirect.rgb; // add indirect lighting
-#if GI
-	lightMaskBase = LIGHT_NO_MASK;
-	if ( !surface.material.lightmapped && surface.object.flags.x == 0 && giStaticPresent() ) lightMaskBase = giLightMaskAt( surface.position.world + surface.normal.world * ( giStaticVoxelSize() * 0.75 ) );
+	// paths already have sky and ambient, a flat ambient on top is light twice
+	bool paths = false;
+#if RT
+	paths = ubo.settings.rt.samples > 0 && ubo.settings.rt.paths > 0 && surface.object.flags.x == 0 && !USE_SKYBOX_ON_DIVERGENCE && !( surface.material.lightmapped && ubo.settings.rt.lightmapsHaveGI != 0u && max3( surface.material.transmit ) <= 0.0 );
 #endif
+	if ( !paths ) {
+		surface.light.rgb += surface.material.albedo.rgb * ubo.settings.lighting.ambient.rgb * surface.material.occlusion; // add ambient lighting
+		if ( !surface.material.lightmapped && ( !giStaticCovers( surface.position.world ) || giAmbientInstead ) ) surface.light.rgb += surface.material.albedo.rgb * ambientCube( surface.object, surface.normal.world ) * surface.material.occlusion;
+	}
+	surface.light.rgb += surface.material.indirect.rgb; // add indirect lighting
+	if ( !lightMaskPrepared ) lightMaskPrepare();
+	lightMaskPrepared = false;
 #if PBR
 	pbr();
 #elif LAMBERT
@@ -410,14 +458,22 @@ void directLighting() {
 }
 
 void indirectLighting() {
-	// (the voxels and the rays are of the world, and what is of the sky is not in it)
-	if ( surface.object.flags.x != 0 ) return;
+	// sky and undrawn pixels are not in the world
+	if ( surface.object.flags.x != 0 || USE_SKYBOX_ON_DIVERGENCE ) return;
 	GIResult gi = giSum();
+	// pixels with paths and grid get the mean of them, weighted by `rt.field`
+	bool covered = false;
 #if RT
-	giAccumulate( gi, giRT() );
+	const GIResult paths = giRT();
+	giAccumulate( gi, paths );
+	covered = paths.weight > 0.0;
 #endif
 #if GI
-	if ( giStaticPresent() ) giAccumulate( gi, giStaticGI() );
+	if ( giStaticPresent() && ( !covered || ubo.settings.rt.field > 0.0 ) ) {
+		GIResult field = giStaticGI();
+		if ( covered ) field.weight *= ubo.settings.rt.field;
+		giAccumulate( gi, field );
+	}
 #endif
 	giApply( gi );
 }

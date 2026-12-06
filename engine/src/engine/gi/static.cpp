@@ -54,6 +54,17 @@ namespace {
 	}
 }
 
+// whether a material's draws are there for light, the path tracer's rule (rtStopsAt)
+bool uf::gi::stopsLight( pod::Graph::Storage& storage, int32_t materialID ) {
+	if ( materialID < 0 || materialID >= (int32_t) storage.materials.keys.size() ) return true;
+	const auto it = storage.materials.map.find( storage.materials.keys[materialID] );
+	if ( it == storage.materials.map.end() ) return true;
+	const pod::Material& material = it->second;
+	if ( material.modeAlpha != pod::Material::AlphaMode::BLEND && material.modeAlpha != pod::Material::AlphaMode::MASK ) return true;
+	if ( 0 <= material.indexAlbedo ) return true;
+	return material.modeAlpha == pod::Material::AlphaMode::MASK ? material.colorBase[3] >= std::abs( material.factorAlphaCutoff ) : material.colorBase[3] >= 0.5f;
+}
+
 size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
 #if UF_USE_VULKAN
 	if ( !uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) return 0;
@@ -83,6 +94,7 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
 		for ( size_t viewID = 0; viewID < mesh.buffer_views.size(); ++viewID ) {
 			const auto& view = mesh.buffer_views[viewID];
 			if ( !view.has( "position" ) || !view.has( "index" ) || !view["position"].valid() || !view["index"].valid() || view.index.count < 3 ) continue; // what is not loaded: a graph that streams
+			if ( primitives && viewID < primitives->size() && !uf::gi::stopsLight( storage, (*primitives)[viewID].instance.materialID ) ) continue;
 			draws[primitives && viewID < primitives->size() ? (*primitives)[viewID].instance.auxID : 0].emplace_back( (uint32_t) viewID );
 		}
 
@@ -314,10 +326,12 @@ uint32_t uf::gi::lightEpoch( const pod::Light* lights, size_t count ) {
 	};
 	for ( size_t i = 0; i < count; ++i ) {
 		const pod::Light& light = lights[i];
-		// (a light that moves is a candidate for every voxel, a sun is one whatever it is, and the end of the buffer is none: what the masks are made of is where the others are)
-		if ( light.type <= 0 || std::abs( light.type ) == 4 ) continue;
-		feed( &i, sizeof(i) ); feed( &light.type, sizeof(light.type) ); feed( &light.position, sizeof(light.position) ); feed( &light.range, sizeof(light.range) );
-		feed( &light.direction, sizeof(light.direction) ); feed( &light.cosOuter, sizeof(light.cosOuter) );
+		// a moving light is a candidate for every voxel, end of the buffer is none
+		// a sun is where its static shadow is (the way it turns), not its frustum which follows the eye
+		if ( light.type <= 0 ) continue;
+		feed( &i, sizeof(i) ); feed( &light.type, sizeof(light.type) ); feed( &light.direction, sizeof(light.direction) );
+		if ( light.type == 4 ) continue;
+		feed( &light.position, sizeof(light.position) ); feed( &light.range, sizeof(light.range) ); feed( &light.cosOuter, sizeof(light.cosOuter) );
 	}
 	hash ^= hash >> 33; hash *= 0xFF51AFD7ED558CCDull; hash ^= hash >> 33;
 	const uint32_t epoch = uint32_t( hash ) ^ uint32_t( hash >> 32 );
@@ -372,6 +386,7 @@ namespace {
 	uint64_t mix( uint64_t hash ) { hash ^= hash >> 33; hash *= 0xFF51AFD7ED558CCDull; hash ^= hash >> 33; hash *= 0xC4CEB9FE1A85EC53ull; hash ^= hash >> 33; return hash; }
 }
 void uf::gi::dynamicTouched() { drawnVersion.fetch_add( 1, std::memory_order_relaxed ); }
+uint64_t uf::gi::dynamicVersion() { return drawnVersion.load( std::memory_order_relaxed ); }
 void uf::gi::fieldTouched() { litVersion.fetch_add( 1, std::memory_order_relaxed ); }
 bool uf::gi::dynamicFrozen( const pod::Vector3f& eye, bool warm ) {
 #if UF_USE_VULKAN
