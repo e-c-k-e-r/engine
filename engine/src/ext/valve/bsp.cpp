@@ -11,6 +11,7 @@
 
 #include <uf/utils/mesh/grid.h>
 #include <uf/ext/valve/envmap.h>
+#include <uf/ext/valve/water.h>
 #include <uf/engine/ext.h>
 #include <uf/utils/memory/unordered_set.h>
 #include <uf/utils/memory/memcpy.h>
@@ -144,6 +145,12 @@ namespace impl {
 		int16_t padding;
 	};
 
+	// water data of a leaf (LUMP_LEAFWATERDATA): surface and depth in map units
+	struct BspLeafWaterData {
+		float surfaceZ, minZ;
+		int16_t surfaceTexInfoID, padding;
+	};
+
 	struct BspLeaf {
 		int32_t contents;
 		int16_t cluster;
@@ -253,6 +260,7 @@ namespace impl {
 		uf::stl::vector<impl::BspPlane> planes;
 		uf::stl::vector<impl::BspNode> nodes;
 		uf::stl::vector<impl::BspLeaf> leafs;
+		uf::stl::vector<impl::BspLeafWaterData> leafWaterData;
 		uf::stl::vector<uint16_t> leaffaces;
 		// leaffbrush
 		uf::stl::vector<impl::BspTexInfo> texinfos;
@@ -674,6 +682,7 @@ namespace impl {
 		impl::extractLump<impl::BspPlane>(buffer, header->lumps[impl::BspLump::LUMP_PLANES], context.planes);
 		impl::extractLump<impl::BspNode>(buffer, header->lumps[impl::BspLump::LUMP_NODES], context.nodes);
 		impl::extractLump<impl::BspLeaf>(buffer, header->lumps[impl::BspLump::LUMP_LEAFS], context.leafs);
+		impl::extractLump<impl::BspLeafWaterData>(buffer, header->lumps[impl::BspLump::LUMP_LEAFWATERDATA], context.leafWaterData);
 		{
 			const auto& lump = header->lumps[impl::BspLump::LUMP_LEAFS];
 			if ( lump.version == 0 && lump.length && lump.offset < buffer.size() ) {
@@ -976,7 +985,7 @@ namespace impl {
 		}
 	}
 
-	void gatherModelFaces( pod::Graph& graph, impl::BspContext& context, int m, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::stl::unordered_map<int32_t, impl::Meshlet>& skyboxMeshlets ) {
+	void gatherModelFaces( pod::Graph& graph, impl::BspContext& context, int m, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::stl::unordered_map<int32_t, impl::Meshlet>& skyboxMeshlets, uf::stl::unordered_map<int32_t, impl::Meshlet>& waterMeshlets ) {
 		const auto& model = context.models[m];
 		for ( auto i = 0; i < model.numfaces; ++i ) {
 			const auto faceID = model.firstface + i;
@@ -1018,9 +1027,11 @@ namespace impl {
 				}
 			}
 
+			const bool isWater = !isSkybox && m == 0 && face.dispinfo == -1 && ( context.texinfos[face.texinfo].flags & 0x8 ) != 0;
+
 			// read brush
 			uint64_t mletKey = ((uint64_t)faceID << 32) | (uint32_t)materialID;
-			auto& meshlet = (isSkybox ? skyboxMeshlets[materialID] : meshlets[mletKey]);
+			auto& meshlet = (isSkybox ? skyboxMeshlets[materialID] : ( isWater ? waterMeshlets[materialID] : meshlets[mletKey] ));
 			meshlet.primitive.instance.materialID = materialID;
 			meshlet.primitive.instance.lightmapID = faceID; // preserve face index for atlasing
 
@@ -1277,6 +1288,87 @@ namespace impl {
 		graph.root.children.emplace_back(nodeID);
 	}
 
+	void compileWater( pod::Graph& graph, pod::Graph::Storage& storage, int m, uf::stl::unordered_map<int32_t, impl::Meshlet>& waterMeshlets ) {
+		auto meshName = FMT_FORMAT("model_{}_water", m);
+		graph.meshes.emplace_back(meshName);
+		graph.primitives.emplace_back(meshName);
+
+		auto& mesh = storage.meshes[meshName];
+		auto& primitives = storage.primitives[meshName];
+
+		size_t primitiveID = 0;
+		for ( auto& [_, mlet] : waterMeshlets ) {
+			mlet.primitive.instance.lightmapID = -1;
+			mlet.primitive.instance.bounds = uf::mesh::bounds( mlet.vertices );
+			mlet.primitive.instance.bounds.center = ( mlet.primitive.instance.bounds.max + mlet.primitive.instance.bounds.min ) * 0.5f;
+			mlet.primitive.instance.bounds.extent = uf::vector::abs( mlet.primitive.instance.bounds.max - mlet.primitive.instance.bounds.min ) * 0.5f;
+
+			mlet.primitive.instance.primitiveID = primitiveID++;
+			mlet.primitive.drawCommand.indices = mlet.indices.size();
+			mlet.primitive.drawCommand.vertices = mlet.vertices.size();
+			uf::mesh::tangents( mlet.vertices, mlet.indices );
+		}
+
+		mesh.compile( waterMeshlets, primitives );
+
+		auto nodeID = graph.nodes.size();
+		auto& node = graph.nodes.emplace_back();
+		node.name = "water";
+		node.mesh = (int32_t)(graph.meshes.size() - 1);
+		node.metadata["water"]["map"] = true;
+		node.metadata["graph"]["shaders"]["fragment"] = uf::config["engine"]["ext"]["valve"]["water"]["shader"].as<uf::stl::string>( "/graph/water/frag.spv" );
+		graph.root.children.emplace_back(nodeID);
+	}
+
+	// the world's water as volumes (pod::Medium): leaves with water (CONTENTS_WATER, slime) by box and surface height (LUMP_LEAFWATERDATA)
+	// side by side leaves with the same surface are one box, a lake is a grid of them
+	void compileWaterVolumes( pod::Graph& graph, impl::BspContext& context ) {
+		struct Box { pod::Vector3f min, max; float surface; };
+		uf::stl::vector<Box> boxes;
+		for ( const auto& leaf : context.leafs ) {
+			if ( ( leaf.contents & 0x30 ) == 0 ) continue; // CONTENTS_WATER 0x20, CONTENTS_SLIME 0x10
+			if ( leaf.leafWaterDataID < 0 || leaf.leafWaterDataID >= (int) context.leafWaterData.size() ) continue;
+			const auto& data = context.leafWaterData[leaf.leafWaterDataID];
+			const auto a = impl::convertPos( pod::Vector3f{ float( leaf.mins[0] ), float( leaf.mins[1] ), float( leaf.mins[2] ) } );
+			const auto b = impl::convertPos( pod::Vector3f{ float( leaf.maxs[0] ), float( leaf.maxs[1] ), float( leaf.maxs[2] ) } );
+			Box box = { uf::vector::min( a, b ), uf::vector::max( a, b ), data.surfaceZ * impl::sourceToMeters };
+			if ( box.max.x <= box.min.x || box.max.z <= box.min.z ) continue;
+			boxes.emplace_back( box );
+		}
+		if ( boxes.empty() ) return;
+		const float eps = 0.01f;
+		bool merged = true;
+		while ( merged ) {
+			merged = false;
+			for ( size_t i = 0; i < boxes.size() && !merged; ++i ) for ( size_t j = i + 1; j < boxes.size() && !merged; ++j ) {
+				auto& p = boxes[i]; auto& q = boxes[j];
+				if ( std::abs( p.surface - q.surface ) > eps || std::abs( p.min.y - q.min.y ) > eps || std::abs( p.max.y - q.max.y ) > eps ) continue;
+				const bool sameZ = std::abs( p.min.z - q.min.z ) < eps && std::abs( p.max.z - q.max.z ) < eps;
+				const bool sameX = std::abs( p.min.x - q.min.x ) < eps && std::abs( p.max.x - q.max.x ) < eps;
+				if ( sameZ && ( std::abs( p.max.x - q.min.x ) < eps || std::abs( q.max.x - p.min.x ) < eps ) ) { p.min.x = std::min( p.min.x, q.min.x ); p.max.x = std::max( p.max.x, q.max.x ); }
+				else if ( sameX && ( std::abs( p.max.z - q.min.z ) < eps || std::abs( q.max.z - p.min.z ) < eps ) ) { p.min.z = std::min( p.min.z, q.min.z ); p.max.z = std::max( p.max.z, q.max.z ); }
+				else continue;
+				boxes.erase( boxes.begin() + j );
+				merged = true;
+			}
+		}
+		auto nodeID = graph.nodes.size();
+		auto& node = graph.nodes.emplace_back();
+		node.name = "water_volume";
+		node.mesh = -1;
+		// not under `valve`, processNodes makes a nameless entity of that
+		for ( const auto& box : boxes ) {
+			ext::json::Value medium;
+			medium["kind"] = "water";
+			medium["min"] = uf::vector::encode( box.min );
+			medium["max"] = uf::vector::encode( box.max );
+			medium["surface"] = std::min( box.surface, box.max.y );
+			node.metadata["medium"].emplace_back( medium );
+		}
+		graph.root.children.emplace_back( nodeID );
+		UF_MSG_INFO( "Water: {} volumes", boxes.size() );
+	}
+
 	// initial light styles: `Initially Dark` lights are off, styles 1 to 12 are engine patterns
 	void readLightLevels( pod::Graph& graph, pod::Graph::Storage& storage ) {
 		uf::stl::unordered_map<int32_t, bool> lit;
@@ -1297,7 +1389,8 @@ namespace impl {
 		for ( auto m = 0; m < context.models.size(); ++m ) {
 			uf::stl::unordered_map<uint64_t, impl::Meshlet> meshlets;
 			uf::stl::unordered_map<int32_t, impl::Meshlet> skyboxMeshlets; // segregate skybox geometry
-			impl::gatherModelFaces( graph, context, m, meshlets, skyboxMeshlets );
+			uf::stl::unordered_map<int32_t, impl::Meshlet> waterMeshlets; // and the world's water
+			impl::gatherModelFaces( graph, context, m, meshlets, skyboxMeshlets, waterMeshlets );
 
 			if ( !meshlets.empty() ) {
 				auto meshName = FMT_FORMAT("model_{}", m);
@@ -1314,6 +1407,7 @@ namespace impl {
 			}
 
 			if ( !skyboxMeshlets.empty() ) impl::compileSkybox( graph, storage, m, skyboxMeshlets );
+			if ( !waterMeshlets.empty() ) impl::compileWater( graph, storage, m, waterMeshlets );
 		}
 	}
 
@@ -1460,6 +1554,59 @@ namespace impl {
 		}
 	}
 
+	// func_ladder is a climbable volume, its brush's box and the face of the ladder material
+	void attachLadder( const pod::Graph& graph, const impl::BspContext& context, int modelID, ext::json::Value& metadata ) {
+		const auto& model = context.models[modelID];
+		pod::Vector3f normal = {};
+		for ( int i = 0; i < model.numfaces; ++i ) {
+			const auto& face = context.faces[model.firstface + i];
+			if ( face.texinfo < 0 || face.texinfo >= (int) context.texinfos.size() || face.planenum >= context.planes.size() ) continue;
+			const int32_t texData = context.texinfos[face.texinfo].texData;
+			if ( texData < 0 || texData >= (int) context.texdataToMaterial.size() || context.texdataToMaterial[texData] < 0 ) continue;
+			if ( uf::string::lowercase( graph.materials[context.texdataToMaterial[texData]] ).find( "ladder" ) == uf::stl::string::npos ) continue;
+			normal = context.planes[face.planenum].normal;
+			if ( face.side ) normal = -normal;
+			normal = impl::convertPos( normal, 1.0f );
+			break;
+		}
+		const auto a = impl::convertPos( model.mins ), b = impl::convertPos( model.maxs );
+		pod::Vector3f lo = uf::vector::min( a, b ), hi = uf::vector::max( a, b );
+		// a slab in front of the ladder, without a face use the thinnest way
+		if ( uf::vector::norm( normal ) < 0.5f ) normal = ( hi.x - lo.x ) < ( hi.z - lo.z ) ? pod::Vector3f{ 1, 0, 0 } : pod::Vector3f{ 0, 0, 1 };
+		const float margin = 0.2f;
+		lo.x -= margin; lo.z -= margin; hi.x += margin; hi.z += margin;
+		metadata["medium"]["kind"] = "climb";
+		metadata["medium"]["min"] = uf::vector::encode( lo );
+		metadata["medium"]["max"] = uf::vector::encode( hi );
+		metadata["medium"]["normal"] = uf::vector::encode( uf::vector::normalize( normal ) );
+	}
+
+	// compiler turns func_ladder into an info_ladder with the brush's box (mins.x .. maxs.z)
+	// a slab in front of the wall, the open side is the one not in a solid leaf
+	void attachLadderBox( const impl::BspContext& context, ext::json::Value& entity, ext::json::Value& metadata ) {
+		const pod::Vector3f mins = { entity["mins.x"].as<float>( 0.0f ), entity["mins.y"].as<float>( 0.0f ), entity["mins.z"].as<float>( 0.0f ) };
+		const pod::Vector3f maxs = { entity["maxs.x"].as<float>( 0.0f ), entity["maxs.y"].as<float>( 0.0f ), entity["maxs.z"].as<float>( 0.0f ) };
+		if ( maxs.x <= mins.x && maxs.y <= mins.y ) return;
+		const bool thinX = ( maxs.x - mins.x ) < ( maxs.y - mins.y );
+		const pod::Vector3f centre = ( mins + maxs ) * 0.5f;
+		const pod::Vector3f axis = thinX ? pod::Vector3f{ 1, 0, 0 } : pod::Vector3f{ 0, 1, 0 };
+		const float half = 0.5f * ( thinX ? maxs.x - mins.x : maxs.y - mins.y ) + 4.0f; // a little way off its face
+		auto solid = [&]( const pod::Vector3f& at ) {
+			const int32_t leaf = impl::findLeaf( context, at );
+			return 0 <= leaf && leaf < (int32_t) context.leafs.size() && ( context.leafs[leaf].contents & 0x1 ) != 0; // CONTENTS_SOLID
+		};
+		const bool front = !solid( centre + axis * half ), back = !solid( centre - axis * half );
+		const pod::Vector3f facing = ( back && !front ) ? -axis : axis;
+		const auto a = impl::convertPos( mins ), b = impl::convertPos( maxs );
+		pod::Vector3f lo = uf::vector::min( a, b ), hi = uf::vector::max( a, b );
+		const float margin = 0.2f;
+		lo.x -= margin; lo.z -= margin; hi.x += margin; hi.z += margin;
+		metadata["medium"]["kind"] = "climb";
+		metadata["medium"]["min"] = uf::vector::encode( lo );
+		metadata["medium"]["max"] = uf::vector::encode( hi );
+		metadata["medium"]["normal"] = uf::vector::encode( uf::vector::normalize( impl::convertPos( facing, 1.0f ) ) );
+	}
+
 	void processNodes( pod::Graph& graph, impl::BspContext& context ) {
 		size_t lights = 0;
 
@@ -1476,6 +1623,7 @@ namespace impl {
 			auto classname = metadata["classname"].as<uf::stl::string>("");
 			//UF_MSG_INFO("Entity found: {}", classname);
 			node.name = classname;
+			if ( classname == "info_ladder" ) impl::attachLadderBox( context, metadata, node.metadata ); // what a compiled map has of a func_ladder
 			node.mesh = -1;
 			metadata["metersPerUnit"] = impl::sourceToMeters;
 			
@@ -1503,6 +1651,7 @@ namespace impl {
 				if ( 0 <= modelID && modelID < context.modelToMesh.size() ) {
 					node.mesh = context.modelToMesh[modelID];
 				}
+				if ( classname == "func_ladder" && 0 <= modelID && modelID < (int) context.models.size() ) impl::attachLadder( graph, context, modelID, node.metadata );
 			} else if ( model.length() > 4 && model.ends_with(".mdl") ) {
 				auto it = std::find(graph.meshes.begin(), graph.meshes.end(), model);
 				if ( it == graph.meshes.end() ) {
@@ -1653,6 +1802,7 @@ namespace impl {
 			if ( !image.getPixels().empty() ) continue;		
 			// materials are opaque unless they say so, basealpha is often not opacity ($basealphaenvmapmask, $selfillum)
 			material.modeAlpha = pod::Material::AlphaMode::OPAQUE;
+			bool liquid = false;
 			if ( !ext::valve::loadVmt( vmt, vmtPath ) ) goto PEETAH;
 
 			material.factorMetallic = vmt["$metalness"].as<float>(0.0f);
@@ -1670,6 +1820,33 @@ namespace impl {
 			}
 			if ( vmt["$nocull"].as<int>(0) == 1 ) {
 				material.modeCull = pod::Material::CullMode::NONE;
+			}
+			liquid = ext::valve::isWater( vmt["shader"].as<uf::stl::string>(""), vmt["%compilewater"].as<int>(0), !ext::json::isNull( vmt["$abovewater"] ) );
+			if ( liquid ) {
+				const auto water = ext::valve::water( vmt["$color"].as<uf::stl::string>(""), vmt["$fogcolor"].as<uf::stl::string>(""), vmt["$fogend"].as<float>(0.0f), vmt["$abovewater"].as<int>(1) != 0 );
+				// what the water looks like from within, `$fogcolor` and `$fogend`: from the liquid beneath the surface, else the first that says it
+				for ( auto& node : graph.nodes ) {
+					if ( node.name != "water_volume" || !ext::json::isArray( node.metadata["medium"] ) ) continue;
+					ext::json::forEach( node.metadata["medium"], [&]( ext::json::Value& medium ) {
+						if ( !ext::json::isNull( medium["fogEnd"] ) && water.above ) return;
+						medium["fog"] = uf::vector::encode( pod::Vector3f{ water.fogColor[0], water.fogColor[1], water.fogColor[2] } );
+						medium["fogEnd"] = water.fogEnd;
+					} );
+				}
+				material.modeAlpha = pod::Material::AlphaMode::BLEND;
+				material.colorBase = { water.tint[0], water.tint[1], water.tint[2], 0.75f };
+				material.factorMetallic = 0.0f;
+				material.factorRoughness = 0.04f;
+				material.factorTransmission = 1.0f;
+				material.factorIor = 1.333f;
+				material.factorThickness = 0.0f;
+				material.factorAbsorption = { water.absorption[0], water.absorption[1], water.absorption[2], water.fogEnd };
+				material.modeCull = pod::Material::CullMode::DEFAULT;
+				if ( graph.metadata["sky"]["image"].is<uf::stl::string>() ) {
+					const auto sky = graph.metadata["sky"]["image"].as<uf::stl::string>();
+					const auto it = std::find( graph.textures.begin(), graph.textures.end(), sky );
+					if ( it != graph.textures.end() ) material.indexCubemap = (int32_t) std::distance( graph.textures.begin(), it );
+				}
 			}
 
 			if ( vmt["$selfillum"].as<int>(0) == 1 ) {
@@ -1717,8 +1894,8 @@ namespace impl {
 			if ( vmt["$ssbump"].as<int>(0) == 1 ) {
 				// to-do: handle bumpmaps
 			// normal map
-			} else if ( vmt["$bumpmap"].is<uf::stl::string>() ) {
-				auto matName = uf::string::lowercase(vmt["$bumpmap"].as<uf::stl::string>());
+			} else if ( liquid ? vmt["$normalmap"].is<uf::stl::string>() : vmt["$bumpmap"].is<uf::stl::string>() ) {
+				auto matName = uf::string::lowercase(vmt[liquid ? "$normalmap" : "$bumpmap"].as<uf::stl::string>());
 				auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
 
 				// retrieve
@@ -1757,6 +1934,12 @@ namespace impl {
 					continue;
 				}
 			}
+			// a liquid has no base texture, white so only lighting and tint show
+			if ( liquid ) {
+				uf::stl::vector<uint8_t> white = { 255, 255, 255, 255 };
+				image.loadFromBuffer( white, { 1, 1 }, 8, 4 );
+				continue;
+			}
 
 		PEETAH:
 			image.loadFromBuffer( missing_pixels, { 2, 2 }, 8, 4 );
@@ -1793,6 +1976,7 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	impl::loadSkybox( graph, storage );
 	impl::findSkybox( graph, context );
 	impl::readModels( graph, storage, context, faceLightmaps );
+	impl::compileWaterVolumes( graph, context );
 	impl::readStaticProps( graph, context, buffer );
 	impl::processNodes( graph, context );
 	impl::loadMaterialImages( graph, storage );

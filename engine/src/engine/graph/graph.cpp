@@ -227,6 +227,7 @@ void uf::graph::initialize( uf::Object& object, size_t initialElements ) {
 }
 void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements ) {
 	if ( !storage.buffers.camera.buffer ) storage.buffers.camera.initialize( (const void*) nullptr, sizeof(pod::Camera::Viewports), uf::renderer::enums::Buffer::UNIFORM );
+	if ( !storage.buffers.time.buffer ) storage.buffers.time.initialize( (const void*) nullptr, sizeof(float) * 4, uf::renderer::enums::Buffer::UNIFORM );
 	// to-do: check if opengl really needs these
 	if ( !storage.buffers.drawCommands.buffer ) storage.buffers.drawCommands.initialize( (const void*) nullptr, sizeof(pod::DrawCommand)  * initialElements, uf::renderer::enums::Buffer::STORAGE );
 	if ( !storage.buffers.instance.buffer ) storage.buffers.instance.initialize( (const void*) nullptr, sizeof(pod::Instance) * initialElements, uf::renderer::enums::Buffer::STORAGE );
@@ -878,6 +879,7 @@ void uf::graph::render( pod::Graph::Storage& storage ) {
 			else { slot.view = pod::Matrix4f{}; slot.projection = pod::Matrix4f{}; } // all zeros: the shader takes it for none
 		}
 	}
+	{ const float time[4] = { float( uf::time::current ), uf::time::delta, float( uf::time::frame & 0xFFFFFF ), 0.0f }; if ( storage.buffers.time.buffer ) storage.buffers.time.update( (const void*) time, sizeof(time) ); }
 	if ( renderMode->hasBuffer("camera") ) {
 		auto& buffer = renderMode->getBuffer("camera");
 		buffer.update( (const void*) &viewport, sizeof(pod::Camera::Viewports) );
@@ -934,6 +936,7 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 	// cleanup storage buffers
 	if ( !soft ) {
 		storage.buffers.camera.destroy(true);
+		storage.buffers.time.destroy(true);
 		storage.buffers.drawCommands.destroy(true);
 		storage.buffers.lodMetadata.destroy(true);
 		storage.buffers.instance.destroy(true);

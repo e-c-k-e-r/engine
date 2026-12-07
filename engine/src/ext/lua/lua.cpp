@@ -20,6 +20,7 @@ uf::stl::unordered_map<uf::stl::string, uf::stl::string> ext::lua::modules;
 #include <uf/utils/audio/audio.h>
 #include <uf/utils/io/inputs.h>
 #include <uf/utils/io/fmt.h>
+#include <uf/utils/io/vfs.h>
 
 namespace {
 	struct vfs_reader {
@@ -293,6 +294,9 @@ namespace binds {
 			if ( !uf::io::readAsString( contents, uri ) ) return "";
 			return contents;
 		};
+		bool exists( const uf::stl::string& uri ) {
+			return uf::vfs::exists( uri );
+		};
 	}
 	namespace math {
 		double clamp( double value, double min, double max ) {
@@ -424,6 +428,7 @@ void ext::lua::initialize() {
 		auto io = state["io"].get_or_create<sol::table>();
 		io.set("print", UF_LUA_C_FUN(::binds::io::print));
 		io.set("read", UF_LUA_C_FUN(::binds::io::read));
+		io.set("exists", UF_LUA_C_FUN(::binds::io::exists));
 	}
 	// `math` table
 	{

@@ -355,7 +355,10 @@
 				],
 				"games": [
 					"SS2/"
-				]
+				],
+				"water": {
+					"shader": "/graph/water/frag.spv" // the fragment shader of the water of a map: copy graph/water/frag.slang to put a shader of your own here (it has the inputs a water has)
+				}
 			}
 		},
 		"physics": {

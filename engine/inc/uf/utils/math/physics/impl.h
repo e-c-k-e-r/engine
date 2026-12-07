@@ -45,6 +45,17 @@ namespace uf {
 		void UF_API update( pod::PhysicsBody& body );
 		void UF_API updateInertia( pod::PhysicsBody& body );
 
+		uint32_t UF_API addMedium( pod::World&, const pod::Medium& );
+		uint32_t UF_API addMedium( uf::Object&, pod::Medium );
+		void UF_API removeMedium( pod::World&, uint32_t id );
+		void UF_API removeMedia( pod::World&, const void* owner );
+		void UF_API removeMedia( uf::Object& );
+		// the nearest ladder a body could grab, by box distance under `reach` and feet from half a metre under to a metre and a half over, copied to `out`
+		bool UF_API findLadder( const pod::PhysicsBody&, float reach, pod::Medium& out );
+		// water a point is under (or over by less than `above`) copied into `out`, false in air
+		bool UF_API waterAt( const pod::World&, const pod::Vector3f& point, pod::Medium& out, float above = 0.0f );
+		float UF_API volume( const pod::PhysicsBody& body );
+
 		void UF_API applyForce( pod::PhysicsBody& body, const pod::Vector3f& force );
 		void UF_API applyForceAtPoint( pod::PhysicsBody& body, const pod::Vector3f& force, const pod::Vector3f& point );
 		void UF_API applyImpulse( pod::PhysicsBody& body, const pod::Vector3f& impulse );

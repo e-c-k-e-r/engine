@@ -9,6 +9,9 @@ namespace binds {
 		pod::Collider& getCollider( pod::PhysicsBody& self ) { return self.collider; }
 		pod::Vector3f& getVelocity( pod::PhysicsBody& self ) { return self.velocity; }
 		pod::Vector3f& getAngularVelocity( pod::PhysicsBody& self ) { return self.angularVelocity; }
+		float getSubmerged( const pod::PhysicsBody& self ) { return self.water.submerged; }
+		float getWaterDepth( const pod::PhysicsBody& self ) { return self.water.depth; }
+		bool atLadder( const pod::PhysicsBody& self ) { return self.ladder.kind != pod::Medium::NONE; }
 		bool isAwake( pod::PhysicsBody& self ) { return self.activity.awake; }
 		float getSleepTimer( pod::PhysicsBody& self ) { return self.activity.sleepTimer; }
 
@@ -295,6 +298,9 @@ UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::PhysicsBody,
 	UF_LUA_REGISTER_USERTYPE_DEFINE( applyVelocity, UF_LUA_C_FUN(::binds::body::applyVelocity) ),
 	
 	UF_LUA_REGISTER_USERTYPE_DEFINE( getAngularVelocity, UF_LUA_C_FUN(::binds::body::getAngularVelocity) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( getSubmerged, UF_LUA_C_FUN(::binds::body::getSubmerged) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( getWaterDepth, UF_LUA_C_FUN(::binds::body::getWaterDepth) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( atLadder, UF_LUA_C_FUN(::binds::body::atLadder) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( isAwake, UF_LUA_C_FUN(::binds::body::isAwake) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( getSleepTimer, UF_LUA_C_FUN(::binds::body::getSleepTimer) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( setAngularVelocity, UF_LUA_C_FUN(::binds::body::setAngularVelocity) ),

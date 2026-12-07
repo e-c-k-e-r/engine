@@ -285,9 +285,10 @@ struct SettingsFog {
 	float densityMultiplier;
 	
 	float absorbtion;
-	float padding1;
-	float padding2;
-	float padding3;
+	// water over the camera: surface height, colour at depth (8 bits each, bit 24 set under water), distance in metres
+	float waterSurface;
+	uint waterColor;
+	float waterEnd;
 };
 struct SettingsBloom {
 	float exposure;

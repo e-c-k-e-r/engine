@@ -755,14 +755,8 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 				loadJson["assets"].emplace_back("ent://scripts/valve/light.lua");
 			}
 		}
-		// bind ladder
+		// a ladder is a volume that is climbed, a physics medium given by the importer (ext::valve::loadBsp), it has no body
 		else if ( node.name == "func_ladder" ) {
-			loadJson["assets"].emplace_back("ent://scripts/valve/ladder.lua");
-			// signal to assign a physics body
-			if ( ext::json::isNull( node.metadata["physics"] ) ) {
-				node.metadata["physics"]["type"] = "bounding box";
-				node.metadata["physics"]["category"] = "trigger";
-			}
 		}
 		// bind logic entities (pure I/O, no physics body)
 		else if ( node.name.starts_with("logic_") ) {

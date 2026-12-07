@@ -241,6 +241,8 @@ void impl::integrate( pod::PhysicsBody& body, float dt ) {
 	const auto previousVelocity = body.velocity;
 	const auto previousAngularVelocity = body.angularVelocity;
 
+	impl::applyMedia( body, dt );
+
 	// linear integration
 	pod::Vector3f acceleration = (body.forceAccumulator * body.inverseMass);
 	acceleration += gravity; // apply gravity
@@ -248,6 +250,7 @@ void impl::integrate( pod::PhysicsBody& body, float dt ) {
 
 	body.velocity += acceleration * dt;
 	body.velocity = body.velocity * body.linearFactor;
+	impl::dampInMedia( body, dt );
 
 	// angular integration
 	{

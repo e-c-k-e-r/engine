@@ -471,7 +471,7 @@ void uf::physics::step( pod::World& world, float dt ) {
 
 	checkStage( "the start of a step (what was adopted from the entities, and what the step before left)", bodies );
 	for ( auto* body : bodies ) impl::integrateKinematic( *body, dt );
-	for ( auto* body : bodies ) impl::integrate( *body, dt );
+	{ std::lock_guard<std::mutex> mediaLock( world.media.mutex ); for ( auto* body : bodies ) impl::integrate( *body, dt ); }
 	checkStage( "integrating the velocities", bodies );
 	// a massless body that moves (scripts drive doors and lifts) would invalidate the static BVH every step, so it stays with the dynamic ones while it moves
 	// starting and stopping each cost one rebuild

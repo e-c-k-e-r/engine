@@ -428,6 +428,35 @@ namespace pod {
 }
 	
 namespace pod {
+	// a volume that is a medium, not a thing: holds up, slows and carries a body in it (water) or can be climbed (ladder)
+	// no collision, a body is in it by its bounds; water fills the world's box up to `surface`
+	struct Medium {
+		enum Kind : uint8_t { NONE = 0, WATER = 1, CLIMB = 2 };
+		uint8_t kind = WATER;
+		pod::Vector3f min = {}, max = {}; // the box, in the world
+		float surface = INFINITY;
+		float density = 1000.0f; // WATER: kg / m^3
+		float drag = 2.0f;
+		float angularDrag = 1.5f; // and of its turning
+		pod::Vector3f flow = {};
+		pod::Vector3f fog = { 0.04f, 0.16f, 0.18f };
+		float fogEnd = 12.0f;
+		pod::Vector3f normal = {};
+		uint32_t id = 0; // what removeMedium takes
+		const void* owner = NULL;
+	};
+	// what a body is in (up to two at once): submerged fraction, depth of the centre and the water's effect
+	struct MediumState {
+		uint8_t kind = Medium::NONE;
+		float submerged = 0.0f;
+		float depth = 0.0f;
+		float surface = 0.0f; // WATER: the height of the surface
+		pod::Vector3f flow = {};
+		pod::Vector3f normal = {}; // CLIMB
+		pod::Vector3f centre = {};
+		uint32_t id = 0;
+	};
+
 	struct PhysicsBody {
 		pod::World* world = NULL;
 		uf::Object* object = NULL;
@@ -461,6 +490,7 @@ namespace pod {
 		pod::Collider collider;
 		pod::PhysicsMaterial material;
 		pod::Activity activity;
+		pod::MediumState water, ladder;
 
 		// what the entity was last given and holds, in its transform's local space
 		struct Pose {
@@ -584,6 +614,17 @@ namespace pod {
 		};
 		BodyIndex bodyIndex;
 		uint32_t bodiesRevision = 0;
+
+		// media the bodies are in, locked because loads change it while the step reads it
+		struct Media {
+			std::mutex mutex;
+			uf::stl::vector<pod::Medium> list;
+			uint32_t next = 1;
+			Media() = default;
+			Media( const Media& other ) : list( other.list ), next( other.next ) {} // a world is copied into its component
+			Media& operator=( const Media& other ) { list = other.list; next = other.next; return *this; }
+		};
+		Media media;
 	};
 }
 

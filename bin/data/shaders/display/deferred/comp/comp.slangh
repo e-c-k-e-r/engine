@@ -186,6 +186,20 @@ void postProcess() {
 #if FOG
 	fog( surface.ray, surface.fragment.rgb, surface.fragment.a );
 #endif
+	// camera under (or at) the water sees through it, fogged by how far the light went in it
+	if ( ( ubo.settings.fog.waterColor & 0x1000000u ) != 0u && ubo.settings.fog.waterEnd > 0.0 ) {
+		const uint packed = ubo.settings.fog.waterColor;
+		const float3 colour = max( float3( packed & 255u, ( packed >> 8 ) & 255u, ( packed >> 16 ) & 255u ) / 255.0, float3( 0.01 ) );
+		const float distance = ( USE_SKYBOX_ON_DIVERGENCE || surface.object.flags.x != 0 ) ? 1.0e4 : length( surface.position.eye );
+		const float height = surface.ray.origin.y - ubo.settings.fog.waterSurface, slope = surface.ray.direction.y;
+		float from = 0.0, to = distance; // the part of the ray that is in the water
+		if ( height >= 0.0 ) from = slope < -1.0e-4 ? min( height / -slope, distance ) : distance;
+		else if ( slope > 1.0e-4 ) to = min( -height / slope, distance );
+		const float travelled = max( to - from, 0.0 );
+		const float3 transmittance = exp( log( colour ) * ( travelled / ubo.settings.fog.waterEnd ) );
+		const float3 tint = lerp( float3( 1.0 ), colour / max( max3( colour ), 1.0e-3 ), 0.6 * ( 1.0 - exp( -travelled / 2.0 ) ) );
+		surface.fragment.rgb = ( surface.fragment.rgb * tint ) * transmittance + colour * 1.5 * ( 1.0 - transmittance );
+	}
 #if RT && !MULTISAMPLING
 	// a view that stands still is the mean of its frames, which is the reference and what lightmaps bake from
 	if ( ubo.settings.rt.accumulated != 0xFFFFFFFFu ) {

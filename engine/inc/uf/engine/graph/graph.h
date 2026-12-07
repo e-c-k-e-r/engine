@@ -160,6 +160,7 @@ namespace pod {
 
 			struct Buffer {
 				uf::renderer::Buffer camera;
+				uf::renderer::Buffer time;
 				uf::renderer::Buffer drawCommands;
 				uf::renderer::Buffer instance;
 				uf::renderer::Buffer addresses;

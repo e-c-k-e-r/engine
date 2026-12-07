@@ -319,6 +319,12 @@ void impl::drawObb( const pod::PhysicsBody& body ) {
 pod::PhysicsBody& uf::physics::initialize( pod::PhysicsBody& body, const pod::OBB& obb ) {
 	body.collider.type = pod::ShapeType::OBB;
 	body.collider.obb = obb;
+	// a body turns about its position (entity's plus offset) where its mass is, inertia is a box about its own centre
+	// a Source prop's origin is at its base, so the offset is the box centre
+	if ( body.inverseMass != 0.0f && uf::vector::dot( obb.center, obb.center ) > 0.0f ) {
+		body.offsetPosition += uf::quaternion::rotate( body.offsetOrientation, obb.center );
+		body.collider.obb.center = {};
+	}
 	uf::physics::update( body );
 	return body;
 }

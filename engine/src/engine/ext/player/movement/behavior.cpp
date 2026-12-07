@@ -102,6 +102,145 @@ void ext::PlayerMovementBehavior::tick(uf::Object& self) {
 		target = uf::vector::normalize(target);
 	}
 
+	// in water: over half under a surface moves where it looks like a swimmer, jump and crouch are up and down
+	// the step holds it up and slows it
+	metadata.swimming = !metadata.noclipped && physicsBody.water.kind == pod::Medium::WATER && physicsBody.water.submerged >= 0.55f;
+	if ( metadata.swimming ) {
+		metadata.climbing = false;
+		pod::Vector3f lookForward = axes.forward; lookForward.y += cameraAxes.forward.y;
+		if ( uf::vector::norm(lookForward) > 0 ) lookForward = uf::vector::normalize(lookForward);
+		pod::Vector3f swim = (lookForward * input.movement.y) + (axes.right * input.movement.x);
+		if ( input.jump ) swim += pod::Vector3f{ 0, 1, 0 };
+		if ( input.crouch ) swim -= pod::Vector3f{ 0, 1, 0 };
+		if ( uf::vector::norm(swim) > 0 ) swim = uf::vector::normalize(swim);
+		const float speed = metadata.settings.swim * ( input.run ? 1.5f : 1.0f );
+		physicsBody.velocity += swim * std::clamp( speed - uf::vector::dot(physicsBody.velocity, swim), 0.0f, speed * 10.0f * ONE_OVER_SIXTY );
+		if ( input.jump && physicsBody.water.depth < 0.35f ) physicsBody.velocity.y = std::max( physicsBody.velocity.y, metadata.settings.swim * 1.8f );
+		metadata.walking = input.movement.x != 0 || input.movement.y != 0;
+		metadata.running = input.run;
+		if ( physicsBody.object ) uf::physics::setVelocity(physicsBody, physicsBody.velocity);
+		else transform.position += physicsBody.velocity * ONE_OVER_SIXTY;
+		return;
+	}
+
+	// ladders are taken by `use` or walking at them, as in Source: toward the face goes up
+	pod::Vector3f lookFlat = axes.forward; lookFlat.y = 0;
+	if ( uf::vector::norm(lookFlat) > 0 ) lookFlat = uf::vector::normalize(lookFlat);
+	pod::Vector3f wish = target; wish.y = 0; // the way that it is walked
+	const bool wishing = uf::vector::norm(wish) > 0.5f;
+	if ( wishing ) wish = uf::vector::normalize(wish);
+	metadata.release = std::max( 0.0f, metadata.release - ONE_OVER_SIXTY );
+
+	// where the body holds a ladder: its side, a body width from the ends, shoulder height at the top
+	auto takeHold = [&]( const pod::Medium& ladder, const pod::Vector3f& heading ) {
+		const pod::Vector3f at = physicsBody.transform ? physicsBody.transform->position : transform.position;
+		const pod::Vector3f centre = ( ladder.min + ladder.max ) * 0.5f, size = ladder.max - ladder.min;
+		const float across = uf::vector::dot( at - centre, ladder.normal );
+		const float side = std::abs( across ) > 0.05f ? ( across > 0.0f ? 1.0f : -1.0f ) : ( uf::vector::dot( heading, ladder.normal ) <= 0.0f ? 1.0f : -1.0f );
+		const pod::Vector3f face = ladder.normal * side;
+		pod::Vector3f along = uf::vector::cross( pod::Vector3f{ 0, 1, 0 }, face );
+		if ( uf::vector::norm(along) > 0 ) along = uf::vector::normalize(along);
+		const float thickness = std::abs( ladder.normal.x ) * size.x + std::abs( ladder.normal.z ) * size.z, length = std::abs( along.x ) * size.x + std::abs( along.z ) * size.z;
+		const float room = std::max( 0.0f, 0.5f * length - 0.35f );
+		const float s = std::clamp( uf::vector::dot( at - centre, along ), -room, room );
+		const float feetBelow = at.y - physicsBody.bounds.min.y;
+		const float feet = std::clamp( at.y - feetBelow, ladder.min.y + 0.1f, std::max( ladder.min.y + 0.1f, ladder.max.y - 0.9f ) );
+		metadata.mountAt = centre + face * ( 0.5f * thickness + 0.15f ) + along * s;
+		metadata.mountAt.y = feet + feetBelow;
+		metadata.mountOther = centre - face * ( 0.5f * thickness + 0.15f ) + along * s;
+		metadata.mountOther.y = metadata.mountAt.y;
+		metadata.mounting = 0.8f;
+	};
+
+	// `use` takes hold of a ladder in reach, walking onto the top of one holds it without climbing
+	const bool usePressed = input.use && !metadata.useHeld;
+	metadata.useHeld = input.use;
+	if ( metadata.noclipped || input.jump ) metadata.mounting = 0.0f;
+	if ( usePressed && !metadata.noclipped ) {
+		pod::Medium ladder;
+		if ( metadata.climbing ) {
+			metadata.climbing = false;
+			metadata.release = 0.5f;
+		} else if ( metadata.mounting <= 0.0f && uf::physics::findLadder( physicsBody, 1.5f, ladder ) ) {
+			takeHold( ladder, lookFlat );
+		}
+	} else if ( wishing && !metadata.noclipped && !metadata.climbing && metadata.mounting <= 0.0f && metadata.release <= 0.0f ) {
+		pod::Medium ladder;
+		if ( uf::physics::findLadder( physicsBody, 0.12f, ladder ) ) {
+			const pod::Vector3f at = physicsBody.transform ? physicsBody.transform->position : transform.position;
+			const float feet = physicsBody.bounds.min.y;
+			if ( feet >= 0.5f * ( ladder.min.y + ladder.max.y ) && feet <= ladder.max.y + 0.3f ) {
+				pod::Vector3f to = { std::clamp( at.x, ladder.min.x, ladder.max.x ) - at.x, 0.0f, std::clamp( at.z, ladder.min.z, ladder.max.z ) - at.z };
+				const bool toward = uf::vector::norm(to) > 0.01f ? uf::vector::dot( wish, uf::vector::normalize(to) ) > 0.6f : std::abs( uf::vector::dot( wish, ladder.normal ) ) > 0.35f;
+				if ( toward ) takeHold( ladder, wish );
+			}
+		}
+	}
+	if ( metadata.mounting > 0.0f && !metadata.climbing ) {
+		const pod::Vector3f at = physicsBody.transform ? physicsBody.transform->position : transform.position;
+		if ( physicsBody.ladder.kind == pod::Medium::CLIMB && physicsBody.ladder.submerged >= 0.15f ) {
+			// at the ladder: the climb below holds it on, one walking at it doesn't climb until let go
+			metadata.climbing = true;
+			metadata.settling = true;
+			metadata.mounting = 0.0f;
+		} else {
+			metadata.mounting -= ONE_OVER_SIXTY;
+			const pod::Vector3f to = ( metadata.mounting < 0.4f ? metadata.mountOther : metadata.mountAt ) - at;
+			const pod::Vector3f across = { to.x, 0.0f, to.z };
+			const float distance = uf::vector::norm( across ), fall = physicsBody.velocity.y;
+			physicsBody.velocity = distance > 0.02f ? uf::vector::normalize( across ) * std::min( 4.0f, distance * 12.0f ) : pod::Vector3f{};
+			physicsBody.velocity.y = distance > 0.15f ? fall : std::clamp( to.y * 12.0f, -4.0f, 4.0f );
+			metadata.walking = false;
+			if ( physicsBody.object ) uf::physics::setVelocity(physicsBody, physicsBody.velocity);
+			else transform.position += physicsBody.velocity * ONE_OVER_SIXTY;
+			return;
+		}
+	}
+
+	// on a ladder: climbed from the side the body is on
+	const bool atLadder = !metadata.noclipped && physicsBody.ladder.kind == pod::Medium::CLIMB;
+	if ( atLadder ) {
+		// `face`: which way the ladder looks, toward the climber
+		const pod::Vector3f at = physicsBody.transform ? physicsBody.transform->position : transform.position;
+		const float across = uf::vector::dot( at - physicsBody.ladder.centre, physicsBody.ladder.normal );
+		const float side = std::abs( across ) > 0.05f ? ( across > 0.0f ? 1.0f : -1.0f ) : ( uf::vector::dot( wishing ? wish : lookFlat, physicsBody.ladder.normal ) <= 0.0f ? 1.0f : -1.0f );
+		const pod::Vector3f face = physicsBody.ladder.normal * side;
+		const bool toward = wishing && uf::vector::dot( wish, -face ) > 0.35f;
+		if ( metadata.settling && !toward ) metadata.settling = false;
+		// look is the camera's pitch on the body's facing, the part toward the face is turned up the face
+		const float pitch = std::clamp( cameraAxes.forward.y, -1.0f, 1.0f );
+		pod::Vector3f look = lookFlat * std::sqrt( std::max( 0.0f, 1.0f - pitch * pitch ) ); look.y = pitch;
+		const pod::Vector3f moved = ( look * input.movement.y + axes.right * input.movement.x ) * metadata.settings.climb;
+		const float into = uf::vector::dot( moved, face );
+		const pod::Vector3f climb = metadata.settling ? pod::Vector3f{} : moved - face * into + pod::Vector3f{ 0, -into, 0 };
+		const bool grounded = physicsBody.activity.grounded;
+		if ( !metadata.climbing && toward && metadata.release <= 0.0f && physicsBody.ladder.submerged >= 0.15f && !( grounded && climb.y <= 0.0f ) ) metadata.climbing = true;
+		if ( metadata.climbing ) {
+			metadata.ladder = face;
+			if ( input.jump ) {
+				metadata.climbing = false;
+				metadata.release = 0.5f;
+				physicsBody.velocity = metadata.ladder * metadata.settings.climb * 1.5f + pod::Vector3f{ 0, 2, 0 };
+			} else if ( grounded && climb.y <= 0.0f ) {
+				metadata.climbing = false;
+			} else {
+				// steps add gravity to the velocity set here every tick, so give half back to hold the mean (it slid at 0.08 m/s without)
+				const pod::Vector3f g = uf::physics::getGravity( physicsBody );
+				physicsBody.velocity = climb + pod::Vector3f{ 0, uf::vector::isValid( g ) ? -g.y * uf::time::delta * 0.5f : 0.0f, 0 } - metadata.ladder * 0.3f;
+			}
+			if ( metadata.climbing || input.jump ) {
+				metadata.walking = false;
+				if ( physicsBody.object ) uf::physics::setVelocity(physicsBody, physicsBody.velocity);
+				else transform.position += physicsBody.velocity * ONE_OVER_SIXTY;
+				return;
+			}
+		}
+	} else if ( metadata.climbing ) {
+		metadata.climbing = false;
+		metadata.release = 0.6f;
+		if ( physicsBody.velocity.y > 0.1f ) physicsBody.velocity = -metadata.ladder * metadata.settings.climb * 0.8f + pod::Vector3f{ 0, 1.5f, 0 };
+	}
+
 	physicsBody.velocity *= { currentFriction, 1.0f, currentFriction };
 
 	metadata.walking = (input.movement.x != 0 || input.movement.y != 0);
@@ -318,6 +457,8 @@ void ext::PlayerMovementBehavior::Metadata::serialize( uf::Object& self, uf::Ser
 	serializer["movement"]["crouch"] = settings.crouch;
 	serializer["movement"]["step"] = settings.stepHeight;
 	serializer["movement"]["jump"] = uf::vector::encode(settings.jump);
+	serializer["movement"]["swim"] = settings.swim;
+	serializer["movement"]["climb"] = settings.climb;
 }
 void ext::PlayerMovementBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
 	crouching = serializer["system"]["crouching"].as(crouching);
@@ -334,6 +475,8 @@ void ext::PlayerMovementBehavior::Metadata::deserialize( uf::Object& self, uf::S
 	settings.crouch = serializer["movement"]["crouch"].as(settings.crouch);
 	settings.stepHeight = serializer["movement"]["step"].as(settings.stepHeight);
 	settings.jump = uf::vector::decode(serializer["movement"]["jump"], settings.jump);
+	settings.swim = serializer["movement"]["swim"].as(settings.swim);
+	settings.climb = serializer["movement"]["climb"].as(settings.climb);
 }
 #undef this
 
@@ -344,5 +487,8 @@ UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(ext::PlayerMovementBehavior::Metadata,
 	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::crouching),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::floored),
 	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::noclipped),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::deltaCrouch)
+	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::deltaCrouch),
+	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::swimming),
+	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::climbing),
+	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::mounting)
 )

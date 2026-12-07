@@ -1,0 +1,141 @@
+#include <uf/utils/math/physics/impl.h>
+#include <uf/utils/math/physics/common.h>
+#include <algorithm>
+#include <cmath>
+
+uint32_t uf::physics::addMedium( pod::World& world, const pod::Medium& medium ) {
+	std::lock_guard<std::mutex> lock( world.media.mutex );
+	pod::Medium made = medium;
+	made.id = world.media.next++;
+	world.media.list.emplace_back( made );
+	return made.id;
+}
+uint32_t uf::physics::addMedium( uf::Object& object, pod::Medium medium ) {
+	medium.owner = &object;
+	return uf::physics::addMedium( uf::physics::getWorld(), medium );
+}
+void uf::physics::removeMedium( pod::World& world, uint32_t id ) {
+	std::lock_guard<std::mutex> lock( world.media.mutex );
+	auto& list = world.media.list;
+	list.erase( std::remove_if( list.begin(), list.end(), [&]( const pod::Medium& m ) { return m.id == id; } ), list.end() );
+}
+void uf::physics::removeMedia( pod::World& world, const void* owner ) {
+	std::lock_guard<std::mutex> lock( world.media.mutex );
+	auto& list = world.media.list;
+	list.erase( std::remove_if( list.begin(), list.end(), [&]( const pod::Medium& m ) { return m.owner == owner; } ), list.end() );
+}
+void uf::physics::removeMedia( uf::Object& object ) {
+	uf::physics::removeMedia( uf::physics::getWorld(), &object );
+}
+bool uf::physics::findLadder( const pod::PhysicsBody& body, float reach, pod::Medium& out ) {
+	if ( !body.world ) return false;
+	std::lock_guard<std::mutex> lock( body.world->media.mutex );
+	const auto& b = body.bounds;
+	float best = reach;
+	bool found = false;
+	for ( const auto& m : body.world->media.list ) {
+		if ( m.kind != pod::Medium::CLIMB ) continue;
+		if ( b.min.y < m.min.y - 0.5f || b.min.y > m.max.y + 1.5f ) continue;
+		const float dx = std::max( { m.min.x - b.max.x, b.min.x - m.max.x, 0.0f } ), dz = std::max( { m.min.z - b.max.z, b.min.z - m.max.z, 0.0f } );
+		const float distance = std::sqrt( dx * dx + dz * dz );
+		if ( distance > best ) continue;
+		best = distance; out = m; found = true;
+	}
+	return found;
+}
+bool uf::physics::waterAt( const pod::World& world, const pod::Vector3f& point, pod::Medium& out, float above ) {
+	std::lock_guard<std::mutex> lock( const_cast<pod::World&>( world ).media.mutex );
+	bool found = false;
+	for ( const auto& m : world.media.list ) {
+		if ( m.kind != pod::Medium::WATER ) continue;
+		if ( point.x < m.min.x || point.x > m.max.x || point.z < m.min.z || point.z > m.max.z || point.y < m.min.y || point.y >= std::min( m.surface, m.max.y ) + above ) continue;
+		out = m; found = true;
+		break;
+	}
+	return found;
+}
+
+float uf::physics::volume( const pod::PhysicsBody& body ) {
+	const auto& c = body.collider;
+	switch ( c.type ) {
+		case pod::ShapeType::AABB: {
+			const auto d = c.aabb.max - c.aabb.min;
+			return std::abs( d.x * d.y * d.z );
+		}
+		case pod::ShapeType::OBB: return std::abs( 8.0f * c.obb.extent.x * c.obb.extent.y * c.obb.extent.z );
+		case pod::ShapeType::SPHERE: return 4.0f / 3.0f * float( M_PI ) * c.sphere.radius * c.sphere.radius * c.sphere.radius;
+		case pod::ShapeType::CAPSULE: {
+			const float r = c.capsule.radius, length = 2.0f * uf::vector::magnitude( c.capsule.up );
+			return float( M_PI ) * r * r * length + 4.0f / 3.0f * float( M_PI ) * r * r * r;
+		}
+		default: {
+			const auto d = body.bounds.max - body.bounds.min;
+			return 0.5f * std::abs( d.x * d.y * d.z );
+		}
+	}
+}
+
+void impl::applyMedia( pod::PhysicsBody& body, float dt ) {
+	body.water = {};
+	body.ladder = {};
+	if ( !body.world ) return;
+	const auto& list = body.world->media.list;
+	if ( list.empty() ) return;
+
+	const auto& b = body.bounds;
+	const pod::Vector3f centre = ( b.min + b.max ) * 0.5f;
+	const float height = std::max( b.max.y - b.min.y, 1.0e-3f );
+	const pod::Medium* water = NULL;
+	for ( const auto& m : list ) {
+		if ( m.kind == pod::Medium::WATER ) {
+			// in a medium by where its centre is across and how much of its height is under the surface
+			if ( centre.x < m.min.x || centre.x > m.max.x || centre.z < m.min.z || centre.z > m.max.z ) continue;
+			const float top = std::min( m.surface, m.max.y ), bottom = std::max( b.min.y, m.min.y );
+			if ( b.min.y >= top || b.max.y <= m.min.y ) continue;
+			const float submerged = std::clamp( ( std::min( top, b.max.y ) - bottom ) / height, 0.0f, 1.0f );
+			if ( submerged <= body.water.submerged ) continue;
+			water = &m;
+			body.water.kind = pod::Medium::WATER;
+			body.water.submerged = submerged;
+			body.water.depth = top - centre.y;
+			body.water.surface = top;
+			body.water.flow = m.flow;
+			body.water.id = m.id;
+		} else if ( m.kind == pod::Medium::CLIMB ) {
+			if ( b.max.x < m.min.x || b.min.x > m.max.x || b.max.y < m.min.y || b.min.y > m.max.y || b.max.z < m.min.z || b.min.z > m.max.z ) continue;
+			const float inside = std::clamp( ( std::min( b.max.y, m.max.y ) - std::max( b.min.y, m.min.y ) ) / height, 0.0f, 1.0f );
+			if ( body.ladder.kind == pod::Medium::CLIMB && inside <= body.ladder.submerged ) continue;
+			body.ladder.kind = pod::Medium::CLIMB;
+			body.ladder.submerged = inside;
+			body.ladder.normal = m.normal;
+			body.ladder.centre = ( m.min + m.max ) * 0.5f;
+			body.ladder.id = m.id;
+		}
+	}
+	if ( !water || body.inverseMass == 0.0f ) return;
+
+	// buoyancy: the weight of the displaced water, up, at the middle of the submerged part
+	// a character floats lighter (0.85, head and shoulders are out): none while wading under 0.4 in, its weight at 0.85, up to 1.3 past that
+	const pod::Vector3f g = uf::physics::getGravity( body );
+	if ( !uf::vector::isValid( g ) ) return;
+	const float s = body.water.submerged;
+	const float mass = 1.0f / body.inverseMass;
+	const bool character = ( body.collider.category & pod::Collider::CATEGORY_CHARACTER ) != 0;
+	const pod::Vector3f force = character ? g * ( -mass * std::clamp( ( s - 0.4f ) / 0.45f, 0.0f, 1.3f ) ) : g * ( -water->density * uf::physics::volume( body ) * s );
+	const float top = body.water.surface, bottom = std::max( b.min.y, water->min.y );
+	const pod::Vector3f at = { centre.x, 0.5f * ( std::min( top, b.max.y ) + bottom ), centre.z };
+	body.forceAccumulator += force;
+	body.torqueAccumulator += uf::vector::cross( at - impl::getPosition( body, true ), force );
+	(void) dt;
+}
+
+void impl::dampInMedia( pod::PhysicsBody& body, float dt ) {
+	if ( body.water.kind != pod::Medium::WATER || !body.world ) return;
+	const pod::Medium* water = NULL;
+	for ( const auto& m : body.world->media.list ) if ( m.id == body.water.id ) { water = &m; break; }
+	if ( !water ) return;
+	const float s = body.water.submerged;
+	const float k = 1.0f - std::exp( -water->drag * s * dt );
+	body.velocity -= ( body.velocity - water->flow ) * k;
+	body.angularVelocity *= std::exp( -water->angularDrag * s * dt );
+}

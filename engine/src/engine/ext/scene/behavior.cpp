@@ -1225,9 +1225,10 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 				alignas(4) float densityMultiplier;
 				
 				alignas(4) float absorbtion;
-				alignas(4) float padding1;
-				alignas(4) float padding2;
-				alignas(4) float padding3;
+				// water the camera is under: surface height, colour at depth (8 bits each, bit 24 set when under), depth in metres
+				alignas(4) float waterSurface;
+				alignas(4) uint32_t waterColor;
+				alignas(4) float waterEnd;
 			} fog;
 
 			struct Bloom {
@@ -1404,6 +1405,18 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.shadowSamples = std::max( 0, metadata.shadow.samples ),
 			.useLightmaps = metadata.light.useLightmaps,
 		};
+		float waterSurface = 0.0f, waterEnd = 0.0f;
+		uint32_t waterColor = 0;
+		{
+			pod::Medium water;
+			const auto& eye = uniforms.matrices[0].eyePos;
+			if ( uf::physics::waterAt( uf::physics::getWorld(), pod::Vector3f{ eye.x, eye.y, eye.z }, water, 0.3f ) ) {
+				const auto byte = []( float v ) { return uint32_t( std::clamp( v, 0.0f, 1.0f ) * 255.0f + 0.5f ); };
+				waterSurface = std::min( water.surface, water.max.y );
+				waterEnd = water.fogEnd;
+				waterColor = byte( water.fog.x ) | ( byte( water.fog.y ) << 8 ) | ( byte( water.fog.z ) << 16 ) | 0x1000000u;
+			}
+		}
 		uniforms.settings.fog = UniformDescriptor::Settings::Fog{
 			.color = metadata.fog.color,
 			.stepScale = metadata.fog.stepScale,
@@ -1416,6 +1429,9 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.densityMultiplier = metadata.fog.density.multiplier,
 
 			.absorbtion = metadata.fog.absorbtion,
+			.waterSurface = waterSurface,
+			.waterColor = waterColor,
+			.waterEnd = waterEnd,
 		};
 		uniforms.settings.bloom = UniformDescriptor::Settings::Bloom{
 			.exposure = metadata.light.exposure,

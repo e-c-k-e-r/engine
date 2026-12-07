@@ -23,6 +23,8 @@ namespace ext {
 				float stepHeight = 0.45f; // the game's 18 units
 				bool strafe = true;
 				pod::Vector3f jump = {0, 8, 0};
+				float swim = 3.0f;
+				float climb = 3.0f; // m/s: how fast it climbs a ladder
 			} settings;
 
 			bool walking = false;
@@ -31,6 +33,14 @@ namespace ext {
 			bool floored = true;
 			bool noclipped = false;
 			bool deltaCrouch = false;
+			bool swimming = false;
+			bool climbing = false; // it is on a ladder
+			pod::Vector3f ladder = {}; // the way the ladder it is on faces
+			bool useHeld = false;
+			float mounting = 0.0f;
+			pod::Vector3f mountAt = {}, mountOther = {};
+			float release = 0.0f;
+			bool settling = false;
 		);
 	}
 }

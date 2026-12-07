@@ -7,6 +7,10 @@
 namespace impl {
 	size_t makePairKey( const pod::PhysicsBody& a, const pod::PhysicsBody& b );
 	void wakeBody( pod::PhysicsBody& body );
+	// what the media do to the body: water, ladder and buoyancy before integration, drag after
+	void UF_API applyMedia( pod::PhysicsBody& body, float dt );
+	void UF_API dampInMedia( pod::PhysicsBody& body, float dt );
+
 	void sleepBody( pod::PhysicsBody& body );
 	void updateActivity( pod::PhysicsBody& body, float dt );
 

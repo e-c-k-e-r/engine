@@ -101,6 +101,31 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 		}
 	});
 
+	// what the entity is a volume of: water that holds a body up and slows it, or a ladder (see pod::Medium)
+	// `medium` is one or a list, in the world
+	{
+		auto addMedium = [&]( ext::json::Value& v ) {
+			if ( !ext::json::isObject( v ) ) return;
+			pod::Medium medium;
+			const auto kind = uf::string::lowercase( v["kind"].as<uf::stl::string>( "water" ) );
+			medium.kind = ( kind == "climb" || kind == "ladder" ) ? pod::Medium::CLIMB : pod::Medium::WATER;
+			medium.min = uf::vector::decode( v["min"], pod::Vector3f{} );
+			medium.max = uf::vector::decode( v["max"], pod::Vector3f{} );
+			medium.surface = v["surface"].as<float>( medium.max.y );
+			medium.density = v["density"].as<float>( medium.density );
+			medium.drag = v["drag"].as<float>( medium.drag );
+			medium.angularDrag = v["angularDrag"].as<float>( medium.angularDrag );
+			medium.flow = uf::vector::decode( v["flow"], pod::Vector3f{} );
+			medium.fog = uf::vector::decode( v["fog"], medium.fog );
+			medium.fogEnd = v["fogEnd"].as<float>( medium.fogEnd );
+			medium.normal = uf::vector::decode( v["normal"], pod::Vector3f{} );
+			uf::physics::addMedium( *this, medium );
+		};
+		auto& metadataJsonMedium = metadataJson["medium"];
+		if ( ext::json::isArray( metadataJsonMedium ) ) ext::json::forEach( metadataJsonMedium, addMedium );
+		else addMedium( metadataJsonMedium );
+	}
+
 	if ( ext::json::isObject(metadataJson["physics"]) ) {
 		auto& metadataJsonPhysics = metadataJson["physics"];
 		auto type = metadataJsonPhysics["type"].as<uf::stl::string>();
@@ -200,6 +225,7 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 	}
 	// the world mustn't point at a body about to be freed (no-op if queueDeletion() already did)
 	uf::physics::destroy( self );
+	uf::physics::removeMedia( self ); // nor at the volumes it was
 	if ( this->hasComponent<uf::AudioEmitter>() ) {
 		auto& audio = this->getComponent<uf::AudioEmitter>();
 		audio.cleanup(true);

@@ -115,36 +115,31 @@ namespace graphdetail {
 		auto& storage = uf::graph::getStorage( graph );
 		bool changed = false;
 
-		size_t activeCount = 0;
-		for ( auto& key : storage.images.keys ) {
-			auto& texture = storage.images.map[key].handle;
-			if ( texture.viewType != uf::renderer::enums::Image::VIEW_TYPE_2D ) continue;
-			activeCount++;
-		}
-
-		if ( graphic.material.textures.size() != activeCount ) {
-			changed = true;
-		} else {
-			size_t idx = 0;
+		// the 2D textures, then the cube maps (the sky of a map, its env_cubemaps), each in the order of the storage's images: a texture's `index` is its place among those of its own kind (see process), and what the shaders
+		// sample, `samplerTextures[index]` and `samplerCubemaps[index]`, are two arrays that the graphic's list is dealt out to by the kind of each. The water of a map reflects the sky from here, in the forward pass
+		uf::stl::vector<uf::renderer::Texture*> wanted;
+		for ( auto type : { uf::renderer::enums::Image::VIEW_TYPE_2D, uf::renderer::enums::Image::VIEW_TYPE_CUBE } ) {
 			for ( auto& key : storage.images.keys ) {
 				auto& texture = storage.images.map[key].handle;
-				if ( texture.viewType != uf::renderer::enums::Image::VIEW_TYPE_2D ) continue;
+				if ( texture.viewType != type ) continue;
+				wanted.emplace_back( &texture );
+			}
+		}
 
-				if ( graphic.material.textures[idx].image != texture.image ) {
+		if ( graphic.material.textures.size() != wanted.size() ) {
+			changed = true;
+		} else {
+			for ( size_t i = 0; i < wanted.size(); ++i ) {
+				if ( graphic.material.textures[i].image != wanted[i]->image ) {
 					changed = true;
 					break;
 				}
-				idx++;
 			}
 		}
 
 		if ( changed ) {
 			graphic.material.textures.clear();
-			for ( auto& key : storage.images.keys ) {
-				auto& texture = storage.images.map[key].handle;
-				if ( texture.viewType != uf::renderer::enums::Image::VIEW_TYPE_2D ) continue;
-				graphic.material.textures.emplace_back().aliasTexture( texture );
-			}
+			for ( auto* texture : wanted ) graphic.material.textures.emplace_back().aliasTexture( *texture );
 		}
 
 		return changed;
@@ -189,7 +184,7 @@ namespace graphdetail {
 			if ( graphic.descriptor.renderTarget == 1 ) {
 				dir = "/base/graph/";
 			}
-			uf::stl::string fragmentShaderFilename = graphMetadataJson["shaders"]["fragment"].as<uf::stl::string>(FMT_FORMAT("{}/{}", dir, "frag.spv")); {
+			uf::stl::string fragmentShaderFilename = entity.getComponent<uf::Serializer>()["graph"]["shaders"]["fragment"].as<uf::stl::string>( graphMetadataJson["shaders"]["fragment"].as<uf::stl::string>(FMT_FORMAT("{}/{}", dir, "frag.spv")) ); {
 				fragmentShaderFilename = entity.resolveURI( fragmentShaderFilename, root );
 			}
 
@@ -409,6 +404,7 @@ namespace graphdetail {
 				shader.aliasBuffer( "light", storage.buffers.light );
 				shader.aliasBuffer( "object", storage.buffers.object );
 				shader.aliasBuffer( "camera", storage.buffers.camera );
+				if ( shader.hasUniform( "SceneTime" ) ) shader.aliasBuffer( "sceneTime", storage.buffers.time );
 			}
 		}
 
