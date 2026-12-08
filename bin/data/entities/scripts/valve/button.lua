@@ -122,3 +122,10 @@ ent:addHook("io:Input.%UID%", function( payload )
 		release()
 	end
 end)
+
+-- what a record keeps of it (see uf/engine/record/entity.h): nothing while it is as it began; a button that is pressed or moving is not said, and is not let go of
+local initialState, initialDistance = state, currentDistance
+ent:bind( "pack", function()
+	if state == initialState and currentDistance == initialDistance then return nil end
+	return { cannot = function() end }
+end )

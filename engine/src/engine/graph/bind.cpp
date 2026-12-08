@@ -68,8 +68,31 @@ namespace graphdetail {
 	uf::stl::string keyedID( size_t id ) {
 		return FMT_FORMAT("{}", id);
 	}
+	int32_t placeAmongKind( pod::Graph::Storage& storage, const uf::stl::string& image ) {
+		auto found = storage.images.indices.find( image );
+		if ( found == storage.images.indices.end() ) return -1;
+		const auto type = storage.images.map[image].handle.viewType;
+		if ( type != uf::renderer::enums::Image::VIEW_TYPE_2D && type != uf::renderer::enums::Image::VIEW_TYPE_CUBE ) return -1;
+		int32_t place = 0;
+		for ( size_t i = 0; i < found->second; ++i ) if ( storage.images.map[storage.images.keys[i]].handle.viewType == type ) ++place;
+		return place;
+	}
+	size_t imageSlots( pod::Graph::Storage& storage, uint32_t viewType ) {
+		size_t slots = 0;
+		for ( auto& key : storage.images.keys ) if ( (uint32_t) storage.images.map[key].handle.viewType == viewType ) ++slots;
+		return slots;
+	}
+	pod::ImageTexture& putImage( pod::Graph::Storage& storage, const uf::stl::string& name, const uf::renderer::Texture& kind ) {
+		auto& images = storage.images;
+		for ( size_t i = images.holes.size(); i-- > 0; ) {
+			const size_t at = images.holes[i];
+			if ( images.map[images.keys[at]].handle.viewType != kind.viewType ) continue;
+			return images.place( at, name );
+		}
+		return images[name];
+	}
 	size_t allocateObjectID( pod::Graph::Storage& storage ) {
-		return storage.entities.keys.size();
+		return storage.entities.claim();
 	}
 	size_t allocateJointID( pod::Graph::Storage& storage, const uf::stl::string& name ) {
 		size_t jointID = 0;
@@ -211,7 +234,7 @@ namespace graphdetail {
 			{
 				auto& shader = graphic.material.getShader("fragment");
 			#if UF_USE_VULKAN
-				size_t maxTextures = std::max<size_t>( 1, storage.textures.map.size() );
+				size_t maxTextures = std::max<size_t>( { size_t( 1 ), storage.textures.map.size(), graphdetail::imageSlots( storage, uf::renderer::enums::Image::VIEW_TYPE_2D ) } );
 				size_t maxCubemaps = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(128);
 				size_t maxTextures3D = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as<size_t>(128);
 
@@ -240,7 +263,7 @@ namespace graphdetail {
 			// fragment shader
 			auto& shader = graphic.material.getShader("fragment", "depth");
 
-			uint32_t maxTextures = std::max<size_t>( 1, storage.textures.map.size() ); // as above
+			uint32_t maxTextures = std::max<size_t>( { size_t( 1 ), storage.textures.map.size(), graphdetail::imageSlots( storage, uf::renderer::enums::Image::VIEW_TYPE_2D ) } ); // as above
 			shader.setSpecializationConstants({
 				{ "TEXTURES", maxTextures },
 			});

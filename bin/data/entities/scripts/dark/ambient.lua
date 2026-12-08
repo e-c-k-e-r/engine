@@ -12,7 +12,7 @@ local environmental = (math.floor(flags / 1) % 2) ~= 0
 local isTurnedOff = (math.floor(flags / 4) % 2) ~= 0
 local isMusic = (math.floor(flags / 16) % 2) ~= 0
 
-if isMusic or schemaName == "" then return end
+if isMusic or schemaName == "" then ent:bind("pack", function() end) return end -- (it holds nothing: one that says so, since a script that says nothing is one that cannot be let go of)
 
 local startOn = not isTurnedOff
 local isPlaying = false
@@ -70,3 +70,11 @@ end)
 if startOn then
 	playSound()
 end
+
+-- what a record keeps of it (see uf/engine/record/entity.h): whether it is sounding when that is not what it begins as, which is put back when it is made again
+ent:bind("pack", function()
+	if isPlaying ~= startOn then return { on = isPlaying } end
+end, { unpack = function(t)
+	if not t then return end
+	if t.on then playSound() else stopSound() end
+end })

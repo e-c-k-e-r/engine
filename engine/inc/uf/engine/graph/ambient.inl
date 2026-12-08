@@ -9,18 +9,40 @@ namespace pod {
 			pod::Vector3f cube[6] = {};
 		};
 		uf::stl::vector<Probe> probes;
+		uf::stl::vector<uint32_t> owners;
 		float cell = 4.0f;
 		uf::stl::unordered_map<uint64_t, uf::stl::vector<uint32_t>> grid;
 
-		void add( const pod::Vector3f& position, const pod::Vector3f* cube ) {
+		void add( const pod::Vector3f& position, const pod::Vector3f* cube, uint32_t owner = 0 ) {
 			const uint32_t index = (uint32_t) probes.size();
+			owners.resize( index, 0 );
+			owners.push_back( owner );
 			auto& probe = probes.emplace_back();
 			probe.position = position;
 			for ( size_t i = 0; i < 6; ++i ) probe.cube[i] = cube[i];
 			grid[key( position )].push_back( index );
 		}
 		bool empty() const { return probes.empty(); }
-		void clear() { probes.clear(); grid.clear(); }
+		void clear() { probes.clear(); owners.clear(); grid.clear(); }
+		uint32_t ownerOf( size_t index ) const { return index < owners.size() ? owners[index] : 0; }
+		// how many probes an owner has made
+		size_t count( uint32_t owner ) const { size_t n = 0; for ( size_t i = 0; i < probes.size(); ++i ) n += ownerOf( i ) == owner; return n; }
+		// removes an owner's probes, returns how many, later probes move so the grid is rebuilt
+		size_t remove( uint32_t owner ) {
+			if ( owner == 0 ) return 0;
+			const size_t gone = count( owner );
+			if ( gone == 0 ) return 0;
+			uf::stl::vector<Probe> kept; uf::stl::vector<uint32_t> keptOwners;
+			kept.reserve( probes.size() - gone ); keptOwners.reserve( probes.size() - gone );
+			for ( size_t i = 0; i < probes.size(); ++i ) {
+				if ( ownerOf( i ) == owner ) continue;
+				kept.emplace_back( probes[i] ); keptOwners.emplace_back( ownerOf( i ) );
+			}
+			probes = std::move( kept ); owners = std::move( keptOwners );
+			grid.clear();
+			for ( uint32_t i = 0; i < (uint32_t) probes.size(); ++i ) grid[key( probes[i].position )].push_back( i );
+			return gone;
+		}
 		// ambient light about a place: probes within `radius`, nearer count more; false if none
 		bool sample( const pod::Vector3f& position, pod::Vector3f* cube, float radius = 4.0f ) const;
 

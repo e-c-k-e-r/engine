@@ -23,6 +23,7 @@
 #include "lightmap.inl"
 #include "ambient.inl"
 
+namespace graphdetail { struct Layout; }
 
 namespace pod {
 	struct UF_API Graph {
@@ -92,6 +93,8 @@ namespace pod {
 
 				int32_t world = -1;
 				int32_t player = -1;
+				// level each draw of the world mesh is at in memory (uf::graph::setWorldDraws), empty until set
+				uf::stl::vector<int8_t> draws;
 				
 				size_t hash = 0;
 				float lastUpdate = 0;
@@ -121,7 +124,7 @@ namespace pod {
 			uf::stl::KeyMap<uf::stl::vector<pod::Instance>> instances;
 			uf::stl::KeyMap<uf::Mesh> meshes;
 
-			uf::stl::KeyMap<pod::ImageTexture> images;
+			uf::stl::KeyMap<pod::ImageTexture> images{ false };
 			uf::stl::KeyMap<pod::Material> materials;
 			uf::stl::KeyMap<pod::Texture> textures;
 			uf::stl::KeyMap<uf::renderer::Sampler> samplers;
@@ -132,9 +135,9 @@ namespace pod {
 			// maps without direct analogues
 			uf::stl::KeyMap<pod::BVH> bvhs;
 			uf::stl::KeyMap<uf::Atlas> atlases;
-			uf::stl::KeyMap<pod::Instance::Object> objects;
-			uf::stl::KeyMap<uf::stl::vector<pod::Matrix4f>> joints;
-			uf::stl::KeyMap<uf::Entity*> entities;
+			uf::stl::KeyMap<pod::Instance::Object> objects{ false };
+			uf::stl::KeyMap<uf::stl::vector<pod::Matrix4f>> joints{ false };
+			uf::stl::KeyMap<uf::Entity*> entities{ false };
 			
 			uf::stl::vector<uf::renderer::Texture2D> shadow2Ds;
 			uf::stl::vector<uf::renderer::TextureCube> shadowCubes;
@@ -223,6 +226,14 @@ namespace pod {
 				TickCache& operator=( const TickCache& ) { items.clear(); keys = 0; entitiesRevision = objectsRevision = (uint32_t) -1; objects.clear(); uploadedValid = false; joints.clear(); jointsSettled = false; bounds.clear(); skinned.clear(); return *this; }
 			} tickCache;
 
+			// how draws are laid out in the flat arrays, kept between ticks so only changes are sent
+			struct DrawLayout {
+				std::shared_ptr<graphdetail::Layout> layout;
+				DrawLayout() = default;
+				DrawLayout( const DrawLayout& ) {}
+				DrawLayout& operator=( const DrawLayout& ) { layout.reset(); return *this; }
+			} drawLayout;
+
 			// what the last tick changed for things that cache a picture: bounding spheres before and after,
 			// `all` when unknown. Made by the tick under `mutex`
 			struct Changed {
@@ -241,6 +252,13 @@ namespace pod {
 		}/* storage*/;
 
 		pod::Graph::Storage* storage = NULL;
+
+		// storage the graph was put in, a graph is given back to it (a reloaded scene has its own)
+		pod::Graph::Storage* home = NULL;
+		std::weak_ptr<std::mutex> homeAlive;
+		bool released = false;
+		// what the graph is called by in storage with no name for it, 0 until asked
+		uint32_t token = 0;
 	};
 }
 
@@ -278,6 +296,20 @@ namespace uf {
 		void UF_API process( pod::Graph& graph, int32_t, uf::Object& parent );
 		void UF_API reload( pod::Graph& );
 		void UF_API initialize( pod::Graph& graph );
+		// token a graph is called by in a storage for what has no name, made on first ask, never 0
+		uint32_t UF_API tokenOf( pod::Graph& );
+		// What the object of a node is once it was given back
+		constexpr int32_t OBJECT_GIVEN_BACK = std::numeric_limits<int32_t>::min();
+		// gives back what the graph put in its storage, leaving holes so the rest does not move
+		bool UF_API release( pod::Graph& );
+		// only what one node put in storage: object, joints, instances and static grid slices
+		bool UF_API release( pod::Graph&, pod::Node& );
+		bool UF_API release( uf::Object& );
+
+		// what the draws of a key are made from changed, lay them out and send again next tick; all keys or those a graph named
+		void UF_API touch( pod::Graph::Storage&, const uf::stl::string& key );
+		void UF_API touch( pod::Graph::Storage& );
+		void UF_API touch( pod::Graph& );
 
 		void UF_API update( pod::Graph& );
 		void UF_API update( pod::Graph&, float );
@@ -300,11 +332,9 @@ namespace uf {
 		float UF_API lightLevel( int32_t id );
 		// ambient of an object's place from node metadata, six colours (+x -x +y -y +z -z), false when none
 		bool UF_API ambientFromMetadata( ext::json::Value& metadata, pod::Instance::Object& object );
-		// Gives an object that moves the ambient light of the place it has moved to: the probes' light there, when it is `step` metres or more from where it was last given it (`at`, which is where it was then; a
-		// first time, `valid` false, is always). True when it was given. An object with no probes about it is left as it was
-		// What a graph keeps of its probes when it is saved (the probes as they are, one after the other), and the other way
-		bool UF_API packAmbientProbes( const pod::AmbientProbes& probes, uf::stl::vector<uint8_t>& blob );
-		bool UF_API unpackAmbientProbes( const uf::stl::vector<uint8_t>& blob, pod::AmbientProbes& probes );
+		// gives a mover the ambient light of its place once it is `step` metres from where it last got it
+		bool UF_API packAmbientProbes( const pod::AmbientProbes& probes, uf::stl::vector<uint8_t>& blob, uint32_t owner = 0 );
+		bool UF_API unpackAmbientProbes( const uf::stl::vector<uint8_t>& blob, pod::AmbientProbes& probes, uint32_t owner = 0 );
 		// materials of a graph's cache, `count` of them in `bytes`; older caches (80 bytes) read as far as they go, rest default
 		uf::stl::vector<pod::Material> UF_API unpackMaterials( const uint8_t* data, size_t bytes, size_t count );
 		bool UF_API followAmbient( const pod::AmbientProbes& probes, const pod::Vector3f& position, pod::Vector3f& at, bool& valid, pod::Instance::Object& object, float step = 0.5f );
@@ -343,7 +373,9 @@ namespace uf {
 			return graph;
 		}
 
-		pod::Graph& UF_API convert( uf::Object&, bool = false ); // converts an object into a graph
+		pod::Graph& UF_API convert( uf::Object&, bool = false );
+		// puts what an entity draws in the storage, given back with the entity
+		bool UF_API attach( uf::Object&, const uf::Serializer& options = ext::json::null() );
 		void UF_API preprocess( pod::Graph&, const uf::Serializer& = ext::json::null(), const uf::stl::string& = "" ); // applies pre-processing for format importing
 		void UF_API postprocess( pod::Graph& ); // applies post-processing for format importing
 		void UF_API import( pod::Graph::Storage& to, pod::Graph::Storage& from, bool move = true  ); // moves storage from one to the other

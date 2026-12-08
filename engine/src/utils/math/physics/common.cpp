@@ -12,6 +12,7 @@ size_t impl::makePairKey( const pod::PhysicsBody& a, const pod::PhysicsBody& b )
 
 // marks a body as asleep
 void impl::wakeBody( pod::PhysicsBody& body ) {
+	if ( body.activity.frozen ) return; // it is thawed to be woken
 	bool wasAwake = body.activity.awake;
 	if ( !wasAwake ) {
 		body.activity.sleepTimer = 0.0f;

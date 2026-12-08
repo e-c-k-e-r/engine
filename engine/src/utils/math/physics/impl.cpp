@@ -909,6 +909,30 @@ void uf::physics::setVelocity( pod::PhysicsBody& body, const pod::Vector3f& v ) 
 	::activate( body );
 	body.velocity = v;
 }
+void uf::physics::freeze( pod::PhysicsBody& body, bool frozen ) {
+	for ( pod::PhysicsBody* each = &body; each; each = each->next ) {
+		if ( frozen ) {
+			if ( each->activity.frozen || each->inverseMass == 0.0f ) continue;
+			// asleep is not enough: a body something falls on is pushed by the solver, which takes a sleeper as movable
+			// a massless one is not, and is in the static BVH, remade
+			each->activity.frozen = true;
+			each->activity.frozenInverseMass = each->inverseMass;
+			each->inverseMass = 0.0f;
+			// a massless body is awake or it is left out of what others stop against
+			each->velocity = each->angularVelocity = each->forceAccumulator = each->torqueAccumulator = pod::Vector3f{};
+			each->activity.awake = true;
+			if ( each->world ) each->world->staticBvh.dirty = true;
+		} else {
+			if ( !each->activity.frozen ) continue;
+			// what was done to it while frozen is only done by something that doesn't know it's frozen, so it isn't what it does otherwise
+			each->activity.frozen = false;
+			each->inverseMass = each->activity.frozenInverseMass;
+			each->velocity = each->angularVelocity = each->forceAccumulator = each->torqueAccumulator = pod::Vector3f{};
+			impl::wakeBody( *each );
+			if ( each->world ) each->world->staticBvh.dirty = true;
+		}
+	}
+}
 void uf::physics::applyVelocity( pod::PhysicsBody& body, const pod::Vector3f& v ) {
 	::activate( body );
 	body.velocity += v;
@@ -1100,6 +1124,20 @@ void uf::physics::destroy( pod::PhysicsBody& body ) {
 	detach( body );
 	freeCollider( body );
 	body.world = NULL;
+}
+bool uf::physics::references( const pod::World& world, const uf::Mesh& mesh, bool* unknown ) {
+	std::unique_lock<std::mutex> lock( ::worldMutex, std::try_to_lock );
+	if ( !lock.owns_lock() ) {
+		if ( unknown ) *unknown = true;
+		return true;
+	}
+	const auto uses = [&]( const pod::PhysicsBody* body ) {
+		return body && ( body->collider.type == pod::ShapeType::MESH || body->collider.type == pod::ShapeType::CONVEX_HULL ) && body->collider.mesh.mesh == &mesh;
+	};
+	for ( auto* body : world.bodies ) if ( uses( body ) ) return true;
+	std::lock_guard<std::mutex> pendingLock( ::pendingMutex );
+	for ( auto& pair : pendingBodies ) if ( pair.first == &world && uses( pair.second ) ) return true;
+	return false;
 }
 void uf::physics::queueDestroy( uf::Object& object ) {
 	if ( !object.hasComponent<pod::PhysicsBody>() ) return;

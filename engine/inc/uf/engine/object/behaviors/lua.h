@@ -21,6 +21,13 @@ namespace uf {
 			uf::stl::vector<TickOptions> tickOptions;
 			uf::stl::vector<LUA_FUN> render;
 			uf::stl::vector<LUA_FUN> destroy;
+			// what each script says it holds, `scripts` counts those that ran
+			struct Pack {
+				LUA_FUN pack;
+				LUA_FUN unpack;
+			};
+			uf::stl::vector<Pack> packs;
+			size_t scripts = 0;
 		);
 	}
 }

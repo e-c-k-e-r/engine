@@ -66,3 +66,15 @@ end)
 if not startSilent then
 	playSound()
 end
+
+-- what a record keeps of it (see uf/engine/record/entity.h): whether it is sounding when that is not how it began, and its volume
+local startsPlaying = isPlaying
+local startVolume = volume
+ent:bind( "pack", function()
+	if isPlaying == startsPlaying and volume == startVolume then return nil end
+	return { playing = isPlaying, volume = volume }
+end, { unpack = function(t)
+	if not t then return end
+	volume = t.volume or volume
+	if t.playing then playSound() else stopSound() end
+end } )

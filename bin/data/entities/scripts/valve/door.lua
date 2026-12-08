@@ -232,3 +232,10 @@ ent:addHook("io:Input.%UID%", function( payload )
 		toggleDoor(mockPayload)
 	end
 end)
+
+-- what a record keeps of it (see uf/engine/record/entity.h): nothing while it is as it began. A door that has moved is not said (what it is doing is the entity's pose and its body's, which are not put back together here yet): it is not let go of
+local initialState, initialDistance = state, currentDistance
+ent:bind( "pack", function()
+	if state == initialState and currentDistance == initialDistance then return nil end
+	return { cannot = function() end }
+end )

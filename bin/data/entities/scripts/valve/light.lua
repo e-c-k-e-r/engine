@@ -116,3 +116,16 @@ ent:addHook("io:Input.%UID%", function( payload )
 	apply()
 	applyLightmaps()
 end)
+
+-- what a record keeps of it (see uf/engine/record/entity.h): whether it is on and its pattern, when that is not how it began (the light's power is what the light is made as, and is put to it by the next tick)
+local initialEnabled, initialPattern = enabled, pattern
+ent:bind( "pack", function()
+	if enabled == initialEnabled and pattern == initialPattern then return nil end
+	return { enabled = enabled, pattern = pattern }
+end, { unpack = function(t)
+	if not t then return end
+	enabled, pattern = t.enabled, t.pattern or pattern
+	previousPattern, fadeStart = nil, nil
+	apply()
+	applyLightmaps()
+end } )

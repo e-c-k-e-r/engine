@@ -38,8 +38,9 @@ namespace {
 			uf::stl::vector<pod::Behavior::function_t> functions;
 			uf::stl::vector<uint8_t> channels;
 			const uf::Component::WakeToken* wake = NULL;
-			bool asleep( size_t i ) const { return !channels.empty() && channels[i] != 0xff && wake->sleptAt[channels[i]] == wake->value.load( std::memory_order_seq_cst ); }
+			bool asleep( size_t i ) const { return wake->frozen || ( !channels.empty() && channels[i] != 0xff && wake->sleptAt[channels[i]] == wake->value.load( std::memory_order_seq_cst ) ); }
 			bool allAsleep() const {
+				if ( wake->frozen ) return true;
 				if ( channels.empty() ) return false;
 				for ( size_t i = 0; i < channels.size(); ++i ) if ( !asleep( i ) ) return false;
 				return true;

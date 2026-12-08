@@ -1,4 +1,5 @@
 local ent = ent
+ent:bind("pack", function() end) -- (it holds nothing that its map does not make again: see uf/engine/record/entity.h)
 local metadata = ent:getComponent("Metadata")
 local db = metadata["dark"]["schema_db"] or {}
 

@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include "graph_internal.h"
 #include <uf/utils/debug/profile.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
@@ -178,7 +179,14 @@ namespace {
 	void updatePlayers( pod::Graph& graph, float delta ) {
 		if ( graph.players.empty() ) return;
 		auto& storage = uf::graph::getStorage( graph );
+		uf::stl::vector<const pod::Node*> nodeOfSkin;
+		for ( auto& node : graph.nodes ) {
+			if ( node.skin < 0 || !node.entity || !node.entity->frozen() ) continue;
+			if ( nodeOfSkin.size() <= (size_t) node.skin ) nodeOfSkin.resize( node.skin + 1, NULL );
+			nodeOfSkin[node.skin] = &node;
+		}
 		for ( auto& player : graph.players ) {
+			if ( 0 <= player.skin && (size_t) player.skin < nodeOfSkin.size() && nodeOfSkin[player.skin] ) continue;
 			auto it = storage.animations.map.find( player.name );
 			if ( it == storage.animations.map.end() ) continue;
 			auto& animation = it->second;
@@ -355,6 +363,7 @@ namespace {
 		if ( skin.posed && skin.settled ) return; // a pose does not move
 
 		const pod::Matrix4f inverseTransform = uf::matrix::inverse( worlds.of( node.index ) );
+		if ( node.object == graphdetail::OBJECT_GIVEN_BACK ) return;
 		auto objectKeyName = ::keyedID(node.object);
 		auto& joints = storage.joints[objectKeyName];
 		joints.resize( skin.joints.size() );

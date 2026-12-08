@@ -20,3 +20,10 @@ ent:bind( "tick", function(self)
 	ent:callHook("io:FireOutput.%UID%", { output = "OnNewGame" })
 	if removeOnFire then ent:queueHook("io:Input.%UID%", { input = "Kill" }, 0.5) end
 end )
+
+-- what a record keeps of it (see uf/engine/record/entity.h): that it has fired, which is not fired again (what it fires is the map's start, and it is not made again)
+ent:bind( "pack", function()
+	if fired then return { fired = true } end
+end, { unpack = function(t)
+	if t and t.fired then fired = true end
+end } )

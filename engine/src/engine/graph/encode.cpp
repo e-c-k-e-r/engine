@@ -297,7 +297,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	// what is known of the light about places, for what moves
 	tasks.queue([&]{
 		uf::stl::vector<uint8_t> blob;
-		if ( uf::graph::packAmbientProbes( storage.ambientProbes, blob ) ) {
+		if ( uf::graph::packAmbientProbes( storage.ambientProbes, blob, graph.token ) ) {
 			uf::stl::string binName = "ambientprobes.bin";
 			uf::io::write(directory + "/" + binName, blob.data(), blob.size());
 			serializer["ambientProbes"]["buffer"] = binName;

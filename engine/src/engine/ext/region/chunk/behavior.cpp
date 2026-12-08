@@ -63,7 +63,7 @@ namespace {
 		}
 		
 		{
-			uf::graph::convert( self );
+			uf::graph::attach( self );
 		}
 
 	}

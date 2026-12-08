@@ -85,7 +85,7 @@ end )
 
 -- no connections defined, bail early
 local connections = metadata["connections"]
-if not connections then return end
+if not connections then ent:bind( "pack", function() end ) return end -- (no outputs: it holds nothing, which it says before it goes: see uf/engine/record/entity.h)
 
 -- define connections
 local timer = Timer.new()
@@ -180,3 +180,17 @@ ent:addHook("entity:Use.%UID%", function(payload)
 	ent:callHook("io:FireOutput.%UID%", { output = "OnPressed", activator = payload.user })
 	ent:callHook("io:FireOutput.%UID%", { output = "OnIn", activator = payload.user })
 end)
+
+-- what a record keeps of it (see uf/engine/record/entity.h): how many times each of its outputs has fired, so that one that fires once does not again. An output that is waiting (it has a delay, or its target is not there yet) is not said, and is not let go of
+ent:bind( "pack", function()
+	if #pendingOutputs > 0 then return { cannot = function() end } end
+	local any = false
+	for i = 1, #timesFired do if timesFired[i] ~= 0 then any = true end end
+	if not any then return nil end
+	local fired = {}
+	for i = 1, #timesFired do fired[i] = timesFired[i] end
+	return { fired = fired }
+end, { unpack = function(t)
+	if not t or not t.fired then return end
+	for i = 1, #t.fired do timesFired[i] = t.fired[i] end
+end } )

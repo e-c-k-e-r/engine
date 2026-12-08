@@ -43,3 +43,6 @@ ent:addHook("io:Input.%UID%", function( payload )
 		fire( pick, payload )
 	end
 end)
+
+-- what a record keeps of it (see uf/engine/record/entity.h): nothing: what it holds is made again as it is when it is
+ent:bind("pack", function() end)

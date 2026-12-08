@@ -77,6 +77,9 @@ void ext::vulkan::Buffer::allocate( VkBufferCreateInfo bufferCreateInfo ) {
 	}
 
 	vmaCreateBufferWithAlignment( allocator, &bufferCreateInfo, &allocCreateInfo, alignment, &buffer, &allocation, &allocationInfo );
+	// size is the buffer's, as OpenGL has it, not the allocation's which is larger when aligned
+	// an update that fits the allocation but not the buffer would copy past its end and not grow it, which lets the descriptor cover it
+	allocationInfo.size = bufferCreateInfo.size;
 	VK_REGISTER_HANDLE( buffer );
 }
 
@@ -209,6 +212,48 @@ bool ext::vulkan::Buffer::update( const void* data, VkDeviceSize length ) const 
 	);
 	auto commandBuffer = device->fetchCommandBuffer( QueueEnum::TRANSFER ); // waits on finish
 		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "copyBuffer" );
+		vkCmdCopyBuffer(commandBuffer, staging.buffer, buffer, regions.size(), regions.data());
+	device->flushCommandBuffer(commandBuffer);
+	return false;
+}
+bool ext::vulkan::Buffer::updateRanges( const void* data, VkDeviceSize length, const uf::stl::vector<std::pair<size_t, size_t>>& spans ) const {
+	if ( !length || !buffer ) return false;
+	if ( length > allocationInfo.size || !this->written || this->count != 1 ) return update( data, length );
+	if ( !data || spans.empty() ) return false;
+
+	uf::stl::vector<VkBufferCopy> regions;
+	regions.reserve( spans.size() );
+	size_t packed = 0;
+	for ( const auto& [ offset, size ] : spans ) {
+		if ( offset >= length ) continue;
+		const size_t clamped = std::min<size_t>( size, length - offset );
+		if ( !clamped ) continue;
+		auto& region = regions.emplace_back();
+		region.srcOffset = packed;
+		region.dstOffset = offset;
+		region.size = clamped;
+		packed += clamped;
+	}
+	if ( regions.empty() ) return false;
+
+	if ( !this->staged ) {
+		auto* self = const_cast<ext::vulkan::Buffer*>(this);
+		char* map = static_cast<char*>( self->map( length ) );
+		for ( const auto& region : regions ) uf::stl::memcpy( map + region.dstOffset, static_cast<const char*>( data ) + region.dstOffset, region.size );
+		self->unmap();
+		return false;
+	}
+
+	uf::stl::vector<uint8_t> blob( packed );
+	for ( const auto& region : regions ) uf::stl::memcpy( blob.data() + region.srcOffset, static_cast<const char*>( data ) + region.dstOffset, region.size );
+
+	ext::vulkan::Device* device = this->device ? this->device : &ext::vulkan::device;
+	Buffer staging = device->fetchTransientBuffer(
+		blob.data(), packed,
+		VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+	);
+	auto commandBuffer = device->fetchCommandBuffer( QueueEnum::TRANSFER ); // waits on finish
+		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "copyBufferRanges" );
 		vkCmdCopyBuffer(commandBuffer, staging.buffer, buffer, regions.size(), regions.data());
 	device->flushCommandBuffer(commandBuffer);
 	return false;

@@ -98,3 +98,10 @@ ent:bind( "tick", function(self)
 		end
 	end
 end )
+
+-- what a record keeps of it (see uf/engine/record/entity.h): nothing while it is as it began; a train that has gone from the first of its waypoints is not said, and is not let go of
+local initialState, initialIndex = state, waypointIndex
+ent:bind( "pack", function()
+	if state == initialState and waypointIndex == initialIndex then return nil end
+	return { cannot = function() end }
+end )

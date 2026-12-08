@@ -33,6 +33,8 @@
 
 // to-do: fix LOD1+ breaking
 
+#include <uf/engine/graph/residency.h>
+
 #include "graph_internal.h"
 
 using namespace graphdetail;
@@ -48,6 +50,8 @@ void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
 	auto& tag = node.metadata["tag"];
 
 	auto meshName = graph.meshes[node.mesh];
+	// decision at queue time may be stale, a mesh given up in between has no data
+	if ( graphdetail::layoutOf( storage ).meshes.count( meshName ) > 0 ) return;
 	auto& mesh = storage.meshes.map[meshName];
 
 	bool graphicOwner = graphMetadataJson["renderer"]["render"].as<bool>();
@@ -75,11 +79,11 @@ void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
 				bindAddresses( graph, graphic, mesh, primitives );
 			#endif
 				uf::renderer::states::rebuild = true;
-				storage.stale = true;
 			}
 		} else {
 			uf::graph::initializeGraphics( graph, entity, mesh, primitives );
 		}
+		uf::graph::touch( storage, graph.primitives[node.mesh] );
 	}
 
 	// bind mesh to physics state
@@ -126,17 +130,6 @@ void uf::graph::reload( pod::Graph& graph ) {
 	auto& scene = uf::scene::getCurrentScene();
 	auto& storage = uf::graph::getStorage( graph );
 	auto& graphMetadataJson = graph.metadata;
-
-	pod::Vector3f controllerPosition = {};
-	auto& controller = scene.getController();
-
-	if ( controller.getUid() != scene.getUid() ) {
-		auto& controllerTransform = controller.getComponent<pod::Transform<>>();
-		controllerPosition = controllerTransform.position;
-	} else if ( 0 <= graph.settings.stream.player ) {
-		auto& node = graph.nodes[graph.settings.stream.player];
-		controllerPosition = node.transform.position;
-	}
 
 	uf::stl::unordered_map<int32_t, TextureDescriptor> textureDescriptors;
 	uf::stl::unordered_map<int32_t, uf::stl::vector<int32_t>> textureDeps;
@@ -198,21 +191,14 @@ void uf::graph::reload( pod::Graph& graph ) {
 		if ( !(0 <= node.mesh && node.mesh < graph.meshes.size()) ) continue;
 		if ( !node.entity ) continue;
 
-		bool isStreamable = false;
-		float radius = graph.settings.stream.radius;
-		float radiusSquared = radius * radius;
-
 		auto& entity = node.entity->as<uf::Object>();
-		auto& transform = entity.getComponent<pod::Transform<>>();
-		auto model = uf::transform::model( transform );
 
 		auto meshName = graph.meshes[node.mesh];
 		auto& mesh = storage.meshes.map[meshName];
 		auto& meshStream = graph.streams.meshes[meshName];
 		auto& primitives = storage.primitives.map[graph.primitives[node.mesh]];
 
-		if ( node.index == graph.settings.stream.world ) isStreamable = true;
-		if ( !isStreamable || meshStream.buffers.empty() ) radius = 0;
+		const bool streamed = node.index == graph.settings.stream.world && !meshStream.buffers.empty() && !primitives.empty() && graph.settings.stream.draws.size() == primitives.size();
 
 		bool needsGraphicBinding = !entity.hasComponent<uf::renderer::Graphic>();
 		auto& work = pendingMeshes[node.mesh];
@@ -227,40 +213,8 @@ void uf::graph::reload( pod::Graph& graph ) {
 			work.needsBvhLoad = true;
 		}
 
-		if ( radius > 0 && mesh.indirect.count && mesh.indirect.count <= primitives.size() ) {
-			float closestDistance = std::numeric_limits<float>::max();
-			size_t closestDrawID = 0;
-			bool found = false;
-
-			for ( size_t drawID = 0; drawID < primitives.size(); ++drawID ) {
-				auto& primitive = primitives[drawID];
-				pod::Vector3f center = uf::matrix::multiply( model, primitive.instance.bounds.center, 1.0f );
-				float distanceSquared = uf::vector::distanceSquared( center, controllerPosition );
-
-				if ( distanceSquared < closestDistance ) {
-					closestDistance = distanceSquared;
-					closestDrawID = drawID;
-				}
-
-				if ( distanceSquared <= radiusSquared ) {
-					found = true;
-					int8_t lodLevel = 0;
-					float distRatio = distanceSquared / radiusSquared;
-					if ( distRatio > 0.6f )   lodLevel = 3;
-					else if ( distRatio > 0.3f ) lodLevel = 2;
-					else if ( distRatio > 0.1f ) lodLevel = 1;
-
-					while ( lodLevel > 0 && primitive.lod.levels[lodLevel].indices == 0 ) lodLevel--;
-
-					if ( work.queuedLODs[drawID] < lodLevel ) {
-						work.queuedLODs[drawID] = lodLevel;
-					}
-				}
-			}
-
-			if ( !found ) {
-				if ( work.queuedLODs[closestDrawID] < 3 ) work.queuedLODs[closestDrawID] = 3;
-			}
+		if ( streamed && mesh.indirect.count && mesh.indirect.count <= primitives.size() ) {
+			work.queuedLODs = graph.settings.stream.draws;
 
 			auto drawCommandHash = uf::algo::fnv1a(work.queuedLODs);
 			graph.settings.stream.lastUpdate = uf::physics::time::current;
@@ -281,7 +235,12 @@ void uf::graph::reload( pod::Graph& graph ) {
 				if ( mesh.buffers[attribute.buffer].empty() && !meshStream.buffers.empty() ) buffersEmpty = true;
 			}
 
-			if ( buffersEmpty ) work.needsFullLoad = true;
+			// a given up mesh has no graphic until asked for (see uf/engine/graph/residency.h)
+			auto& meshes = graphdetail::layoutOf( storage ).meshes;
+			auto given = meshes.find( meshName );
+			if ( !buffersEmpty && given != meshes.end() ) { meshes.erase( given ); given = meshes.end(); }
+			if ( buffersEmpty && given != meshes.end() && given->second == uf::graph::MESH_EVICTED ) {}
+			else if ( buffersEmpty ) work.needsFullLoad = true;
 			else if ( needsGraphicBinding ) work.needsFallbackBinding = true;
 		}
 
@@ -308,7 +267,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 	}
 
 	graph.settings.stream.hash = newHash;
-	storage.stale = true;
+	uf::graph::touch( graph );
 
 	struct LoadTextureContext {
 		int32_t imageID;
@@ -482,6 +441,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 			uf::gi::meshChanged( graph, ctx->meshID );
 		#endif
 
+			graphdetail::meshArrived( graph, ctx->meshID );
 			for ( auto nodeID : ctx->deps ) {
 				uf::graph::reload( graph, graph.nodes[nodeID] );
 			}

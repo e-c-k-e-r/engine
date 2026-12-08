@@ -2,6 +2,7 @@
 
 #include <uf/ext/vulkan/vk.h>
 #include <uf/utils/memory/vector.h>
+#include <utility>
 
 namespace ext {
 	namespace vulkan {
@@ -46,6 +47,8 @@ namespace ext {
 			void initialize( ext::vulkan::Device& device, size_t = {}, bool = VK_DEFAULT_STAGE_BUFFERS );
 			void initialize( const void*, VkDeviceSize, VkBufferUsageFlags, VkMemoryPropertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT );
 			bool update( const void*, VkDeviceSize ) const; // returns true if a reallocation occurred (to signal rebuilding command buffers)
+			// the buffer holds `length` bytes of which only the given ranges changed, those are what gets copied (packed for a staged buffer)
+			bool updateRanges( const void*, VkDeviceSize, const uf::stl::vector<std::pair<size_t, size_t>>& ) const;
 			void destroy(bool = VK_DEFAULT_DEFER_BUFFER_DESTROY);
 
 			void swap( Buffer& );

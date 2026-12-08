@@ -921,6 +921,89 @@ namespace impl {
 		return context.skyMins.x <= position.x && position.x <= context.skyMaxs.x && context.skyMins.y <= position.y && position.y <= context.skyMaxs.y && context.skyMins.z <= position.z && position.z <= context.skyMaxs.z;
 	}
 
+	// PVS of a cluster: a bit per cluster, zero runs counted
+	uf::stl::vector<uint8_t> clustersSeenFrom( const impl::BspContext& context, int32_t cluster, int32_t clusters ) {
+		uf::stl::vector<uint8_t> seen( clusters, 0 );
+		const int32_t offset = *(const int32_t*) ( context.visibility.data() + 4 + (size_t) cluster * 8 );
+		if ( offset < 0 || (size_t) offset >= context.visibility.size() ) return seen;
+		const uint8_t* at = context.visibility.data() + offset;
+		const uint8_t* end = context.visibility.data() + context.visibility.size();
+		for ( int32_t c = 0; c < clusters && at < end; ) {
+			if ( *at == 0 ) {
+				if ( at + 1 >= end ) break;
+				c += 8 * at[1]; at += 2;
+			} else {
+				for ( int bit = 0; bit < 8 && c + bit < clusters; ++bit ) if ( *at & ( 1 << bit ) ) seen[c + bit] = 1;
+				c += 8; ++at;
+			}
+		}
+		return seen;
+	}
+
+	void tagRegions( pod::Graph& graph, impl::BspContext& context ) {
+		if ( context.visibility.size() < 8 || context.leafs.empty() ) return;
+		const int32_t clusters = *(const int32_t*) context.visibility.data();
+		if ( clusters <= 0 || (size_t) clusters * 8 + 4 > context.visibility.size() ) return;
+		struct Box { pod::Vector3f lo = {}, hi = {}; bool any = false; };
+		uf::stl::vector<Box> boxes( clusters );
+		for ( auto& leaf : context.leafs ) {
+			if ( leaf.cluster < 0 || leaf.cluster >= clusters ) continue;
+			const pod::Vector3f a = impl::convertPos( pod::Vector3f{ (float) leaf.mins[0], (float) leaf.mins[1], (float) leaf.mins[2] } );
+			const pod::Vector3f b = impl::convertPos( pod::Vector3f{ (float) leaf.maxs[0], (float) leaf.maxs[1], (float) leaf.maxs[2] } );
+			const pod::Vector3f lo = uf::vector::min( a, b ), hi = uf::vector::max( a, b );
+			auto& box = boxes[leaf.cluster];
+			box.lo = box.any ? uf::vector::min( box.lo, lo ) : lo;
+			box.hi = box.any ? uf::vector::max( box.hi, hi ) : hi;
+			box.any = true;
+		}
+		auto& regions = graph.metadata["regions"];
+		size_t listed = 0, runsTotal = 0;
+		for ( int32_t cluster = 0; cluster < clusters; ++cluster ) {
+			if ( !boxes[cluster].any ) continue;
+			auto& entry = regions[listed++];
+			entry["id"] = cluster;
+			entry["bounds"][0] = uf::vector::encode( boxes[cluster].lo );
+			entry["bounds"][1] = uf::vector::encode( boxes[cluster].hi );
+			const auto seen = impl::clustersSeenFrom( context, cluster, clusters );
+			size_t runs = 0;
+			for ( int32_t c = 0; c < clusters; ) {
+				if ( !seen[c] || !boxes[c].any ) { ++c; continue; }
+				int32_t last = c;
+				while ( last + 1 < clusters && seen[last + 1] && boxes[last + 1].any ) ++last;
+				entry["visible"][runs][0] = c; entry["visible"][runs][1] = last; ++runs;
+				c = last + 1;
+			}
+			runsTotal += runs;
+		}
+		size_t placed = 0;
+		const float metres = impl::sourceToMeters;
+		for ( auto& node : graph.nodes ) {
+			if ( node.name == "worldspawn" || node.name == "skybox" ) continue;
+			pod::Vector3f at = {};
+			bool known = false;
+			const auto origin = node.metadata["valve"]["origin"].as<uf::stl::string>( "" );
+			if ( !origin.empty() ) { at = impl::str2vec<pod::Vector3f>( origin ); known = true; }
+			else if ( 0 <= node.mesh && node.mesh < (int32_t) graph.primitives.size() ) {
+				auto& primitives = uf::graph::getStorage( graph ).primitives[graph.primitives[node.mesh]];
+				if ( !primitives.empty() ) {
+					pod::Vector3f lo = primitives[0].instance.bounds.min, hi = primitives[0].instance.bounds.max;
+					for ( auto& primitive : primitives ) { lo = uf::vector::min( lo, primitive.instance.bounds.min ); hi = uf::vector::max( hi, primitive.instance.bounds.max ); }
+					const auto world = uf::matrix::multiply( uf::transform::model( node.transform, true ), ( lo + hi ) * 0.5f, 1.0f );
+					at = pod::Vector3f{ world.z / metres, -world.x / metres, world.y / metres }; // what convertPos did, undone
+					known = true;
+				}
+			}
+			if ( !known || impl::inSkyArea( context, at ) ) continue;
+			const int32_t leaf = impl::findLeaf( context, at );
+			if ( leaf < 0 || leaf >= (int32_t) context.leafs.size() ) continue;
+			const int32_t cluster = context.leafs[leaf].cluster;
+			if ( cluster < 0 || cluster >= clusters || !boxes[cluster].any ) continue;
+			node.metadata["region_in"] = cluster;
+			++placed;
+		}
+		UF_MSG_INFO( "Regions: {} clusters of {} ({} runs of what each sees), {} of {} nodes in one", listed, clusters, runsTotal, placed, graph.nodes.size() );
+	}
+
 	void findSkybox( pod::Graph& graph, impl::BspContext& context ) {
 		pod::Vector3f skyCameraOrigin = {NAN, NAN, NAN};
 		for ( auto& node : graph.nodes ) {
@@ -1456,7 +1539,7 @@ namespace impl {
 		return true;
 	}
 	// every map sample as a probe for what moves, not on Dreamcast (84 bytes each)
-	void readAmbientProbes( const impl::BspContext& context, pod::Graph::Storage& storage ) {
+	void readAmbientProbes( const impl::BspContext& context, pod::Graph::Storage& storage, uint32_t owner ) {
 	#if !UF_ENV_DREAMCAST
 		auto add = [&]( const impl::BspAmbientCube& source, const pod::Vector3f& at ) {
 			pod::Vector3f cube[6];
@@ -1464,7 +1547,7 @@ namespace impl {
 			float most = 0.0f;
 			for ( size_t i = 0; i < 6; ++i ) most = std::max( most, std::max( cube[i].x, std::max( cube[i].y, cube[i].z ) ) );
 			if ( most <= 1.0e-6f ) return;
-			storage.ambientProbes.add( impl::convertPos( at ), cube );
+			storage.ambientProbes.add( impl::convertPos( at ), cube, owner );
 		};
 		for ( size_t l = 0; l < context.leafs.size(); ++l ) {
 			const auto& leaf = context.leafs[l];
@@ -1979,9 +2062,10 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	impl::compileWaterVolumes( graph, context );
 	impl::readStaticProps( graph, context, buffer );
 	impl::processNodes( graph, context );
+	impl::tagRegions( graph, context );
 	impl::loadMaterialImages( graph, storage );
-	impl::readAmbientProbes( context, storage );
-	if ( !storage.ambientProbes.empty() ) UF_MSG_INFO("Ambient probes: {} ({:.1f} KiB)", storage.ambientProbes.probes.size(), storage.ambientProbes.probes.size() * sizeof(pod::AmbientProbes::Probe) / 1024.0);
+	impl::readAmbientProbes( context, storage, uf::graph::tokenOf( graph ) );
+	if ( const size_t probes = storage.ambientProbes.count( graph.token ); probes > 0 ) UF_MSG_INFO("Ambient probes: {} ({:.1f} KiB)", probes, probes * sizeof(pod::AmbientProbes::Probe) / 1024.0);
 	if ( !storage.lightLayers.empty() ) {
 		size_t tiles = 0;
 		for ( auto& pair : storage.lightLayers.atlases ) tiles += pair.second.size();

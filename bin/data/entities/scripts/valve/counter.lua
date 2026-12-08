@@ -63,3 +63,15 @@ ent:addHook("io:Input.%UID%", function( payload )
 	elseif input == "GetValue" then output( "OnGetValue", value, payload )
 	end
 end)
+
+-- what a record keeps of it (see uf/engine/record/entity.h): its value, its bounds and whether it is enabled, when they are not what it began with
+local initial = { value = value, min = minValue, max = maxValue, enabled = enabled }
+ent:bind( "pack", function()
+	if value == initial.value and minValue == initial.min and maxValue == initial.max and enabled == initial.enabled and not hitMin and not hitMax then return nil end
+	return { value = value, min = minValue, max = maxValue, enabled = enabled, hitMin = hitMin, hitMax = hitMax }
+end, { unpack = function(t)
+	if not t then return end
+	value, minValue, maxValue = t.value, t.min, t.max
+	enabled = t.enabled
+	hitMin, hitMax = t.hitMin or false, t.hitMax or false
+end } )

@@ -2,6 +2,7 @@
 
 #if !UF_ENV_DREAMCAST
 #include <uf/utils/mesh/mesh.h>
+#include <uf/engine/graph/residency.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/matrix.h>
 #include <uf/utils/renderer/renderer.h>
@@ -68,7 +69,9 @@ bool uf::gi::stopsLight( pod::Graph::Storage& storage, int32_t materialID ) {
 size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
 #if UF_USE_VULKAN
 	if ( !uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) return 0;
+	if ( graph.released ) return 0;
 	auto& storage = uf::graph::getStorage( graph );
+	const uint32_t token = uf::graph::tokenOf( graph );
 	const float voxelSize = uf::config["engine"]["scenes"]["gi"]["voxel"].as<float>( 0.25f );
 	const uint32_t band = uf::config["engine"]["scenes"]["gi"]["band"].as<uint32_t>( 3 );
 	if ( !storage.giWorld ) storage.giWorld = std::make_shared<StaticWorld>();
@@ -79,7 +82,8 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
 	for ( auto& node : graph.nodes ) {
 		if ( !( 0 <= node.mesh && node.mesh < (int32_t) graph.meshes.size() ) ) continue;
 		if ( 0 <= meshID && node.mesh != meshID ) continue;
-		if ( !( node.name == "worldspawn" || node.metadata["gi"]["static"].as<bool>( false ) ) ) continue;
+		if ( node.object == uf::graph::OBJECT_GIVEN_BACK ) continue;
+		if ( !uf::graph::isStaticWorld( node ) ) continue;
 
 		auto meshIt = storage.meshes.map.find( graph.meshes[node.mesh] );
 		auto primitivesIt = storage.primitives.map.find( graph.primitives[node.mesh] );
@@ -98,7 +102,8 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
 			draws[primitives && viewID < primitives->size() ? (*primitives)[viewID].instance.auxID : 0].emplace_back( (uint32_t) viewID );
 		}
 
-		const uf::stl::string prefix = FMT_FORMAT( "{}:", node.index );
+		// slices are by token, node, slice: two graphs in a storage have nodes of the same number
+		const uf::stl::string prefix = FMT_FORMAT( "{}:{}:", token, node.index );
 		for ( auto& [slice, ids] : draws ) {
 			const uf::stl::string key = FMT_FORMAT( "{}{}", prefix, slice );
 			uint64_t signature = 1469598103934665603ull;
@@ -123,6 +128,24 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
 	}
 	if ( rebuilt > 0 ) storage.giStaticDirty = true;
 	return rebuilt;
+#else
+	return 0;
+#endif
+}
+
+size_t uf::gi::dropSlices( pod::Graph::Storage& storage, uint32_t token, int32_t node ) {
+#if UF_USE_VULKAN
+	if ( !storage.giWorld || token == 0 ) return 0;
+	const uf::stl::string prefix = node < 0 ? FMT_FORMAT( "{}:", token ) : FMT_FORMAT( "{}:{}:", token, node );
+	std::lock_guard<std::mutex> lock( storage.giWorld->mutex );
+	size_t dropped = 0;
+	for ( auto it = storage.giWorld->slices.begin(); it != storage.giWorld->slices.end(); ) {
+		if ( !it->first.starts_with( prefix ) ) { ++it; continue; }
+		it = storage.giWorld->slices.erase( it );
+		++dropped;
+	}
+	if ( dropped > 0 ) storage.giStaticDirty = true;
+	return dropped;
 #else
 	return 0;
 #endif
@@ -176,6 +199,7 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	const auto& grid = *storage.giStatic;
 	const auto& bricks = grid.bricks();
 	if ( bricks.empty() ) {
+		UF_MSG_INFO( "GI static: no bricks ({} slices): the shaders are told there is no grid", storage.giWorld->slices.size() );
 		static const uint32_t nothing[GI_HEADER_WORDS] = {};
 		const bool changed = storage.giPass.surface != 0 || storage.giPass.bricks != 0;
 		storage.giPass = {};

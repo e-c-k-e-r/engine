@@ -36,3 +36,10 @@ ent:addHook("link:Message.%UID%", function(payload)
 		ent:callHook("sound:Stop.%UID%", {})
 	end
 end)
+
+-- what a record keeps of it (see uf/engine/record/entity.h): that it is sounding, which is sent to it again when it is made again
+ent:bind("pack", function()
+	if isPlaying then return { playing = true } end
+end, { unpack = function(t)
+	if t and t.playing then ent:queueHook("link:Message.%UID%", { message = "TurnOn" }, 0.25) end
+end })

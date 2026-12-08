@@ -14,6 +14,8 @@
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/math/physics/broadphase/bvh.h>
 
+#include "graph_internal.h"
+
 #define UF_GRAPH_LOAD_MULTITHREAD 0
 
 #if UF_ENV_DREAMCAST
@@ -312,6 +314,18 @@ namespace {
 	}
 }
 
+void graphdetail::decodeSkins( ext::json::Value& skins, pod::Graph& graph, const uf::stl::string& key ) {
+	auto& storage = uf::graph::getStorage( graph );
+	graph.skins.reserve( skins.size() );
+	storage.skins.reserve( skins.size() );
+
+	ext::json::forEach( skins, [&]( ext::json::Value& value ){
+		auto name = key + value["name"].as<uf::stl::string>();
+		if ( storage.skins.map.count( name ) == 0 ) storage.skins[name] = decodeSkin( value, graph, name );
+		graph.skins.emplace_back(name);
+	});
+}
+
 // material size in caches from before transmission, ior and thickness
 static constexpr size_t LEGACY_MATERIAL_SIZE = 80;
 static_assert( sizeof(pod::Material) >= LEGACY_MATERIAL_SIZE && offsetof(pod::Material, factorTransmission) == LEGACY_MATERIAL_SIZE, "what a material has after the fields of the cache before it is what the reader leaves as the defaults" );
@@ -507,7 +521,7 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 		if ( node.isObject() && node["buffer"].is<uf::stl::string>() ) {
 			uf::stl::vector<uint8_t> blob;
 			if ( uf::io::readAsBuffer( blob, directory + node["buffer"].as<uf::stl::string>() ) ) {
-				if ( !uf::graph::unpackAmbientProbes( blob, storage.ambientProbes ) ) UF_MSG_WARNING("The ambient probes of {} are not whole", directory);
+				if ( !uf::graph::unpackAmbientProbes( blob, storage.ambientProbes, uf::graph::tokenOf( graph ) ) ) UF_MSG_WARNING("The ambient probes of {} are not whole", directory);
 			}
 		}
 	});
@@ -648,14 +662,7 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 
 	tasks.queue([&]{
 		UF_DEBUG_TIMER_MULTITRACE("Reading skinning information...");
-		graph.skins.reserve( serializer["skins"].size() );
-		storage.skins.reserve( serializer["skins"].size() );
-
-		ext::json::forEach( serializer["skins"], [&]( ext::json::Value& value ){
-			auto name = key + value["name"].as<uf::stl::string>();
-			storage.skins[name] = decodeSkin( value, graph, name );
-			graph.skins.emplace_back(name);
-		});
+		graphdetail::decodeSkins( serializer["skins"], graph, key );
 		UF_DEBUG_TIMER_MULTITRACE("Read skins");
 	});
 

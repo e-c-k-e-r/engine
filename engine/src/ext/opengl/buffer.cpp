@@ -93,6 +93,23 @@ bool ext::opengl::Buffer::update( const void* data, GLsizeiptr length ) const {
 	return false;
 }
 
+bool ext::opengl::Buffer::updateRanges( const void* data, GLsizeiptr length, const uf::stl::vector<std::pair<size_t, size_t>>& spans ) const {
+#if UF_USE_OPENGL_FIXED_FUNCTION
+	if ( buffer && data && length <= allocationInfo.size ) {
+		void* pointer = device->getBuffer( buffer );
+		if ( pointer && pointer != data ) {
+			for ( const auto& [ offset, size ] : spans ) {
+				if ( offset >= static_cast<size_t>( length ) ) continue;
+				uf::stl::memcpy( static_cast<char*>( pointer ) + offset, static_cast<const char*>( data ) + offset, std::min<size_t>( size, length - offset ) );
+			}
+		}
+		return false;
+	}
+#endif
+	// a GPU buffer is remade with all of it: its store is as large as the last data, not the allocation
+	return update( data, length );
+}
+
 bool ext::opengl::Buffer::flush( GLsizeiptr size, GLsizeiptr offset ) {
 	return 0;
 }

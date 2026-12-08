@@ -1,4 +1,5 @@
 local ent = ent
+ent:bind("pack", function() end) -- (what it plays follows where the player is, and begins again where it is made again: see uf/engine/record/entity.h)
 local scene = entities.currentScene()
 local metadata = ent:getComponent("Metadata")
 local activeSongId = metadata["dark"]["mission song"] or "song02"

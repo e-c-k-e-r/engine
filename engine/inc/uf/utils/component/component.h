@@ -58,6 +58,7 @@ namespace uf {
 			mutable uint32_t slot = (uint32_t) -1;
 			// when the scheduled wake comes, in ms of the engine clock (0: none)
 			std::atomic<uint32_t> timer{ 0 };
+			uint8_t frozen = 0;
 			// seq_cst so wake and the scheduler's park cannot both miss each other
 			void wake() {
 				value.store( value.load( std::memory_order_relaxed ) + 1, std::memory_order_seq_cst );
@@ -87,6 +88,9 @@ namespace uf {
 		// the behavior on `channel` found nothing to do at `token` until `seconds`
 		void sleepUntil( size_t channel, uint32_t token, double seconds ) { sleepAt( channel, token ); wakeAt( seconds ); }
 		uint32_t wakeToken() const { return m_wake.value.load( std::memory_order_relaxed ); }
+		// freezes the entity or lets it go, none of its behaviors tick, whatever wakes it
+		void freeze( bool frozen = true ) { m_wake.frozen = frozen ? 1 : 0; if ( !frozen ) wake(); }
+		bool frozen() const { return m_wake.frozen != 0; }
 		void sleepAt( size_t channel, uint32_t token ) { m_wake.sleptAt[channel] = token; }
 		void stayAwake( size_t channel ) { m_wake.sleptAt[channel] = (uint32_t) -1; }
 		bool sleeping( size_t channel ) const { return m_wake.sleptAt[channel] == m_wake.value.load( std::memory_order_relaxed ); }

@@ -2,18 +2,30 @@
 
 #include <uf/config.h>
 #include "./allocator.h"
+#include "./string.h"
+#include "./vector.h"
+#include "./unordered_map.h"
 
 #include <map>
+#include <string>
 
 namespace uf {
 	namespace stl {
+		// map that keeps insertion order and the place of each key, which the GPU is told. Erasing leaves a hole
 		template<typename T, typename Key = uf::stl::string>
 		struct KeyMap {
 		public:
 			uf::stl::vector<Key> keys;
 			uf::stl::unordered_map<Key, T> map;
 			uf::stl::unordered_map<Key, size_t> indices;
+			uf::stl::vector<size_t> holes;
+			uf::stl::vector<uint32_t> shares;
 			uint32_t revision = 0;
+			// off for maps whose keys are their places (object 7 is at place 7)
+			bool reuse = true;
+
+			KeyMap() = default;
+			explicit KeyMap( bool reuse ) : reuse( reuse ) {}
 
 			T& operator[]( const Key& key );
 			const T& operator[]( const Key& key ) const;
@@ -25,6 +37,23 @@ namespace uf {
 			void clear();
 			void merge( KeyMap<T, Key>&& other );
 			void import( const KeyMap<T, Key>& other );
+
+			// takes a key out leaving `placeholder` at its place, false if no such key
+			bool erase( const Key& key, T placeholder = T{} );
+			bool isHole( size_t place ) const;
+			size_t live() const { return keys.size() - holes.size(); } // the keys that are not holes
+			// The place that a new key is put at next: the last hole, or the one after the last key
+			size_t claim() const { return holes.empty() ? keys.size() : holes.back(); }
+			// puts a key at a hole or after the last key, whether `reuse` is on or not
+			T& place( size_t at, const Key& key );
+			// another put in the same key (a model loaded twice) shares it: `share` adds a holder, `unshare` drops one and returns true when none is left
+			// the key isn't erased, see `erase`
+			void share( const Key& key );
+			bool unshare( const Key& key );
+
+		private:
+			static constexpr char HOLE = '\x01';
+			static Key holeKey( size_t at );
 		};
 	}
 }
@@ -32,11 +61,7 @@ namespace uf {
 
 template<typename T, typename Key>
 T& uf::stl::KeyMap<T,Key>::operator[]( const Key& key ) {
-	if ( map.count( key ) == 0 ) {
-		++revision;
-		indices[key] = keys.size();
-		keys.emplace_back( key );
-	}
+	if ( map.count( key ) == 0 ) return place( reuse ? claim() : keys.size(), key );
 	return map[key];
 }
 
@@ -57,20 +82,17 @@ template<typename T, typename Key>
 size_t uf::stl::KeyMap<T,Key>::id( const Key& key ) {
 	if ( indices.count( key ) > 0 ) return indices[key];
 	
-	++revision;
-	size_t newIndex = keys.size();
-	
-	indices[key] = newIndex;
-	keys.emplace_back( key );
-	map[key];
-
-	return newIndex;
+	const size_t at = reuse ? claim() : keys.size();
+	place( at, key );
+	return at;
 }
 
 template<typename T, typename Key>
 void uf::stl::KeyMap<T,Key>::clear() {
 	++revision;
 	keys.clear();
+	holes.clear();
+	shares.clear();
 	indices.clear();
 	map.clear();
 }
@@ -103,17 +125,18 @@ uf::stl::vector<T> uf::stl::KeyMap<T,Key>::flattenByIndex() const {
 template<typename T, typename Key>
 void uf::stl::KeyMap<T,Key>::merge( KeyMap<T, Key>&& other ) {
 	++revision;
-	this->reserve( this->keys.size() + other.keys.size() );
+	this->reserve( this->keys.size() + other.live() );
 
-	for ( auto& key : other.keys ) {
+	for ( size_t i = 0; i < other.keys.size(); ++i ) {
+		if ( other.isHole( i ) ) continue;
+		auto& key = other.keys[i];
 		T&& value = std::move(other.map.at(key));
 
-		if ( this->map.count(key) == 0 ) {
-			this->indices[key] = this->keys.size();
-			this->keys.emplace_back(key);
-		}
+		const bool had = this->map.count(key) != 0;
+		if ( !had ) this->place( this->reuse ? this->claim() : this->keys.size(), key );
 
 		this->map[key] = std::move(value);
+		if ( had ) this->share( key );
 	}
 
 	other.clear();
@@ -121,9 +144,85 @@ void uf::stl::KeyMap<T,Key>::merge( KeyMap<T, Key>&& other ) {
 
 template<typename T, typename Key>
 void uf::stl::KeyMap<T,Key>::import( const KeyMap<T, Key>& other ) {
-	this->reserve( this->keys.size() + other.keys.size() );
+	this->reserve( this->keys.size() + other.live() );
 
-	for ( auto& key : other.keys ) {
-		(*this)[key] = other.map.at(key);
+	for ( size_t i = 0; i < other.keys.size(); ++i ) {
+		if ( other.isHole( i ) ) continue;
+		const bool had = this->map.count( other.keys[i] ) != 0;
+		(*this)[other.keys[i]] = other.map.at( other.keys[i] );
+		if ( had ) this->share( other.keys[i] );
 	}
+}
+
+template<typename T, typename Key>
+Key uf::stl::KeyMap<T,Key>::holeKey( size_t at ) {
+	Key key;
+	key.push_back( HOLE );
+	for ( char digit : std::to_string( at ) ) key.push_back( digit );
+	return key;
+}
+
+template<typename T, typename Key>
+bool uf::stl::KeyMap<T,Key>::isHole( size_t at ) const {
+	return at < keys.size() && !keys[at].empty() && keys[at][0] == HOLE;
+}
+
+template<typename T, typename Key>
+bool uf::stl::KeyMap<T,Key>::erase( const Key& key, T placeholder ) {
+	const Key name = key;
+	if ( !name.empty() && name[0] == HOLE ) return false;
+	auto found = indices.find( name );
+	if ( found == indices.end() ) return false;
+	const size_t at = found->second;
+
+	++revision;
+	map.erase( name );
+	indices.erase( found );
+	const Key hole = holeKey( at );
+	keys[at] = hole;
+	map[hole] = std::move( placeholder );
+	indices[hole] = at;
+	holes.push_back( at );
+	if ( at < shares.size() ) shares[at] = 0;
+	return true;
+}
+
+template<typename T, typename Key>
+T& uf::stl::KeyMap<T,Key>::place( size_t at, const Key& key ) {
+	UF_ASSERT( at <= keys.size() && ( at == keys.size() || isHole( at ) ) );
+	UF_ASSERT( map.count( key ) == 0 );
+	++revision;
+	if ( at == keys.size() ) {
+		keys.emplace_back( key );
+	} else {
+		const Key hole = keys[at];
+		map.erase( hole );
+		indices.erase( hole );
+		for ( size_t i = holes.size(); i-- > 0; ) if ( holes[i] == at ) { holes.erase( holes.begin() + i ); break; }
+		keys[at] = key;
+	}
+	indices[key] = at;
+	if ( at < shares.size() ) shares[at] = 0;
+	return map[key];
+}
+
+template<typename T, typename Key>
+void uf::stl::KeyMap<T,Key>::share( const Key& key ) {
+	auto found = indices.find( key );
+	if ( found == indices.end() ) return;
+	if ( shares.size() < keys.size() ) shares.resize( keys.size(), 0 );
+	uint32_t& count = shares[found->second];
+	count = count ? count + 1 : 2;
+}
+
+template<typename T, typename Key>
+bool uf::stl::KeyMap<T,Key>::unshare( const Key& key ) {
+	auto found = indices.find( key );
+	if ( found == indices.end() ) return false;
+	const size_t at = found->second;
+	if ( at < shares.size() && shares[at] > 1 ) {
+		if ( --shares[at] == 1 ) shares[at] = 0;
+		return false;
+	}
+	return true;
 }

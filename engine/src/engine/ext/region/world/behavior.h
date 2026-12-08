@@ -1,0 +1,106 @@
+#pragma once
+
+#include <uf/config.h>
+#include <uf/ext/ext.h>
+#include <uf/engine/entity/entity.h>
+#include <uf/engine/scene/scene.h>
+#include <uf/utils/math/vector.h>
+#include <uf/engine/region/graph.h>
+#include <uf/utils/math/transform.h>
+#include <uf/utils/memory/unordered_map.h>
+#include <uf/utils/memory/unordered_set.h>
+
+namespace ext {
+	namespace WorldRegionBehavior {
+		UF_BEHAVIOR_DEFINE_TYPE();
+		EXT_BEHAVIOR_DEFINE_TRAITS();
+		EXT_BEHAVIOR_DEFINE_FUNCTIONS();
+		// regions a graph says it has, kept resident about the scene's controller by a policy
+		// config is under "regions", see uf/engine/region/graph.h
+		UF_BEHAVIOR_DEFINE_METADATA(
+			struct {
+				uf::stl::string policy = "distance";
+				float load = -1.0f; // -1: the policy's own
+				float keep = -1.0f;
+				float slack = 2.0f;
+				float view = 40.0f;
+				float cooldown = 0.25f;
+				uint32_t budget = 0;
+				bool hide = false;
+				bool freeze = false;
+				struct {
+					uf::stl::string policy = "";
+					float load = -1.0f;
+					float keep = -1.0f;
+				} activity;
+				bool evict = false;
+				struct {
+					uf::stl::string policy = "";
+					float load = -1.0f;
+					float keep = -1.0f;
+				} geometry;
+				bool despawn = false;
+				struct {
+					uf::stl::string policy = "";
+					float load = -1.0f;
+					float keep = -1.0f;
+					uint32_t budget = 1;
+					uint32_t nodes = 6;
+				} entities;
+				bool stream = false;
+				struct {
+					uf::stl::string policy = "";
+					float load = -1.0f;
+					float keep = -1.0f;
+					bool lod = false;
+					float arrival = 4.0f;
+				} world;
+				struct {
+					bool draw = false;
+					bool log = false;
+				} debug;
+			} settings;
+
+			uf::region::GraphRegions regions;
+			uf::region::Streamer streamer; // the draws'
+			uf::region::Streamer activity;
+			uf::region::Streamer geometry;
+			uf::region::Streamer worldStreamer;
+			uf::region::Map drawMap;
+			uf::stl::vector<uf::stl::vector<uf::region::Id>> drawRooms;
+			size_t drawCount = 0;
+			size_t orphans = 0; // how many of them no room has any of
+			uf::region::Streamer entityStreamer;
+			uf::stl::vector<uint8_t> removed;
+			uf::stl::unordered_map<int32_t, pod::Transform<>> baselines;
+			uf::stl::unordered_map<int32_t, uf::stl::vector<uint8_t>> records;
+			struct Waiting {
+				uf::stl::vector<uint8_t> bytes;
+				double since = 0.0;
+			};
+			uf::stl::unordered_map<int32_t, Waiting> waiting;
+			uf::stl::vector<std::pair<uf::region::Id, size_t>> bringing;
+			struct {
+				size_t taken = 0, brought = 0, refused = 0; // regions
+				size_t kept = 0, bytes = 0; // records, and what they are
+				double worst = 0.0, total = 0.0;
+				size_t made = 0; // nodes made again
+			} entityStats;
+			size_t holdUid = 0;
+			double holdSince = 0.0;
+			pod::Vector3f lastAt = {};
+			bool holdGaveUp = false;
+			uf::stl::unordered_set<int32_t> evictRetry;
+			size_t host = 0;
+			size_t nodes = 0;
+			bool built = false;
+			bool pending = false;
+			double checkTime = 0.0;
+			uf::region::Id viewer = uf::region::NONE;
+			struct {
+				size_t loads = 0;
+				size_t unloads = 0;
+			} stats;
+		);
+	}
+}

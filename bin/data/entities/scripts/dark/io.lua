@@ -1,4 +1,5 @@
 local ent = ent
+ent:bind("pack", function() end) -- (it holds nothing that its map does not make again: see uf/engine/record/entity.h)
 local scene = entities.currentScene()
 
 local metadata = ent:getComponent("Metadata")
@@ -10,8 +11,15 @@ local eName = ent:name() or tostring(ent:uid())
 local eID = darkMeta["id"] or "??"
 
 _G.DarkTargets = _G.DarkTargets or {}
+-- what was sent to an object while it was not in the scene (a region that is far has its entities taken out), by its id: delivered when it is made again
+_G.DarkMail = _G.DarkMail or {}
 if darkMeta["id"] then
 	_G.DarkTargets[darkMeta["id"]] = ent:uid()
+	local mail = _G.DarkMail[darkMeta["id"]]
+	if mail then
+		_G.DarkMail[darkMeta["id"]] = nil
+		for _, item in ipairs(mail) do ent:queueHook("link:Message.%UID%", item, 0.5) end -- (a little after, when its scripts have run)
+	end
 end
 
 _G.OSM = _G.OSM or {}
@@ -90,6 +98,10 @@ ent:addHook("link:Broadcast.%UID%", function(payload)
 				end
 			else
 				--print(string.format("  -> Target ID %s not found in DarkTargets! (Flavor: %s)", conn.target_id, conn.flavor))
+				-- (it is not in the scene: it is told when it is, a few messages at most for what never comes)
+				local mail = _G.DarkMail[conn.target_id]
+				if not mail then mail = {}; _G.DarkMail[conn.target_id] = mail end
+				if #mail < 16 then mail[#mail + 1] = { message = msg, caller = ent:uid(), callerDarkID = darkMeta["id"] or payload.callerDarkID } end
 			end
 		end
 	end

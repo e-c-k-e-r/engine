@@ -5,27 +5,34 @@
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/math/vector.h>
+#include <uf/engine/region/region.h>
 
 namespace ext {
 	namespace RegionBehavior {
 		UF_BEHAVIOR_DEFINE_TYPE();
 		EXT_BEHAVIOR_DEFINE_TRAITS();
 		EXT_BEHAVIOR_DEFINE_FUNCTIONS();
+		// grid of chunks about the controller, made within `range`, let go at `keep` times as far
 		UF_BEHAVIOR_DEFINE_METADATA(
 			struct {
 				pod::Vector3ui chunkRange = { 3, 1, 3 };
 				pod::Vector3ui chunkSize = { 32, 32, 32 };
 
 				float cooldown = 5.0f;
+				float keep = 1.25f;
+				uint32_t budget = 0;
 			} settings;
 
 			struct {
 				float checkTime = 0.0f;
-				pod::Vector3i controllerIndex = {};
+				pod::Vector3i controllerCell = {};
+				bool pending = false; // a look had more to do than its budget
 			} last;
 
 			bool ready = false;
-			uf::stl::unordered_map<pod::Vector3i, size_t> chunks;
+			uf::region::Map map; // the cells that have been reached
+			uf::region::Streamer streamer;
+			uf::stl::unordered_map<uf::region::Id, size_t> chunks;
 		);
 	}
 }

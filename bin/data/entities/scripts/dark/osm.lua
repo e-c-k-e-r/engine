@@ -521,3 +521,19 @@ for i = 1, #myScripts do
 		ent:bind( "tick", function(self) return destroyTick( self ) end, { sleeps = true } )
 	end
 end
+
+-- what a record keeps of the state of this object's scripts (see uf/engine/record/entity.h). `onceFired`, `isOpen` (a door's: door.lua is what moves it) and `isOn` (a switch's: what its next message is) are
+-- bookkeeping, and are said as they are. A state that stands for something that was done (`isSounding`: a sound that plays; `lightPower`, which a light has with its `isOn`: what its light is lit at) is not put back by
+-- being said, so what holds it is an object that a record cannot say, which is one that is not let go of: it stays where it is
+ent:bind("pack", function()
+	local st = _G.OSM_States[ent:uid()]
+	if not st then return nil end
+	local kept = nil
+	for key, value in pairs(st) do
+		if key == "onceFired" or key == "isOpen" or key == "isOn" then kept = kept or {}; kept[key] = value
+		elseif key ~= "gravAffected" then return { cannot = function() end } end
+	end
+	return kept
+end, { unpack = function(t)
+	if t then _G.OSM_States[ent:uid()] = t end
+end })

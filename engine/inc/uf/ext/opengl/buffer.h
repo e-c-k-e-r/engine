@@ -1,6 +1,7 @@
 #pragma once
 
 #include <uf/utils/memory/vector.h>
+#include <utility>
 #include <uf/ext/opengl/ogl.h>
 #include <uf/ext/opengl/enums.h>
 
@@ -57,6 +58,7 @@ namespace ext {
 
 			void initialize( const void* data, GLsizeiptr size, GLenum, bool = false );
 			bool update( const void* data, GLsizeiptr size ) const;
+			bool updateRanges( const void* data, GLsizeiptr size, const uf::stl::vector<std::pair<size_t, size_t>>& ) const;
 
 			void setupDescriptor( GLsizeiptr size = GL_WHOLE_SIZE, GLsizeiptr offset = 0 );
 			bool flush( GLsizeiptr size = GL_WHOLE_SIZE, GLsizeiptr offset = 0 );

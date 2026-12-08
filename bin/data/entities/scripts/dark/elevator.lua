@@ -23,6 +23,7 @@ local function findInitialWaypoint()
 end
 
 local currentWaypointID = findInitialWaypoint()
+local initialWaypointID = currentWaypointID
 
 local function getWaypointPos(darkID)
 	if not darkID then return nil end
@@ -123,3 +124,18 @@ ent:addHook("link:Message.%UID%", function(payload)
 		end
 	end
 end)
+
+-- what a record keeps of it (see uf/engine/record/entity.h): which waypoint it is at or going to, when that is not where it begins. Where it is is the entity's, put back with this
+ent:bind("pack", function()
+	if state == 0 and currentWaypointID == initialWaypointID then return nil end
+	return { state = state, at = currentWaypointID, active = activeWaypointDarkID, speed = speed }
+end, { unpack = function(t)
+	if not t then return end
+	currentWaypointID = t.at or currentWaypointID
+	activeWaypointDarkID = t.active
+	speed = t.speed or speed
+	if t.state == 1 and activeWaypointDarkID then
+		currentTargetPos = getWaypointPos(activeWaypointDarkID)
+		if currentTargetPos then state = 1; ent:wake() end
+	end
+end })

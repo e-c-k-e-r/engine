@@ -95,6 +95,60 @@ TEST(Ambient_AnObjectThatMovesTakesTheLightOfWhereItGoes, {
 	EXPECT_FLOAT_EQ( other.ambient[0].w, 0.0f );
 })
 
+TEST(Ambient_TheProbesOfAnOwnerAreTakenAwayAndTheOthersAreStillFoundWhereTheyAre, {
+	pod::AmbientProbes probes;
+	pod::Vector3f cube[6];
+	for ( auto& c : cube ) c = { 1, 1, 1 };
+	probes.add( { 100, 0, 0 }, cube, 7 );
+	probes.add( { 2, 0, 0 }, cube, 8 );
+	probes.add( { 103, 0, 0 }, cube, 7 );
+	probes.add( { 40, 0, 0 }, cube ); // nobody's
+	probes.add( { -60, 0, 0 }, cube, 8 );
+	EXPECT_EQ( probes.count( 7 ), size_t(2) );
+	EXPECT_EQ( probes.count( 8 ), size_t(2) );
+	EXPECT_EQ( probes.count( 0 ), size_t(1) );
+
+	EXPECT_EQ( probes.remove( 7 ), size_t(2) );
+	EXPECT_EQ( probes.probes.size(), size_t(3) );
+	EXPECT_EQ( probes.owners.size(), size_t(3) );
+	EXPECT_FALSE( probes.sample( { 100, 0, 0 }, cube ) ); // what was there is not
+	EXPECT_TRUE( probes.sample( { 2, 0, 0 }, cube ) );
+	EXPECT_TRUE( probes.sample( { 40, 0, 0 }, cube ) );
+	EXPECT_TRUE( probes.sample( { -60, 0, 0 }, cube ) );
+	size_t indexed = 0;
+	for ( auto& pair : probes.grid ) for ( uint32_t index : pair.second ) { EXPECT_TRUE( index < probes.probes.size() ); ++indexed; }
+	EXPECT_EQ( indexed, size_t(3) );
+	// nothing is taken for nobody, or for an owner that has none
+	EXPECT_EQ( probes.remove( 0 ), size_t(0) );
+	EXPECT_EQ( probes.remove( 7 ), size_t(0) );
+	EXPECT_EQ( probes.probes.size(), size_t(3) );
+	EXPECT_EQ( probes.remove( 8 ), size_t(2) );
+	EXPECT_EQ( probes.probes.size(), size_t(1) );
+})
+
+TEST(Ambient_WhatIsSavedOfAGraphIsItsOwnProbesAndNotTheScenes, {
+	pod::AmbientProbes probes;
+	probe( probes, 1, 0, 0, 1.0f );
+	pod::Vector3f cube[6];
+	for ( auto& c : cube ) c = { 3, 3, 3 };
+	probes.add( { 50, 0, 0 }, cube, 4 );
+	probes.add( { 60, 0, 0 }, cube, 5 );
+	probes.add( { 70, 0, 0 }, cube, 4 );
+
+	uf::stl::vector<uint8_t> blob;
+	EXPECT_TRUE( uf::graph::packAmbientProbes( probes, blob, 4 ) );
+	EXPECT_EQ( blob.size(), (size_t) ( 2 * 84 ) );
+	EXPECT_TRUE( uf::graph::packAmbientProbes( probes, blob ) ); // 0: all of them
+	EXPECT_EQ( blob.size(), (size_t) ( 4 * 84 ) );
+	EXPECT_FALSE( uf::graph::packAmbientProbes( probes, blob, 9 ) ); // none
+
+	EXPECT_TRUE( uf::graph::packAmbientProbes( probes, blob, 4 ) );
+	pod::AmbientProbes back;
+	EXPECT_TRUE( uf::graph::unpackAmbientProbes( blob, back, 12 ) );
+	EXPECT_EQ( back.count( 12 ), size_t(2) );
+	EXPECT_FLOAT_EQ( back.probes[1].position.x, 70.0f );
+})
+
 TEST(Ambient_TheProbesOfAGraphComeBackFromWhatIsSavedOfThem, {
 	pod::AmbientProbes probes;
 	probe( probes, 1, 2, 3, 0.5f );

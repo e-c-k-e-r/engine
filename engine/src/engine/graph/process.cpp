@@ -129,6 +129,9 @@ void uf::graph::process( pod::Graph& graph ) {
 	auto& graphMetadataValve = graphMetadataJson["valve"];
 	auto& graphMetadataDark = graphMetadataJson["dark"];
 	auto& storage = uf::graph::getStorage( graph );
+	graph.home = &storage;
+	graph.homeAlive = storage.mutex;
+	graph.released = false;
 
 	// set simple on dreamcast for debugging purposes
 #if UF_ENV_DREAMCAST
@@ -1089,8 +1092,8 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		node.object = allocateObjectID( storage );
 		auto objectKeyName = keyedID( node.object );
 
-		storage.entities[objectKeyName] = &entity;	
-		storage.objects[objectKeyName] = pod::Instance::Object{
+		storage.entities.place( node.object, objectKeyName ) = &entity;	
+		storage.objects.place( node.object, objectKeyName ) = pod::Instance::Object{
 			.model = model,
 			.previous = model,
 			.color = {1, 1, 1, 1},
@@ -1109,8 +1112,9 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			}
 		}
 	#endif
-		// what moves is given the light of the place it moves to (a prop the physics moves, what a graph or a node says: `ambient: "probe"`, or `ambient.follow` in the graph's metadata)
-		if ( node.metadata["physics"]["category"].as<uf::stl::string>("") == "dynamic" || ( node.metadata["ambient"].is<uf::stl::string>() && node.metadata["ambient"].as<uf::stl::string>() == "probe" ) || graphMetadataJson["ambient"]["follow"].as<bool>( false ) ) {
+		// moving things get the light of where they are: `ambient: "probe"` or `ambient.follow`
+		if ( ( ext::json::isObject( node.metadata["physics"] ) && node.metadata["physics"]["category"].as<uf::stl::string>("") == "dynamic" ) ||
+			 ( node.metadata["ambient"].is<uf::stl::string>() && node.metadata["ambient"].as<uf::stl::string>() == "probe" ) || graphMetadataJson["ambient"]["follow"].as<bool>( false ) ) {
 			storage.ambientFollowers.insert( objectKeyName );
 		}
 

@@ -95,6 +95,34 @@ namespace impl {
 		}
 	}
 
+	// portal radius in game units, 0 without edges: its plane cut by the edge planes
+	float portalRadius( const impl::DarkRoomPortal& portal ) {
+		if ( portal.edgePlanes.empty() ) return 0.0f;
+		const pod::Vector3f center = portal.center;
+		const pod::Vector3f n = uf::vector::normalize( portal.portalPlane.normal );
+		const pod::Vector3f u = uf::vector::normalize( uf::vector::cross( n, std::abs( n.x ) < 0.9f ? pod::Vector3f{ 1, 0, 0 } : pod::Vector3f{ 0, 1, 0 } ) );
+		const pod::Vector3f v = uf::vector::cross( n, u );
+		constexpr float big = 4096.0f;
+		uf::stl::vector<pod::Vector3f> polygon = { center + u * big + v * big, center - u * big + v * big, center - u * big - v * big, center + u * big - v * big };
+		for ( const auto& edge : portal.edgePlanes ) {
+			const float side = uf::vector::dot( edge.normal, center ) + edge.d;
+			if ( std::abs( side ) < 1.0e-4f ) continue;
+			const float sign = side < 0.0f ? 1.0f : -1.0f;
+			uf::stl::vector<pod::Vector3f> clipped;
+			for ( size_t i = 0; i < polygon.size(); ++i ) {
+				const pod::Vector3f a = polygon[i], b = polygon[( i + 1 ) % polygon.size()];
+				const float da = sign * ( uf::vector::dot( edge.normal, a ) + edge.d ), db = sign * ( uf::vector::dot( edge.normal, b ) + edge.d );
+				if ( da <= 0.0f ) clipped.push_back( a );
+				if ( ( da < 0.0f && db > 0.0f ) || ( da > 0.0f && db < 0.0f ) ) clipped.push_back( a + ( b - a ) * ( da / ( da - db ) ) );
+			}
+			polygon = std::move( clipped );
+			if ( polygon.size() < 3 ) return 0.0f;
+		}
+		float radius = 0.0f;
+		for ( const auto& corner : polygon ) radius = std::max( radius, uf::vector::norm( corner - center ) );
+		return radius < big ? radius : 0.0f; // a portal that the edges did not close
+	}
+
 	void processRooms( pod::Graph& graph, impl::DarkContext& ctx ) {
 		for ( const auto& room : ctx.rooms ) {
 			auto nodeID = graph.nodes.size();
@@ -112,6 +140,23 @@ namespace impl {
 			metadata["id"] = room.objId;
 			metadata["room_id"] = room.roomId;
 			metadata["is_room"] = true;
+
+			// room as a region: its box and where a viewer goes from it into portal rooms
+			{
+				const pod::Vector3f centre = impl::convertPos_NewDark( room.center );
+				const pod::Vector3f half = uf::vector::abs( impl::convertPos_NewDark( localExtents ) );
+				auto& region = node.metadata["region"];
+				region["id"] = (int32_t) room.roomId;
+				region["bounds"][0] = uf::vector::encode( centre - half );
+				region["bounds"][1] = uf::vector::encode( centre + half );
+				size_t portalIndex = 0;
+				for ( const auto& portal : room.portals ) {
+					region["portals"][portalIndex]["to"] = portal.farRoomId;
+					region["portals"][portalIndex]["at"] = uf::vector::encode( impl::convertPos_NewDark( portal.center ) );
+					if ( const float radius = impl::portalRadius( portal ); radius > 0.0f ) region["portals"][portalIndex]["radius"] = radius * impl::darkToMeters;
+					++portalIndex;
+				}
+			}
 
 			auto& physMeta = node.metadata["physics"];
 			physMeta["type"] = "obb";
@@ -398,7 +443,7 @@ namespace impl {
 						centre = centre / (float) poly.count;
 						const pod::Vector3f normal = uf::vector::normalize( impl::convertPos_NewDark( plane.normal, 1.0f ) );
 						const pod::Vector3f cube[6] = { sum, sum, sum, sum, sum, sum };
-						storage.ambientProbes.add( centre + normal * 0.5f, cube );
+						storage.ambientProbes.add( centre + normal * 0.5f, cube, uf::graph::tokenOf( graph ) );
 					}
 				}
 			#endif

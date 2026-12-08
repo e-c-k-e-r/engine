@@ -42,6 +42,7 @@ if status == 1 then
 	state = 2
 	currentDistance = targetDistance
 end
+local initialState, initialDistance = state, currentDistance
 
 local polarity = (openPos > closedPos) and 1 or -1
 
@@ -213,3 +214,17 @@ ent:addHook("link:Message.%UID%", function(payload)
 		end
 	end
 end)
+
+-- what a record keeps of it (see uf/engine/record/entity.h): how far it has opened and which way it is going, when that is not where it begins. Where it is is the entity's, and is put back with this: its closed and open
+-- places were taken from where it was when it was made, which is where its map put it
+ent:bind("pack", function()
+	if state == initialState and currentDistance == initialDistance then return nil end
+	return { state = state, distance = currentDistance }
+end, { unpack = function(t)
+	if not t then return end
+	state = t.state or state
+	currentDistance = t.distance or currentDistance
+	oldStateString = (state == 2 or state == 3) and "Open" or "Closed"
+	atRest = false
+	ent:wake()
+end })

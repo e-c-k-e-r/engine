@@ -103,3 +103,21 @@ TEST(Awake_StartingOverForgetsTheOldList, {
 	awake.drain();
 	EXPECT_TRUE( awake.entries() == (Entries{ 0, 1, 2 } ) );
 })
+
+// a frozen entity is not ticked whatever wakes it (`test Freeze`)
+TEST(Freeze_AnEntityIsFrozenUntilItIsThawedAndThawingWakesIt, {
+	uf::Object a;
+	EXPECT_FALSE( a.frozen() );
+	const uint32_t token = a.wakeToken();
+	a.freeze();
+	EXPECT_TRUE( a.frozen() );
+	EXPECT_EQ( a.wakeToken(), token );
+	a.wake();
+	EXPECT_TRUE( a.frozen() ); // a wake does not thaw
+	const uint32_t woken = a.wakeToken();
+	a.freeze( false );
+	EXPECT_FALSE( a.frozen() );
+	EXPECT_TRUE( a.wakeToken() != woken ); // thawing does: it takes up where it was
+	uf::Object b;
+	EXPECT_FALSE( b.frozen() );
+})

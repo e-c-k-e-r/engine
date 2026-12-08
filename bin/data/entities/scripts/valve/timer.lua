@@ -65,3 +65,12 @@ ent:addHook("io:Input.%UID%", function( payload )
 		nextFire = nextFire - number
 	end
 end)
+
+-- what a record keeps of it (see uf/engine/record/entity.h): whether it is enabled, its times and how long it is until it fires, which it goes on from
+ent:bind( "pack", function()
+	return { enabled = enabled, refire = refireTime, lower = lowerBound, upper = upperBound, left = math.max( 0.0, nextFire - timer:elapsed() ) }
+end, { unpack = function(t)
+	if not t then return end
+	enabled, refireTime, lowerBound, upperBound = t.enabled, t.refire, t.lower, t.upper
+	nextFire = timer:elapsed() + ( t.left or interval() )
+end } )

@@ -52,3 +52,10 @@ ent:bind( "tick", function(self)
 	-- asleep (not called, no Lua at all) until the entity is woken (a collision wakes it), while nothing is touching it: this is what almost every trigger does almost every frame
 	return next(touching) ~= nil
 end, { sleeps = true } )
+
+-- what a record keeps of it (see uf/engine/record/entity.h): that it has fired, for one that does it once. Who is touching it is not: it is seen again when it is made again
+ent:bind( "pack", function()
+	if triggerOnce and hasFired then return { fired = true } end
+end, { unpack = function(t)
+	if t and t.fired then hasFired = true; ent:wake() end
+end } )

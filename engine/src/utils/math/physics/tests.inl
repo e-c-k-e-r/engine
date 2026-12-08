@@ -1977,6 +1977,92 @@ TEST(PhysicsActivity_WakingAStillStaticBodyKeepsTheBvh, {
 	EXPECT_TRUE( world.staticBvh.dirty );
 })
 
+// a frozen body (see uf::physics::freeze) has no mass for as long, and nothing wakes it or moves it: not a force, not a body that touches it, not the island it was in; thawed it has its mass again, at rest
+// What a mesh that is to give up its data is asked: whether a body has it for its collider
+TEST(PhysicsReferences_ABodyOfAMeshOrAHullIsFoundByTheMeshItHasForItsCollider, {
+	pod::World world;
+	uf::Object object, hullObject, sphere;
+	auto mesh = impl::generateMesh(), other = impl::generateMesh();
+	EXPECT_FALSE( uf::physics::references( world, mesh ) );
+
+	auto& body = uf::physics::create( world, object, 0.0f );
+	uf::physics::initialize( body, mesh, false );
+	bool unknown = false;
+	EXPECT_TRUE( uf::physics::references( world, mesh, &unknown ) ); EXPECT_FALSE( unknown );
+	EXPECT_FALSE( uf::physics::references( world, other ) );
+	uf::physics::destroy( object );
+	EXPECT_FALSE( uf::physics::references( world, mesh ) );
+
+	// a hull reads the mesh too, a body with no mesh has none to read
+	auto& hull = uf::physics::create( world, hullObject, 1.0f );
+	uf::physics::initialize( hull, mesh, true );
+	EXPECT_TRUE( uf::physics::references( world, mesh ) );
+	uf::physics::destroy( hullObject );
+	auto& ball = uf::physics::create( world, sphere, 1.0f );
+	uf::physics::initialize( ball, pod::Sphere{ 1.0f } );
+	EXPECT_FALSE( uf::physics::references( world, mesh ) );
+	uf::physics::destroy( sphere );
+})
+
+TEST(PhysicsFreeze_AFrozenBodyHasNoMassAndNothingMovesItUntilItIsThawed, {
+	pod::World world;
+	uf::Object obj;
+	auto& body = uf::physics::create( world, obj, pod::AABB{{-1,-1,-1},{1,1,1}}, 2.0f );
+	const float inverseMass = body.inverseMass;
+	EXPECT_TRUE( inverseMass > 0.0f );
+	uf::physics::freeze( body );
+	EXPECT_TRUE( body.activity.frozen );
+	EXPECT_FLOAT_EQ( body.inverseMass, 0.0f );
+	EXPECT_TRUE( world.staticBvh.dirty );
+	impl::wakeBody( body );
+	EXPECT_FLOAT_EQ( body.inverseMass, 0.0f );
+	// gameplay that doesn't know it's frozen: a massless body takes no impulse
+	uf::physics::applyImpulse( body, { 5, 0, 0 } );
+	uf::physics::setVelocity( body, { 0, 3, 0 } );
+	uf::physics::freeze( body ); // again: nothing
+	EXPECT_FLOAT_EQ( body.activity.frozenInverseMass, inverseMass );
+	uf::physics::freeze( body, false );
+	EXPECT_FALSE( body.activity.frozen );
+	EXPECT_FLOAT_EQ( body.inverseMass, inverseMass );
+	EXPECT_TRUE( body.activity.awake );
+	EXPECT_FLOAT_EQ( body.velocity.x, 0.0f ); EXPECT_FLOAT_EQ( body.velocity.y, 0.0f );
+})
+
+TEST(PhysicsFreeze_AFrozenBodyDoesNotFallAndAThawedOneDoes, {
+	pod::World world;
+	uf::Object obj;
+	auto& body = uf::physics::create( world, obj, pod::Sphere{1.0f}, 1.0f );
+	body.transform->position = {0, 10, 0};
+	uf::physics::freeze( body );
+	PHYSICS_STEP(1)
+	EXPECT_NEAR( body.transform->position.y, 10.0f, 1.0e-4f );
+	uf::physics::freeze( body, false );
+	PHYSICS_STEP(1)
+	EXPECT_LT( body.transform->position.y, 8.0f );
+})
+
+TEST(PhysicsFreeze_ABodyThatFallsOnAFrozenOneStopsOnItAsOnOneThatNeverHadMassAndAFrozenOneThatHasNoMassIsLeftAlone, {
+	float landed[2] = {};
+	for ( int frozen = 0; frozen < 2; ++frozen ) {
+		pod::World world;
+		uf::Object objFloor, objUnder, objOver;
+		auto& floor = uf::physics::create( world, objFloor, pod::Plane{{0,1,0}, 0.0f}, 0.0f );
+		auto& under = uf::physics::create( world, objUnder, pod::Sphere{1.0f}, frozen ? 1.0f : 0.0f );
+		auto& over = uf::physics::create( world, objOver, pod::Sphere{1.0f}, 1.0f );
+		under.transform->position = { 0, 1.0f, 0 };
+		over.transform->position = { 0, 6.0f, 0 };
+		if ( frozen ) {
+			uf::physics::freeze( under );
+			uf::physics::freeze( floor ); // no mass: there is nothing to stop
+			EXPECT_FALSE( floor.activity.frozen );
+		}
+		PHYSICS_STEP(2)
+		EXPECT_NEAR( under.transform->position.y, 1.0f, 1.0e-3f );
+		landed[frozen] = over.transform->position.y;
+	}
+	EXPECT_NEAR( landed[1], landed[0], 1.0e-3f );
+})
+
 TEST(PhysicsIslands_GroupTouchingDynamicBodies, {
 	pod::World world;
 	uf::Object objA, objB, objC, objS;

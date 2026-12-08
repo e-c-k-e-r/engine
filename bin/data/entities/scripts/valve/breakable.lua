@@ -102,3 +102,10 @@ ent:addHook("io:Input.%UID%", function( payload )
 		destroy()
 	end
 end)
+
+-- what a record keeps of it (see uf/engine/record/entity.h): nothing while it is whole and as it began; one that has been hurt is not said, and is not let go of
+local initialHealth = health
+ent:bind( "pack", function()
+	if alive and health == initialHealth then return nil end
+	return { cannot = function() end }
+end )

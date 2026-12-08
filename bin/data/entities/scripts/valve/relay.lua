@@ -36,3 +36,15 @@ ent:bind( "tick", function(self)
 	spawned = true
 	ent:callHook("io:FireOutput.%UID%", { output = "OnSpawn" })
 end )
+
+-- what a record keeps of it (see uf/engine/record/entity.h): whether it is enabled when that is not how it began, that it is spent, and that it has fired its OnSpawn (not fired again)
+local initialEnabled = enabled
+ent:bind( "pack", function()
+	if enabled == initialEnabled and not spent and not spawned then return nil end
+	return { enabled = enabled, spent = spent, spawned = spawned }
+end, { unpack = function(t)
+	if not t then return end
+	if t.enabled ~= nil then enabled = t.enabled end
+	spent = t.spent or spent
+	spawned = t.spawned or spawned
+end } )

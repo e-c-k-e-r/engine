@@ -79,3 +79,15 @@ ent:bind( "tick", function(self)
 		end
 	end
 end )
+
+-- what a record keeps of it (see uf/engine/record/entity.h): whether it is enabled and still to fire, and how long it waits to again, when that is not how it began
+local initialEnabled = enabled
+ent:bind( "pack", function()
+	local left = math.max( 0.0, nextTriggerTime - timer:elapsed() )
+	if isActive and enabled == initialEnabled and left == 0.0 then return nil end
+	return { active = isActive, enabled = enabled, left = left }
+end, { unpack = function(t)
+	if not t then return end
+	isActive, enabled = t.active, t.enabled
+	nextTriggerTime = timer:elapsed() + ( t.left or 0.0 )
+end } )

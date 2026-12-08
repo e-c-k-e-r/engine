@@ -380,6 +380,8 @@ namespace pod {
 		bool grounded = false;
 		bool allowSleep = true;
 		bool kinematic = false;
+		bool frozen = false;
+		float frozenInverseMass = 0.0f;
 		pod::PhysicsBody* referenceFrame = NULL;
 		uint16_t constraints = 0;
 		float sleepTimer = 0.0f;

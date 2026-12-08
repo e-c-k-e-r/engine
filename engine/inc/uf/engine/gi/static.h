@@ -100,6 +100,8 @@ namespace uf {
 		// Of the one mesh `meshID` is (what is called when a graph has loaded or changed one: they come after the graph is processed), or of every mesh of the graph when it is -1. Nothing is done unless
 		// `engine.scenes.gi.static` is set. Returns how many slices were made again or dropped.
 		size_t UF_API meshChanged( pod::Graph& graph, int32_t meshID = -1 );
+		// slices a graph made (by token) or one node's, taken out of the grid on release
+		size_t UF_API dropSlices( pod::Graph::Storage& storage, uint32_t token, int32_t node = -1 );
 		// whether a material's draws are there for light: masked/blended with no albedo texture and alpha under cutoff is not (tool brushes)
 		bool UF_API stopsLight( pod::Graph::Storage& storage, int32_t materialID );
 		// uploads the grid to the shaders, true when a buffer was remade

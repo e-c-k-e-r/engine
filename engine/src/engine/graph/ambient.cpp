@@ -64,20 +64,24 @@ bool uf::graph::followAmbient( const pod::AmbientProbes& probes, const pod::Vect
 #endif
 }
 
-bool uf::graph::packAmbientProbes( const pod::AmbientProbes& probes, uf::stl::vector<uint8_t>& blob ) {
+bool uf::graph::packAmbientProbes( const pod::AmbientProbes& probes, uf::stl::vector<uint8_t>& blob, uint32_t owner ) {
 	if ( probes.empty() ) return false;
 	static_assert( sizeof(pod::AmbientProbes::Probe) == 21 * sizeof(float), "a probe is its position and its cube, nothing else: it is saved as it is" );
-	blob.resize( probes.probes.size() * sizeof(pod::AmbientProbes::Probe) );
-	std::memcpy( blob.data(), probes.probes.data(), blob.size() );
-	return true;
+	blob.clear();
+	for ( size_t i = 0; i < probes.probes.size(); ++i ) {
+		if ( owner != 0 && probes.ownerOf( i ) != owner ) continue;
+		const auto* bytes = reinterpret_cast<const uint8_t*>( &probes.probes[i] );
+		blob.insert( blob.end(), bytes, bytes + sizeof(pod::AmbientProbes::Probe) );
+	}
+	return !blob.empty();
 }
-bool uf::graph::unpackAmbientProbes( const uf::stl::vector<uint8_t>& blob, pod::AmbientProbes& probes ) {
+bool uf::graph::unpackAmbientProbes( const uf::stl::vector<uint8_t>& blob, pod::AmbientProbes& probes, uint32_t owner ) {
 	constexpr size_t size = sizeof(pod::AmbientProbes::Probe);
 	if ( blob.empty() || blob.size() % size != 0 ) return false;
 	for ( size_t at = 0; at < blob.size(); at += size ) {
 		pod::AmbientProbes::Probe probe;
 		std::memcpy( &probe, blob.data() + at, size );
-		probes.add( probe.position, probe.cube );
+		probes.add( probe.position, probe.cube, owner );
 	}
 	return true;
 }

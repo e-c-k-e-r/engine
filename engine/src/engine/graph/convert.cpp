@@ -8,6 +8,9 @@
 #include <uf/utils/math/physics.h>
 #include <uf/utils/camera/camera.h>
 
+#include "graph_internal.h"
+#include <uf/engine/object/behavior.h>
+
 #if UF_USE_MESHOPT
 	#include <uf/ext/meshopt/meshopt.h>
 #endif
@@ -27,7 +30,7 @@ namespace {
 
 		size_t nodeID = graph.nodes.size();
 		size_t meshID = graph.meshes.size();
-		size_t objectID = storage.entities.keys.size();
+		size_t objectID = storage.entities.claim();
 
 		uf::stl::string keyName = FMT_FORMAT("{}[{}]", graph.name, objectID);
 
@@ -39,13 +42,14 @@ namespace {
 		node.transform.reference = &object.getComponent<pod::Transform<>>();
 		node.mesh = -1;
 		node.skin = -1;
+		node.object = objectID;
 
-		storage.entities[::keyID(objectID)] = &object;
+		storage.entities.place( objectID, ::keyID(objectID) ) = &object;
 
 		pod::Instance::Object instanceObject;
 		instanceObject.model = uf::transform::model( object.getComponent<pod::Transform<>>() );
 		instanceObject.previous = instanceObject.model;
-		storage.objects[::keyID(objectID)] = instanceObject;
+		storage.objects.place( objectID, ::keyID(objectID) ) = instanceObject;
 
 		if ( object.hasComponent<uf::renderer::Graphic>() ) {
 			auto& graphic = object.getComponent<uf::renderer::Graphic>();
@@ -60,7 +64,7 @@ namespace {
 				uf::stl::string subName = FMT_FORMAT("{}[{}]", keyName, sub++);
 				auto& material = storage.materials[graph.materials.emplace_back(subName)];
 				auto& texture = storage.textures[graph.textures.emplace_back(subName)];
-				auto& texture2D = storage.images[graph.images.emplace_back(subName)].handle;
+				auto& texture2D = graphdetail::putImage( storage, graph.images.emplace_back(subName), t ).handle;
 
 				material.indexAlbedo = textureID;
 				material.colorBase = {1, 1, 1, 1};
@@ -72,6 +76,8 @@ namespace {
 				node.mesh = meshID;
 				auto& primitives = storage.primitives[graph.primitives.emplace_back(keyName)];
 				auto& mesh = (storage.meshes[graph.meshes.emplace_back(keyName)] = object.getComponent<uf::Mesh>());
+				graphdetail::widenIndices( mesh );
+				if ( mesh.indirect.count == 0 ) mesh.generateIndirect();
 
 				pod::Vector3f boundsMin = {  std::numeric_limits<float>::max(),  std::numeric_limits<float>::max(),  std::numeric_limits<float>::max() };
 				pod::Vector3f boundsMax = { -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max() };
@@ -147,12 +153,41 @@ namespace {
 	}
 }
 
-pod::Graph& uf::graph::convert( uf::Object& object, bool process ) {
+// an attached entity is registered in one piece under the storage's lock, so the tick and a delete's release see all or none
+// one marked for deletion before the lock is left alone when `unlessDeleted`
+void graphdetail::widenIndices( uf::Mesh& mesh ) {
+	auto& input = mesh.index;
+	if ( input.attributes.empty() ) return;
+	auto& attribute = input.attributes.front();
+	const size_t size = attribute.descriptor.size;
+	if ( size != sizeof(uint8_t) && size != sizeof(uint16_t) ) return;
+	if ( attribute.buffer < 0 || attribute.buffer >= (int32_t) mesh.buffers.size() ) return;
+	auto& buffer = mesh.buffers[attribute.buffer];
+	const size_t count = buffer.size() / size;
+	uf::stl::vector<uint8_t> widened( count * sizeof(uint32_t) );
+	for ( size_t i = 0; i < count; ++i ) reinterpret_cast<uint32_t*>( widened.data() )[i] = uint32_t( uf::mesh::fetchIndex( buffer.data(), size, i ) );
+	buffer = std::move( widened );
+	attribute.descriptor.size = sizeof(uint32_t);
+	attribute.descriptor.type = uf::renderer::typeToEnum<uint32_t>();
+	attribute.stride = sizeof(uint32_t);
+	attribute.offset = attribute.offset / size * sizeof(uint32_t);
+	input.offset = input.offset / size * sizeof(uint32_t);
+	mesh.updateIndexDescriptor();
+	mesh.updateDescriptor();
+}
+
+static pod::Graph* convertWith( uf::Object& object, bool process, const uf::Serializer& options, bool unlessDeleted = false ) {
 	auto& graph = object.getComponent<pod::Graph>();
 	auto& storage = uf::graph::getStorage( graph );
+	std::lock_guard<std::mutex> lock( *storage.mutex );
+	if ( unlessDeleted && object.hasComponent<uf::ObjectBehavior::Metadata>() && object.getComponent<uf::ObjectBehavior::Metadata>().system.markedForDeletion ) return NULL;
+	graph.home = &storage;
+	graph.homeAlive = storage.mutex;
+	graph.released = false;
 
 	graph.name = object.getName();
 	graph.metadata = object.getComponent<uf::Serializer>()["graph"];
+	if ( !options.isNull() ) graph.metadata.import( options );
 	uf::graph::metadataChanged( graph );
 	object.wake();
 	graph.root.entity = &object;
@@ -174,7 +209,7 @@ pod::Graph& uf::graph::convert( uf::Object& object, bool process ) {
 		if ( !(0 <= texture.index && texture.index < graph.images.size()) ) continue;
 
 		auto& needle = graph.images[texture.index];
-		texture.index = indices[needle];
+		texture.index = graphdetail::placeAmongKind( storage, needle );
 	}
 
 	for ( auto& name : graph.materials ) {
@@ -219,9 +254,31 @@ pod::Graph& uf::graph::convert( uf::Object& object, bool process ) {
 		}
 	}
 
+	// instances for each draw of each mesh of the object, as process makes them
+	for ( auto& name : graph.primitives ) {
+		auto& grouped = storage.instances[name];
+		for ( auto& primitive : storage.primitives[name] ) grouped.emplace_back( primitive.instance );
+	}
+
+	uf::graph::touch( graph );
 	uf::graph::reload();
 
-	return graph;
+	return &graph;
+}
+
+pod::Graph& uf::graph::convert( uf::Object& object, bool process ) {
+	return *convertWith( object, process, ext::json::null() );
+}
+
+bool uf::graph::attach( uf::Object& object, const uf::Serializer& options ) {
+	// queued for deletion: gave back what it had, one registered now would stay in the storage
+	if ( object.hasComponent<uf::ObjectBehavior::Metadata>() && object.getComponent<uf::ObjectBehavior::Metadata>().system.markedForDeletion ) return false;
+	if ( object.hasComponent<pod::Graph>() ) {
+		auto& graph = object.getComponent<pod::Graph>();
+		uf::graph::release( graph );
+		graph = pod::Graph{};
+	}
+	return convertWith( object, false, options, true ) != NULL;
 }
 
 void uf::graph::preprocess( pod::Graph& graph, const uf::Serializer& metadata, const uf::stl::string& filename ) {
@@ -356,6 +413,13 @@ void uf::graph::postprocess( pod::Graph& graph ) {
 		uf::graph::import( target, storage );
 		delete pointer;
 	}
+
+	{
+		auto& where = uf::graph::getStorage( graph );
+		graph.home = &where;
+		graph.homeAlive = where.mutex;
+		graph.released = false;
+	}
 }
 
 // an image of a name the target has is replaced, the old one is kept nowhere else and stayed on the GPU for good when a model is in a scene twice
@@ -391,7 +455,7 @@ void uf::graph::import( pod::Graph::Storage& target, pod::Graph::Storage& storag
 		else target.lightLayers.atlases[pair.first] = pair.second;
 	}
 	for ( auto& pair : storage.lightLayers.levels ) target.lightLayers.levels.emplace( pair.first, pair.second );
-	for ( auto& probe : storage.ambientProbes.probes ) target.ambientProbes.add( probe.position, probe.cube );
+	for ( size_t i = 0; i < storage.ambientProbes.probes.size(); ++i ) target.ambientProbes.add( storage.ambientProbes.probes[i].position, storage.ambientProbes.probes[i].cube, storage.ambientProbes.ownerOf( i ) );
 	for ( auto& key : storage.ambientFollowers ) target.ambientFollowers.insert( key );
 	target.lightLayers.presetStyles = target.lightLayers.presetStyles || storage.lightLayers.presetStyles;
 

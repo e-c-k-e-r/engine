@@ -184,7 +184,7 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 		} else if ( type == "mesh" ) {
 			// ...
 		} else {
-			UF_EXCEPTION("unregistered type: {}", type);
+			UF_EXCEPTION("unregistered physics type '{}' of {}: {}", type, self.getName(), metadataJsonPhysics.dump());
 		}
 		
 		auto gravity = uf::vector::decode( metadataJsonPhysics["gravity"], body.gravity );
@@ -238,7 +238,7 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 	}
 	if ( this->hasComponent<pod::Graph>() ) {
 		auto& graph = this->getComponent<pod::Graph>();
-	//	uf::graph::destroy( graph );
+		uf::graph::release( graph );
 	//	this->deleteComponent<pod::Graph>();
 	}
 	if ( this->hasComponent<uf::Atlas>() ) {

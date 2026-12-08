@@ -1,5 +1,6 @@
 #if UF_USE_VULKAN
 
+#include <uf/engine/graph/buffers.h>
 #include <thread>
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/async.h>
@@ -693,36 +694,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 	for ( const char* shaderName : { "deferred", "deferred-gi", "gi", "pt-paths" } ) if ( blitter.material.hasShader("compute", shaderName) ) {
 		auto& shader = blitter.material.getShader("compute", shaderName);
 
-		shader.metadata.aliases.buffers.clear();
-		shader.aliasBuffer( "camera", storage.buffers.camera );
-	//	shader.aliasBuffer( "joint", storage.buffers.joint );
-		shader.aliasBuffer( "drawCommands", storage.buffers.drawCommands );
-		shader.aliasBuffer( "instance", storage.buffers.instance );
-		shader.aliasBuffer( "addresses", storage.buffers.addresses );
-		shader.aliasBuffer( "object", storage.buffers.object );
-		shader.aliasBuffer( "material", storage.buffers.material );
-		shader.aliasBuffer( "texture", storage.buffers.texture );
-		shader.aliasBuffer( "light", storage.buffers.light );
-		// (buffers are matched to bindings by order: a shader gets the ones it declares, in the order of their bindings: the regions are 24, the joints 26 and the previous joints 27)
-		if ( shader.hasStorageAt( 26 ) ) shader.aliasBuffer( "joint", storage.buffers.joint );
-		if ( shader.hasStorageAt( 27 ) ) shader.aliasBuffer( "jointPrevious", storage.buffers.jointPrevious );
-		if ( shader.hasStorageAt( 28 ) ) shader.aliasBuffer( "giPages", storage.buffers.giPages );
-		if ( shader.hasStorageAt( 29 ) ) shader.aliasBuffer( "giVoxels", storage.buffers.giVoxels );
-		if ( shader.hasStorageAt( 30 ) ) shader.aliasBuffer( "giRadiance", storage.buffers.giRadiance );
-		if ( shader.hasStorageAt( 31 ) ) shader.aliasBuffer( "giLattice", storage.buffers.giLattice );
-		if ( shader.hasStorageAt( 32 ) ) shader.aliasBuffer( "giSurface", storage.buffers.giSurface );
-		if ( shader.hasStorageAt( 33 ) ) shader.aliasBuffer( "giCascades", storage.buffers.giCascades );
-		if ( shader.hasStorageAt( 34 ) ) shader.aliasBuffer( "giDynDraws", storage.buffers.giDynDraws );
-		if ( shader.hasStorageAt( 35 ) ) shader.aliasBuffer( "giDynamic", storage.buffers.giDynamic );
-		if ( shader.hasStorageAt( 36 ) ) shader.aliasBuffer( "giDynRadiance", storage.buffers.giDynRadiance );
-		if ( shader.hasStorageAt( 37 ) ) shader.aliasBuffer( "giScreen", storage.buffers.giScreen );
-		if ( shader.hasStorageAt( 38 ) ) shader.aliasBuffer( "giLightMask", storage.buffers.giLightMask );
-		if ( shader.hasStorageAt( 39 ) ) shader.aliasBuffer( "ptHistory", storage.buffers.ptHistory );
-		if ( shader.hasStorageAt( 40 ) ) shader.aliasBuffer( "ptTemporal", storage.buffers.ptTemporal );
-		if ( shader.hasStorageAt( 41 ) ) shader.aliasBuffer( "ptAux", storage.buffers.ptAux );
-		if ( shader.hasStorageAt( 42 ) ) shader.aliasBuffer( "ptEmitters", storage.buffers.ptEmitters );
-		if ( shader.hasStorageAt( 43 ) ) shader.aliasBuffer( "ptSparse", storage.buffers.ptSparse );
-		if ( shader.hasStorageAt( 44 ) ) shader.aliasBuffer( "ptSpecular", storage.buffers.ptSpecular );
+		uf::graph::aliasBuffers( shader, storage, true );
 	}
 
 	// (re)initialize pipelines

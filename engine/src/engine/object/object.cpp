@@ -1,5 +1,6 @@
 #include <uf/engine/object/object.h>
 #include <uf/engine/object/behavior.h>
+#include <uf/engine/graph/graph.h>
 #include <uf/engine/asset/asset.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/time/time.h>
@@ -56,6 +57,8 @@ void uf::Object::queueDeletion() {
 	}
 	uf::scene::invalidateGraphs();
 	uf::renderer::states::rebuild = true;
+
+	uf::graph::release( *this );
 
 	auto children = this->getChildren();
 	for ( uf::Entity* kv : children ) ((uf::Object*) kv)->queueDeletion();

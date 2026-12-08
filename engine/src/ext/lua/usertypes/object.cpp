@@ -60,6 +60,12 @@ namespace binds {
 		else if ( type == "tick" ) { functionPointer = &metadata.tick; behavior.traits.ticks = true; behavior.traits.thread = ""; }
 		else if ( type == "render" ) { functionPointer = &metadata.render; behavior.traits.renders = true; }
 		else if ( type == "destroy" ) functionPointer = &metadata.destroy;
+		else if ( type == "pack" ) {
+			auto& pack = metadata.packs.emplace_back();
+			pack.pack = fun;
+			if ( options && options.value().get<sol::optional<LUA_FUN>>( "unpack" ) ) pack.unpack = options.value().get<LUA_FUN>( "unpack" );
+			return true;
+		}
 		if ( !functionPointer ) return false;
 		functionPointer->emplace_back( fun );
 		if ( type == "tick" ) {

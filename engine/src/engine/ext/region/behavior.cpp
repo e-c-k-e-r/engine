@@ -25,113 +25,79 @@ UF_BEHAVIOR_TRAITS_CPP(ext::RegionBehavior, ticks = true, renders = false, threa
 #define this (&self)
 
 namespace {
-	pod::Vector3i getIndex( const pod::Vector3f& position, const pod::Vector3ui& size ) {
-		pod::Vector3f index = { position.x / size.x, position.y / size.y, position.z / size.z };
-	//	index.x += index.x > 0 ? 0.5f : -0.5f;
-	//	index.y += index.y > 0 ? 0.5f : -0.5f;
-	//	index.z += index.z > 0 ? 0.5f : -0.5f;
-		return { index.x, index.y, index.z };
+	uf::region::Viewpoint viewpointOf( uf::Object& self ) {
+		auto& controller = uf::scene::getCurrentScene().getController();
+		uf::region::Viewpoint viewpoint;
+		viewpoint.position = uf::transform::flatten( controller.getComponent<pod::Transform<>>() ).position - uf::transform::flatten( this->getComponent<pod::Transform<>>() ).position;
+		return viewpoint;
 	}
-	bool outOfRange( const pod::Vector3f& a, const pod::Vector3f& b, const pod::Vector3f& range ) {
-		auto distance = uf::vector::distance( a, b );
-		auto length = uf::vector::norm( range );
-
-		UF_MSG_DEBUG_IN(Scene, "{}\t\t||{} - {}|| > ||{}|| // ({} : {})",
-			distance > length,
-			uf::vector::toString(a),
-			uf::vector::toString(b),
-			uf::vector::toString(range),
-			distance,
-			length
-		);
-
-		return distance > length;
-	/*
-		float dot = uf::vector::dot( a, b );
-		float mag = uf::vector::magnitude( range );
-		return dot > mag;
-	*/
+	uf::region::Grid gridOf( const ext::RegionBehavior::Metadata& metadata ) {
+		uf::region::Grid grid;
+		grid.size = { (float) metadata.settings.chunkSize.x, (float) metadata.settings.chunkSize.y, (float) metadata.settings.chunkSize.z };
+		return grid;
 	}
 
+	// What a chunk is made of: an entity that is a child of the region, which says it is there at once
+	struct ChunkProvider : uf::region::Provider {
+		uf::Object& self;
+		ext::RegionBehavior::Metadata& metadata;
+		ChunkProvider( uf::Object& self, ext::RegionBehavior::Metadata& metadata ) : self( self ), metadata( metadata ) {}
 
-	void generateChunk( uf::Object& self, pod::Vector3i index ) {
+		void load( uf::region::Id id ) override {
+			if ( metadata.chunks.count( id ) > 0 ) { metadata.streamer.loaded( id ); return; }
+			const auto grid = gridOf( metadata );
+			const pod::Vector3i index = grid.cell( metadata.map.at( id ).key );
+
+			auto& child = this->loadChild("/region-chunk.json", false);
+			auto& serializer = child.getComponent<uf::Serializer>();
+			auto& chunkTransform = child.getComponent<pod::Transform<>>();
+
+			serializer["region"]["index"] = uf::vector::encode( index );
+			chunkTransform.position = index * metadata.settings.chunkSize;
+			child.initialize();
+			metadata.chunks[id] = child.getUid();
+			metadata.streamer.loaded( id );
+
+			UF_MSG_DEBUG_IN(Scene, "Generated chunk: {} ({})", uf::vector::toString( index ), child.getUid());
+		}
+		void unload( uf::region::Id id ) override {
+			auto found = metadata.chunks.find( id );
+			if ( found != metadata.chunks.end() ) {
+				const auto uid = found->second;
+				metadata.chunks.erase( found );
+				auto* child = uf::Entity::find( uid ); // already gone: only the entry was left
+				if ( child ) child->queueDeletion();
+				UF_MSG_DEBUG_IN(Scene, "Degenerated chunk: {} ({})", uf::vector::toString( grid( id ) ), uid);
+			}
+			metadata.streamer.unloaded( id );
+		}
+		pod::Vector3i grid( uf::region::Id id ) const { return gridOf( metadata ).cell( metadata.map.at( id ).key ); }
+	};
+
+	// one look: wanted cells are loaded, chunks that are there and not wanted let go
+	// a chunk freed without the region (its entity is gone) is forgotten and remade when wanted
+	void update( uf::Object& self ) {
 		auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
-		if ( metadata.chunks.count( index ) > 0 ) return;
 
-		auto& child = this->loadChild("/region-chunk.json", false);
-		auto& serializer = child.getComponent<uf::Serializer>();
-		auto& chunkMetadata = child.getComponent<ext::RegionChunkBehavior::Metadata>();
-		auto& chunkTransform = child.getComponent<pod::Transform<>>();
+		uf::stl::vector<uf::region::Id> lost;
+		for ( auto& pair : metadata.chunks ) if ( !uf::Entity::find( pair.second ) ) lost.emplace_back( pair.first );
+		for ( auto id : lost ) { metadata.chunks.erase( id ); metadata.streamer.forget( id ); }
 
-		metadata.chunks[index] = child.getUid();
-		serializer["region"]["index"] = uf::vector::encode( index );
-		chunkTransform.position = index * metadata.settings.chunkSize;
-		child.initialize();
+		const auto grid = gridOf( metadata );
+		const auto viewpoint = viewpointOf( self );
+		const pod::Vector3f reach = { (float) metadata.settings.chunkRange.x * metadata.settings.chunkSize.x, (float) metadata.settings.chunkRange.y * metadata.settings.chunkSize.y, (float) metadata.settings.chunkRange.z * metadata.settings.chunkSize.z };
+		metadata.streamer.settings.load = 1.0f;
+		metadata.streamer.settings.keep = std::max( metadata.settings.keep, 1.0f );
+		metadata.streamer.settings.maxLoads = metadata.settings.budget;
 
-		UF_MSG_DEBUG_IN(Scene, "Generated chunk: {} ({})", uf::vector::toString( index ), child.getUid());
-	}
-	void generateChunks( uf::Object& self ) {
-		auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
+		uf::stl::vector<uf::region::Score> scores;
+		uf::region::scoreGrid( metadata.map, grid, { viewpoint }, reach, metadata.streamer.settings.keep, scores );
+		ChunkProvider provider( self, metadata );
+		auto plan = metadata.streamer.update( scores, provider );
 
-		if ( metadata.last.checkTime >= 0 && metadata.last.checkTime >= uf::physics::time::current ) return;
-
-		auto& scene = uf::scene::getCurrentScene();
-		auto& controller = scene.getController();
-		auto& controllerTransform = controller.getComponent<pod::Transform<>>();
-
-		pod::Vector3i controllerIndex = getIndex( controllerTransform.position, metadata.settings.chunkSize );
-		pod::Vector3i halfRange = {
-			metadata.settings.chunkRange.x / 2,
-			metadata.settings.chunkRange.y / 2,
-			metadata.settings.chunkRange.z / 2,
-		};
-
-
-		for ( int y = 0; y < metadata.settings.chunkRange.y * 2; ++y ) {
-		for ( int z = 0; z < metadata.settings.chunkRange.z * 2; ++z ) {
-		for ( int x = 0; x < metadata.settings.chunkRange.x * 2; ++x ) {
-		//	UF_MSG_DEBUG("{}, {}, {}", x, y, z);
-			// skip loading if it would just degenerate
-			pod::Vector3i index = pod::Vector3i{ x, y, z } + controllerIndex - halfRange;
-			if ( outOfRange( controllerTransform.position, index * metadata.settings.chunkSize, metadata.settings.chunkSize * metadata.settings.chunkRange ) ) continue;
-			generateChunk( self, index );
-		}
-		}
-		}
-
-		metadata.last.checkTime = uf::physics::time::current + metadata.settings.cooldown;
-		metadata.last.controllerIndex = controllerIndex;
-	}
-	
-	void degenerateChunk( uf::Object& self, const pod::Vector3i& index ) {
-		auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
-		UF_MSG_DEBUG_IN(Scene, "Degenerating: {}", uf::vector::toString( index ));
-		if ( metadata.chunks.count( index ) <= 0 ) return;
-
-		auto uid = metadata.chunks[index];
-		metadata.chunks.erase( index );
-		auto* child = uf::Entity::find( uid ); // already gone: only the entry was left
-		if ( child ) child->queueDeletion();
-		
-		UF_MSG_DEBUG_IN(Scene, "Degenerated chunk: {} ({})", uf::vector::toString( index ), uid);
-	}
-	void degenerateChunks( uf::Object& self ) {
-		auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
-		auto& scene = uf::scene::getCurrentScene();
-		auto& controller = scene.getController();
-		auto& controllerTransform = controller.getComponent<pod::Transform<>>();
-
-		uf::stl::vector<pod::Vector3i> degenerates;
-
-		for ( auto& pair : metadata.chunks ) {
-			auto& index = pair.first;
-			if ( !outOfRange( controllerTransform.position, index * metadata.settings.chunkSize, metadata.settings.chunkSize * metadata.settings.chunkRange ) ) continue;
-			degenerates.emplace_back( index );
-		}
-
-		for ( auto& index : degenerates ) {
-			degenerateChunk( self, index );
-		}
+		metadata.last.pending = plan.more;
+		metadata.last.controllerCell = grid.cellOf( viewpoint.position );
+		metadata.last.checkTime = uf::physics::time::current + ( plan.more ? 0.0f : metadata.settings.cooldown );
 	}
 }
 
@@ -141,20 +107,14 @@ void ext::RegionBehavior::initialize( uf::Object& self ) {
 
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
 
-	auto& transform = this->getComponent<pod::Transform<>>();
-
-	// generate chunks
 	this->addHook( "region:GenerateChunks.%UID%", [&](){
-		UF_MSG_DEBUG_IN(Scene, "GENERATE");
-		generateChunks( self );
+		::update( self );
 	});
 	this->addHook( "region:DegenerateChunks.%UID%", [&](){
-		UF_MSG_DEBUG_IN(Scene, "DEGENERATE");
-		degenerateChunks( self );
+		::update( self );
 	});
 	this->addHook( "region:Update.%UID%", [&](){
-		generateChunks( self );
-		degenerateChunks( self );
+		::update( self );
 	});
 
 	this->addHook( "controller:Ready", [&](ext::json::Value& payload){
@@ -165,41 +125,35 @@ void ext::RegionBehavior::initialize( uf::Object& self ) {
 }
 void ext::RegionBehavior::tick( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 	
 	if ( !metadata.ready ) return;
+	if ( metadata.last.checkTime >= 0 && metadata.last.checkTime >= uf::physics::time::current ) return;
 
-	auto& scene = uf::scene::getCurrentScene();
-	auto& controller = scene.getController();
-	auto& controllerTransform = controller.getComponent<pod::Transform<>>();
-
-	pod::Vector3i controllerIndex = getIndex( controllerTransform.position, metadata.settings.chunkSize );
-
-	// controller moved indices, regenerate
-	if ( controllerIndex != metadata.last.controllerIndex || metadata.chunks.size() == 0 ) {
-		if ( metadata.last.checkTime >= 0 && metadata.last.checkTime >= uf::physics::time::current ) return;
-		degenerateChunks( self );
-		generateChunks( self );
-		metadata.last.checkTime = uf::physics::time::current + metadata.settings.cooldown;
-	}
+	// controller moved cells, look again
+	const auto cell = gridOf( metadata ).cellOf( viewpointOf( self ).position );
+	if ( cell != metadata.last.controllerCell || metadata.last.pending || metadata.streamer.held().empty() ) ::update( self );
 }
 void ext::RegionBehavior::render( uf::Object& self ){}
 void ext::RegionBehavior::destroy( uf::Object& self ){
 	auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
-	uf::stl::vector<pod::Vector3i> indices; // degenerateChunk erases from the map
-	for ( auto& pair : metadata.chunks ) indices.emplace_back( pair.first );
-	for ( auto& index : indices ) degenerateChunk( self, index );
+	ChunkProvider provider( self, metadata );
+	uf::stl::vector<uf::region::Id> ids; // unload erases from the map
+	for ( auto& pair : metadata.chunks ) ids.emplace_back( pair.first );
+	for ( auto id : ids ) provider.unload( id );
 	metadata.chunks.clear();
 }
 void ext::RegionBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
 	serializer["region"]["range"] = uf::vector::encode( /*this->*/settings.chunkRange );
 	serializer["region"]["size"] = uf::vector::encode( /*this->*/settings.chunkSize );
 	serializer["region"]["cooldown"] = /*this->*/settings.cooldown;
-
+	serializer["region"]["keep"] = /*this->*/settings.keep;
+	serializer["region"]["budget"] = /*this->*/settings.budget;
 }
 void ext::RegionBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
 	/*this->*/settings.chunkRange = uf::vector::decode( serializer["region"]["range"], /*this->*/settings.chunkRange );
 	/*this->*/settings.chunkSize = uf::vector::decode( serializer["region"]["size"], /*this->*/settings.chunkSize );
 	/*this->*/settings.cooldown = serializer["region"]["cooldown"].as( /*this->*/settings.cooldown );
+	/*this->*/settings.keep = serializer["region"]["keep"].as( /*this->*/settings.keep );
+	/*this->*/settings.budget = serializer["region"]["budget"].as( /*this->*/settings.budget );
 }
 #undef this

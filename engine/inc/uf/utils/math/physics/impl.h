@@ -61,6 +61,12 @@ namespace uf {
 		void UF_API applyImpulse( pod::PhysicsBody& body, const pod::Vector3f& impulse );
 		void UF_API applyTorque( pod::PhysicsBody& body, const pod::Vector3f& torque );
 
+		// frozen body: not simulated, nothing wakes it, others stop against it
+		void UF_API freeze( pod::PhysicsBody& body, bool frozen = true );
+
+		// whether a body has this mesh for a collider; unknown while a step runs, it doesn't wait
+		bool UF_API references( const pod::World& world, const uf::Mesh& mesh, bool* unknown = NULL );
+
 		void UF_API setVelocity( pod::PhysicsBody& body, const pod::Vector3f& velocity );
 		void UF_API applyVelocity( pod::PhysicsBody& body, const pod::Vector3f& velocity );
 		
