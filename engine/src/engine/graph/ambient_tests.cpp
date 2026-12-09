@@ -2,6 +2,8 @@
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/tests/tests.h>
 
+#if !UF_ENV_DREAMCAST
+
 TEST(Ambient_AnObjectTakesSixColoursFromItsNodesMetadata, {
 	ext::json::Value metadata;
 	for ( size_t i = 0; i < 6; ++i ) for ( size_t j = 0; j < 3; ++j ) metadata["ambient"][i][j] = 0.1f * (float) ( i + 1 ) + 0.01f * (float) j;
@@ -173,3 +175,4 @@ TEST(Ambient_TheProbesOfAGraphComeBackFromWhatIsSavedOfThem, {
 	EXPECT_TRUE( torn.empty() );
 	EXPECT_FALSE( uf::graph::packAmbientProbes( pod::AmbientProbes{}, blob ) );
 })
+#endif

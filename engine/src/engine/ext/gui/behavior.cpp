@@ -589,8 +589,8 @@ void ext::GuiBehavior::tick( uf::Object& self ) {
 			auto offView	= view.has("offset") ? view["offset"] : uf::Mesh::AttributeView{};
 			for ( auto i = 0; i < view.vertex.count; ++i ) {
 				auto pos = uf::mesh::fetchVertex( view, posView, i );
-				auto off = offView.valid() ? uf::mesh::fetchVertex( view, offView, i ) : pod::Vector3f{};
-				auto position = pod::Vector4f{ pos.x + off.x, pos.y + off.y, /*pos.z + off.z*/ 0, 1 };
+				auto off = offView.valid() ? uf::mesh::fetchVertexAttribute<pod::Vector2f>( view, offView, i ) : pod::Vector2f{};
+				auto position = pod::Vector4f{ pos.x + off.x, pos.y + off.y, 0, 1 };
 
 				auto translated = uf::matrix::multiply( model, position );
 				min.x = std::min( min.x, translated.x );

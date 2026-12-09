@@ -166,6 +166,29 @@ size_t uf::graph::evictedMeshes( pod::Graph::Storage& storage ) {
 	std::lock_guard<std::mutex> lock( *storage.mutex );
 	return graphdetail::layoutOf( storage ).meshes.size();
 }
+uf::graph::TextureSlots uf::graph::textureSlots( pod::Graph::Storage& storage ) {
+	TextureSlots slots;
+	for ( auto& key : storage.images.keys ) {
+		auto found = storage.images.map.find( key );
+		if ( found == storage.images.map.end() ) continue;
+		const auto type = found->second.handle.viewType;
+		if ( type == uf::renderer::enums::Image::VIEW_TYPE_CUBE ) slots.cube.emplace_back( key );
+		else if ( type == uf::renderer::enums::Image::VIEW_TYPE_2D ) slots.flat.emplace_back( key );
+	}
+	return slots;
+}
+
+uf::stl::string uf::graph::imageOf( pod::Graph::Storage& storage, const TextureSlots& slots, int32_t texture, bool cube ) {
+	if ( texture < 0 || texture >= (int32_t) storage.textures.keys.size() ) return {};
+	auto found = storage.textures.map.find( storage.textures.keys[texture] );
+	if ( found == storage.textures.map.end() ) return {};
+	const auto& list = cube ? slots.cube : slots.flat;
+	const int32_t slot = found->second.index;
+	if ( slot < 0 || slot >= (int32_t) list.size() ) return {};
+	if ( !list[slot].empty() && list[slot][0] == '\x01' ) return {};
+	return list[slot];
+}
+
 size_t uf::graph::loadingMeshes( pod::Graph::Storage& storage ) {
 	std::lock_guard<std::mutex> lock( *storage.mutex );
 	size_t n = 0;

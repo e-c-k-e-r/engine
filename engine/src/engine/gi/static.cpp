@@ -26,14 +26,27 @@ namespace {
 		return model;
 	}
 
-	// the triangles of a draw of a mesh, in the world, into `grid`: how many
-	size_t addDraw( uf::gi::BrickGrid& grid, const uf::Mesh::View& view, const pod::Matrix4f& model, uint32_t material, int32_t lightmap ) {
+	// voxelizes a draw's triangles into `grid` from triangle `at`; `done` is false if the deadline stopped it, `at` is where to go on
+	// the box about the eye that is voxelized is set by `engine.scenes.gi.reach`
+	struct Clip { bool on = false; pod::Vector3f lo = {}, hi = {}; };
+	float reachOf() { return std::max( uf::config["engine"]["scenes"]["gi"]["reach"].as<float>( 0.0f ), 0.0f ); }
+	// the box that is made for a cell of the eye: the whole of the cell, and the reach about it
+	Clip clipFor( const pod::Vector3i& cell, float reach ) {
+		const float step = reach * 0.5f;
+		Clip clip; clip.on = true;
+		for ( size_t k = 0; k < 3; ++k ) { clip.lo[k] = cell[k] * step - reach; clip.hi[k] = ( cell[k] + 1 ) * step + reach; }
+		return clip;
+	}
+
+	size_t addDraw( uf::gi::BrickGrid& grid, const uf::Mesh::View& view, const pod::Matrix4f& model, uint32_t material, int32_t lightmap, const Clip& clip, size_t& at, const std::chrono::steady_clock::time_point* deadline, bool& done ) {
 		const auto& positions = view["position"]; const auto& indices = view["index"];
 		const bool hasNormals = view.has( "normal" ) && view["normal"].valid();
 		const bool hasSt = lightmap >= 0 && view.has( "st" ) && view["st"].valid();
 		size_t added = 0;
 		const size_t triangles = view.index.count / 3;
-		for ( size_t t = 0; t < triangles; ++t ) {
+		done = true;
+		for ( size_t t = at; t < triangles; ++t ) {
+			if ( deadline && t > at && ( t & 15 ) == 0 && std::chrono::steady_clock::now() > *deadline ) { at = t; done = false; return added; }
 			uf::gi::Triangle triangle;
 			pod::Vector3f shading = {};
 			for ( size_t i = 0; i < 3; ++i ) {
@@ -41,6 +54,10 @@ namespace {
 				triangle.points[i] = uf::matrix::multiply<float>( model, uf::mesh::fetchVertex( view, positions, index ), 1.0f );
 				if ( hasNormals ) shading += uf::mesh::fetchVertex( view, view["normal"], index );
 				if ( hasSt ) triangle.st[i] = uf::mesh::fetchVertexAttribute<pod::Vector2f>( view, view["st"], index );
+			}
+			if ( clip.on ) {
+				const pod::Vector3f lo = uf::vector::min( uf::vector::min( triangle.points[0], triangle.points[1] ), triangle.points[2] ), hi = uf::vector::max( uf::vector::max( triangle.points[0], triangle.points[1] ), triangle.points[2] );
+				if ( hi.x < clip.lo.x || hi.y < clip.lo.y || hi.z < clip.lo.z || lo.x > clip.hi.x || lo.y > clip.hi.y || lo.z > clip.hi.z ) continue;
 			}
 			const pod::Vector3f geometric = uf::vector::cross( triangle.points[1] - triangle.points[0], triangle.points[2] - triangle.points[0] );
 			if ( uf::vector::dot( geometric, geometric ) < 1.0e-12f ) continue; // a sliver: it is no surface
@@ -66,7 +83,7 @@ bool uf::gi::stopsLight( pod::Graph::Storage& storage, int32_t materialID ) {
 	return material.modeAlpha == pod::Material::AlphaMode::MASK ? material.colorBase[3] >= std::abs( material.factorAlphaCutoff ) : material.colorBase[3] >= 0.5f;
 }
 
-size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
+size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID, double budgetMs ) {
 #if UF_USE_VULKAN
 	if ( !uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) return 0;
 	if ( graph.released ) return 0;
@@ -77,6 +94,12 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
 	if ( !storage.giWorld ) storage.giWorld = std::make_shared<StaticWorld>();
 	auto& world = *storage.giWorld;
 	std::lock_guard<std::mutex> lock( world.mutex );
+	const auto started = std::chrono::steady_clock::now();
+	world.more = false;
+	const auto deadline = started + std::chrono::microseconds( int64_t( budgetMs * 1000.0 ) );
+	const float reach = reachOf();
+	if ( reach > 0.0f && !world.centered ) return 0; // the eye is not known yet: see `follow`
+	const Clip clip = reach > 0.0f ? clipFor( world.center, reach ) : Clip{};
 
 	size_t rebuilt = 0;
 	for ( auto& node : graph.nodes ) {
@@ -108,16 +131,29 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
 			const uf::stl::string key = FMT_FORMAT( "{}{}", prefix, slice );
 			uint64_t signature = 1469598103934665603ull;
 			for ( uint32_t id : ids ) for ( uint32_t word : { id, (uint32_t) mesh.buffer_views[id].index.count, (uint32_t) mesh.buffer_views[id].index.first } ) signature = ( signature ^ word ) * 1099511628211ull;
+			if ( clip.on ) for ( uint32_t word : { (uint32_t) world.center.x, (uint32_t) world.center.y, (uint32_t) world.center.z } ) signature = ( signature ^ word ) * 1099511628211ull; // another place of the eye is another box
 			auto it = world.slices.find( key );
 			if ( it != world.slices.end() && it->second.signature == signature ) continue;
 
 			auto& made = world.slices[key];
-			made.grid = BrickGrid( voxelSize, band );
-			made.grid.owner = [slice]( const pod::Vector3f& ) { return (uint32_t) slice; };
-			made.triangles = 0;
-			for ( uint32_t id : ids ) made.triangles += addDraw( made.grid, mesh.buffer_views[id], model, primitives && id < primitives->size() && 0 <= (*primitives)[id].instance.materialID ? (uint32_t) (*primitives)[id].instance.materialID : 0, primitives && id < primitives->size() ? (*primitives)[id].instance.lightmapID : -1 );
-			made.signature = signature;
+			if ( made.building != signature ) {
+				made.grid = BrickGrid( voxelSize, band );
+				made.grid.owner = [slice]( const pod::Vector3f& ) { return (uint32_t) slice; };
+				made.triangles = 0;
+				made.signature = 0;
+				made.building = signature; made.drawAt = 0; made.triangleAt = 0;
+			}
+			while ( made.drawAt < ids.size() ) {
+				const uint32_t id = ids[made.drawAt];
+				bool done = true;
+				made.triangles += addDraw( made.grid, mesh.buffer_views[id], model, primitives && id < primitives->size() && 0 <= (*primitives)[id].instance.materialID ? (uint32_t) (*primitives)[id].instance.materialID : 0, primitives && id < primitives->size() ? (*primitives)[id].instance.lightmapID : -1, clip, made.triangleAt, budgetMs > 0.0 ? &deadline : NULL, done );
+				if ( !done ) break;
+				made.triangleAt = 0; ++made.drawAt;
+			}
 			++rebuilt;
+			if ( made.drawAt < ids.size() ) { world.more = true; break; }
+			made.signature = signature;
+			if ( budgetMs > 0.0 && std::chrono::steady_clock::now() > deadline ) { world.more = true; break; }
 		}
 		uf::stl::vector<uf::stl::string> gone;
 		for ( auto& [key, slice] : world.slices ) {
@@ -125,6 +161,7 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
 			if ( draws.find( (uint32_t) std::strtoul( key.c_str() + prefix.size(), NULL, 10 ) ) == draws.end() ) gone.emplace_back( key );
 		}
 		for ( auto& key : gone ) { world.slices.erase( key ); ++rebuilt; }
+		if ( world.more ) break;
 	}
 	if ( rebuilt > 0 ) storage.giStaticDirty = true;
 	return rebuilt;
@@ -132,6 +169,32 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID ) {
 	return 0;
 #endif
 }
+
+size_t uf::gi::follow( pod::Graph& graph, const pod::Vector3f& eye, double budgetMs ) {
+#if UF_USE_VULKAN
+	const float reach = reachOf();
+	if ( reach <= 0.0f || !uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) || graph.released ) return 0;
+	auto& storage = uf::graph::getStorage( graph );
+	{
+		if ( !storage.giWorld ) storage.giWorld = std::make_shared<StaticWorld>();
+		auto& world = *storage.giWorld;
+		std::lock_guard<std::mutex> lock( world.mutex );
+		const float step = reach * 0.5f;
+		const pod::Vector3i cell = { int32_t( std::floor( eye.x / step ) ), int32_t( std::floor( eye.y / step ) ), int32_t( std::floor( eye.z / step ) ) };
+		if ( world.centered && cell.x == world.center.x && cell.y == world.center.y && cell.z == world.center.z && !world.more ) return 0; // the same cell, and all of it made
+		world.center = cell; world.centered = true;
+	}
+	const auto started = std::chrono::steady_clock::now();
+	const size_t rebuilt = uf::gi::meshChanged( graph, -1, budgetMs );
+	const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - started ).count();
+	if ( ms > 30.0 ) UF_MSG_INFO( "GI static: the grid was made again for the eye in {:.0f} ms ({} slices): the frame waited for it (a larger slice than the budget)", ms, rebuilt );
+	return rebuilt;
+#else
+	return 0;
+#endif
+}
+
+float uf::gi::reach() { return reachOf(); }
 
 size_t uf::gi::dropSlices( pod::Graph::Storage& storage, uint32_t token, int32_t node ) {
 #if UF_USE_VULKAN

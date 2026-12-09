@@ -390,6 +390,9 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 		graph.settings.stream.enabled = graph.metadata["stream"]["enabled"].as(graph.settings.stream.enabled);
 		
 		graph.settings.stream.textures = graph.settings.stream.enabled && graph.metadata["stream"]["textures"].as(graph.settings.stream.textures);
+		graph.settings.stream.texturesPerReload = graph.metadata["stream"]["textures per reload"].as(graph.settings.stream.texturesPerReload);
+		graph.settings.stream.detail = graph.settings.stream.textures && graph.metadata["stream"]["detail"].as(graph.settings.stream.detail);
+		graph.settings.stream.detailPerReload = graph.metadata["stream"]["detail per reload"].as(graph.settings.stream.detailPerReload);
 		graph.settings.stream.animations = graph.settings.stream.enabled && graph.metadata["stream"]["animations"].as(graph.settings.stream.animations);
 
 		graph.settings.stream.radius = graph.metadata["stream"]["radius"].as(graph.settings.stream.radius);

@@ -84,10 +84,16 @@ namespace uf {
 			BrickGrid grid;
 			uint64_t signature = 0;
 			size_t triangles = 0;
+			uint64_t building = 0;
+			size_t drawAt = 0, triangleAt = 0;
 		};
 		struct UF_API StaticWorld {
 			std::mutex mutex;
 			uf::stl::unordered_map<uf::stl::string, StaticSlice> slices; // by the node, then the slice
+			// cell of the eye the slices were made for, in steps of half the reach
+			pod::Vector3i center = {};
+			bool centered = false;
+			bool more = false;
 		};
 	}
 }

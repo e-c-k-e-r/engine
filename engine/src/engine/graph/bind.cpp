@@ -153,7 +153,12 @@ namespace graphdetail {
 			changed = true;
 		} else {
 			for ( size_t i = 0; i < wanted.size(); ++i ) {
+				// (the view too: an image that was destroyed and made again can have the handle that it had, and a graphic that kept the view of the one that is gone samples nothing that is there)
+			#if UF_USE_VULKAN
+				if ( graphic.material.textures[i].image != wanted[i]->image || graphic.material.textures[i].view != wanted[i]->view ) {
+			#else
 				if ( graphic.material.textures[i].image != wanted[i]->image ) {
+			#endif
 					changed = true;
 					break;
 				}
@@ -497,6 +502,56 @@ namespace graphdetail {
 		#endif
 	}
 
+#if UF_USE_VULKAN
+	static uf::renderer::Buffer* storageBufferNamed( pod::Graph::Storage& storage, const uf::stl::string& name ) {
+		auto& b = storage.buffers;
+		if ( name == "camera" ) return &b.camera;
+		if ( name == "sceneTime" ) return &b.time;
+		if ( name == "drawCommands" ) return &b.drawCommands;
+		if ( name == "instance" ) return &b.instance;
+		if ( name == "addresses" ) return &b.addresses;
+		if ( name == "object" ) return &b.object;
+		if ( name == "material" ) return &b.material;
+		if ( name == "texture" ) return &b.texture;
+		if ( name == "light" ) return &b.light;
+		if ( name == "joint" ) return &b.joint;
+		if ( name == "jointPrevious" ) return &b.jointPrevious;
+		return NULL;
+	}
+#endif
+	bool rebindBuffers( pod::Graph::Storage& storage ) {
+	#if UF_USE_VULKAN
+		auto& layout = layoutOf( storage );
+		auto& b = storage.buffers;
+		const uf::renderer::Buffer* tracked[] = { &b.camera, &b.time, &b.drawCommands, &b.instance, &b.addresses, &b.object, &b.material, &b.texture, &b.light, &b.joint, &b.jointPrevious };
+		uf::stl::vector<uint64_t> now;
+		for ( auto* buffer : tracked ) now.emplace_back( (uint64_t) buffer->buffer );
+		if ( layout.bound == now ) return false;
+		const bool first = layout.bound.empty();
+		layout.bound = now;
+
+		size_t graphics = 0, written = 0;
+		for ( auto& [ key, entity ] : storage.entities.map ) {
+			if ( !entity || !entity->hasComponent<uf::renderer::Graphic>() ) continue;
+			auto& graphic = entity->getComponent<uf::renderer::Graphic>();
+			bool changed = false;
+			for ( auto& shader : graphic.material.shaders ) for ( auto& alias : shader.metadata.aliases.buffers ) {
+				auto* current = storageBufferNamed( storage, alias.name );
+				if ( !current || !current->buffer || alias.fallback.buffer == current->buffer ) continue;
+				alias.fallback = current->alias();
+				changed = true;
+			}
+			if ( !changed ) continue;
+			++graphics;
+			written += graphic.updateAllDescriptorSets();
+		}
+		uf::profile::count( "graph graphics bound to buffers made again", int64_t( graphics ) );
+		uf::profile::count( "graph descriptor sets written", int64_t( written ) );
+		return !first;
+	#else
+		return false;
+	#endif
+	}
 	void bindAddresses( pod::Graph& graph, uf::renderer::Graphic& graphic, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives ) {
 	#if UF_USE_VULKAN
 		if ( !uf::renderer::settings::invariant::deviceAddressing || !mesh.indirect.count ) return;

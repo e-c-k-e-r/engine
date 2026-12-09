@@ -176,6 +176,31 @@ void graphdetail::touchKey( Layout& layout, const uf::stl::string& key ) {
 	layout.touched.insert( key );
 }
 
+void graphdetail::rewriteSets( pod::Graph& graph, const pod::Node& node ) {
+	if ( node.object < 0 ) return;
+	auto& layout = graphdetail::layoutOf( uf::graph::getStorage( graph ) );
+	std::lock_guard<std::mutex> lock( layoutMutex );
+	layout.rewrite.insert( (uint32_t) node.object );
+}
+void graphdetail::rewriteSets( pod::Graph::Storage& storage ) {
+	auto& layout = graphdetail::layoutOf( storage );
+	uf::stl::unordered_set<uint32_t> objects;
+	{
+		std::lock_guard<std::mutex> lock( layoutMutex );
+		if ( layout.rewrite.empty() ) return;
+		objects.swap( layout.rewrite );
+	}
+#if UF_USE_VULKAN
+	size_t written = 0;
+	for ( uint32_t object : objects ) {
+		auto found = storage.entities.map.find( graphdetail::keyedID( object ) );
+		if ( found == storage.entities.map.end() || !found->second || !found->second->hasComponent<uf::renderer::Graphic>() ) continue;
+		written += found->second->getComponent<uf::renderer::Graphic>().updateAllDescriptorSets();
+	}
+	uf::profile::count( "graph descriptor sets written", int64_t( written ) );
+#endif
+}
+
 void uf::graph::touch( pod::Graph::Storage& storage, const uf::stl::string& key ) {
 	graphdetail::touchKey( graphdetail::layoutOf( storage ), key );
 	storage.stale = true;

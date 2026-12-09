@@ -1296,7 +1296,8 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		if ( slot < bound.size() ) {
 			// compare against the source's view, sampler and layout, its own descriptor can be stale
 			auto& current = bound[slot].descriptor;
-			if ( current.imageView != source.view || current.sampler != source.sampler.sampler || current.imageLayout != source.layout ) {
+			// a recreated view can reuse the old handle, so compare the image too
+			if ( current.imageView != source.view || bound[slot].image != source.image || current.sampler != source.sampler.sampler || current.imageLayout != source.layout ) {
 				bound[slot].aliasTexture( source );
 				changed = true;
 			}

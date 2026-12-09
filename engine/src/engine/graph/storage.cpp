@@ -255,7 +255,9 @@ uf::stl::string uf::graph::getMaterialName( pod::Graph& graph, size_t materialID
 pod::Material uf::graph::getMaterial( pod::Graph& graph, size_t materialID ) {
 	auto& storage = uf::graph::getStorage( graph );
 	auto key = uf::graph::getMaterialName( graph, materialID );
-	return storage.materials.map[key];
+	// looked for, not made: `map[key]` of a missing id inserts an entry with no key
+	auto found = storage.materials.map.find( key );
+	return found == storage.materials.map.end() ? pod::Material{} : found->second;
 }
 
 pod::Primitive uf::graph::getPrimitive( pod::Graph& graph, size_t primitiveID ) {

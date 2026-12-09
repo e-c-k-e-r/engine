@@ -337,6 +337,8 @@ pod::BVH::UpdatePolicy::Decision impl::decideBVHUpdate( pod::BVH& bvh, uf::stl::
 	if ( bodies.empty() ) {
 		return pod::BVH::UpdatePolicy::Decision::NONE;
 	}
+	// a dirty BVH has indices of other bodies (a removal moves every one after), so it isn't looked at, it is made again
+	if ( bvh.dirty ) return pod::BVH::UpdatePolicy::Decision::REBUILD;
 
 	uint32_t dirtyCount = 0;
 	float oldRootArea = impl::aabbSurfaceArea( bvh.rootBounds );

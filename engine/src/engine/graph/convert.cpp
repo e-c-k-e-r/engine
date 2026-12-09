@@ -309,7 +309,7 @@ void uf::graph::postprocess( pod::Graph& graph ) {
 			size_t level = SIZE_MAX;
 			float simplify = 1.0f;
 			bool print = false;
-			bool indicesOnly = true;
+			bool indicesOnly = false;
 			bool lods = false;
 
 			if ( graph.metadata["exporter"]["optimize"].as<uf::stl::string>("") == "tagged" ) {

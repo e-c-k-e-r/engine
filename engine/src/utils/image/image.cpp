@@ -219,7 +219,8 @@ bool uf::image::open( pod::Image& image, const uf::stl::vector<uint8_t>& buffer,
 	} else
 #endif
 	{
-		stbi_set_flip_vertically_on_load( flip );
+		// the flag is the decoding thread's own, images decode on several threads at once
+		stbi_set_flip_vertically_on_load_thread( flip );
 		
 		if ( stbi_is_hdr_from_memory( buffer.data(), buffer.size() ) ) {
 			float* stbi_pixels = stbi_loadf_from_memory( buffer.data(), buffer.size(), &width, &height, &channelsDud, STBI_rgb_alpha );
@@ -496,6 +497,22 @@ pod::Image uf::image::scale( const pod::Image& image, const pod::Vector2ui& size
 	if ( filter == "nearest" ) return impl::scaleNearest( image, size );
 	if ( filter == "linear" || filter == "bilinear" ) return impl::scaleBilinear( image, size );\
 	UF_EXCEPTION("unrecognized scale filter: {}", filter );
+}
+
+pod::Image uf::image::halve( const pod::Image& image ) {
+	if ( image.bpp != image.channels * 8 || image.channels == 0 || image.size.x < 2 || image.size.y < 2 || image.pixels.size() < (size_t) image.size.x * image.size.y * image.channels ) return image;
+	pod::Image out = image;
+	out.size = { std::max<uint32_t>( image.size.x / 2, 1 ), std::max<uint32_t>( image.size.y / 2, 1 ) };
+	out.pixels.assign( (size_t) out.size.x * out.size.y * image.channels, 0 );
+	const size_t channels = image.channels, width = image.size.x, height = image.size.y;
+	for ( size_t y = 0; y < out.size.y; ++y ) for ( size_t x = 0; x < out.size.x; ++x ) {
+		const size_t x0 = x * 2, x1 = std::min( x0 + 1, width - 1 ), y0 = y * 2, y1 = std::min( y0 + 1, height - 1 );
+		for ( size_t c = 0; c < channels; ++c ) {
+			const uint32_t sum = (uint32_t) image.pixels[( y0 * width + x0 ) * channels + c] + image.pixels[( y0 * width + x1 ) * channels + c] + image.pixels[( y1 * width + x0 ) * channels + c] + image.pixels[( y1 * width + x1 ) * channels + c];
+			out.pixels[( y * out.size.x + x ) * channels + c] = (uint8_t) ( ( sum + 2 ) / 4 );
+		}
+	}
+	return out;
 }
 
 uf::stl::string uf::Image::getFilename() const {

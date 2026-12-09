@@ -35,7 +35,7 @@ size_t uf::graph::despawn( pod::Graph& graph, int32_t index ) {
 	size_t had = 0;
 	for ( int32_t node : nodes ) {
 		had += graph.nodes[node].entity != NULL;
-		uf::graph::release( graph, graph.nodes[node] );
+		graphdetail::releaseNode( graph, graph.nodes[node], false );
 	}
 	{
 		std::unordered_set<uf::Entity*> owned;

@@ -29,6 +29,13 @@ namespace uf {
 		size_t UF_API evictedMeshes( pod::Graph::Storage& storage );
 		size_t UF_API loadingMeshes( pod::Graph::Storage& storage );
 
+		// ids are places in `storage.textures` after `process`, a texture's `index` is the image slot
+		struct TextureSlots {
+			uf::stl::vector<uf::stl::string> flat, cube;
+		};
+		TextureSlots UF_API textureSlots( pod::Graph::Storage& storage );
+		uf::stl::string UF_API imageOf( pod::Graph::Storage& storage, const TextureSlots& slots, int32_t texture, bool cube );
+
 		size_t UF_API worldDrawCount( pod::Graph& graph );
 		bool UF_API worldDrawBoxes( pod::Graph& graph, uf::stl::vector<pod::Vector3f>& lo, uf::stl::vector<pod::Vector3f>& hi );
 		// the levels of the draws that are to be in memory, true when it differs from before

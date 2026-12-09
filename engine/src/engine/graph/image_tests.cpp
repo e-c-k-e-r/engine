@@ -1,6 +1,21 @@
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/tests/tests.h>
 
+TEST(Image_HalvingAnImageTakesTheMeanOfEachTwoByTwo, {
+	pod::Image image;
+	image.size = { 4, 2 }; image.channels = 1; image.bpp = 8;
+	image.pixels = { 0, 4, 100, 100,  8, 12, 100, 104 };
+	const auto half = uf::image::halve( image );
+	EXPECT_EQ( half.size.x, 2u ); EXPECT_EQ( half.size.y, 1u );
+	EXPECT_EQ( (int) half.pixels[0], 6 ); // 0 4 8 12
+	EXPECT_EQ( (int) half.pixels[1], 101 ); // 100 100 100 104: 101
+	image.size = { 3, 3 }; image.pixels = { 0, 0, 90, 0, 0, 90, 30, 30, 90 };
+	const auto odd = uf::image::halve( image );
+	EXPECT_EQ( odd.size.x, 1u ); EXPECT_EQ( odd.size.y, 1u );
+	image.size = { 1, 4 };
+	EXPECT_EQ( uf::image::halve( image ).size.x, 1u );
+})
+
 #if UF_USE_VULKAN
 TEST(Image_AnImageThatOneOfTheSameNameReplacesIsFreed, {
 	if ( !uf::renderer::device.logicalDevice ) return; // no GPU to make an image on

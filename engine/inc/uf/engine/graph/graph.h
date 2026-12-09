@@ -89,6 +89,11 @@ namespace pod {
 				float every = 4.0f;
 
 				bool textures = true;
+				// max textures a reload starts reading, the rest next time (0: no limit)
+				int32_t texturesPerReload = 0;
+				// `detail`: images that only draw at a coarser lod get a halved texture, remade when they come nearer
+				bool detail = false;
+				int32_t detailPerReload = 16;
 				bool animations = true;
 
 				int32_t world = -1;

@@ -138,6 +138,7 @@ namespace pod {
 	struct UF_API ImageTexture {
 		uf::Image data;
 		uf::renderer::Texture2D handle;
+		uint8_t detail = 0;
 	};
 
 }

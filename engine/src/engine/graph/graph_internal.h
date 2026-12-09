@@ -14,7 +14,11 @@ namespace graphdetail {
 		bool srgb = false;
 		size_t layers = 1;
 		size_t references = 0;
+		bool cube = false;
+		uint8_t level = 255;
 	};
+
+	bool releaseNode( pod::Graph& graph, pod::Node& node, bool say );
 
 	void convertLightmap( uf::Image& image );
 	uf::stl::string keyedID( size_t id );
@@ -76,6 +80,8 @@ namespace graphdetail {
 		// what was said to have changed (uf::graph::touch), under the layout mutex
 		uf::stl::unordered_set<uf::stl::string> touched;
 		bool touchedAll = false;
+		uf::stl::unordered_set<uint32_t> rewrite;
+		uf::stl::vector<uint64_t> bound;
 		uf::stl::unordered_set<uint32_t> hidden;
 		// meshes not resident (uf/engine/graph/residency.h) by key: 1 evicted, 2 loading, absent is resident
 		// plus objects asked to be shown while their mesh wasn't, shown when it is
@@ -92,6 +98,11 @@ namespace graphdetail {
 
 	Layout& layoutOf( pod::Graph::Storage& storage ); // made when it is first asked for
 	void touchKey( Layout& layout, const uf::stl::string& key );
+	void rewriteSets( pod::Graph& graph, const pod::Node& node );
+	void rewriteSets( pod::Graph::Storage& storage );
+	// shaders that alias a storage buffer remade for more are given the new one and their sets written again
+	// true if one was remade since the last look (the first look is of every graphic and says false)
+	bool rebindBuffers( pod::Graph::Storage& storage );
 	// lays out changed draws: arrays, flattened primitives, draw commands; storage is locked
 	void refreshLayout( pod::Graph::Storage& storage, Layout& layout );
 	bool sendLayout( pod::Graph::Storage& storage, Layout& layout );

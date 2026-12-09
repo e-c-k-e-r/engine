@@ -2,6 +2,7 @@
 
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/gi/static.h>
+#include <uf/engine/graph/residency.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/material.h>
@@ -70,8 +71,38 @@ namespace {
 	}
 }
 
+#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+namespace {
+	// `engine.scenes.gi.reach` makes the static grid follow the eye, the world ring tells it, else it's saved once
+	void followEye( uf::Scene& scene ) {
+		if ( uf::gi::reach() <= 0.0f ) return;
+		static uf::stl::unordered_map<uint32_t, std::pair<size_t, bool>> known;
+		auto& controller = scene.getController();
+		if ( !controller.hasComponent<pod::Transform<>>() ) return;
+		const pod::Vector3f eye = uf::transform::flatten( controller.getComponent<pod::Transform<>>() ).position;
+		for ( auto entity : scene.getGraph() ) {
+			if ( !entity->hasComponent<pod::Graph>() ) continue;
+			auto& graph = entity->getComponent<pod::Graph>();
+			if ( graph.nodes.empty() || graph.released ) continue;
+			auto& seen = known[uf::graph::tokenOf( graph )];
+			if ( seen.first != graph.nodes.size() ) {
+				seen.first = graph.nodes.size(); seen.second = false;
+				for ( auto& node : graph.nodes ) if ( 0 <= node.mesh && uf::graph::isStaticWorld( node ) ) { seen.second = true; break; }
+			}
+			if ( !seen.second ) continue;
+			pod::Vector3f at = eye;
+			if ( entity->hasComponent<pod::Transform<>>() ) at = at - uf::transform::flatten( entity->getComponent<pod::Transform<>>() ).position;
+			uf::gi::follow( graph, at );
+		}
+	}
+}
+#endif
+
 void uf::graph::tick() {
 	auto& scene = uf::scene::getCurrentScene();
+#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+	followEye( scene );
+#endif
 
 	// tick only one graph if scene/global
 	switch ( uf::graph::storageMode ) {
@@ -95,10 +126,7 @@ void uf::graph::tick() {
 }
 void uf::graph::tick( uf::Object& object ) {
 	auto& storage = uf::graph::getStorage( object );
-	// ! NOTE ! additionally, uncommenting these out also breaks things
-//	if ( !object.hasComponent<pod::Graph>() ) return;
-//	auto& graph = object.getComponent<pod::Graph>();
-//	if ( !graph.root.entity || !graph.root.entity->isValid() ) return;
+	// no graph component check, the scene ticks the shared storage
 	storage.shouldRebind = uf::graph::tick( storage );
 	if ( storage.shouldRebind ) ::wakeGraphs( storage );
 }

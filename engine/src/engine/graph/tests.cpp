@@ -394,6 +394,37 @@ namespace {
 	}
 }
 
+// queued work for a node runs after its entity is gone (asan: segfault in reload)
+TEST(GraphReload_ANodeWhoseEntityIsGoneOrWhoseObjectWasGivenBackIsLeftAlone, {
+	Fixture f; pod::Graph graph;
+	make( f, graph, "crate", 2 );
+	graph.storage = &f.storage;
+	uf::Entity* entity = graph.nodes[0].entity;
+	graph.nodes[0].entity = NULL; // despawned
+	uf::graph::reload( graph, graph.nodes[0] );
+	EXPECT_TRUE( graph.nodes[0].entity == NULL );
+	graph.nodes[1].object = uf::graph::OBJECT_GIVEN_BACK; // released, and its entity not freed yet
+	uf::graph::reload( graph, graph.nodes[1] );
+	EXPECT_TRUE( graph.nodes[1].entity != NULL );
+	graph.nodes[0].entity = entity;
+})
+
+TEST(GraphMaterial_AnIdThatIsNotOneIsTheDefaultMaterialAndMakesNoEntryInTheMap, {
+	Fixture f; pod::Graph graph;
+	make( f, graph, "crate", 1 );
+	graph.storage = &f.storage;
+	const size_t places = f.storage.materials.keys.size(), entries = f.storage.materials.map.size();
+	EXPECT_TRUE( places > 0 );
+	f.storage.materials.map["crate.mat"].factorMetallic = 0.5f;
+	EXPECT_NEAR( uf::graph::getMaterial( graph, 0 ).factorMetallic, 0.5f, 1.0e-6f );
+	// one that is past the places, and the name of it that is none
+	auto bad = uf::graph::getMaterial( graph, places + 40 );
+	EXPECT_NEAR( bad.factorMetallic, pod::Material{}.factorMetallic, 1.0e-6f );
+	EXPECT_EQ( f.storage.materials.map.size(), entries );
+	EXPECT_EQ( f.storage.materials.keys.size(), places );
+	EXPECT_TRUE( f.storage.materials.map.count( "" ) == 0 );
+})
+
 TEST(GraphRelease_AGraphGivesBackItsObjectsItsInstancesAndWhatItNamed, {
 	Fixture f; pod::Graph graph;
 	make( f, graph, "crate", 2 );

@@ -186,7 +186,7 @@ bool uf::graph::release( pod::Graph& graph ) {
 	return true;
 }
 
-bool uf::graph::release( pod::Graph& graph, pod::Node& node ) {
+bool graphdetail::releaseNode( pod::Graph& graph, pod::Node& node, bool say ) {
 	if ( graph.released || !graph.home ) return false;
 	auto alive = graph.homeAlive.lock();
 	if ( !alive ) return false;
@@ -202,8 +202,12 @@ bool uf::graph::release( pod::Graph& graph, pod::Node& node ) {
 	if ( given == 0 ) return false;
 	uf::renderer::states::rebuild = true;
 	queueHandOver( *graph.home, orphaned );
-	UF_MSG_DEBUG_IN( Graph, "Released the object of {} of {}, {} draws that others are in still, {} slices of the static grid", node.name, graph.name, orphaned.size(), slices );
+	if ( say ) UF_MSG_DEBUG_IN( Graph, "Released the object of {} of {}, {} draws that others are in still, {} slices of the static grid", node.name, graph.name, orphaned.size(), slices );
 	return true;
+}
+
+bool uf::graph::release( pod::Graph& graph, pod::Node& node ) {
+	return graphdetail::releaseNode( graph, node, true );
 }
 
 bool uf::graph::release( uf::Object& entity ) {

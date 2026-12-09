@@ -85,6 +85,8 @@ namespace uf {
 
 		// regions within `limit` metres of a viewpoint scored by distance, from the nearest point of the box or the anchor
 		void UF_API scoreByDistance( const Map& map, const uf::stl::vector<Viewpoint>& viewpoints, float limit, uf::stl::vector<Score>& out );
+		// level of detail (0 whole, 3 coarsest) for `distance` when `load` is the limit
+		int UF_API levelByDistance( float distance, float load, float whole = 0.0f, int previous = -1 );
 		// region of each viewpoint and those up to `hops` links away, by hops
 		void UF_API scoreByHops( const Map& map, const uf::stl::vector<Viewpoint>& viewpoints, uint32_t hops, uf::stl::vector<Score>& out, float slack = 2.0f );
 		// regions within `limit` metres of walking from the viewpoint, by distance to the nearest portal

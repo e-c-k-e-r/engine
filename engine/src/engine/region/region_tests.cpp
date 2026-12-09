@@ -119,6 +119,35 @@ TEST(Region_APointIsInTheSmallestRegionThatHasItInItsBox, {
 	EXPECT_EQ( map.locate( { 50, 1, 50 } ), NONE );
 })
 
+TEST(Region_TheLevelOfDetailGetsCoarserTheFartherItIsOfTheWayToTheLoadDistance, {
+	EXPECT_EQ( levelByDistance( 0.0f, 100.0f ), 0 );
+	EXPECT_EQ( levelByDistance( 31.0f, 100.0f ), 0 );
+	EXPECT_EQ( levelByDistance( 32.0f, 100.0f ), 1 );
+	EXPECT_EQ( levelByDistance( 54.0f, 100.0f ), 1 );
+	EXPECT_EQ( levelByDistance( 55.0f, 100.0f ), 2 );
+	EXPECT_EQ( levelByDistance( 77.0f, 100.0f ), 2 );
+	EXPECT_EQ( levelByDistance( 78.0f, 100.0f ), 3 );
+	EXPECT_EQ( levelByDistance( 500.0f, 100.0f ), 3 ); // never past the coarsest
+})
+
+TEST(Region_ADrawAtAThresholdKeepsItsLevelUntilItIsPastTheMargin, {
+	EXPECT_EQ( levelByDistance( 33.0f, 100.0f, 0.0f, 0 ), 0 ); // past 0.316, but within the margin of it
+	EXPECT_EQ( levelByDistance( 36.0f, 100.0f, 0.0f, 0 ), 1 ); // past the margin
+	EXPECT_EQ( levelByDistance( 30.0f, 100.0f, 0.0f, 1 ), 1 );
+	EXPECT_EQ( levelByDistance( 27.0f, 100.0f, 0.0f, 1 ), 0 );
+	EXPECT_EQ( levelByDistance( 80.0f, 100.0f, 0.0f, 2 ), 2 );
+	EXPECT_EQ( levelByDistance( 90.0f, 100.0f, 0.0f, 0 ), 3 ); // a jump of levels is not held back
+	EXPECT_EQ( levelByDistance( 10.0f, 100.0f, 0.0f, 3 ), 0 );
+	EXPECT_EQ( levelByDistance( 20.0f, 100.0f, 30.0f, 3 ), 0 ); // inside `whole`: always 0
+})
+
+TEST(Region_TheLevelIsAlwaysTheWholeWhereBodiesMoveAndWithNoLoadDistanceItIsTheCoarsest, {
+	EXPECT_EQ( levelByDistance( 90.0f, 100.0f, 95.0f ), 0 ); // inside `whole`
+	EXPECT_EQ( levelByDistance( 95.0f, 100.0f, 95.0f ), 0 ); // as far as `whole` is still inside it
+	EXPECT_EQ( levelByDistance( 96.0f, 100.0f, 95.0f ), 3 );
+	EXPECT_EQ( levelByDistance( 10.0f, 0.0f ), 3 ); // no distance to be near within
+})
+
 TEST(Region_ByDistanceTheNearestViewpointCountsAndARegionWithoutABoxIsMeasuredFromItsAnchor, {
 	Map map;
 	const Id inside = map.add( box( 0, 0, 0, 10, 10, 10 ) );

@@ -163,6 +163,16 @@ void uf::region::scoreByDistance( const Map& map, const uf::stl::vector<Viewpoin
 	});
 }
 
+int uf::region::levelByDistance( float distance, float load, float whole, int previous ) {
+	if ( distance <= whole ) return 0;
+	const float ratio = load > 0.0f ? distance / load : 1.0f;
+	const int level = ratio > 0.775f ? 3 : ratio > 0.548f ? 2 : ratio > 0.316f ? 1 : 0;
+	if ( previous < 0 || previous > 3 || previous == level || load <= 0.0f ) return level;
+	static const float edges[3] = { 0.316f, 0.548f, 0.775f };
+	const float lowest = previous > 0 ? edges[previous - 1] - 0.04f : -1.0f, highest = previous < 3 ? edges[previous] + 0.04f : 1.0e9f;
+	return ratio > lowest && ratio <= highest ? previous : level;
+}
+
 void uf::region::scoreByHops( const Map& map, const uf::stl::vector<Viewpoint>& viewpoints, uint32_t hops, uf::stl::vector<Score>& out, float slack ) {
 	out.clear();
 	uf::stl::vector<uint32_t> reached( map.size(), std::numeric_limits<uint32_t>::max() );

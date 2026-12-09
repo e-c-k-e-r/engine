@@ -120,7 +120,10 @@ namespace {
 					std::lock_guard<std::mutex> guard( changedMutex );
 					storage.changed.spheres.emplace_back( sphereOf( object.previous ) );
 					storage.changed.spheres.emplace_back( sphereOf( object.model ) );
-				} else storage.changed.all = true;
+				} else {
+					std::lock_guard<std::mutex> guard( changedMutex );
+					storage.changed.all = true;
+				}
 				if ( item.follows ) uf::graph::followAmbient( storage.ambientProbes, flat.position, item.ambientAt, item.ambientValid, object );
 			}
 			item.prevStale = moved;
@@ -303,6 +306,8 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	::sweepGraveyard( storage );
 	std::lock_guard<std::mutex> lock(*storage.mutex);
 	bool rebuild = false;
+	::rewriteSets( storage );
+	rebuild = ::rebindBuffers( storage ) || rebuild;
 
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Matrix4f>, joints);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Material>, materials);
@@ -340,6 +345,7 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	rebuild = uf::gi::growLightMasks( storage ) || rebuild;
 #endif
 
+	rebuild = ::rebindBuffers( storage ) || rebuild; // and the ones this tick made bigger
 	if ( rebuild ) requestRebuild( storage );
 
 	return rebuild;

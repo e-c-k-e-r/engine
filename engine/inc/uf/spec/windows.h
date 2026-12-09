@@ -9,4 +9,12 @@
 // Headers
 #include <windows.h>
 
+// these macros interfere with other things, `near` and `far` are no longer usable names
+#ifdef near
+	#undef near
+#endif
+#ifdef far
+	#undef far
+#endif
+
 #endif

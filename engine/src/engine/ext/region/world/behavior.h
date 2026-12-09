@@ -46,6 +46,7 @@ namespace ext {
 					float keep = -1.0f;
 					uint32_t budget = 1;
 					uint32_t nodes = 6;
+					float ms = 0.0f;
 				} entities;
 				bool stream = false;
 				struct {
@@ -68,7 +69,9 @@ namespace ext {
 			uf::region::Streamer worldStreamer;
 			uf::region::Map drawMap;
 			uf::stl::vector<uf::stl::vector<uf::region::Id>> drawRooms;
+			uf::stl::vector<int8_t> drawLevels;
 			size_t drawCount = 0;
+			bool warnedStream = false;
 			size_t orphans = 0; // how many of them no room has any of
 			uf::region::Streamer entityStreamer;
 			uf::stl::vector<uint8_t> removed;
@@ -84,6 +87,8 @@ namespace ext {
 				size_t taken = 0, brought = 0, refused = 0; // regions
 				size_t kept = 0, bytes = 0; // records, and what they are
 				double worst = 0.0, total = 0.0;
+				double worstNode = 0.0;
+				uf::stl::string worstName; // and which
 				size_t made = 0; // nodes made again
 			} entityStats;
 			size_t holdUid = 0;

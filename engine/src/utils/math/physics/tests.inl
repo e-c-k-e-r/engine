@@ -1977,8 +1977,26 @@ TEST(PhysicsActivity_WakingAStillStaticBodyKeepsTheBvh, {
 	EXPECT_TRUE( world.staticBvh.dirty );
 })
 
-// a frozen body (see uf::physics::freeze) has no mass for as long, and nothing wakes it or moves it: not a force, not a body that touches it, not the island it was in; thawed it has its mass again, at rest
-// What a mesh that is to give up its data is asked: whether a body has it for its collider
+// a frozen body has no mass, nothing wakes or moves it, thawed it has its mass again
+TEST(PhysicsBroadphase_ABvhThatIsDirtyIsRebuiltWithoutReadingBodiesItsIndicesAreNotOf, {
+	pod::World world;
+	uf::Object a, b, c;
+	auto& bodyA = uf::physics::create( world, a, pod::Sphere{ 0.5f }, 1.0f );
+	auto& bodyB = uf::physics::create( world, b, pod::Sphere{ 0.5f }, 1.0f );
+	auto& bodyC = uf::physics::create( world, c, pod::Sphere{ 0.5f }, 1.0f );
+	bodyA.transform->position = { 0, 0, 0 }; bodyB.transform->position = { 5, 0, 0 }; bodyC.transform->position = { 10, 0, 0 };
+	for ( auto* body : { &bodyA, &bodyB, &bodyC } ) body->bounds = impl::computeAABB( *body );
+	uf::stl::vector<pod::PhysicsBody*> three = { &bodyA, &bodyB, &bodyC };
+	pod::BVH bvh;
+	impl::buildBroadphaseBVH( bvh, three, 1, false, false );
+	EXPECT_FALSE( bvh.indices.empty() );
+	EXPECT_FALSE( bvh.dirty );
+	uf::stl::vector<pod::PhysicsBody*> one = { &bodyA };
+	bvh.dirty = true;
+	EXPECT_TRUE( impl::decideBVHUpdate( bvh, one, uf::physics::settings.bvhUpdatePolicy, 1 ) == pod::BVH::UpdatePolicy::Decision::REBUILD );
+	uf::physics::destroy( a ); uf::physics::destroy( b ); uf::physics::destroy( c );
+})
+
 TEST(PhysicsReferences_ABodyOfAMeshOrAHullIsFoundByTheMeshItHasForItsCollider, {
 	pod::World world;
 	uf::Object object, hullObject, sphere;

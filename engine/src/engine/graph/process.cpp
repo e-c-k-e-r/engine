@@ -80,9 +80,10 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 	// query materials if culling needs to be disabled
 	if ( entityName != "worldspawn" ) {
 		for ( auto& primitive : primitives ) {
+			// a draw's material is its place in the storage's, made from the graph's own index by `process`, see uf::graph::imageOf
 			auto materialID = primitive.instance.materialID;
-			if ( 0 <= materialID && materialID <= graph.materials.size() ) {
-				auto& materialName = graph.materials[materialID];
+			if ( 0 <= materialID && materialID < (int32_t) storage.materials.keys.size() ) {
+				auto& materialName = storage.materials.keys[materialID];
 				auto& material = storage.materials[materialName];
 				if ( material.modeCull == pod::Material::CullMode::NONE ) {
 					tag["renderer"]["cull mode"] = "none";
@@ -803,8 +804,8 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			auto& primitives = storage.primitives.map[graph.primitives[node.mesh]];
 			for ( auto& primitive : primitives ) {
 				auto materialID = primitive.instance.materialID;
-				if ( 0 <= materialID && materialID <= graph.materials.size() ) {
-					auto& materialName = graph.materials[materialID];
+				if ( 0 <= materialID && materialID < (int32_t) storage.materials.keys.size() ) {
+					auto& materialName = storage.materials.keys[materialID];
 					// attach trigger script + physics body
 					if ( materialName == "tools/toolstrigger" ) {
 						loadJson["assets"].emplace_back("ent://scripts/valve/trigger.lua");

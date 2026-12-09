@@ -163,6 +163,8 @@ namespace ext {
 			DescriptorSets& getDescriptorSet( const GraphicDescriptor& descriptor );
 			const DescriptorSets& getDescriptorSet( const GraphicDescriptor& descriptor ) const;
 			size_t updateDescriptorSets( const uf::stl::string& pipeline, const uf::stl::vector<Shader::Metadata::Definition>& filter = {} );
+			// rewrite every set of every pipeline from what the graphic holds now, returns how many
+			size_t updateAllDescriptorSets();
 			
 			void record( VkCommandBuffer commandBuffer, size_t pass = 0, size_t draw = 0, size_t offset = 0 ) const;
 			void record( VkCommandBuffer commandBuffer, const GraphicDescriptor& descriptor, size_t pass = 0, size_t draw = 0, size_t offset = 0 ) const;

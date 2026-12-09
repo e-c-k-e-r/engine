@@ -94,12 +94,13 @@ namespace uf {
 		bool UF_API dynamicFrozen( const pod::Vector3f& eye, bool warm );
 		// dynamic instances as the voxelizing pass reads them (count, total triangles, then per instance)
 		bool UF_API dynamics( pod::Graph::Storage& storage, const uf::stl::vector<uint32_t>& instances, const uf::stl::vector<uint32_t>& triangles );
-		// The static surfaces of a graph (the nodes of its world, `worldspawn`, and any that say `gi.static` in their metadata) as they are loaded now: for each slice of the partition the mesh is cut by (the `auxID`
-		// of its draws), the grid of the triangles of its draws that are loaded, in the world, with their shading normals and the indices of their materials in the scene's (the grids are of the size
-		// `engine.scenes.gi.voxel` and band `engine.scenes.gi.band`). A slice is made again when its draws are not the ones it was made of, and dropped when it has none: so a graph that streams has what it has loaded.
-		// Of the one mesh `meshID` is (what is called when a graph has loaded or changed one: they come after the graph is processed), or of every mesh of the graph when it is -1. Nothing is done unless
-		// `engine.scenes.gi.static` is set. Returns how many slices were made again or dropped.
-		size_t UF_API meshChanged( pod::Graph& graph, int32_t meshID = -1 );
+		// grid of the static triangles per slice of the partition, as loaded now
+		size_t UF_API meshChanged( pod::Graph& graph, int32_t meshID = -1, double budgetMs = 0.0 );
+		// only triangles within `engine.scenes.gi.reach` of the eye are gridded (0 = no limit)
+		// rebuilt for the eye over the frames that follow, `budgetMs` of each
+		size_t UF_API follow( pod::Graph& graph, const pod::Vector3f& eye, double budgetMs = 8.0 );
+		// `engine.scenes.gi.reach`, in metres (0: the grid is not limited to what is near the eye)
+		float UF_API reach();
 		// slices a graph made (by token) or one node's, taken out of the grid on release
 		size_t UF_API dropSlices( pod::Graph::Storage& storage, uint32_t token, int32_t node = -1 );
 		// whether a material's draws are there for light: masked/blended with no albedo texture and alpha under cutoff is not (tool brushes)

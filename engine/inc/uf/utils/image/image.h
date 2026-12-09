@@ -45,6 +45,8 @@ namespace uf {
 		pod::Image UF_API replace( const pod::Image&, const pod::Image::pixel_t& from, const pod::Image::pixel_t& to );
 		pod::Image UF_API subImage( const pod::Image&, const pod::Vector2ui& start, const pod::Vector2ui& end );
 		pod::Image UF_API scale( const pod::Image&, const pod::Vector2ui& size, const uf::stl::string& = "nearest" );
+		// halve each side (min 1), 2x2 mean, 8 bit channels only
+		pod::Image UF_API halve( const pod::Image& );
 	}
 }
 

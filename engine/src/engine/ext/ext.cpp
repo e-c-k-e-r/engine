@@ -854,11 +854,13 @@ void UF_API uf::tick() {
 		UF_PROFILE_ZONE("scene tick");
 		uf::scene::tick();
 	}
+#if UF_USE_VULKAN
 	/* The TLAS holds the matrices that the graph just made for the objects the frame draws: ticked with the scene it held the ones of the frame before, where a crate that moves is drawn in one place and its shadows are of another */ {
 		UF_PROFILE_ZONE("raytrace tick");
 		auto& scene = uf::scene::getCurrentScene();
 		if ( uf::renderer::settings::pipelines::rt && scene.hasComponent<ext::RayTraceSceneBehavior::Metadata>() ) ext::RayTraceSceneBehavior::tick( scene );
 	}
+#endif
 	/* Start the async physics steps (they run while the renderer ticks) */ {
 		UF_PROFILE_ZONE("physics dispatch");
 		uf::physics::dispatch();
