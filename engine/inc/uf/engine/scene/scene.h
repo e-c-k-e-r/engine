@@ -58,7 +58,7 @@ namespace uf {
 
 		// behavior whose tick can sleep on one of the entity's channels (uf::Component::sleepChannels)
 		// sleepAt( channel, token ) with the token read at the start, until entity.wake()
-		enum SleepChannel : size_t { SLEEP_OBJECT = 0, SLEEP_LUA = 1, SLEEP_AUDIO = 2, SLEEP_LIGHT = 3, SLEEP_GRAPH = 4 };
+		enum SleepChannel : size_t { SLEEP_OBJECT = 0, SLEEP_LUA = 1, SLEEP_AUDIO = 2, SLEEP_LIGHT = 3, SLEEP_GRAPH = 4, SLEEP_NAV = 5 };
 		void UF_API registerSleeper( void (*tick)( uf::Object& ), size_t channel );
 
 		Scene& UF_API getCurrentScene();

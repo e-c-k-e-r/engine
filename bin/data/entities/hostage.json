@@ -1,0 +1,18 @@
+{
+	"type": "Object",
+	"name": "Hostage",
+	// a hostage of a Source map (the importer says which of the game's four characters: its model is an asset of the node): HL2's rig, standing in its idle and walking where the navigation mesh says (see ext::NavAgentBehavior)
+	"import": "/model.json",
+	"behaviors": [ "NavAgentBehavior" ],
+	"metadata": {
+		"graph": {
+			"key": "Hostage",
+			"exporter": { "enabled": false, "unwrap": false, "optimize": false },
+			"baking": { "enabled": false },
+			"renderer": { "skinned": true },
+			"valve": { "animations": [ "idle_subtle", "walk_all" ] },
+			"animations": { "animation": "idle_subtle", "speed": 1.0 }
+		},
+		"agent": { "speed": 1.4, "turn": 6, "arrive": 0.3, "idle": "idle_subtle", "walk": "walk_all", "stride": 1.4 }
+	}
+}

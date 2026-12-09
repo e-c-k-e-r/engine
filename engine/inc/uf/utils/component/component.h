@@ -38,7 +38,7 @@ namespace uf {
 		void componentsChanged() { ++m_revision; wake(); }
 		// what happened to this entity since its behaviors last looked, a token that wakes them
 	public:
-		static constexpr size_t sleepChannels = 5;
+		static constexpr size_t sleepChannels = 6;
 		struct WakeToken;
 		class UF_API WakeQueue {
 		public:
@@ -52,7 +52,7 @@ namespace uf {
 		};
 		struct WakeToken {
 			std::atomic<uint32_t> value{ 0 };
-			uint32_t sleptAt[sleepChannels] = { (uint32_t) -1, (uint32_t) -1, (uint32_t) -1, (uint32_t) -1, (uint32_t) -1 };
+			uint32_t sleptAt[sleepChannels] = { (uint32_t) -1, (uint32_t) -1, (uint32_t) -1, (uint32_t) -1, (uint32_t) -1, (uint32_t) -1 };
 			// scheduler state: a parked entity is skipped until wake() queues it in `parkedIn`, `slot` is its place
 			mutable std::atomic<WakeQueue*> parkedIn{ NULL };
 			mutable uint32_t slot = (uint32_t) -1;

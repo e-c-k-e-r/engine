@@ -1726,6 +1726,7 @@ namespace impl {
 
 			// parse model
 			auto model = metadata["model"].as<uf::stl::string>();
+			if ( classname == "hostage_entity" ) model.clear();
 			if ( model.length() > 4 && model.ends_with(".mdl") && origin != "" ) impl::attachAmbient( context, node.metadata, impl::str2vec<pod::Vector3f>( origin ) );
 			if ( classname == "worldspawn" ) {
 				node.mesh = context.modelToMesh[0]; // implicitly bind to model 0
@@ -2053,6 +2054,11 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	auto pakfileMount = uf::vfs::mount( ext::zlib::createZipMount(FMT_FORMAT("pakfile://{}", filename), context.pakfile, 1000 ), true );
 
 	impl::loadCubemaps( graph, storage, context, impl::mapNameOf( filename ) );
+	// game's navigation mesh from the VPKs, read by the scene's navigation behavior (see ext::NavBehavior)
+	{
+		const auto nav = FMT_FORMAT( "valve://maps/{}.nav", impl::mapNameOf( filename ) );
+		if ( uf::io::exists( nav ) ) graph.metadata["nav"]["file"] = nav;
+	}
 	impl::readMaterials( graph, storage, context );
 	auto faceLightmaps = impl::readLightmaps( context );
 	impl::readEntities( graph, context );

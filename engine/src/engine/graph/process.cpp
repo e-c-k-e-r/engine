@@ -743,6 +743,10 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 				node.metadata["physics"]["type"] = "bounding box";
 			}
 		}
+		else if ( node.name == "hostage_entity" ) {
+			loadJson["imports"].emplace_back("ent://hostage.json");
+			loadJson["assets"].emplace_back( FMT_FORMAT( "valve://models/characters/hostage_0{}.mdl", 1 + node.index % 4 ) );
+		}
 		// bind breakable
 		else if ( node.name == "func_breakable" || node.name.starts_with("breakable_") ) {
 			loadJson["assets"].emplace_back("ent://scripts/valve/breakable.lua");
