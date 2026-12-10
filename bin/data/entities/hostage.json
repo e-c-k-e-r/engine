@@ -13,6 +13,6 @@
 			"valve": { "animations": [ "idle_subtle", "walk_all" ] },
 			"animations": { "animation": "idle_subtle", "speed": 1.0 }
 		},
-		"agent": { "speed": 1.4, "turn": 6, "arrive": 0.3, "idle": "idle_subtle", "walk": "walk_all", "stride": 1.4 }
+		"agent": { "speed": 1.4, "turn": 6, "arrive": 0.3, "idle": "idle_subtle", "walk": "walk_all", "stride": 1.7 }
 	}
 }

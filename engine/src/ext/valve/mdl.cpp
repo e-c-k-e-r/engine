@@ -999,7 +999,15 @@ namespace impl {
 				const int32_t flags = animAt<int32_t>( file.mdl, seq + 12 );
 				if ( flags & 0x0004 ) continue;
 				const int32_t blendIndex = animAt<int32_t>( file.mdl, seq + 60 );
-				const int32_t animdesc = animAt<int16_t>( file.mdl, seq + blendIndex );
+				// a sequence blended over one or two pose parameters is a grid of animations: play where they are 0 (forwards, the middle), not the grid's first corner (backwards)
+				const int32_t groups[2] = { std::max( 1, animAt<int32_t>( file.mdl, seq + 68 ) ), std::max( 1, animAt<int32_t>( file.mdl, seq + 72 ) ) };
+				int32_t pick[2] = { 0, 0 };
+				for ( int k = 0; k < 2; ++k ) {
+					const float start = animAt<float>( file.mdl, seq + 84 + 4 * k ), end = animAt<float>( file.mdl, seq + 92 + 4 * k );
+					if ( groups[k] > 1 && end > start ) pick[k] = (int32_t) std::lround( std::clamp( ( 0.0f - start ) / ( end - start ), 0.0f, 1.0f ) * float( groups[k] - 1 ) );
+				}
+				const int32_t blend = pick[0] + pick[1] * groups[0];
+				const int32_t animdesc = animAt<int16_t>( file.mdl, seq + blendIndex + 2 * blend );
 				if ( animdesc < 0 || animdesc >= file.animdescs ) continue;
 				const int64_t desc = file.animdescIndex + (int64_t) animdesc * 100;
 				const int32_t frames = animAt<int32_t>( file.mdl, desc + 16 ), descFlags = animAt<int32_t>( file.mdl, desc + 12 );

@@ -27,6 +27,8 @@ namespace ext {
 			// mesh made of the physics world (`nav build`), kept until `nav use generated`
 			uf::nav::Mesh generated;
 			std::shared_ptr<uf::nav::Builder> builder;
+			bool autoBuilt = false;
+			uint32_t waited = 0;
 			struct {
 				float height = 1.8f, radius = 0.3f, step = 0.45f, slope = 0.7f;
 				float top = 0.0f, bottom = 0.0f;

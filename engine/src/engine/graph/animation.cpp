@@ -159,16 +159,16 @@ namespace {
 
 namespace {
 	// puts the nodes where an animation has them at its time, finding the keys it is between instead of walking all of them like the queue
-	void sample( pod::Graph& graph, pod::Animation& animation ) {
+	void sample( pod::Graph& graph, pod::Animation& animation, float time ) {
 		for ( auto& channel : animation.channels ) {
 			if ( !::validNode( graph, channel.node ) || channel.sampler >= animation.samplers.size() ) continue;
 			auto& sampler = animation.samplers[channel.sampler];
 			const size_t count = std::min( sampler.inputs.size(), sampler.outputs.size() );
 			if ( count == 0 || sampler.interpolator != "LINEAR" ) continue;
-			size_t hi = count > 1 ? std::clamp<size_t>( std::upper_bound( sampler.inputs.begin(), sampler.inputs.begin() + count, animation.cur ) - sampler.inputs.begin(), 1, count - 1 ) : 0;
+			size_t hi = count > 1 ? std::clamp<size_t>( std::upper_bound( sampler.inputs.begin(), sampler.inputs.begin() + count, time ) - sampler.inputs.begin(), 1, count - 1 ) : 0;
 			const size_t lo = hi > 0 ? hi - 1 : 0;
 			const float span = sampler.inputs[hi] - sampler.inputs[lo];
-			const float a = span > 0.0f ? std::clamp( ( animation.cur - sampler.inputs[lo] ) / span, 0.0f, 1.0f ) : 0.0f;
+			const float a = span > 0.0f ? std::clamp( ( time - sampler.inputs[lo] ) / span, 0.0f, 1.0f ) : 0.0f;
 			auto& transform = graph.nodes[channel.node].transform;
 			if ( channel.path == "translation" ) transform.position = uf::vector::mix( sampler.outputs[lo], sampler.outputs[hi], a );
 			else if ( channel.path == "rotation" ) transform.orientation = uf::quaternion::normalize( uf::quaternion::slerp( sampler.outputs[lo], sampler.outputs[hi], a ) );
@@ -192,7 +192,7 @@ namespace {
 			auto& animation = it->second;
 			animation.cur += delta * player.speed;
 			if ( animation.end > 0.0f ) animation.cur = player.loop ? std::fmod( animation.cur, animation.end ) : std::min( animation.cur, animation.end );
-			::sample( graph, animation );
+			::sample( graph, animation, animation.cur );
 			if ( 0 <= player.skin && player.skin < (int32_t) graph.skins.size() ) storage.skins[graph.skins[player.skin]].settled = false;
 		}
 	}
@@ -300,9 +300,12 @@ void uf::graph::updateAnimation( pod::Graph& graph, float delta ) {
 	{ UF_PROFILE_ZONE("graph: sample");
 		uf::stl::string name = graph.sequence.front();
 		pod::Animation* animation = &storage.animations.map[name]; // &graph.animations[name];
-		animation->cur += delta * graph.settings.animations.speed; // * graph.settings.animations.override.speed;
-		if ( animation->end < animation->cur ) {
-			animation->cur = graph.settings.animations.loop ? animation->cur - animation->end : 0;
+		// own time, `cur` is the animation's and would be shared by graphs playing it by name
+		auto& time = graph.settings.animations.time;
+		if ( graph.settings.animations.timed != name ) { graph.settings.animations.timed = name; time = 0.0f; }
+		time += delta * graph.settings.animations.speed; // * graph.settings.animations.override.speed;
+		if ( animation->end < time ) {
+			time = graph.settings.animations.loop ? time - animation->end : 0;
 			// go-to next animation
 			if ( !graph.settings.animations.loop ) {
 				// unload
@@ -316,13 +319,15 @@ void uf::graph::updateAnimation( pod::Graph& graph, float delta ) {
 				}
 				name = graph.sequence.front();
 				animation = &storage.animations.map[name]; // &graph.animations[name];
+				graph.settings.animations.timed = name; time = 0.0f;
 			}
 		}
+		animation->cur = time;
 
 		// load animation data
 		// if ( animation->channels.empty() || animation->samplers.empty() ) ::loadAnimation( graph, name );
 
-		::sample( graph, *animation );
+		::sample( graph, *animation, time );
 		goto UPDATE;
 	}
 OVERRIDE:

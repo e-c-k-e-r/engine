@@ -320,7 +320,7 @@ bool uf::nav::Builder::advance( const Floors& floors, const Blocked& blocked, do
 	}
 	return m_phase == 2;
 }
-void uf::nav::Builder::finish( Mesh& out, const uf::stl::vector<pod::Vector3f>& seeds ) const {
+void uf::nav::Builder::finish( Mesh& out, const uf::stl::vector<pod::Vector3f>& seeds, const Regions& regions ) const {
 	out = Mesh();
 	if ( m_phase < 2 ) return;
 	const size_t count = m_nodes.size();
@@ -340,12 +340,15 @@ void uf::nav::Builder::finish( Mesh& out, const uf::stl::vector<pod::Vector3f>& 
 			for ( uint32_t n = m_first[column]; n < m_first[column + 1]; ++n ) { const float d = std::abs( m_nodes[n].y - seed.y ); if ( d < bestDistance ) { bestDistance = d; best = (int32_t) n; } }
 			if ( best >= 0 && !keep[best] ) { keep[best] = 1; stack.push_back( (uint32_t) best ); }
 		}
+		if ( stack.empty() ) std::fill( keep.begin(), keep.end(), 1 );
 		while ( !stack.empty() ) {
 			const uint32_t n = stack.back(); stack.pop_back();
 			for ( int32_t m : { m_nodes[n].east, m_nodes[n].north } ) if ( 0 <= m && !keep[m] ) { keep[m] = 1; stack.push_back( (uint32_t) m ); }
 			for ( uint32_t m : back[n] ) if ( !keep[m] ) { keep[m] = 1; stack.push_back( m ); }
 		}
 	}
+	uf::stl::vector<int32_t> place( count, -1 );
+	if ( regions ) for ( uint32_t n = 0; n < count; ++n ) { if ( !keep[n] ) continue; const size_t column = columnOf( n ); place[n] = regions( m_x0 + ( column % m_width + 0.5f ) * cell, m_z0 + ( column / m_width + 0.5f ) * cell ); }
 	// rectangles: from the first free cell east while linked and flat, then north while every cell of the row is, linked to the one before and the row below
 	uf::stl::vector<int32_t> area( count, -1 );
 	for ( uint32_t n = 0; n < count; ++n ) {
@@ -353,7 +356,7 @@ void uf::nav::Builder::finish( Mesh& out, const uf::stl::vector<pod::Vector3f>& 
 		const size_t column = columnOf( n );
 		const int32_t ix = (int32_t) ( column % m_width ), iz = (int32_t) ( column / m_width );
 		const float reference = m_nodes[n].y;
-		auto fits = [&]( int32_t m ) { return 0 <= m && keep[m] && area[m] < 0 && std::abs( m_nodes[m].y - reference ) <= m_settings.flat; };
+		auto fits = [&]( int32_t m ) { return 0 <= m && keep[m] && area[m] < 0 && place[m] == place[n] && std::abs( m_nodes[m].y - reference ) <= m_settings.flat; };
 		uf::stl::vector<uint32_t> row = { n };
 		while ( fits( m_nodes[row.back()].east ) ) row.push_back( (uint32_t) m_nodes[row.back()].east );
 		uf::stl::vector<uf::stl::vector<uint32_t>> rows = { row };
@@ -371,6 +374,7 @@ void uf::nav::Builder::finish( Mesh& out, const uf::stl::vector<pod::Vector3f>& 
 		for ( auto& r : rows ) for ( uint32_t m : r ) { area[m] = (int32_t) out.areas.size(); sum += m_nodes[m].y; ++cells; }
 		Area made;
 		made.key = (uint32_t) out.areas.size() + 1;
+		made.place = place[n];
 		made.x0 = m_x0 + ix * cell; made.x1 = made.x0 + row.size() * cell;
 		made.z0 = m_z0 + iz * cell; made.z1 = made.z0 + rows.size() * cell;
 		for ( float& y : made.y ) y = sum / cells;

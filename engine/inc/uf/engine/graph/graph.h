@@ -73,6 +73,8 @@ namespace pod {
 			struct {
 				bool loop = true;
 				float speed = 1;
+				float time = 0;
+				uf::stl::string timed;
 				struct {
 					float a = -std::numeric_limits<float>::max();
 					float speed = 1 / 0.125f;

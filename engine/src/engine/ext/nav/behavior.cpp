@@ -1,3 +1,4 @@
+#include <array>
 #include "behavior.h"
 
 #include <uf/engine/graph/graph.h>
@@ -54,6 +55,22 @@ namespace {
 		auto* host = uf::Entity::find( metadata.host );
 		return host && host->hasComponent<pod::Graph>() ? host->getComponent<pod::Graph>().metadata["nav"]["mesh"].as<uf::stl::string>( "" ) : uf::stl::string();
 	}
+	// places the graph says its world has (`graph.metadata.nav.places`), the first that has the point wins
+	struct Places { uf::stl::vector<uf::stl::string> names; uf::stl::vector<std::array<float, 4>> rects; uf::stl::vector<int32_t> of; };
+	Places placesOf( const ext::NavBehavior::Metadata& metadata ) {
+		Places places;
+		auto* host = uf::Entity::find( metadata.host );
+		if ( !host || !host->hasComponent<pod::Graph>() ) return places;
+		auto& list = host->getComponent<pod::Graph>().metadata["nav"]["places"];
+		for ( size_t i = 0; i < list.size(); ++i ) {
+			const auto name = list[i]["name"].as<uf::stl::string>( "" );
+			auto& rects = list[i]["rects"];
+			if ( name.empty() ) continue;
+			places.names.emplace_back( name );
+			for ( size_t r = 0; r < rects.size(); ++r ) { places.rects.push_back( { rects[r][0].as<float>( 0.0f ), rects[r][1].as<float>( 0.0f ), rects[r][2].as<float>( 0.0f ), rects[r][3].as<float>( 0.0f ) } ); places.of.push_back( (int32_t) places.names.size() - 1 ); }
+		}
+		return places;
+	}
 	bool load( ext::NavBehavior::Metadata& metadata ) {
 		metadata.loaded.clear(); metadata.error.clear(); metadata.mesh = uf::nav::Mesh();
 		if ( metadata.settings.file.empty() ) return false;
@@ -100,10 +117,13 @@ namespace {
 		for ( auto& step : path.steps ) out << "  " << ( step.kind == uf::nav::LADDER ? "ladder " : "walk   " ) << step.at.x << " " << step.at.y << " " << step.at.z << " (area " << step.area << ")\n";
 		return out.str();
 	}
-	// what `nav build` asks of the physics world: the floors that a body can stand on at a place (a floor that is not too steep, with room over it and about it), and whether it can go from one point to another
+	// what `nav build` asks of physics: standable floors at a place, and whether one point reaches another
+	bool isDoor( const pod::PhysicsBody* body ) {
+		return body && body->object && body->object->hasComponent<uf::Serializer>() && body->object->getComponent<uf::Serializer>().contains( "door" );
+	}
 	bool rayHits( const pod::Vector3f& at, const pod::Vector3f& direction, float distance ) {
 		const auto hit = uf::physics::rayCast( pod::Ray{ at, direction }, uf::physics::getWorld(), NULL, distance, pod::Collider::CATEGORY_STATIC );
-		return hit.hit && hit.contact.penetration < distance;
+		return hit.hit && hit.contact.penetration < distance && !isDoor( hit.body );
 	}
 	void floorsAt( const ext::NavBehavior::Metadata& metadata, float x, float z, uf::stl::vector<float>& floors ) {
 		auto& body = metadata.build;
@@ -113,7 +133,7 @@ namespace {
 			if ( !hit.hit || hit.contact.penetration >= y - body.bottom ) break;
 			const float floor = y - hit.contact.penetration;
 			y = floor - 0.05f;
-			if ( std::abs( hit.contact.normal.y ) < body.slope ) continue;
+			if ( isDoor( hit.body ) || std::abs( hit.contact.normal.y ) < body.slope ) continue;
 			if ( rayHits( { x, floor + 0.02f, z }, { 0, 1, 0 }, body.height ) ) continue; // no room over it
 			bool wall = false;
 			for ( int d = 0; d < 8 && !wall; ++d ) {
@@ -186,9 +206,9 @@ namespace {
 	uf::stl::string describe( ext::NavBehavior::Metadata& metadata, const uf::stl::vector<uf::stl::string>& arguments ) {
 		auto number = []( const uf::stl::string& text ) { return (float) std::strtod( text.c_str(), NULL ); };
 		std::ostringstream out;
-		if ( metadata.mesh.areas.empty() ) return metadata.error.empty() ? "no navigation mesh" : uf::stl::string( "no navigation mesh: " ) + metadata.error;
-		const pod::Vector3f origin = originOf( metadata );
 		const auto sub = arguments.empty() ? uf::stl::string() : arguments[0];
+		if ( metadata.mesh.areas.empty() && sub != "build" && sub != "use" ) return metadata.error.empty() ? "no navigation mesh (`nav build` makes one of the physics world)" : uf::stl::string( "no navigation mesh: " ) + metadata.error;
+		const pod::Vector3f origin = originOf( metadata );
 		if ( sub.empty() ) {
 			pod::Vector3f lo, hi; metadata.mesh.bounds( lo, hi );
 			out << metadata.loaded << ": " << metadata.mesh.areas.size() << " areas, " << metadata.mesh.links() << " links, " << metadata.mesh.places.size() << " places; from " << lo.x << " " << lo.y << " " << lo.z << " to " << hi.x << " " << hi.y << " " << hi.z << " (the map's own space, at " << origin.x << " " << origin.y << " " << origin.z << ") draw=" << ( metadata.settings.debug.draw ? "on" : "off" ) << "\n";
@@ -287,23 +307,40 @@ void ext::NavBehavior::tick( uf::Object& self ) {
 		else metadata.settings.file = graphMetadata["nav"]["file"].as<uf::stl::string>( "" );
 	}
 	if ( metadata.loaded != metadata.settings.file && metadata.error.empty() && !metadata.settings.file.empty() ) load( metadata );
+	// a made world has no game nav file, build the mesh from the physics world (`nav.build` is cell size in metres)
+	if ( graphed && !metadata.builder && !metadata.autoBuilt && metadata.mesh.areas.empty() && metadata.settings.file.empty() && ++metadata.waited >= 90 ) {
+		const float cell = host->getComponent<pod::Graph>().metadata["nav"]["build"].as<float>( 0.0f );
+		pod::Vector3f lo, hi;
+		if ( cell > 0.0f && worldBox( metadata, lo, hi ) ) { metadata.autoBuilt = true; startBuild( metadata, std::max( cell, 0.1f ), lo, hi ); }
+		else if ( cell <= 0.0f ) metadata.autoBuilt = true; // it was not asked
+	}
 	if ( metadata.builder ) {
 		const bool done = metadata.builder->advance( [&]( float x, float z, uf::stl::vector<float>& floors ) { floorsAt( metadata, x, z, floors ); }, [&]( const pod::Vector3f& a, const pod::Vector3f& b ) { return blockedBetween( metadata, a, b ); }, 4.0 );
 		if ( done ) {
 			uf::stl::vector<pod::Vector3f> seeds;
 			seeds.push_back( controllerAt() );
+			if ( auto* host = uf::Entity::find( metadata.host ); host && host->hasComponent<pod::Graph>() ) {
+				auto& list = host->getComponent<pod::Graph>().metadata["nav"]["seeds"];
+				for ( size_t i = 0; i < list.size(); ++i ) seeds.push_back( { list[i][0].as<float>( 0.0f ), list[i][1].as<float>( 0.0f ), list[i][2].as<float>( 0.0f ) } );
+			}
 			for ( auto* entity : uf::scene::getCurrentScene().getGraph() ) if ( entity->hasComponent<ext::NavAgentBehavior::Metadata>() ) seeds.push_back( uf::transform::flatten( entity->getComponent<pod::Transform<>>() ).position );
 			const pod::Vector3f origin = originOf( metadata );
 			for ( auto& seed : seeds ) seed = seed - origin;
-			metadata.builder->finish( metadata.generated, seeds );
+			const auto places = placesOf( metadata );
+			metadata.builder->finish( metadata.generated, seeds, places.names.empty() ? uf::nav::Builder::Regions() : uf::nav::Builder::Regions( [&]( float x, float z ) {
+				for ( size_t i = 0; i < places.rects.size(); ++i ) if ( places.rects[i][0] <= x && x < places.rects[i][2] && places.rects[i][1] <= z && z < places.rects[i][3] ) return places.of[i];
+				return -1;
+			} ) );
+			metadata.generated.places = places.names;
 			UF_MSG_INFO( "Nav: generated {} areas, {} links from {} cells in {:.1f} s", metadata.generated.areas.size(), metadata.generated.links(), metadata.builder->cells(), uf::time::current - metadata.build.started );
 			metadata.builder.reset();
+			if ( metadata.mesh.areas.empty() && metadata.autoBuilt ) { metadata.mesh = metadata.generated; metadata.loaded = "generated"; metadata.shown = {}; } // the world's own
 		}
 		this->stayAwake( uf::scene::SLEEP_NAV );
 		return;
 	}
 	if ( metadata.settings.debug.draw && !metadata.mesh.areas.empty() ) { drawMesh( metadata ); this->stayAwake( uf::scene::SLEEP_NAV ); return; }
-	if ( !metadata.mesh.areas.empty() || !metadata.error.empty() || ( graphed && metadata.settings.file.empty() ) ) this->sleepAt( uf::scene::SLEEP_NAV, token ); else this->stayAwake( uf::scene::SLEEP_NAV );
+	if ( !metadata.mesh.areas.empty() || !metadata.error.empty() || ( graphed && metadata.settings.file.empty() && metadata.autoBuilt ) ) this->sleepAt( uf::scene::SLEEP_NAV, token ); else this->stayAwake( uf::scene::SLEEP_NAV );
 }
 static uf::StaticInitialization NavBehaviorSleeper( []{ uf::scene::registerSleeper( &ext::NavBehavior::tick, uf::scene::SLEEP_NAV ); } );
 void ext::NavBehavior::render( uf::Object& self ){}

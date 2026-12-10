@@ -263,6 +263,7 @@ uf::asset::Payload uf::asset::resolveToPayload( const uf::stl::string& uri, cons
 		{ "bsp",  	uf::asset::Type::GRAPH },
 		{ "mdl",  	uf::asset::Type::GRAPH },
 		{ "mis",  	uf::asset::Type::GRAPH },
+		{ "town", 	uf::asset::Type::GRAPH },
 	};
 
 	payload.filename = uri;

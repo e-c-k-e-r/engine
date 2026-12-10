@@ -102,8 +102,9 @@ namespace uf {
 			// at most `budgetMs` of the work (at least a row); true when there is no more of it
 			bool advance( const Floors& floors, const Blocked& blocked, double budgetMs = 4.0 );
 			float progress() const; // 0 to 1
-			// the rectangles and their links; only what can be got to from the `seeds` (a point of each floor that is walked: where the characters are), all of it when there are none
-			void finish( Mesh& out, const uf::stl::vector<pod::Vector3f>& seeds = {} ) const;
+			// rectangles and links reachable from `seeds`, each tagged with its `place` from `regions`
+			typedef std::function<int32_t( float x, float z )> Regions;
+			void finish( Mesh& out, const uf::stl::vector<pod::Vector3f>& seeds = {}, const Regions& regions = Regions() ) const;
 			size_t cells() const { return m_nodes.size(); }
 		private:
 			struct Node { float y = 0; int32_t east = -1, north = -1; };

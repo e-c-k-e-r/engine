@@ -149,6 +149,23 @@ TEST(GraphPose_APosedSkinMakesItsJointsOnceAndAgainWhenToldItMoved, {
 	EXPECT_NEAR( point.x, 0.0f, 1.0e-4f ); EXPECT_NEAR( point.y, 2.0f, 1.0e-4f );
 })
 
+TEST(GraphAnimation_GraphsThatPlayTheSameAnimationEachGoThroughItAtItsOwnTimeAndNotAsManyTimesAsFast, {
+	Creature a, b;
+	a.holder.storage.skins = b.holder.storage.skins;
+	b.graph.storage = &a.holder.storage;
+	auto& animation = a.holder.storage.animations["clip"];
+	animation.name = "clip"; animation.end = 1.0f;
+	auto& sampler = animation.samplers.emplace_back();
+	sampler.interpolator = "LINEAR"; sampler.inputs = { 0.0f, 1.0f };
+	sampler.outputs = { pod::Vector4f{ 0, 0, 0, 1 }, pod::Vector4f{ 0, 0, std::sqrt( 0.5f ), std::sqrt( 0.5f ) } };
+	auto& channel = animation.channels.emplace_back();
+	channel.path = "rotation"; channel.node = 2; channel.sampler = 0;
+	for ( auto* graph : { &a.graph, &b.graph } ) { graph->animations.emplace_back( "clip" ); graph->sequence.emplace( "clip" ); graph->settings.animations.loop = true; }
+	for ( int i = 0; i < 15; ++i ) { uf::graph::updateAnimation( a.graph, 1.0f / 60.0f ); uf::graph::updateAnimation( b.graph, 1.0f / 60.0f ); }
+	EXPECT_NEAR( a.graph.settings.animations.time, 0.25f, 1.0e-4f );
+	EXPECT_NEAR( b.graph.settings.animations.time, 0.25f, 1.0e-4f );
+})
+
 TEST(GraphPlayers_AnAnimationPlaysOnTheNodesOfItsSkinAndLoops, {
 	Creature c;
 	c.skin->posed = true;

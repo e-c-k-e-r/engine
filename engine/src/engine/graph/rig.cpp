@@ -348,7 +348,7 @@ namespace {
 		if ( rules == graph.rig.rules.end() ) { chain.latched = false; return false; }
 		for ( auto& rule : rules->second ) {
 			if ( rule.chain != index ) continue;
-			float p = std::clamp( animation->second.cur / animation->second.end, 0.0f, 1.0f );
+			float p = std::clamp( ( graph.settings.animations.timed == graph.sequence.front() ? graph.settings.animations.time : animation->second.cur ) / animation->second.end, 0.0f, 1.0f );
 			if ( rule.end > 1.0f && p < rule.start ) p += 1.0f;
 			float weight = 0.0f;
 			if ( p >= rule.peak && p <= rule.tail ) {

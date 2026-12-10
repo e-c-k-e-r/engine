@@ -527,10 +527,10 @@ TEST(Mdl_AWalkingAnimationSaysWhenEachFootIsDown, {
 		const bool left = rule["chain"].as<uf::stl::string>( "" ) == "lfoot";
 		EXPECT_TRUE( left || rule["chain"].as<uf::stl::string>( "" ) == "rfoot" );
 		EXPECT_EQ( rule["type"].as<int>( 0 ), 3 ); // on the ground
-		EXPECT_NEAR( rule["start"].as<float>( 0 ), left ? 0.964f : 0.429f, 2.0e-3f );
-		EXPECT_NEAR( rule["peak"].as<float>( 0 ), left ? 1.179f : 0.679f, 2.0e-3f );
-		EXPECT_NEAR( rule["tail"].as<float>( 0 ), left ? 1.75f : 1.214f, 2.0e-3f );
-		EXPECT_NEAR( rule["end"].as<float>( 0 ), left ? 1.964f : 1.429f, 2.0e-3f );
+		EXPECT_NEAR( rule["start"].as<float>( 0 ), left ? 0.9333f : 0.4333f, 2.0e-3f );
+		EXPECT_NEAR( rule["peak"].as<float>( 0 ), left ? 1.1667f : 0.6667f, 2.0e-3f );
+		EXPECT_NEAR( rule["tail"].as<float>( 0 ), left ? 1.7f : 1.2f, 2.0e-3f );
+		EXPECT_NEAR( rule["end"].as<float>( 0 ), left ? 1.9333f : 1.4333f, 2.0e-3f );
 	}
 })
 
@@ -597,5 +597,36 @@ TEST(Mdl_AJiggleBoneIsASpringBoneWithTheModelsOwnNumbers, {
 	pod::Vector3f left = uf::vector::decode( spring["axes"]["left"], pod::Vector3f{} ), up = uf::vector::decode( spring["axes"]["up"], pod::Vector3f{} ), forward = uf::vector::decode( spring["axes"]["forward"], pod::Vector3f{} );
 	EXPECT_NEAR( uf::vector::dot( left, up ), 0.0f, 1.0e-5f ); EXPECT_NEAR( uf::vector::dot( up, forward ), 0.0f, 1.0e-5f ); EXPECT_NEAR( uf::vector::dot( left, forward ), 0.0f, 1.0e-5f );
 	EXPECT_LT( uf::vector::dot( uf::vector::cross( up, forward ), left ), 0.0f );
+})
+
+// a walk goes forward, the foot that is down goes back along the body, the one that is up goes forward
+TEST(Mdl_TheWalkAnimationMovesTheFootThatIsDownBackwardsAlongTheBody, {
+	if ( !available() ) return;
+	Model model( "walk_all" );
+	auto& graph = model.graph;
+	graph.metadata["renderer"]["skinned"] = true;
+	uf::graph::metadataChanged( graph );
+	uf::graph::animate( graph, "walk_all" );
+	auto where = [&]( const char* name ) {
+		for ( auto& node : graph.nodes ) if ( node.name == name ) return uf::transform::flatten( node.transform ).position;
+		return pod::Vector3f{ NAN, NAN, NAN };
+	};
+	uf::stl::vector<pod::Vector3f> foot; uf::stl::vector<float> pelvis;
+	for ( int frame = 0; frame < 120; ++frame ) {
+		uf::graph::updateAnimation( graph, 1.0f / 60.0f );
+		if ( frame < 20 ) continue;
+		foot.emplace_back( where( "ValveBiped.Bip01_R_Foot" ) ); pelvis.emplace_back( where( "ValveBiped.Bip01_Pelvis" ).z );
+	}
+	float lowest = 1.0e9f, highest = -1.0e9f;
+	for ( auto& f : foot ) { lowest = std::min( lowest, f.y ); highest = std::max( highest, f.y ); }
+	double down = 0.0, up = 0.0; size_t downFrames = 0, upFrames = 0;
+	for ( size_t i = 1; i < foot.size(); ++i ) {
+		const double along = ( foot[i].z - pelvis[i] ) - ( foot[i - 1].z - pelvis[i - 1] );
+		if ( foot[i].y < lowest + 0.15f * ( highest - lowest ) ) { down += along; ++downFrames; }
+		else if ( foot[i].y > lowest + 0.6f * ( highest - lowest ) ) { up += along; ++upFrames; }
+	}
+	EXPECT_TRUE( downFrames > 5 && upFrames > 5 );
+	EXPECT_LT( down, 0.0 );
+	EXPECT_GT( up, 0.0 );
 })
 #endif

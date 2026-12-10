@@ -11,6 +11,7 @@
 #include <uf/ext/valve/bsp.h>
 #include <uf/ext/valve/mdl.h>
 #include <uf/ext/lgs/mis.h>
+#include <uf/engine/procgen/town_graph.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/math/physics/broadphase/bvh.h>
 
@@ -350,6 +351,8 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 #if UF_USE_LGS
 	if ( extension == "mis" ) return ext::lgs::loadMis( graph, filename, metadata );
 #endif
+
+	if ( extension == "town" ) return uf::procgen::loadTown( graph, filename, metadata );
 
 	const uf::stl::string directory = uf::io::directory( filename ) + "/";
 	uf::Serializer serializer;

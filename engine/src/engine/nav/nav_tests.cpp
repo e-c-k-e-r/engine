@@ -141,6 +141,20 @@ TEST(NavBuilder_AFlatFloorIsOneRectangle, {
 	EXPECT_NEAR( mesh.areas[0].z0, 0.0f, 1.0e-4f ); EXPECT_NEAR( mesh.areas[0].z1, 10.0f, 1.0e-4f );
 })
 
+TEST(NavBuilder_ARectangleIsOfOnePlaceWhereTheWorldSaysWhereItsPlacesAre, {
+	uf::nav::Builder builder( 0, 0, 10, 10 );
+	while ( !builder.advance( flatFloor, NULL, 1.0e9 ) ) {}
+	uf::nav::Mesh mesh;
+	builder.finish( mesh, {}, []( float x, float z ) { return x > 6 && x < 8 && z > 6 && z < 8 ? -1 : ( x < 4 ? 0 : 1 ); } );
+	EXPECT_TRUE( mesh.areas.size() > 3 );
+	for ( auto& area : mesh.areas ) {
+		const pod::Vector3f c = area.centre();
+		const int32_t want = c.x > 6 && c.x < 8 && c.z > 6 && c.z < 8 ? -1 : ( c.x < 4 ? 0 : 1 );
+		EXPECT_EQ( area.place, want );
+		EXPECT_TRUE( area.x0 >= 4 || area.x1 <= 4 ); // none goes across the edge of a place
+	}
+})
+
 TEST(NavBuilder_AWallThatIsBetweenCellsIsGoneRoundThroughTheGapInIt, {
 	// wall across x = 5, z 0 to 8, thinner than a cell
 	auto blocked = []( const pod::Vector3f& a, const pod::Vector3f& b ) { return ( a.x < 5.0f ) != ( b.x < 5.0f ) && a.z < 8.0f; };
