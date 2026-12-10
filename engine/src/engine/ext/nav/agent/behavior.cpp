@@ -88,6 +88,35 @@ namespace {
 		metadata.said = words; metadata.saidUntil = uf::time::current + 3.0 + 0.06 * (double) words.size();
 		self.wake();
 	}
+	// onto the bed or chair of its home, moved there and back to where it stood when done
+	bool settle( uf::Object& self, ext::NavAgentBehavior::Metadata& metadata, const uf::stl::string& kind ) {
+		if ( !metadata.settled.empty() ) return true;
+		const auto& pose = kind == "bed" ? metadata.settings.bed : metadata.settings.chair;
+		pod::Vector3f at; float yaw = 0.0f;
+		if ( pose.empty() || !ext::NavBehavior::furniture( metadata.settings.home, kind, at, yaw ) ) return false;
+		auto& transform = self.getComponent<pod::Transform<>>();
+		const auto here = worldOf( self );
+		metadata.standAt = here; metadata.standYaw = metadata.yaw;
+		transform.position = transform.position + ( at - here );
+		yaw += kind == "bed" ? 1.5707963f : 0.0f;
+		metadata.yaw = yaw; metadata.yawKnown = true;
+		transform.orientation = uf::quaternion::axisAngle<float>( pod::Vector3f{ 0, 1, 0 }, yaw );
+		metadata.settled = kind;
+		return true;
+	}
+	void unsettle( uf::Object& self, ext::NavAgentBehavior::Metadata& metadata ) {
+		if ( metadata.settled.empty() ) return;
+		auto& transform = self.getComponent<pod::Transform<>>();
+		transform.position = transform.position + ( metadata.standAt - worldOf( self ) );
+		metadata.yaw = metadata.standYaw;
+		transform.orientation = uf::quaternion::axisAngle<float>( pod::Vector3f{ 0, 1, 0 }, metadata.yaw );
+		metadata.settled.clear();
+	}
+	// one of the idles that it has, at random
+	void pickIdle( ext::NavAgentBehavior::Metadata& metadata ) {
+		const auto& idles = metadata.settings.idles;
+		metadata.idleNow = idles.empty() ? metadata.settings.idle : idles[std::min<size_t>( idles.size() - 1, size_t( random( metadata ) * idles.size() ) )];
+	}
 	// what the brain is told of the world and what it can do: walk, say
 	uf::agent::Context contextOf( uf::Object& self, ext::NavAgentBehavior::Metadata& metadata ) {
 		uf::agent::Context context;
@@ -108,6 +137,7 @@ namespace {
 		}
 		uf::Object* me = &self;
 		context.goTo = [me]( const uf::stl::string& place ) { return ext::NavAgentBehavior::goToPlace( *me, place ); };
+		context.settle = [me]( const uf::stl::string& what ) { return settle( *me, me->getComponent<ext::NavAgentBehavior::Metadata>(), what ); };
 		context.say = [me]( const uf::stl::string& to, const uf::stl::string& words ) {
 			UF_MSG_INFO( "{}: \"{}\" (to {})", me->getName(), words, to );
 			speak( *me, me->getComponent<ext::NavAgentBehavior::Metadata>(), words );
@@ -181,6 +211,7 @@ namespace {
 					}
 					uf::stl::string error;
 					if ( !metadata.brain.actAs( uf::agent::standard(), arguments[2], given, context, error ) ) return "refused: " + error;
+					if ( arguments[2] == "rest" ) { metadata.restUntil = uf::time::current + 10.0; metadata.waiting = 10.0f; }
 					agent.wake();
 					return "done";
 				}
@@ -245,6 +276,15 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 	if ( !metadata.random ) metadata.random = ( 2463534242u ^ uint32_t( self.getUid() * 2654435761u ) ) | 1u;
 	pod::Vector3f at = worldOf( self );
 	if ( !metadata.moving ) {
+		{
+			const double now = uf::time::current;
+			if ( !metadata.settled.empty() && now >= metadata.restUntil ) unsettle( self, metadata );
+			if ( metadata.idleNow.empty() ) pickIdle( metadata );
+			const auto& rest = metadata.settings.rest, & gesture = metadata.settings.gesture;
+			play( self, metadata,
+				metadata.settled == "bed" ? metadata.settings.bed : metadata.settled == "chair" ? metadata.settings.chair :
+				now < metadata.saidUntil && !gesture.empty() ? gesture : now < metadata.restUntil && !rest.empty() ? rest : metadata.idleNow, 1.0f );
+		}
 		const pod::Vector3f push = metadata.settings.avoid.radius > 0.0f ? separation( self, at, metadata.settings.avoid.radius * 0.5f ) : pod::Vector3f{};
 		if ( push.x != 0.0f || push.z != 0.0f ) {
 			const pod::Vector3f to = at + push * dt; float y;
@@ -256,6 +296,7 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 		if ( !metadata.settings.wander.routine.empty() && metadata.stop > 0 && !active( metadata.settings.wander.routine[( metadata.stop - 1 ) % metadata.settings.wander.routine.size()], ext::NavAgentBehavior::hour() ) ) metadata.waiting = std::min( metadata.waiting, 0.0f );
 		if ( metadata.waiting <= 0.0f && metadata.settings.brain.enabled ) {
 			metadata.waiting = -1.0f;
+			unsettle( self, metadata ); pickIdle( metadata );
 			if ( !metadata.characterSet ) {
 				metadata.characterSet = true;
 				if ( metadata.settings.brain.randomTraits ) metadata.settings.brain.character = uf::agent::Traits::fromSeed( (uint32_t) std::hash<uf::stl::string>()( self.getName() ) );
@@ -266,7 +307,7 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 			const auto& registry = uf::agent::standard();
 			auto byCode = [&]() {
 				const auto choice = registry.choose( context, 0.1f, 0.08f );
-				if ( choice.action && metadata.brain.act( registry, choice, context ) && choice.action->name == "rest" ) metadata.waiting = 10.0f; // a rest is a while
+				if ( choice.action && metadata.brain.act( registry, choice, context ) && choice.action->name == "rest" ) { metadata.waiting = 10.0f; metadata.restUntil = uf::time::current + 10.0; } // a rest is a while
 			};
 			if ( metadata.settings.brain.model ) uf::agent::queue( true ); // the console's, when no other is set
 			auto* planner = uf::agent::planner();
@@ -275,7 +316,7 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 				if ( planner && planner->poll( metadata.request, reply ) ) {
 					metadata.request = 0;
 					uf::stl::string error = reply.error;
-					if ( reply.ok && metadata.brain.actAs( registry, reply.action, reply.arguments, context, error, "model" ) ) { if ( reply.action == "rest" ) metadata.waiting = 10.0f; }
+					if ( reply.ok && metadata.brain.actAs( registry, reply.action, reply.arguments, context, error, "model" ) ) { if ( reply.action == "rest" ) { metadata.waiting = 10.0f; metadata.restUntil = uf::time::current + 10.0; } }
 					else { metadata.brain.note( { context.time, "model-rejected", reply.action, { { "error", error } }, 0.0f } ); byCode(); }
 				} else if ( !planner || uf::time::current - metadata.asked > metadata.settings.brain.timeout ) {
 					if ( planner ) planner->cancel( metadata.request );
@@ -323,6 +364,7 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 	}
 	if ( metadata.next >= steps.size() ) {
 		metadata.moving = false; metadata.status = metadata.path.complete ? "arrived" : "no way";
+		pickIdle( metadata );
 		play( self, metadata, metadata.settings.idle, 1.0f );
 		if ( metadata.settings.wander.enabled ) this->stayAwake( uf::scene::SLEEP_NAV ); else this->sleepAt( uf::scene::SLEEP_NAV, token );
 		return;
@@ -376,6 +418,11 @@ void ext::NavAgentBehavior::Metadata::serialize( uf::Object& self, uf::Serialize
 	serializer["agent"]["stride"] = /*this->*/settings.stride;
 	serializer["agent"]["idle"] = /*this->*/settings.idle;
 	serializer["agent"]["walk"] = /*this->*/settings.walk;
+	serializer["agent"]["rest"] = /*this->*/settings.rest;
+	serializer["agent"]["bed"] = /*this->*/settings.bed;
+	serializer["agent"]["chair"] = /*this->*/settings.chair;
+	for ( size_t i = 0; i < settings.idles.size(); ++i ) serializer["agent"]["idles"][i] = settings.idles[i];
+	serializer["agent"]["gesture"] = /*this->*/settings.gesture;
 	serializer["agent"]["home"] = /*this->*/settings.home;
 	for ( size_t i = 0; i < settings.wander.routine.size(); ++i ) {
 		const auto& stop = settings.wander.routine[i];
@@ -399,6 +446,12 @@ void ext::NavAgentBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 	/*this->*/settings.stride = serializer["agent"]["stride"].as( /*this->*/settings.stride );
 	/*this->*/settings.idle = serializer["agent"]["idle"].as( /*this->*/settings.idle );
 	/*this->*/settings.walk = serializer["agent"]["walk"].as( /*this->*/settings.walk );
+	/*this->*/settings.rest = serializer["agent"]["rest"].as( /*this->*/settings.rest );
+	/*this->*/settings.bed = serializer["agent"]["bed"].as( /*this->*/settings.bed );
+	/*this->*/settings.chair = serializer["agent"]["chair"].as( /*this->*/settings.chair );
+	/*this->*/settings.idles.clear();
+	ext::json::forEach( serializer["agent"]["idles"], [&]( ext::json::Value& value ){ /*this->*/settings.idles.emplace_back( value.as<uf::stl::string>() ); } );
+	/*this->*/settings.gesture = serializer["agent"]["gesture"].as( /*this->*/settings.gesture );
 	/*this->*/settings.wander.enabled = serializer["agent"]["wander"]["enabled"].as( /*this->*/settings.wander.enabled );
 	/*this->*/settings.wander.pauseMin = serializer["agent"]["wander"]["pause"][0].as( /*this->*/settings.wander.pauseMin );
 	/*this->*/settings.wander.pauseMax = serializer["agent"]["wander"]["pause"][1].as( /*this->*/settings.wander.pauseMax );
@@ -433,6 +486,7 @@ void ext::NavAgentBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 
 bool ext::NavAgentBehavior::goTo( uf::Object& agent, const pod::Vector3f& at ) {
 	auto& metadata = agent.getComponent<ext::NavAgentBehavior::Metadata>();
+	unsettle( agent, metadata );
 	const pod::Vector3f here = uf::transform::flatten( agent.getComponent<pod::Transform<>>() ).position;
 	uf::nav::Path path;
 	if ( !ext::NavBehavior::route( here, at, path ) || path.steps.size() < 2 ) { metadata.status = "no way"; return false; }

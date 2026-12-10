@@ -271,9 +271,9 @@ namespace {
 		}
 		{
 			Action a; a.name = "rest"; a.description = "Rest where it is (at home, it sleeps).";
-			a.possible = []( const Context& c ) { return need( c, "energy" ) > 0.2f; };
-			a.utility = []( const Context& c, const Args& ) { return need( c, "energy" ) * ( c.place == c.home ? 1.0f : 0.5f ) + ( c.place == c.home && night( c.hour ) ? 0.4f : 0.0f ); };
-			a.execute = []( Context& c, const Args& ) { if ( c.needs ) c.needs->satisfy( "energy", c.place == c.home ? 0.7f : 0.3f ); remember( c, "rested", c.place, "", 0.3f ); return true; };
+			a.possible = []( const Context& ) { return true; };
+			a.utility = []( const Context& c, const Args& ) { if ( need( c, "energy" ) <= 0.2f ) return 0.0f; /* (not tired: it does not, but can) */ return need( c, "energy" ) * ( c.place == c.home ? 1.0f : 0.5f ) + ( c.place == c.home && night( c.hour ) ? 0.4f : 0.0f ); };
+			a.execute = []( Context& c, const Args& ) { if ( c.needs ) c.needs->satisfy( "energy", c.place == c.home ? 0.7f : 0.3f ); if ( c.place == c.home && c.settle ) c.settle( night( c.hour ) ? "bed" : "chair" ); remember( c, "rested", c.place, "", 0.3f ); return true; };
 			registry.add( a );
 		}
 		{

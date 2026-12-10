@@ -376,6 +376,21 @@ uf::stl::string ext::NavBehavior::placeAt( const pod::Vector3f& at ) {
 	const int32_t id = metadata->mesh.locate( at - originOf( *metadata ) );
 	return 0 <= id && 0 <= metadata->mesh.areas[id].place ? metadata->mesh.places[metadata->mesh.areas[id].place] : uf::stl::string();
 }
+bool ext::NavBehavior::furniture( const uf::stl::string& place, const uf::stl::string& kind, pod::Vector3f& at, float& yaw ) {
+	auto* metadata = first();
+	if ( !metadata ) return false;
+	auto* host = uf::Entity::find( metadata->host );
+	if ( !host || !host->hasComponent<pod::Graph>() ) return false;
+	auto& houses = host->getComponent<pod::Graph>().metadata["town"]["houses"];
+	for ( size_t i = 0; i < houses.size(); ++i ) {
+		auto& house = houses[i];
+		if ( house["name"].as<uf::stl::string>( "" ) != place || !ext::json::isArray( house[kind] ) ) continue;
+		at = pod::Vector3f{ house[kind][0].as<float>( 0.0f ), house[kind][1].as<float>( 0.0f ), house[kind][2].as<float>( 0.0f ) } + originOf( *metadata );
+		yaw = house["yaw"].as<float>( 0.0f );
+		return true;
+	}
+	return false;
+}
 bool ext::NavBehavior::placeTarget( const pod::Vector3f& from, const uf::stl::string& place, pod::Vector3f& at ) {
 	auto* metadata = first();
 	return metadata && placeNear( *metadata, from, place, at );

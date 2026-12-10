@@ -145,6 +145,7 @@ namespace {
 		// a bed in the back corner and a table by the wall, so the way through goes round
 		at.box( BED, { -hw + t + 0.1f, 0.03f, -hd + t + 0.1f }, { -hw + t + 1.1f, 0.5f, -hd + t + 2.1f } );
 		at.box( FLOOR, { hw - t - 1.2f, 0.03f, -hd + t + 0.1f }, { hw - t - 0.2f, 0.75f, -hd + t + 0.9f } );
+		at.box( FLOOR, { hw - t - 0.9f, 0.03f, -hd + t + 1.2f }, { hw - t - 0.5f, 0.45f, -hd + t + 1.6f } ); // and a chair at it
 		at.pyramid( spec.roof, -hw - 0.4f, -hd - 0.4f, hw + 0.4f, hd + 0.4f, wall, { 0.0f, wall + roof, 0.0f } );
 		for ( float x : { -hw * 0.65f, hw * 0.65f } ) at.quad( WINDOW, { x - 0.4f, 1.1f, hd + 0.02f }, { x + 0.4f, 1.1f, hd + 0.02f }, { x + 0.4f, 2.0f, hd + 0.02f }, { x - 0.4f, 2.0f, hd + 0.02f } );
 		at.ground( PATH, -0.8f, hd, 0.8f, f, 0.03f ); // from the door to the road
@@ -240,6 +241,13 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 				auto& entry = places[houses++];
 				entry["x"] = x; entry["z"] = z; entry["position"] = uf::vector::encode( place.centre );
 				entry["door"] = uf::vector::encode( place( 0.0f, 0.0f, hd + 0.6f ) ); // a little way out from it
+				// where it lies and sits for those living in it: middle of the bed, floor at the chair (poses carry furniture height), facing the back wall
+				const float hw2 = cell * 0.5f * spec.width, hd2 = cell * 0.5f * spec.depth, t2 = 0.25f;
+				const V back = place( 0.0f, 0.0f, -1.0f ), mid = place( 0.0f, 0.0f, 0.0f );
+				entry["name"] = FMT_FORMAT( "House {}", houses );
+				entry["yaw"] = std::atan2( back.x - mid.x, back.z - mid.z );
+				entry["bed"] = uf::vector::encode( place( -hw2 + t2 + 0.6f, 0.03f, -hd2 + t2 + 1.1f ) );
+				entry["chair"] = uf::vector::encode( place( hw2 - t2 - 0.7f, 0.03f, -hd2 + t2 + 1.4f ) );
 			}
 		} else if ( plot.kind == "tree" ) {
 			const float tx = ( unit( hash ) - 0.5f ) * cell * 0.4f, tz = ( unit( hash >> 8 ) - 0.5f ) * cell * 0.4f;

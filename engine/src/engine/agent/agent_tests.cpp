@@ -168,3 +168,19 @@ TEST(Agent_WhatItIsLikeChangesWhatItWantsAndHowSoon, {
 	uf::agent::Traits told; told.sociable = 2.0f; told.persona = "Runs the bakery.";
 	EXPECT_TRUE( told.describe().find( "sociable" ) != uf::stl::string::npos ); EXPECT_TRUE( told.describe().find( "bakery" ) != uf::stl::string::npos );
 })
+
+TEST(Agent_RestingAtHomeIsOnTheBedAtNightAndOnTheChairByDay, {
+	const auto& registry = uf::agent::standard();
+	for ( float hour : { 23.0f, 14.0f } ) {
+		World world( hour, "House 1" ); world.brain.needs.define( "energy", 0.0f, 0.9f );
+		uf::stl::string settled;
+		world.context.settle = [&]( const uf::stl::string& what ) { settled = what; return true; };
+		uf::Serializer none; uf::stl::string error;
+		EXPECT_TRUE( world.brain.actAs( registry, "rest", none, world.context, error ) );
+		EXPECT_EQ( settled, uf::stl::string( hour > 20.0f ? "bed" : "chair" ) );
+	}
+	World away( 23.0f, "Plaza" ); uf::stl::string settled;
+	away.context.settle = [&]( const uf::stl::string& what ) { settled = what; return true; };
+	uf::Serializer none; uf::stl::string error;
+	EXPECT_TRUE( away.brain.actAs( registry, "rest", none, away.context, error ) ); EXPECT_TRUE( settled.empty() );
+})

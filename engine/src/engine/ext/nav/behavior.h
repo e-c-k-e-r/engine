@@ -46,7 +46,9 @@ namespace ext {
 		bool UF_API route( const pod::Vector3f& from, const pod::Vector3f& to, uf::nav::Path& path );
 		// The place (the room's name) of the area that a point of the world is on, "" for none
 		uf::stl::string UF_API placeAt( const pod::Vector3f& at );
-		// The middle of the area of a place that is nearest to a point (the world's); false if the mesh has no such place
+		// nearest area middle of a place to a point
+		// where a house's bed or chair is, and the yaw to face
+		bool UF_API furniture( const uf::stl::string& place, const uf::stl::string& kind, pod::Vector3f& at, float& yaw );
 		bool UF_API placeTarget( const pod::Vector3f& from, const uf::stl::string& place, pod::Vector3f& at );
 		// y of the mesh surface under a point, within `above` over and `below` under
 		bool UF_API floorAt( const pod::Vector3f& at, float above, float below, float& y );

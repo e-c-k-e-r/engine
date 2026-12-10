@@ -74,6 +74,7 @@ namespace uf {
 			Memory* memory = NULL;
 			std::function<bool( const uf::stl::string& place )> goTo; // false when there is no way
 			std::function<void( const uf::stl::string& to, const uf::stl::string& words )> say;
+			std::function<bool( const uf::stl::string& what )> settle;
 			std::function<float()> random;
 		};
 

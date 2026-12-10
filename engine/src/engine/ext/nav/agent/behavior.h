@@ -25,6 +25,9 @@ namespace ext {
 				float stride = 1.4f;
 				uf::stl::string idle = "idle_subtle";
 				uf::stl::string walk = "walk_all";
+				uf::stl::string bed, chair;
+				uf::stl::vector<uf::stl::string> idles;
+				uf::stl::string rest, gesture;
 				struct { bool enabled = false; float pauseMin = 2.0f, pauseMax = 8.0f; uf::stl::vector<uf::stl::string> places; uf::stl::vector<Stop> routine; } wander;
 				uf::stl::string home;
 				struct {
@@ -40,6 +43,10 @@ namespace ext {
 			uf::agent::Brain brain; // what it needs, remembers and has decided
 			uf::stl::string said;
 			double saidUntil = 0.0;
+			double restUntil = 0.0; // until when it rests
+			uf::stl::string settled;
+			pod::Vector3f standAt = {}; float standYaw = 0.0f;
+			uf::stl::string idleNow; // the idle that it is standing in
 			uint64_t request = 0;
 			double asked = 0.0;
 			bool characterSet = false;
