@@ -20,6 +20,7 @@
 #include <uf/engine/asset/masterdata.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/graph/residency.h>
 
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/io/inputs.h>
@@ -413,8 +414,8 @@ namespace {
 		float cosOuter = -1.0f;
 		float cosInner = -1.0f;
 		float exponent = 1.0f;
-		float spread = 0.0f; // a sun's, radians
-		float attenuation[3] = { 0.0f, 0.0f, 0.0f };
+		float spread = 0.0f; // (a sun's, radians)
+		float attenuation[3] = { 0.0f, 0.0f, 0.0f }; // (Source's falloff of a point or a spot, or none)
 	};
 	struct SceneLights {
 		uf::stl::vector<SceneLight> entities;
@@ -422,7 +423,7 @@ namespace {
 		uint32_t textureCubeOffset = 0;
 	};
 
-	// scene lights in graph order, with what the existing shadow maps leave
+	// the lights of the scene in the order of its graph, with what the shadow maps of the images already in the graph leave for them
 	void gatherSceneLights( uf::Object& self, pod::Graph::Storage& storage, SceneLights& lights ) {
 		auto graph = this->getGraph();
 		auto& controller = this->getController();
@@ -448,7 +449,8 @@ namespace {
 			}
 		}
 
-		// the scene graph's lights in order, so the whole graph isn't walked every frame; remade when the graph snapshot changes or a light is made or destroyed
+		// The lights of the scene graph, in its order: they were found by walking the whole graph (every entity, a component lookup each) every frame to get at a couple of hundred.
+		// The list is made again when the scene graph is a new snapshot or a light is made or destroyed.
 		struct LightList {
 			std::optional<decltype(graph)> snapshot;
 			size_t revision = (size_t) -1;
@@ -474,6 +476,7 @@ namespace {
 					renderMode.metadata.limiter.execute = false;
 				}
 			}
+			// (a light that is off is still in the buffer, with none: a light is the place in the buffer it has, which the masks of the grid are of: when a style turns one off the ones after it are not another)
 			auto flatten = uf::transform::flatten( entity->getComponent<pod::Transform<>>() );
 			SceneLight& info = entities.emplace_back(SceneLight{
 				.entity = entity,
@@ -487,6 +490,7 @@ namespace {
 				.shadows = metadata.shadows && hasRT && metadata.power > 0,
 				.global = metadata.global,
 			});
+			// a spot lights a cone about its axis, which is its own forward (the way its shadow map looks); the rest light all around
 			if ( std::abs(metadata.type) == 2 ) {
 				constexpr float DEG_TO_RAD = 3.14159265358979f / 180.0f;
 				const float outer = std::clamp( metadata.coneOuter, 0.01f, 180.0f );
@@ -505,9 +509,10 @@ namespace {
 		}
 	}
 
+	// how many frames a shadow map that changed may wait for the nearer ones to be drawn first (see ext::LightBehavior::chooseRedraws)
 	constexpr uint64_t SHADOW_STARVE_FRAMES = 30;
 
-	// closest lights first, only so many keep shadow maps
+	// the closest lights come first, and only so many of them keep their shadow maps (the ones that are in range are switched on)
 	void chooseShadowedLights( uf::Object& self, SceneLights& lights ) {
 		auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
 		auto& entities = lights.entities;
@@ -536,6 +541,9 @@ namespace {
 			if ( shadowCount-- <= 0 ) info.shadows = false;
 			else if ( info.entity->hasComponent<uf::renderer::RenderTargetRenderMode>() && info.entity->getComponent<ext::LightBehavior::Metadata>().renderer.mode == "in-range" ) updates.emplace_back( idx );
 		}
+		// A map is drawn again when what it holds could be different: it never was, the light moved (or, for a sun, its cascades followed the eye by a texel), something that is drawn changed in the reach of the light (an object moved
+		// there, or came or went, see `changed` of the graph's storage), or `refresh` frames have gone by (for whatever is not seen). As many of those are drawn in a frame as `update` says, the ones that never were first (until it is
+		// drawn its light has no shadow) and then the ones that have gone the longest without; one whose map is as it was costs nothing, where each was drawn again every frame for the nearest few and never for the others
 		auto& storage = uf::graph::getStorage( *this );
 		auto& scene = uf::scene::getCurrentScene();
 		const pod::Vector3f eye = uf::transform::flatten( scene.getCamera( scene.getController() ).getTransform() ).position;
@@ -560,19 +568,20 @@ namespace {
 			const bool never = !renderMode.executed;
 			auto& drawn = lightMetadata.drawn;
 			if ( !metadata.shadow.cache || never || drawn.key != key || ( metadata.shadow.refresh > 0 && now - drawn.frame >= metadata.shadow.refresh ) || uf::graph::changedWithin( storage, reach ) ) drawn.dirty = true;
+			// (with the cache off every map is drawn every frame, the nearest first, as it was)
 			candidates.emplace_back( ext::LightBehavior::ShadowCandidate{ idx, never, drawn.dirty, metadata.shadow.cache ? uint64_t( drawn.frame ) : 0ull } );
 			drawn.key = key;
 		}
 		for ( auto idx : ext::LightBehavior::chooseRedraws( candidates, shadowUpdateThreshold > 0 ? size_t( shadowUpdateThreshold ) : 0, now, SHADOW_STARVE_FRAMES ) ) {
 			auto& renderMode = entities[idx].entity->getComponent<uf::renderer::RenderTargetRenderMode>();
-			ext::LightBehavior::updateViews( *entities[idx].entity ); // the map is of the light where it is now
+			ext::LightBehavior::updateViews( *entities[idx].entity ); // (the map is of the light where it is now)
 			renderMode.execute = true;
 			renderMode.metadata.limiter.execute = true;
 			auto& drawn = entities[idx].entity->getComponent<ext::LightBehavior::Metadata>().drawn;
 			drawn.frame = now;
 			drawn.dirty = false;
 		}
-		// a map not drawn yet holds garbage, do not read it
+		// a map that has not been drawn, and is not about to be (its pass comes before the lighting in the frame it is), is not read: what it holds is whatever the memory had
 		for ( auto& info : entities ) {
 			if ( !info.shadows || !info.entity->hasComponent<uf::renderer::RenderTargetRenderMode>() ) continue;
 			auto& renderMode = info.entity->getComponent<uf::renderer::RenderTargetRenderMode>();
@@ -589,6 +598,7 @@ namespace {
 		constexpr uint32_t MODE_SPLIT = 0;
 		constexpr uint32_t MODE_CUBEMAP = 1;
 		constexpr uint32_t MODE_SEPARATE_2DS = 2;
+		// (the cap is of the lights that give light: the ones that are off are in the buffer too, up to what the shaders list for a tile)
 		size_t active = 0;
 		const auto room = [&]( float power ) { return storage.lights.size() < 256 && ( power <= 0.0f || active < metadata.light.max ); };
 
@@ -671,7 +681,7 @@ namespace {
 						.attenuation = { info.attenuation[0], info.attenuation[1], info.attenuation[2] },
 					});
 				} else {
-					// a sun with cascades has an entry each, lighting between its distance and the next one's
+					// a sun with a shadow map for each of its cascades has an entry for each of them: each one lights the points between its distance and the next one's (the last, all the rest)
 					const uf::stl::vector<float>* cascades = hasRT && std::abs(info.type) == 4 && views > 1 ? &entity->getComponent<ext::LightBehavior::Metadata>().cascades : nullptr;
 					for ( size_t view = 0; view < views; ++view ) {
 						if ( !room( info.intensity ) ) break;
@@ -717,10 +727,11 @@ namespace {
 		}
 		
 		storage.buffers.light.update( (const void*) storage.lights.data(), storage.lights.size() * sizeof(pod::Light) );
+		// (what the field is lit by: when the lights are not the ones of the frame before, whatever order they came in, it is looked at again, see uf::gi::fieldIdle)
 		{
 			static uint64_t before = 0;
-			uf::gi::setLightEpoch( uf::gi::lightEpoch( storage.lights.data(), storage.lights.size() ) );
-			uf::gi::wantLightWords( storage.lights.size() );
+			uf::gi::setLightEpoch( uf::gi::lightEpoch( storage.lights.data(), storage.lights.size() ) ); // (what the masks of the grid are made for: the lights that do not move, and where they are in the buffer)
+			uf::gi::wantLightWords( storage.lights.size() ); // (and how many lights they are to have room for: the graph's tick makes the buffer bigger when it has not)
 			const uint64_t now = uf::gi::lightsHash( storage.lights.data(), storage.lights.size() );
 			if ( now != before ) { before = now; uf::gi::fieldTouched(); }
 		}
@@ -968,7 +979,7 @@ void ext::ExtSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 
 	/*this->*/light.enabled = serializer["light"]["enabled"].as(/*this->*/light.enabled) && serializer["light"]["enabled"].as(/*this->*/light.enabled);
 	/*this->*/light.max = serializer["light"]["max"].as(/*this->*/light.max);
-	/*this->*/light.max = std::min<uint32_t>( /*this->*/light.max, 256u );
+	/*this->*/light.max = std::min<uint32_t>( /*this->*/light.max, 256u ); // (what the deferred shading lists for a tile of the frame: TILE_LIGHTS_MAX of common/lighttiles.slangh; the lights after it would not be lit)
 	/*this->*/light.ambient = uf::vector::decode( serializer["light"]["ambient"], /*this->*/light.ambient);
 
 //	if ( uf::renderer::settings::pipelines::fsr ) serializer["light"]["exposure"] = 1;
@@ -1066,7 +1077,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	bindBuffers( self, graphic, renderMode, shaderType, shaderPipeline );
 }
 void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic& graphic, uf::renderer::RenderMode& renderMode, const uf::stl::string& shaderType, const uf::stl::string& shaderPipeline ) {
-	UF_PROFILE_ZONE("scene: bind buffers");
+	UF_PROFILE_ZONE("scene: bind buffers"); // (a descriptor rewrite in here is what makes the render mode re-record, see `profile counters`)
 	auto graph = this->getGraph();
 	auto& controller = this->getController();
 //	auto& camera = controller.getComponent<uf::Camera>();
@@ -1142,12 +1153,15 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		auto projection = camera.getProjection();
 	#endif
 
-		// depth to distance needs the camera's near plane, which is the identity when the scene is made, so check every frame
+		// The depth is made a distance by the near plane of the projection (reversed and infinite: the depth is near / distance), which the camera does not have when the scene is made: it is the identity then, and the uniform was
+		// made once, with a near plane of 0, so that nothing was ever out of focus. It is looked at every frame, and the uniform is made again when it is not what it was (or a setting changed)
 		const float nearPlane = projection(2,3);
 		if ( nearPlane > 0.0f ) {
+			// (every frame: the time the eye has to move to what it looks at is of the frame)
 			const uint64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now().time_since_epoch() ).count();
 			const float dt = metadata.dof.last ? std::clamp( float( double( now - metadata.dof.last ) * 1.0e-9 ), 0.0f, 0.25f ) : 0.0f;
 			metadata.dof.last = now;
+			// (the scale of the sky's camera, as the camera of the scene is made with it: it does not change, so it is looked for now and then, and the one that was found is kept where it is not found)
 			if ( metadata.dof.skyFrame == 0 || uf::time::frame - metadata.dof.skyFrame >= 120 ) {
 				metadata.dof.skyFrame = std::max<size_t>( uf::time::frame, 1 );
 				if ( auto entity = this->findByName("sky_camera") ) metadata.dof.skyScale = entity->getComponent<uf::Serializer>()["valve"]["scale"].as<float>(16.0f);
@@ -1183,7 +1197,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		//	alignas(16) pod::Matrix4f iProjectionView;
 			
 			alignas(16) pod::Vector4f eyePos;
-			alignas(16) pod::Vector4f skyEye;
+			alignas(16) pod::Vector4f skyEye; // (the camera the sky is drawn by: the views after the eyes)
 		} matrices[2];
 
 		struct Settings {
@@ -1225,7 +1239,8 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 				alignas(4) float densityMultiplier;
 				
 				alignas(4) float absorbtion;
-				// water the camera is under: surface height, colour at depth (8 bits each, bit 24 set when under), depth in metres
+				// (the water that the camera is under, which is what the whole of the view is seen through: the height of its surface, its colour at the depth that its light has gone (8 bits each, the bit 24 set when the camera is under water at all),
+				// and how many metres that depth is)
 				alignas(4) float waterSurface;
 				alignas(4) uint32_t waterColor;
 				alignas(4) float waterEnd;
@@ -1275,10 +1290,10 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 				alignas(16) pod::Vector4f rotation[uf::gi::PROXIES];
 				alignas(16) pod::Vector4f albedo[uf::gi::PROXIES];
 				alignas(4) uint32_t count;
-				alignas(4) uint32_t dynamicFrozen;
-				alignas(4) uint32_t fieldIdle;
-				alignas(4) uint32_t lightEpoch;
-				alignas(4) uint32_t lightTick;
+				alignas(4) uint32_t dynamicFrozen; // (1 when the volume of what moves is what the frame before made of it: see uf::gi::dynamicFrozen)
+				alignas(4) uint32_t fieldIdle; // (1 when the field has settled, and is looked at a part of the time: see uf::gi::fieldIdle)
+				alignas(4) uint32_t lightEpoch; // (the lights the masks of the grid are good for, 0 for none: see uf::gi::lightEpoch)
+				alignas(4) uint32_t lightTick; // (a count of frames that does not stop while the field is made whole: the masks of the grid are made a part of the voxels a frame)
 				alignas(4) uint32_t padding4, padding5, padding6;
 			} proxies;
 		} settings;
@@ -1287,16 +1302,18 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	// struct that contains our skybox cubemap, and noise texture
 	auto& sceneTextures = this->getComponent<pod::SceneTextures>();
 	auto& storage = uf::graph::getStorage( *this );
-	// bound: 2D, then cube, then 3D textures, each group padded to its maximum with the empty one
-	// a slot is only written when what it aliases changed (view, sampler, layout)
+	// What is bound is the 2D textures, then the cube maps, then the 3D ones, each group padded to its maximum with the empty one, in the graphic's own list: a slot is only
+	// written when what it should alias is not what it aliases already (view, sampler and layout), which is also how it is known whether the descriptor sets have to be
+	// rewritten (below). It used to build three vectors of full Texture structs every call, copy them into the graphic after a clear, and compare that with a copy of the old
+	// list: ~700 struct copies and ~560 KiB of allocations a call, a few calls a frame, to find out that nothing had changed.
 	auto& bound = graphic.material.textures;
 	size_t slot = 0;
 	bool changed = false;
 	auto put = [&]( const uf::renderer::Texture& source ) {
 		if ( slot < bound.size() ) {
-			// compare against the source's view, sampler and layout, its own descriptor can be stale
+			// (aliasTexture() builds the alias's descriptor from the source's view, sampler and layout, not from the source's own descriptor, which can be stale: that is what is compared)
 			auto& current = bound[slot].descriptor;
-			// a recreated view can reuse the old handle, so compare the image too
+			// (the image too: a view that was destroyed and made again for another image can have the handle that it had, and a set that has a copy of what the old one was is not what the new one is)
 			if ( current.imageView != source.view || bound[slot].image != source.image || current.sampler != source.sampler.sampler || current.imageLayout != source.layout ) {
 				bound[slot].aliasTexture( source );
 				changed = true;
@@ -1308,49 +1325,17 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		++slot;
 	};
 
-	// bind scene textures
-	for ( auto& key : storage.images.keys ) {
-		auto& texture = storage.images.map[key].handle;
-		if ( texture.viewType != uf::renderer::enums::Image::VIEW_TYPE_2D ) continue;
-		put( texture );
-	}
-	
+	// the 2D images and the cube maps are the table that every pass reads (ext::vulkan::TextureTable), made of the same wherever it is asked: what is left for the graphic's own list is the noise, a 3D texture
 	size_t indexSkybox = 0;
-	bool skyInStorage = false;
+	const bool tableChanged = uf::graph::updateTextureTable( storage, sceneTextures, &indexSkybox );
 	size_t indexNoise = 0;
-
-	// the shadow maps come with the 2D textures
-	if ( shaderPipeline == "deferred" ) for ( auto& texture : storage.shadow2Ds ) put( texture );
-	while ( slot < metadata.max.textures2D ) put( uf::renderer::Texture2D::empty );
-
-	// bind only if this is the deferred rendermode
-	const size_t cubeStart = slot;
-	if ( shaderPipeline == "deferred" ) {
-		// bind cubemaps (one of them can be the sky: a map's own, see `Storage::sky`)
-		uf::stl::string skyKey; { std::lock_guard<std::mutex> lock( *storage.mutex ); skyKey = storage.sky; }
-		for ( auto& key : storage.images.keys ) {
-			auto& texture = storage.images.map[key].handle;
-			if ( texture.viewType != uf::renderer::enums::Image::VIEW_TYPE_CUBE ) continue;
-			if ( !skyKey.empty() && key == skyKey && texture.generated() ) { indexSkybox = slot - cubeStart; skyInStorage = true; }
-			put( texture );
-		}
-		// bind shadow maps
-		for ( auto& texture : storage.shadowCubes ) put( texture );
-
-		// bind skybox (the scene's own, which is the sky when the map has none)
-		if ( !skyInStorage ) indexSkybox = slot - cubeStart;
-		put( sceneTextures.skybox );
-	}
-	while ( slot - cubeStart < metadata.max.texturesCube ) put( uf::renderer::TextureCube::empty );
-
-	const size_t volumeStart = slot;
 	if ( shaderPipeline == "deferred" ) {
 		// bind noise texture
-		indexNoise = slot - volumeStart;
+		indexNoise = slot;
 		put( sceneTextures.noise );
 	}
-	while ( slot - volumeStart < metadata.max.textures3D ) put( uf::renderer::Texture3D::empty );
-	if ( bound.size() > slot ) { bound.erase( bound.begin() + slot, bound.end() ); changed = true; } // fewer than before
+	while ( slot < metadata.max.textures3D ) put( uf::renderer::Texture3D::empty );
+	if ( bound.size() > slot ) { bound.erase( bound.begin() + slot, bound.end() ); changed = true; } // (fewer than before)
 
 	static uf::stl::unordered_map<uf::stl::string, UniformDescriptor> previousUniformsMap;
 	auto& previousUniforms = previousUniformsMap[FMT_FORMAT("{}:{}:{}", shaderType, shaderPipeline, (size_t)&graphic)];
@@ -1364,7 +1349,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 		#else
 			auto projection = camera.getProjection(i);
 		#endif
-			// sky camera's view is in the slot after the eyes', position is the player's so read it from the view
+			// (where the sky's camera is: its view is in the slot after the eyes' and the camera's own position is the player's, so it is read from the view)
 			const auto skyView = uf::matrix::inverse( camera.getView( i + 2 < uf::camera::maxViews ? i + 2 : i ) );
 			uniforms.matrices[i] = UniformDescriptor::Matrices{
 				.view = camera.getView(i),
@@ -1382,11 +1367,12 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			};
 		}
 		uniforms.settings.lengths = UniformDescriptor::Settings::Lengths{
-			.lights = storage.lights.size(),
+			.lights = storage.lights.size(), // (every entry of the buffer, which is more than `max` when lights are off: those keep their place, and the ones that are on come after them. It is never more than the 256 a tile lists)
 			.materials = MIN( storage.materials.keys.size(), metadata.max.textures2D ),
 			.textures = MIN( storage.textures.keys.size(), metadata.max.textures2D ),
 			.drawCommands = MIN( 0, metadata.max.textures2D ),
 		};
+		// (the frame, for what is made a part at a time: all ones for a while after the grid of the static world is made, see uf::gi::warmFrames)
 		uint32_t frameTick = metadata.shader.frameAccumulate;
 		if ( uf::gi::warmFrames > 0 ) { --uf::gi::warmFrames; frameTick = 0xFFFFFFFFu; }
 		uniforms.settings.mode = UniformDescriptor::Settings::Mode{
@@ -1439,6 +1425,8 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.gamma = metadata.light.gamma,
 			.threshold = metadata.bloom.threshold,
 		};
+		// (a view that stands still, with the lights where they were and what is traced as it was: what the paths of a frame make is added to what the frames before it made, which is a mean of them, see `rt.accumulate`. Once a frame, by
+		// whichever of the graphics comes first)
 		uint32_t accumulated = 0xFFFFFFFFu;
 		if ( metadataRt.settings.accumulate ) {
 			auto& state = metadataRt.accumulation;
@@ -1449,7 +1437,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 				for ( auto i = 0; i < 2; ++i ) { mix( &uniforms.matrices[i].view, sizeof(uniforms.matrices[i].view) ); mix( &uniforms.matrices[i].projection, sizeof(uniforms.matrices[i].projection) ); }
 				if ( !storage.lights.empty() ) mix( storage.lights.data(), storage.lights.size() * sizeof(storage.lights[0]) );
 				mix( &metadataRt.epoch, sizeof(metadataRt.epoch) );
-				{ const uint64_t drawn = uf::gi::dynamicVersion(); mix( &drawn, sizeof(drawn) ); }
+				{ const uint64_t drawn = uf::gi::dynamicVersion(); mix( &drawn, sizeof(drawn) ); } // (the skinned BLASes are refit by the GPU and nothing here sees it: the pose is what the graph's tick saw change)
 				mix( &metadataRt.settings.samples, sizeof(metadataRt.settings.samples) ); mix( &metadataRt.settings.paths, sizeof(metadataRt.settings.paths) );
 				mix( &metadata.light.ambient, sizeof(metadata.light.ambient) ); mix( &indexSkybox, sizeof(indexSkybox) );
 				state.count = hash == state.hash ? state.count + 1 : 0;
@@ -1457,7 +1445,7 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			}
 			accumulated = state.count;
 		}
-		// paths for one pixel in n by n, only when the paths' light is kept, not multisampled and one eye
+		// (the paths for one pixel in n by n are made by a pass that the renderer has when the light of the paths is kept, the frame is not multisampled and there is one eye: the shading gathers what it made only then)
 		bool sparse = metadataRt.settings.sparse > 1 && metadataRt.settings.temporal > 0 && ext::vulkan::settings::msaa <= 1;
 	#if UF_USE_OPENVR
 		if ( ext::openvr::enabled ) sparse = false;
@@ -1490,12 +1478,14 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 			.calibrate = metadataRt.settings.calibrate,
 			.tailGrid = metadataRt.settings.tailGrid,
 		};
+		// (what moves, as the shapes the physics has of it: see uf::gi::gatherProxies)
 		uniforms.settings.proxies = {};
 		uniforms.settings.proxies.count = uf::gi::gatherProxies( uniforms.settings.proxies.center, uniforms.settings.proxies.extent, uniforms.settings.proxies.rotation, uniforms.settings.proxies.albedo, uf::gi::PROXIES, camera.getEye( 0 ) );
 		uniforms.settings.proxies.dynamicFrozen = uf::gi::dynamicFrozen( camera.getEye( 0 ), frameTick == 0xFFFFFFFFu ) ? 1u : 0u;
 		uniforms.settings.proxies.lightEpoch = uf::gi::lightMasksOn() ? uf::gi::currentLightEpoch() : 0u;
 		uniforms.settings.proxies.lightTick = uint32_t( uf::time::frame );
 		{
+			// (what the passes that make the field read of the frame beyond the buffers: the shapes of the bodies, and the ambient light that every surface is lit by)
 			uint64_t inputs = uf::gi::proxiesHash( uniforms.settings.proxies.center, uniforms.settings.proxies.extent, uniforms.settings.proxies.rotation, uniforms.settings.proxies.albedo, uniforms.settings.proxies.count );
 			const auto& lighting = uniforms.settings.lighting;
 			const float ambient[3] = { lighting.ambient[0], lighting.ambient[1], lighting.ambient[2] };
@@ -1508,7 +1498,9 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	// rewrite the descriptor sets only when what they point at changed (a different count, view, sampler or layout in any slot: `changed`, above).
 	// It used to be `metadata.shader.invalidated`, which starts true and is never cleared, so every graphic that comes through here had its sets rewritten every frame
 	// and, because writing a set re-records the render mode (DescriptorSets::update), the swapchain and VXGI render modes re-recorded their whole command buffers every frame
+	// (a change of the table is not a write of a set: it is the table's, and is written. It is a change of what is seen all the same, which the accumulation of frames starts again for)
 	bool shouldUpdate = changed;
+	const bool accumulationReset = changed || tableChanged;
 /*
 	if ( shouldUpdate ) {
 	//	graphic.updatePipelines();
@@ -1522,13 +1514,15 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 	auto& shader = graphic.material.getShader(shaderType, shaderPipeline);
 
 	if ( shouldUpdate ) {
-		auto samplerTexturesDefinition = shader.getDefinition("samplerTextures");
-		auto samplerCubemapsDefinition = shader.getDefinition("samplerCubemaps");
-		const uf::stl::vector<uf::renderer::Shader::Metadata::Definition> filter = { samplerTexturesDefinition, samplerCubemapsDefinition };
+		auto samplerNoiseDefinition = shader.getDefinition("samplerNoise"); // (the 2D images and the cube maps are the table's: what the graphic's list has is the noise)
+		// the sets that are written are those of the pipeline of the shader: the graphic's own descriptor is its default pipeline's (for the deferred blitter, the blit to the swapchain), and the lighting is a compute pipeline of its own with sets of its own,
+		// so a shadow map put in the list after they were made was never in what the lighting read: a light's shadows were whatever texture sat in its slot
+		const uf::stl::vector<uf::renderer::Shader::Metadata::Definition> filter = { samplerNoiseDefinition };
 		if ( graphic.updateDescriptorSets( shaderPipeline, filter ) == 0 ) {
 			auto descriptor = graphic.descriptor;
 			graphic.getDescriptorSet( descriptor ).update( graphic, descriptor, filter );
 		}
+		// (the shader of the GI's passes reads the same textures, in the same list: its sets are written when the shading's are)
 		if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi", "pt-filter", "pt-paths" } ) if ( graphic.material.hasShader( shaderType, name ) ) graphic.updateDescriptorSets( name, filter );
 	}
 
@@ -1538,13 +1532,14 @@ void ext::ExtSceneBehavior::bindBuffers( uf::Object& self, uf::renderer::Graphic
 //	if ( controller.getName() == "Player" ) UF_MSG_DEBUG("frame={}, camera={}", uf::time::frame, uf::matrix::toString( uniforms.matrices[0].view ));
 
 	shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
+	// (and the shader of the GI's passes has the same uniforms)
 	if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi", "pt-filter", "pt-paths" } ) if ( graphic.material.hasShader( shaderType, name ) ) {
 		auto& giShader = graphic.material.getShader( shaderType, name );
 		if ( giShader.hasUniform("UBO") ) giShader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), giShader.getUniformBuffer("UBO") );
 	}
 
 	bool shouldUpdate2 = !uf::matrix::equals( uniforms.matrices[0].view, previousUniforms.matrices[0].view, 0.0001f );
-	if ( shouldUpdate || shouldUpdate2 ) {
+	if ( accumulationReset || shouldUpdate2 ) {
 		metadata.shader.frameAccumulateReset = true;
 		uf::renderer::states::frameAccumulateReset = true;
 		previousUniforms = uniforms;

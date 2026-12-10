@@ -1,6 +1,7 @@
 #if UF_USE_VULKAN
 
 #include "graphic_internal.h"
+#include <uf/ext/vulkan/texturetable.h>
 
 #define USE_SHARED_PIPELINES 1
 
@@ -127,21 +128,14 @@ void ext::vulkan::Pipeline::initialize( const Graphic& graphic, const GraphicDes
 			auto& bindings = pipelineBindingsBySet[set];
 			auto& bindingFlags = pipelineBindingFlagsBySet[set];
 
-			VkDescriptorSetLayoutBindingFlagsCreateInfo layoutBindingFlags = {};
-			layoutBindingFlags.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
-			layoutBindingFlags.bindingCount = bindingFlags.size();
-			layoutBindingFlags.pBindingFlags = bindingFlags.data();
+			// every pipeline is given the scene's texture table, not one made of its shaders (cube maps at 0, 2D images at 1)
+			if ( set == ext::vulkan::TEXTURE_SET && !bindings.empty() && ext::vulkan::textureTable().ready() ) {
+				for ( auto& binding : bindings ) UF_ASSERT_MSG( binding.binding == ext::vulkan::TextureTable::BINDING_CUBEMAPS || binding.binding == ext::vulkan::TextureTable::BINDING_TEXTURES, "set {} is the scene's textures: binding {} is not one of theirs", set, binding.binding );
+				descriptorSetLayouts[set] = ext::vulkan::textureTable().layout;
+				continue;
+			}
 
-			VkDescriptorSetLayoutCreateInfo descriptorLayout = ext::vulkan::initializers::descriptorSetLayoutCreateInfo(
-				bindings.data(),
-				bindings.size()
-			);
-
-			descriptorLayout.flags |= VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-			descriptorLayout.pNext = &layoutBindingFlags;
-
-			VK_CHECK_RESULT(vkCreateDescriptorSetLayout( device, &descriptorLayout, nullptr, &descriptorSetLayouts[set] ));
-			VK_REGISTER_HANDLE( descriptorSetLayouts[set] );
+			descriptorSetLayouts[set] = device.descriptorLayouts.get( device.descriptorAllocator, bindings, bindingFlags, true );
 		}
 
 		VkPipelineLayoutCreateInfo pPipelineLayoutCreateInfo = ext::vulkan::initializers::pipelineLayoutCreateInfo(
@@ -398,13 +392,7 @@ void ext::vulkan::Pipeline::destroy() {
 		VK_UNREGISTER_HANDLE( pipelineLayout );
 		pipelineLayout = VK_NULL_HANDLE;
 	}
-	for ( auto descriptorSetLayout : descriptorSetLayouts ) {
-		if ( descriptorSetLayout != VK_NULL_HANDLE ) {
-			vkDestroyDescriptorSetLayout( *device, descriptorSetLayout, nullptr );
-			VK_UNREGISTER_HANDLE( descriptorSetLayout );
-		}
-	}
-	descriptorSetLayouts.clear();
+	descriptorSetLayouts.clear(); // the layouts are the device's, and shared
 
 	ext::vulkan::Buffers::destroy();
 

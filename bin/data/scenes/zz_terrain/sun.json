@@ -1,0 +1,33 @@
+{
+	"import": "/light.json",
+	"name": "Sun",
+	"transform": {
+		"position": [
+			0,
+			200,
+			0
+		],
+		"rotation": {
+			"axis": [
+				0.98608,
+				-0.16625,
+				0.0
+			],
+			"angle": 1.07235
+		}
+	},
+	"metadata": {
+		"light": {
+			"type": "directional",
+			"color": [
+				1,
+				0.96,
+				0.88
+			],
+			"power": 0.9,
+			"shadows": false,
+			"dynamic": true,
+			"global": true
+		}
+	}
+}

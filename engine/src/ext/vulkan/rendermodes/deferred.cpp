@@ -355,25 +355,22 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			auto& shader = blitter.material.getShader("compute", "deferred");
 
 			size_t maxLights = uf::config["engine"]["scenes"]["lights"]["max"].as<size_t>(512);
-			size_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(512);
-			size_t maxTexturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(128);
+			size_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(4096);
+			size_t maxTexturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(256);
 			size_t maxTextures3D = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as<size_t>(128);
 
 			shader.setSpecializationConstants({
 				{ "TEXTURES", maxTextures2D },
 				{ "CUBEMAPS", maxTexturesCube },
 			});
-			shader.setDescriptorCounts({
-				{ "samplerTextures", maxTextures2D },
-				{ "samplerCubemaps", maxTexturesCube },
-			});
 
-			// the shader is built for the modes in deferred_defines.h as they were then: one built for the other has other attachments at these bindings (1 is the barycentrics or the UVs, 2 the
-			// normals), which is read as garbage with no error from the API
+			// the shader is built for the deferred_defines.h modes as they were: one built for the other reads other attachments as garbage with no API error
+			// what it has is told by the names it declares them by
 			{
-				constexpr bool expectsBinding1 = !BARYCENTRIC || !BARYCENTRIC_CALCULATE;
-				constexpr bool expectsBinding2 = !BARYCENTRIC;
-				if ( shader.hasBindingAt( 0, 1 ) != expectsBinding1 || shader.hasBindingAt( 0, 2 ) != expectsBinding2 ) {
+				constexpr bool expectsBary = BARYCENTRIC && !BARYCENTRIC_CALCULATE;
+				constexpr bool expectsUv = !BARYCENTRIC;
+				constexpr bool expectsNormal = !BARYCENTRIC;
+				if ( shader.hasTexture( "samplerBary" ) != expectsBary || shader.hasTexture( "samplerUv" ) != expectsUv || shader.hasTexture( "samplerNormal" ) != expectsNormal ) {
 					UF_MSG_ERROR("{} was built for other deferred modes than the renderer (UF_DEFERRED_BARYCENTRIC {}, UF_DEFERRED_BARYCENTRIC_CALCULATE {}, in uf/ext/vulkan/rendermodes/deferred_defines.h): rebuild the shaders (make shaders)", shader.filename, UF_DEFERRED_BARYCENTRIC, UF_DEFERRED_BARYCENTRIC_CALCULATE);
 				}
 			}
@@ -408,10 +405,6 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 					{ "TEXTURES", maxTextures2D },
 					{ "CUBEMAPS", maxTexturesCube },
 				});
-				giShader.setDescriptorCounts({
-					{ "samplerTextures", maxTextures2D },
-					{ "samplerCubemaps", maxTexturesCube },
-				});
 
 				giShader.aliasAttachment("id", this);
 			#if BARYCENTRIC
@@ -438,15 +431,11 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			const bool giPaths = uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false );
 			blitter.material.attachShader(uf::io::resolveURI(uf::io::root+( giPaths ? "/shaders/display/pt/paths.gi.comp.spv" : "/shaders/display/pt/paths.comp.spv" )), uf::renderer::enums::Shader::COMPUTE, "pt-paths");
 			auto& shader = blitter.material.getShader("compute", "pt-paths");
-			const size_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(512);
-			const size_t maxTexturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(128);
+			const size_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(4096);
+			const size_t maxTexturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(256);
 			shader.setSpecializationConstants({
 				{ "TEXTURES", maxTextures2D },
 				{ "CUBEMAPS", maxTexturesCube },
-			});
-			shader.setDescriptorCounts({
-				{ "samplerTextures", maxTextures2D },
-				{ "samplerCubemaps", maxTexturesCube },
 			});
 			shader.aliasAttachment("id", this);
 		#if BARYCENTRIC

@@ -5,14 +5,15 @@
 #define FRAGMENT 1
 #define PBR 1
 
+// set by the pipeline, same number as the layout's length
 [[vk::constant_id(0)]] const uint TEXTURES = 1;
 [[vk::constant_id(1)]] const uint CUBEMAPS = 128;
 
 #include "../../common/macros.slangh"
 #include "../../common/structs.slangh"
 
-[[vk::binding(6, 1)]] Sampler2D samplerTextures[TEXTURES];
-[[vk::binding(7, 1)]] SamplerCube samplerCubemaps[CUBEMAPS];
+[[vk::binding(1, 1)]] Sampler2D samplerTextures[];
+[[vk::binding(0, 1)]] SamplerCube samplerCubemaps[];
 [[vk::binding(8, 0)]] Sampler3D samplerNoise;
 #if RT
 	[[vk::binding(10, 0)]] RaytracingAccelerationStructure tlas;

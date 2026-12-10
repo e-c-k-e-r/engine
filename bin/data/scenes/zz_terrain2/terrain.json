@@ -1,0 +1,50 @@
+{
+	"import": "/model.json",
+	"assets": [
+		{
+			"filename": "./terrain/graph.json"
+		}
+	],
+	"metadata": {
+		"graph": {
+			"renderer": {
+				"separate": false
+			},
+			"exporter": {
+				"enabled": true,
+				"unwrap": false,
+				"optimize": {
+					"simplify": 0,
+					"lods": true,
+					"print": true,
+					"indicesOnly": false
+				}
+			},
+			"baking": {
+				"enabled": false
+			},
+			"tags": {
+				"worldspawn": {
+					"physics": {
+						"type": "mesh",
+						"static": true,
+						"mass": 0
+					}
+				},
+				"terrain": {
+					"grid": {
+						"size": [
+							8,
+							1,
+							8
+						],
+						"epsilon": 0.001,
+						"cleanup": true,
+						"print": true,
+						"clip": false
+					}
+				}
+			}
+		}
+	}
+}

@@ -7,6 +7,7 @@
 #include <uf/ext/openvr/openvr.h>
 #include <uf/utils/camera/camera.h>
 #include <uf/utils/memory/memcpy.h>
+#include <uf/engine/ext.h>
 
 #include <spirv_cross/spirv_cross.hpp>
 #include <spirv_cross/spirv_glsl.hpp>
@@ -462,10 +463,20 @@ void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl
 			const auto set = comp.get_decoration(resource.id, spv::DecorationDescriptorSet);
 			const auto binding = comp.get_decoration(resource.id, spv::DecorationBinding);
 
-			const uf::stl::string name = normalizeResourceName( resource.name );
+			uf::stl::string name = normalizeResourceName( resource.name );
+			if ( descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && !comp.get_name( resource.id ).empty() ) name = comp.get_name( resource.id );
 			size_t arraySize = 1;
 			if ( !type.array.empty() ) {
 				arraySize = type.array[0];
+				// a runtime array has no length in the shader: it has `engine.scenes.textures.max` until `setDescriptorCounts` gives another
+				if ( arraySize == 0 ) {
+					auto& max = uf::config["engine"]["scenes"]["textures"]["max"];
+					switch ( type.image.dim ) {
+						case spv::Dim::DimCube: arraySize = max["cube"].as<size_t>( 256 ); break;
+						case spv::Dim::Dim3D: arraySize = max["3D"].as<size_t>( 128 ); break;
+						default: arraySize = max["2D"].as<size_t>( 4096 ); break;
+					}
+				}
 			}
 			
 			switch ( descriptorType ) {
@@ -965,18 +976,8 @@ bool ext::vulkan::Shader::updateUniform( const uf::stl::string& name, const void
 bool ext::vulkan::Shader::hasStorage( const uf::stl::string& name ) const {
 	return metadata.definitions.storage.count(name) > 0;
 }
-bool ext::vulkan::Shader::hasBindingAt( uint32_t set, uint32_t binding ) const {
-	auto it = descriptorSetLayoutBindings.find( set );
-	if ( it == descriptorSetLayoutBindings.end() ) return false;
-	for ( const auto& layout : it->second ) if ( layout.binding == binding ) return true;
-	return false;
-}
-bool ext::vulkan::Shader::hasStorageAt( uint32_t binding ) const {
-	// (not through the definitions: those are named after the buffer's type, which all structured buffers share, so they are one entry)
-	for ( const auto& [ _, bindings ] : descriptorSetLayoutBindings ) for ( const auto& layout : bindings ) {
-		if ( layout.binding == binding && ( layout.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || layout.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC ) ) return true;
-	}
-	return false;
+bool ext::vulkan::Shader::hasTexture( const uf::stl::string& name ) const {
+	return metadata.definitions.textures.count(name) > 0;
 }
 ext::vulkan::Buffer& ext::vulkan::Shader::getStorageBuffer( const uf::stl::string& name ) {
 	UF_ASSERT( hasStorage(name) );
@@ -1017,6 +1018,7 @@ void ext::vulkan::Shader::setDescriptorCounts( const uf::stl::unordered_map<uf::
 	for ( auto& [ _, tx ] : this->metadata.definitions.textures ) {
 		if ( values.count(tx.name) == 0 ) continue;
 		for ( auto& [setIndex, bindings] : this->descriptorSetLayoutBindings ) {
+			if ( setIndex != tx.set ) continue;
 			for ( auto& layout : bindings ) {
 				if ( layout.binding != tx.binding ) continue;
 				layout.descriptorCount = values.at(tx.name);

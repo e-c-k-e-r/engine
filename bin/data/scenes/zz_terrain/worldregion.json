@@ -1,0 +1,1 @@
+{"type":"Object","name":"WorldRegion","behaviors":["WorldRegionBehavior"],"metadata":{"regions":{"policy":"distance","load":500,"keep":560,"stream":true}}}

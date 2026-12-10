@@ -143,7 +143,7 @@ namespace ext {
 				extern UF_API bool vsync;
 				extern UF_API bool hdr;
 				extern UF_API bool culling;
-				extern UF_API bool occlusion;
+				extern UF_API bool occlusion; // (builds the pyramid of the frame's depth: the culling does not read it yet, for it needs the camera of the frame before it was made by; needs `culling`)
 				extern UF_API bool bloom;
 				extern UF_API bool dof;
 				extern UF_API bool rt;
@@ -211,6 +211,8 @@ namespace ext {
 		void UF_API destroy( bool = false );
 		
 		void UF_API synchronize( uint8_t = 0b11 );
+		// until the frames that were submitted together (the render modes that are batched have these fences, and not their own) are done
+		void UF_API synchronizeBatched();
 		void UF_API flushCommandBuffers();
 
 		uf::stl::string UF_API allocatorStats();

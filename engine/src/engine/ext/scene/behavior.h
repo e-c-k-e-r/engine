@@ -14,8 +14,8 @@ namespace ext {
 		EXT_BEHAVIOR_DEFINE_FUNCTIONS();
 		UF_BEHAVIOR_DEFINE_METADATA(
 			struct {
-				uint32_t textures2D = 512;
-				uint32_t texturesCube = 128;
+				uint32_t textures2D = 4096;
+				uint32_t texturesCube = 256;
 				uint32_t textures3D = 128;
 			} max;
 			struct {

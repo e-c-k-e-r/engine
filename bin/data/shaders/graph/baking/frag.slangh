@@ -1,11 +1,12 @@
 #pragma once
 
+// set by the pipeline, same number as the layout's length
 [[vk::constant_id(0)]] const uint TEXTURES = 512;
 [[vk::constant_id(1)]] const uint CUBEMAPS = 128;
 [[vk::constant_id(2)]] const uint LAYERS = 32;
 
-[[vk::binding(6, 0)]] Sampler2D samplerTextures[TEXTURES];
-[[vk::binding(7, 0)]] SamplerCube samplerCubemaps[CUBEMAPS];
+[[vk::binding(1, 1)]] Sampler2D samplerTextures[];
+[[vk::binding(0, 1)]] SamplerCube samplerCubemaps[];
 
 #define SHADOW_SAMPLES 16
 #define FRAGMENT 1

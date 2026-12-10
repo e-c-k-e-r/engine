@@ -2,6 +2,7 @@
 
 #include <uf/utils/debug/profile.h>
 #include <uf/ext/vulkan/vulkan.h>
+#include <uf/ext/vulkan/texturetable.h>
 #include <uf/ext/vulkan/async.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/ext/vulkan/graphic.h>
@@ -134,6 +135,7 @@ std::atomic<size_t> ext::vulkan::renderModeRevision{ 0 };
 
 namespace {
 	const uf::stl::vector<ext::vulkan::RenderMode*>& fetchRenderModesCached();
+	// (a copy: for the callers that keep the list or change what is in it while they use it)
 	uf::stl::vector<ext::vulkan::RenderMode*> fetchRenderModes( bool initGraphics = false ) {
 		return fetchRenderModesCached();
 	}
@@ -142,12 +144,14 @@ namespace {
 		auto& scene = uf::scene::getCurrentScene(); 
 		auto graph = scene.getGraph();
 
-		// rebuilt only when a render mode is made, copied or destroyed, or the scene changes
+		// What this builds (the registered modes and the ones entities carry as components, grouped and ordered) only changes when a render mode is made, copied or destroyed
+		// (renderModeRevision), the scene graph is a new snapshot, the registered list changes, or one is renamed. It was built again, with a walk of every entity, by each of the
+		// ten or so callers a frame (tick, render, one per render mode in its own render, every getRenderMode(name) of a name that is not in the map).
 		struct Cache {
 			size_t revision = (size_t) -1;
 			std::optional<decltype(graph)> snapshot;
 			uf::stl::vector<ext::vulkan::RenderMode*> registered, result;
-			uf::stl::vector<uf::stl::string> names; // of `result`
+			uf::stl::vector<uf::stl::string> names; // (of `result`)
 		};
 		static thread_local Cache cache;
 		const size_t revision = ext::vulkan::renderModeRevision.load();
@@ -475,6 +479,9 @@ void ext::vulkan::initialize( bool soft ) {
 		TextureCube::empty.fromBuffers( (void*) &pixels[0], pixels.size(), ext::vulkan::enums::Format::R8G8B8A8_UNORM, 2, 2, 1, 6, ext::vulkan::device, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_LAYOUT_GENERAL );
 	}
 
+	// the scene's textures, as a set of their own (the pipelines that the render modes make have its layout): the missing textures that its arrays are filled with are made
+	ext::vulkan::textureTable().initialize( device );
+
 	{
 		::auxFences.graphics.resize( swapchain.buffers );
 		::auxFences.compute.resize( swapchain.buffers );
@@ -564,6 +571,7 @@ void ext::vulkan::tick() {
 
 	auto tasks = uf::thread::schedule( settings::invariant::multithreadedRecording );
 	for ( auto& renderMode : renderModes ) { if ( !renderMode || (renderMode->executed && !renderMode->execute) ) continue;
+		// (`profile counters`: which render modes are rebuilt or re-recorded, and why: the global flag, their own, or a re-record)
 		if ( uf::profile::enabled ) {
 			if ( ext::vulkan::states::rebuild ) uf::profile::count( FMT_FORMAT( "renderer rebuild (global flag): {}", renderMode->getDisplayName() ).c_str() );
 			else if ( renderMode->rebuild ) uf::profile::count( FMT_FORMAT( "renderer rebuild (its own flag): {}", renderMode->getDisplayName() ).c_str() );
@@ -688,7 +696,7 @@ void ext::vulkan::render() {
 			}
 		}
 
-		// lighting is submitted after the passes it reads, it read last frame's before
+		// the lighting (the "" render mode) is submitted after the passes it reads (the shadow maps, the voxels), as it is when they are not batched: the order of the list. It was submitted before them, so it read what they drew the frame before.
 		for ( auto renderMode : specialRenderModes ) {
 			if ( renderMode == swapchainRenderMode ) continue;
 			ext::vulkan::setCurrentRenderMode(renderMode);
@@ -778,7 +786,7 @@ void ext::vulkan::render() {
 	}
 	transient.ass.clear();
 
-	// retired: the structure first, then its memory once every frame in flight is done
+	// what was retired: the structure first, then the memory it was in, once every frame that was in flight when it was retired is done
 	{
 		ext::vulkan::mutex.lock();
 		auto retired = std::move( device.retired );
@@ -841,9 +849,10 @@ void ext::vulkan::destroy( bool soft ) {
 
 	// uf::graph::destroy();
 
-	ext::vulkan::async::shutdown();
+	ext::vulkan::async::shutdown(); // (the workers do not outlive what they were compiling for)
 	ext::vulkan::scratchBuffer.destroy();
-	ext::vulkan::Pipeline::destroyShared();
+	ext::vulkan::Pipeline::destroyShared(); // the graphics' aliased copies never destroy them (USE_SHARED_PIPELINES)
+	ext::vulkan::textureTable().destroy(); // (after the pipelines that have its layout)
 
 	if ( soft ) return;
 
@@ -899,6 +908,13 @@ void ext::vulkan::synchronize( uint8_t flag ) {
 	}
 	if ( flag & 0b10 )
 		vkDeviceWaitIdle( device );
+}
+void ext::vulkan::synchronizeBatched() {
+	uf::stl::vector<VkFence> fences;
+	for ( auto& fence : ::auxFences.graphics ) if ( fence ) fences.emplace_back( fence );
+	for ( auto& fence : ::auxFences.compute ) if ( fence ) fences.emplace_back( fence );
+	if ( fences.empty() ) return;
+	VK_CHECK_RESULT(vkWaitForFences( device, fences.size(), fences.data(), VK_TRUE, VK_DEFAULT_FENCE_TIMEOUT ));
 }
 void ext::vulkan::flushCommandBuffers() {
 	// cleanup in-flight commands

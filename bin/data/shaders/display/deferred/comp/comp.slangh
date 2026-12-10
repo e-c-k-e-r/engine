@@ -13,6 +13,7 @@
 
 #include "../../../common/macros.slangh"
 
+// set by the pipeline, same number as the layout's length
 [[vk::constant_id(0)]] const uint TEXTURES = 512;
 [[vk::constant_id(1)]] const uint CUBEMAPS = 128;
 
@@ -77,8 +78,9 @@ struct UBO {
 [[vk::binding(18, 0)]] StructuredBuffer<Texture, Std140DataLayout> textures;
 [[vk::binding(19, 0)]] StructuredBuffer<Light, Std140DataLayout> lights;
 
-[[vk::binding(20, 1)]] Sampler2D samplerTextures[TEXTURES];
-[[vk::binding(21, 1)]] SamplerCube samplerCubemaps[CUBEMAPS];
+// runtime arrays, length from `engine.scenes.textures.max`
+[[vk::binding(1, 1)]] Sampler2D samplerTextures[];
+[[vk::binding(0, 1)]] SamplerCube samplerCubemaps[];
 [[vk::binding(22, 0)]] Sampler3D samplerNoise;
 #if RT
 	[[vk::binding(25, 0)]] RaytracingAccelerationStructure tlas;

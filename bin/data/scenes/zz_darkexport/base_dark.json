@@ -1,0 +1,20 @@
+{
+	"import": "/model.json",
+	"metadata": {
+		"graph": {
+			"player": "scene://dark/player.json", // (the game's own player: 6 feet tall, see it)
+			"renderer": { "separate": false },
+			"exporter": {
+				"optimize": { "simplify": 0, "lods": true, "print": true }
+			},
+			"baking": { "enabled": true },
+			"tags": {
+				"worldspawn": {
+					"physics": { "type": "mesh", "static": true, "mass": 0 },
+					"grid": { "size": [8,1,8], "epsilon": 0.001, "cleanup": true, "print": true, "clip": true },
+					"unwrap mesh": true
+				}
+			}
+		}	
+	}
+}

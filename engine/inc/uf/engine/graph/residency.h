@@ -35,6 +35,10 @@ namespace uf {
 		};
 		TextureSlots UF_API textureSlots( pod::Graph::Storage& storage );
 		uf::stl::string UF_API imageOf( pod::Graph::Storage& storage, const TextureSlots& slots, int32_t texture, bool cube );
+	#if UF_USE_VULKAN
+		// gives the texture table the scene's images, light maps and cube maps; true if anything was written
+		bool UF_API updateTextureTable( pod::Graph::Storage& storage, const pod::SceneTextures& sceneTextures, size_t* indexSkybox = NULL );
+	#endif
 
 		size_t UF_API worldDrawCount( pod::Graph& graph );
 		bool UF_API worldDrawBoxes( pod::Graph& graph, uf::stl::vector<pod::Vector3f>& lo, uf::stl::vector<pod::Vector3f>& hi );

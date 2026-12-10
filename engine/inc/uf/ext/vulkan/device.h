@@ -49,10 +49,25 @@ namespace ext {
 				{ VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 100 }
 			};
 
+			// most of each type the layouts hold, a pool is made with room for several sets
+			uf::stl::unordered_map<VkDescriptorType, uint32_t> perSet;
+			static constexpr uint32_t SETS_PER_POOL_OF_LARGEST = 8;
+
 			void initialize( VkDevice );
 			void destroy();
+			void reserve( const VkDescriptorSetLayoutBinding* bindings, size_t count );
 			VkDescriptorPool createPool();
-			bool allocate( VkDescriptorSet* set, VkDescriptorSetLayout layout );
+			bool allocate( VkDescriptorSet* set, VkDescriptorSetLayout layout, uint32_t variableCount = 0 );
+		};
+
+		// one layout per distinct descriptor set, shared by pipelines that say the same
+		struct DescriptorLayoutCache {
+			uf::stl::unordered_map<uf::stl::string, VkDescriptorSetLayout> layouts;
+			VkDevice device = VK_NULL_HANDLE;
+			// the layout of these bindings (and their flags, one each), made if it is not
+			VkDescriptorSetLayout get( DescriptorAllocator& allocator, const uf::stl::vector<VkDescriptorSetLayoutBinding>& bindings, const uf::stl::vector<VkDescriptorBindingFlags>& flags, bool updateAfterBind );
+			void destroy();
+			size_t size() const { return layouts.size(); }
 		};
 
 		struct Texture;
@@ -79,6 +94,7 @@ namespace ext {
 			VkPhysicalDeviceFeatures2 features2;
 			VkPhysicalDeviceFeatures2 enabledFeatures2;
 			VkPhysicalDeviceMemoryProperties2 memoryProperties2;
+			uint32_t descriptorArrayLimit = 0;
 
 			struct {
 				struct {
@@ -100,6 +116,7 @@ namespace ext {
 			void savePipelineCache();
 			void savePipelineCacheAsync();
 			DescriptorAllocator descriptorAllocator;
+			DescriptorLayoutCache descriptorLayouts;
 
 			uf::stl::vector<VkQueueFamilyProperties> queueFamilyProperties;
 			

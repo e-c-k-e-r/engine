@@ -1,12 +1,13 @@
 #define FRAGMENT 1
 #define MAX_TEXTURES textures.getCount()
 
+// set by the pipeline, same number as the layout's length
 [[vk::constant_id(0)]] const uint TEXTURES = 1;
 
 #include "../../common/macros.slangh"
 #include "../../common/structs.slangh"
 
-[[vk::binding(6, 0)]] Sampler2D samplerTextures[TEXTURES];
+[[vk::binding(1, 1)]] Sampler2D samplerTextures[];
 [[vk::binding(7, 0)]] StructuredBuffer<DrawCommand, Std140DataLayout> drawCommands;
 [[vk::binding(8, 0)]] StructuredBuffer<Instance, Std140DataLayout> instances;
 [[vk::binding(9, 0)]] StructuredBuffer<InstanceAddresses, Std140DataLayout> addresses;

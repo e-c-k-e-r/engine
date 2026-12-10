@@ -1,6 +1,7 @@
 #if UF_USE_VULKAN
 
 #include "graphic_internal.h"
+#include <uf/ext/vulkan/texturetable.h>
 
 void ext::vulkan::DescriptorSets::initialize( const Graphic& graphic ) {
 	initialize( graphic, graphic.descriptor );
@@ -16,6 +17,7 @@ void ext::vulkan::DescriptorSets::initialize( const Graphic& graphic, const Grap
 
 	for( auto i = 0; i < pipeline.descriptorSetLayouts.size(); ++i ) {
 		if ( pipeline.descriptorSetLayouts[i] == VK_NULL_HANDLE ) continue;
+		if ( pipeline.descriptorSetLayouts[i] == ext::vulkan::textureTable().layout ) continue;
 		UF_ASSERT(device->descriptorAllocator.allocate( &descriptorSets[i], pipeline.descriptorSetLayouts[i] ));
 	}
 }
@@ -63,8 +65,12 @@ void ext::vulkan::DescriptorSets::record( const Graphic& graphic, const GraphicD
 		UF_MSG_DEBUG_IN(Render, "No shaders found to bind...: {} | {}", shaders.size(), descriptor.pipeline);
 	}
 
+	STATIC_THREAD_LOCAL(uf::stl::vector<VkDescriptorSet>, sets);
+	sets.assign( descriptorSets.begin(), descriptorSets.end() );
+	for ( size_t i = 0; i < sets.size() && i < pipeline.descriptorSetLayouts.size(); ++i ) if ( pipeline.descriptorSetLayouts[i] == ext::vulkan::textureTable().layout ) sets[i] = ext::vulkan::textureTable().handle();
+
 	// Bind descriptor sets describing shader binding points
-	vkCmdBindDescriptorSets(commandBuffer, (VkPipelineBindPoint) descriptor.bind.point, pipeline.pipelineLayout, 0, descriptorSets.size(), descriptorSets.data(), dynamicOffsets.size(), dynamicOffsets.data());
+	vkCmdBindDescriptorSets(commandBuffer, (VkPipelineBindPoint) descriptor.bind.point, pipeline.pipelineLayout, 0, sets.size(), sets.data(), dynamicOffsets.size(), dynamicOffsets.data());
 }
 void ext::vulkan::DescriptorSets::update( const Graphic& graphic ) {
 	return this->update( graphic, descriptor );
@@ -189,6 +195,7 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 		// check if we can even consume that many infos
 		size_t consumes = 0;
 		for ( const auto& [setIndex, bindings] : shader->descriptorSetLayoutBindings ) {
+			if ( setIndex == ext::vulkan::TEXTURE_SET ) continue;
 			for ( auto& layout : bindings ) {
 				switch ( layout.descriptorType ) {
 					// consume an texture image info
@@ -271,6 +278,7 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 		auto inputInfo = infos.input.begin();
 
 		for ( const auto& [setIndex, bindings] : shader->descriptorSetLayoutBindings ) {
+			if ( setIndex == ext::vulkan::TEXTURE_SET ) continue; // the table's
 			VkDescriptorSet descriptorSet = descriptorSets[setIndex];
 			UF_ASSERT( descriptorSet != VK_NULL_HANDLE );
 
@@ -441,7 +449,7 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 			}
 		}
 	}
-	if ( this->metadata.built ) renderMode.synchronize();
+	if ( this->metadata.built ) { renderMode.synchronize(); ext::vulkan::synchronizeBatched(); }
 	vkUpdateDescriptorSets( *device, writeDescriptorSets.size(), writeDescriptorSets.data(), 0, NULL );
 	renderMode.rerecord = true;
 	this->metadata.built = true;

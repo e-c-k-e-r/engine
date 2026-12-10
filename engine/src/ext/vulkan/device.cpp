@@ -1346,6 +1346,24 @@ void ext::vulkan::Device::queryPhysicalDevice() {
 		// Memory properties are used regularly for creating all kinds of buffers
 		vkGetPhysicalDeviceMemoryProperties2( this->physicalDevice, &memoryProperties2 );
 	}
+	{
+		// texture arrays are runtime arrays of `engine.scenes.textures.max`, clamped to the device, partially bound
+		VkPhysicalDeviceVulkan12Properties vulkan12 = {}; vulkan12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
+		VkPhysicalDeviceProperties2 asked = {}; asked.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2; asked.pNext = &vulkan12;
+		vkGetPhysicalDeviceProperties2( this->physicalDevice, &asked );
+		const auto& limits = properties.limits;
+		uint32_t limit = std::min( { limits.maxPerStageDescriptorSampledImages, limits.maxPerStageDescriptorSamplers, limits.maxDescriptorSetSampledImages, limits.maxDescriptorSetSamplers } );
+		if ( vulkan12.maxPerStageDescriptorUpdateAfterBindSampledImages > 0 ) limit = std::min( { vulkan12.maxPerStageDescriptorUpdateAfterBindSampledImages, vulkan12.maxPerStageDescriptorUpdateAfterBindSamplers, vulkan12.maxDescriptorSetUpdateAfterBindSampledImages, vulkan12.maxDescriptorSetUpdateAfterBindSamplers } );
+		descriptorArrayLimit = limit;
+		auto& max = uf::config["engine"]["scenes"]["textures"]["max"];
+		struct { const char* key; size_t fallback; uint32_t share; } kinds[] = { { "2D", 4096, 2 }, { "cube", 256, 8 }, { "3D", 128, 8 } };
+		for ( auto& kind : kinds ) {
+			const size_t wanted = max[kind.key].as<size_t>( kind.fallback ), allowed = std::max<uint32_t>( 1, limit / kind.share );
+			max[kind.key] = std::min( wanted, allowed );
+			if ( wanted > allowed ) UF_MSG_WARNING( "Vulkan: engine.scenes.textures.max.{} is {} and the device holds {} in an array: using that", kind.key, wanted, allowed );
+		}
+		UF_MSG_DEBUG_IN( Render, "Descriptor arrays: the device holds {} sampled images a stage; the shaders' arrays are {} 2D, {} cube and {} 3D", limit, max["2D"].as<size_t>( 4096 ), max["cube"].as<size_t>( 256 ), max["3D"].as<size_t>( 128 ) );
+	}
 	// Queue family properties, used for setting up requested queues upon device creation
 	uint32_t queueFamilyCount;
 	vkGetPhysicalDeviceQueueFamilyProperties( this->physicalDevice, &queueFamilyCount, nullptr );
@@ -1787,6 +1805,7 @@ void ext::vulkan::Device::createAllocator() {
 void ext::vulkan::Device::loadFunctions() {
 	[[maybe_unused]] auto& device = *this;
 	{
+		descriptorLayouts.device = logicalDevice;
 		descriptorAllocator.initialize( logicalDevice );
 	}
 
@@ -1904,6 +1923,7 @@ void ext::vulkan::Device::destroy() {
 	}
 	this->transient.textures.clear();
 
+	descriptorLayouts.destroy();
 	descriptorAllocator.destroy();
 
 	for ( auto& pair : this->commandPool.graphics.container() ) {
@@ -1981,6 +2001,63 @@ void ext::vulkan::DescriptorAllocator::initialize(VkDevice inDevice) {
 	currentPool = createPool();
 }
 
+void ext::vulkan::DescriptorAllocator::reserve( const VkDescriptorSetLayoutBinding* bindings, size_t count ) {
+	std::lock_guard<std::mutex> lock( descriptorAllocatorMutex );
+	uf::stl::unordered_map<VkDescriptorType, uint32_t> total;
+	for ( size_t i = 0; i < count; ++i ) total[bindings[i].descriptorType] += bindings[i].descriptorCount;
+	for ( auto& [ type, n ] : total ) perSet[type] = std::max( perSet[type], n );
+}
+
+VkDescriptorSetLayout ext::vulkan::DescriptorLayoutCache::get( DescriptorAllocator& allocator, const uf::stl::vector<VkDescriptorSetLayoutBinding>& bindings, const uf::stl::vector<VkDescriptorBindingFlags>& flags, bool updateAfterBind ) {
+	uf::stl::vector<size_t> order( bindings.size() );
+	for ( size_t i = 0; i < order.size(); ++i ) order[i] = i;
+	std::sort( order.begin(), order.end(), [&]( size_t a, size_t b ){ return bindings[a].binding < bindings[b].binding; } );
+	uf::stl::string key = updateAfterBind ? "u" : "n";
+	for ( size_t i : order ) {
+		const auto& b = bindings[i];
+		UF_ASSERT_MSG( !b.pImmutableSamplers, "descriptor layouts with immutable samplers are not cached" );
+		const uint32_t words[5] = { b.binding, (uint32_t) b.descriptorType, b.descriptorCount, (uint32_t) b.stageFlags, (uint32_t) flags[i] };
+		key.append( (const char*) words, sizeof(words) );
+	}
+
+	static std::mutex mutex;
+	{
+		std::lock_guard<std::mutex> lock( mutex );
+		auto it = layouts.find( key );
+		if ( it != layouts.end() ) return it->second;
+	}
+
+	uf::stl::vector<VkDescriptorSetLayoutBinding> ordered; ordered.reserve( bindings.size() );
+	uf::stl::vector<VkDescriptorBindingFlags> orderedFlags; orderedFlags.reserve( bindings.size() );
+	for ( size_t i : order ) { ordered.emplace_back( bindings[i] ); orderedFlags.emplace_back( flags[i] ); }
+
+	VkDescriptorSetLayoutBindingFlagsCreateInfo layoutBindingFlags = {};
+	layoutBindingFlags.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
+	layoutBindingFlags.bindingCount = orderedFlags.size();
+	layoutBindingFlags.pBindingFlags = orderedFlags.data();
+	VkDescriptorSetLayoutCreateInfo info = ext::vulkan::initializers::descriptorSetLayoutCreateInfo( ordered.data(), ordered.size() );
+	if ( updateAfterBind ) info.flags |= VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+	info.pNext = &layoutBindingFlags;
+
+	VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+	VK_CHECK_RESULT(vkCreateDescriptorSetLayout( device, &info, nullptr, &layout ));
+	VK_REGISTER_HANDLE( layout );
+	allocator.reserve( ordered.data(), ordered.size() );
+
+	std::lock_guard<std::mutex> lock( mutex );
+	auto [ it, inserted ] = layouts.emplace( key, layout );
+	if ( !inserted ) { vkDestroyDescriptorSetLayout( device, layout, nullptr ); VK_UNREGISTER_HANDLE( layout ); }
+	return it->second;
+}
+
+void ext::vulkan::DescriptorLayoutCache::destroy() {
+	for ( auto& [ _, layout ] : layouts ) {
+		vkDestroyDescriptorSetLayout( device, layout, nullptr );
+		VK_UNREGISTER_HANDLE( layout );
+	}
+	layouts.clear();
+}
+
 void ext::vulkan::DescriptorAllocator::destroy() {
 	std::lock_guard<std::mutex> lock( descriptorAllocatorMutex );
 	if ( currentPool ) vkDestroyDescriptorPool(device, currentPool, nullptr);
@@ -1994,15 +2071,20 @@ VkDescriptorPool ext::vulkan::DescriptorAllocator::createPool() {
 	poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
 	poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT | VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
 	poolInfo.maxSets = 1000;
-	poolInfo.poolSizeCount = (uint32_t) poolSizes.size();
-	poolInfo.pPoolSizes = poolSizes.data();
+	uf::stl::vector<VkDescriptorPoolSize> sizes = poolSizes;
+	for ( auto& size : sizes ) {
+		auto it = perSet.find( size.type );
+		if ( it != perSet.end() ) size.descriptorCount = std::max( size.descriptorCount, it->second * SETS_PER_POOL_OF_LARGEST );
+	}
+	poolInfo.poolSizeCount = (uint32_t) sizes.size();
+	poolInfo.pPoolSizes = sizes.data();
 
 	VkDescriptorPool pool;
 	VK_CHECK_RESULT(vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool));
 	return pool;
 }
 
-bool ext::vulkan::DescriptorAllocator::allocate( VkDescriptorSet* set, VkDescriptorSetLayout layout ) {
+bool ext::vulkan::DescriptorAllocator::allocate( VkDescriptorSet* set, VkDescriptorSetLayout layout, uint32_t variableCount ) {
 	std::lock_guard<std::mutex> lock( descriptorAllocatorMutex );
 	if ( currentPool == VK_NULL_HANDLE ) currentPool = createPool();
 
@@ -2011,6 +2093,12 @@ bool ext::vulkan::DescriptorAllocator::allocate( VkDescriptorSet* set, VkDescrip
 	allocInfo.descriptorPool = currentPool;
 	allocInfo.descriptorSetCount = 1;
 	allocInfo.pSetLayouts = &layout;
+	VkDescriptorSetVariableDescriptorCountAllocateInfo variable = {};
+	if ( variableCount > 0 ) {
+		variable.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO;
+		variable.descriptorSetCount = 1; variable.pDescriptorCounts = &variableCount;
+		allocInfo.pNext = &variable;
+	}
 
 	VkResult result = vkAllocateDescriptorSets(device, &allocInfo, set);
 

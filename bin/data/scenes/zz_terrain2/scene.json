@@ -1,0 +1,29 @@
+{
+	"imports": [
+		"/scene.json",
+		"./terrain.json"
+	],
+	"assets": [
+		{
+			"filename": "./worldregion.json"
+		},
+		{
+			"filename": "./sun.json",
+			"delay": 2
+		}
+	],
+	"metadata": {
+		"light": {
+			"shadows": {
+				"enabled": false
+			},
+			"ambient": [
+				0.55,
+				0.55,
+				0.6
+			],
+			"exposure": 1.0,
+			"gamma": 1.0
+		}
+	}
+}

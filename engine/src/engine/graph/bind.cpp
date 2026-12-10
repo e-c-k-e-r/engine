@@ -33,6 +33,7 @@
 // to-do: fix LOD1+ breaking
 
 #include "graph_internal.h"
+#include <uf/engine/graph/residency.h>
 
 namespace graphdetail {
 	// cull a graphic past this many draws, below it the dispatch costs more than it saves
@@ -136,10 +137,15 @@ namespace graphdetail {
 
 	bool bindTextures( pod::Graph& graph, uf::renderer::Graphic& graphic ) {
 		auto& storage = uf::graph::getStorage( graph );
+	#if UF_USE_VULKAN
+		// 2D images and cube maps are the shaders' texture table, the same for every graphic (see updateTextureTable): nothing to bind again
+		graphic.material.textures.clear();
+		uf::graph::updateTextureTable( storage, uf::scene::getCurrentScene().getComponent<pod::SceneTextures>() );
+		return false;
+	#else
 		bool changed = false;
 
-		// the 2D textures, then the cube maps (the sky of a map, its env_cubemaps), each in the order of the storage's images: a texture's `index` is its place among those of its own kind (see process), and what the shaders
-		// sample, `samplerTextures[index]` and `samplerCubemaps[index]`, are two arrays that the graphic's list is dealt out to by the kind of each. The water of a map reflects the sky from here, in the forward pass
+		// 2D textures then cube maps, `index` is the place among its own kind
 		uf::stl::vector<uf::renderer::Texture*> wanted;
 		for ( auto type : { uf::renderer::enums::Image::VIEW_TYPE_2D, uf::renderer::enums::Image::VIEW_TYPE_CUBE } ) {
 			for ( auto& key : storage.images.keys ) {
@@ -153,12 +159,7 @@ namespace graphdetail {
 			changed = true;
 		} else {
 			for ( size_t i = 0; i < wanted.size(); ++i ) {
-				// (the view too: an image that was destroyed and made again can have the handle that it had, and a graphic that kept the view of the one that is gone samples nothing that is there)
-			#if UF_USE_VULKAN
-				if ( graphic.material.textures[i].image != wanted[i]->image || graphic.material.textures[i].view != wanted[i]->view ) {
-			#else
 				if ( graphic.material.textures[i].image != wanted[i]->image ) {
-			#endif
 					changed = true;
 					break;
 				}
@@ -171,6 +172,7 @@ namespace graphdetail {
 		}
 
 		return changed;
+	#endif
 	}
 
 	void bindShaders( pod::Graph& graph, uf::Object& entity, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives ) {
@@ -239,17 +241,13 @@ namespace graphdetail {
 			{
 				auto& shader = graphic.material.getShader("fragment");
 			#if UF_USE_VULKAN
-				size_t maxTextures = std::max<size_t>( { size_t( 1 ), storage.textures.map.size(), graphdetail::imageSlots( storage, uf::renderer::enums::Image::VIEW_TYPE_2D ) } );
-				size_t maxCubemaps = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(128);
+				size_t maxTextures = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(4096);
+				size_t maxCubemaps = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(256);
 				size_t maxTextures3D = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as<size_t>(128);
 
 				shader.setSpecializationConstants({
 					{ "TEXTURES", maxTextures },
 					{ "CUBEMAPS", maxCubemaps },
-				});
-				shader.setDescriptorCounts({
-					{ "samplerTextures", maxTextures },
-					{ "samplerCubemaps", maxCubemaps },
 				});
 			#endif
 			}
@@ -268,12 +266,9 @@ namespace graphdetail {
 			// fragment shader
 			auto& shader = graphic.material.getShader("fragment", "depth");
 
-			uint32_t maxTextures = std::max<size_t>( { size_t( 1 ), storage.textures.map.size(), graphdetail::imageSlots( storage, uf::renderer::enums::Image::VIEW_TYPE_2D ) } ); // as above
+			uint32_t maxTextures = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<uint32_t>(4096); // as above
 			shader.setSpecializationConstants({
 				{ "TEXTURES", maxTextures },
-			});
-			shader.setDescriptorCounts({
-				{ "samplerTextures", maxTextures },
 			});
 		}
 		// culling pipeline
@@ -312,18 +307,14 @@ namespace graphdetail {
 
 			// fragment shader
 			{
-				size_t maxTextures = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(512);
-				size_t maxCubemaps = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(128);
+				size_t maxTextures = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(4096);
+				size_t maxCubemaps = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(256);
 				size_t maxTextures3D = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as<size_t>(128);
 
 				auto& shader = graphic.material.getShader("fragment", "baking");
 				shader.setSpecializationConstants({
 					{ "TEXTURES", maxTextures },
 					{ "CUBEMAPS", maxCubemaps },
-				});
-				shader.setDescriptorCounts({
-					{ "samplerTextures", maxTextures },
-					{ "samplerCubemaps", maxCubemaps },
 				});
 			}
 		}

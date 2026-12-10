@@ -174,23 +174,22 @@ void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements
 #if UF_USE_VULKAN
 void uf::graph::aliasBuffers( uf::renderer::Shader& shader, pod::Graph::Storage& storage, bool camera ) {
 	struct Plain { Member buffer; const char* name; };
-	struct Bound { Member buffer; const char* name; uint32_t binding; };
+	struct Bound { Member buffer; const char* name; const char* variable; };
 	static const Plain plain[] = {
 		{ &B::drawCommands, "drawCommands" }, { &B::instance, "instance" }, { &B::addresses, "addresses" }, { &B::object, "object" },
 		{ &B::material, "material" }, { &B::texture, "texture" }, { &B::light, "light" },
 	};
-	// (buffers are matched to bindings by order: a shader gets the ones it declares, in the order of their bindings: the regions are 24, the joints 26 and the previous joints 27, and so on to 44)
 	static const Bound bound[] = {
-		{ &B::joint, "joint", 26 }, { &B::jointPrevious, "jointPrevious", 27 },
-		{ &B::giPages, "giPages", 28 }, { &B::giVoxels, "giVoxels", 29 }, { &B::giRadiance, "giRadiance", 30 }, { &B::giLattice, "giLattice", 31 }, { &B::giSurface, "giSurface", 32 },
-		{ &B::giCascades, "giCascades", 33 }, { &B::giDynDraws, "giDynDraws", 34 }, { &B::giDynamic, "giDynamic", 35 }, { &B::giDynRadiance, "giDynRadiance", 36 }, { &B::giScreen, "giScreen", 37 },
-		{ &B::giLightMask, "giLightMask", 38 },
-		{ &B::ptHistory, "ptHistory", 39 }, { &B::ptTemporal, "ptTemporal", 40 }, { &B::ptAux, "ptAux", 41 }, { &B::ptEmitters, "ptEmitters", 42 }, { &B::ptSparse, "ptSparse", 43 }, { &B::ptSpecular, "ptSpecular", 44 },
+		{ &B::joint, "joint", "joints" }, { &B::jointPrevious, "jointPrevious", "jointsPrevious" },
+		{ &B::giPages, "giPages", "giPages" }, { &B::giVoxels, "giVoxels", "giVoxels" }, { &B::giRadiance, "giRadiance", "giRadiance" }, { &B::giLattice, "giLattice", "giLattice" }, { &B::giSurface, "giSurface", "giSurface" },
+		{ &B::giCascades, "giCascades", "giCascades" }, { &B::giDynDraws, "giDynDraws", "giDynDraws" }, { &B::giDynamic, "giDynamic", "giDynamic" }, { &B::giDynRadiance, "giDynRadiance", "giDynRadiance" }, { &B::giScreen, "giScreen", "giScreen" },
+		{ &B::giLightMask, "giLightMask", "giLightMask" },
+		{ &B::ptHistory, "ptHistory", "ptHistory" }, { &B::ptTemporal, "ptTemporal", "ptTemporal" }, { &B::ptAux, "ptAux", "ptAux" }, { &B::ptEmitters, "ptEmitters", "ptEmitters" }, { &B::ptSparse, "ptSparse", "ptSparse" }, { &B::ptSpecular, "ptSpecular", "ptSpecular" },
 	};
 	shader.metadata.aliases.buffers.clear();
 	if ( camera ) shader.aliasBuffer( "camera", storage.buffers.camera );
 	for ( const auto& a : plain ) shader.aliasBuffer( a.name, storage.buffers.*a.buffer );
-	for ( const auto& a : bound ) if ( shader.hasStorageAt( a.binding ) ) shader.aliasBuffer( a.name, storage.buffers.*a.buffer );
+	for ( const auto& a : bound ) if ( shader.hasStorage( a.variable ) ) shader.aliasBuffer( a.name, storage.buffers.*a.buffer );
 }
 #endif
 

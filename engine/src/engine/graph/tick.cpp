@@ -257,6 +257,17 @@ namespace {
 		refreshLayout( storage, layout );
 		}
 
+#if UF_USE_VULKAN
+		{
+			static size_t told = 0;
+			const size_t slots = graphdetail::imageSlots( storage, uf::renderer::enums::Image::VIEW_TYPE_2D );
+			const size_t limit = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>( 4096 );
+			if ( slots > limit && slots != told ) {
+				told = slots;
+				UF_MSG_ERROR( "The scene has {} 2D images and the shaders read {} (engine.scenes.textures.max.2D): the {} that are past it draw as white. Raise it (`materials` of the console says which)", slots, limit, slots - limit );
+			}
+		}
+#endif
 		{ UF_PROFILE_ZONE("graph tick: rebuild buffers");
 		rebuild = sendLayout( storage, layout ) || rebuild;
 		for ( auto& key : storage.textures.keys ) textures.emplace_back( storage.textures.map[key] );
