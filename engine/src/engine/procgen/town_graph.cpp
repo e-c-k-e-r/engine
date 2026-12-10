@@ -1,3 +1,4 @@
+#include <uf/engine/procgen/sky.h>
 #include <uf/engine/procgen/town_graph.h>
 #include <uf/utils/mesh/mesh.h>
 #include <uf/utils/io/iostream.h>
@@ -364,6 +365,20 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 	graph.metadata["exporter"]["enabled"] = false;
 	graph.metadata["exporter"]["unwrap"] = false;
 	graph.metadata["baking"]["enabled"] = false;
+	// the sky cube map, made for noon and remade as the day goes (see ext::DaySkyBehavior)
+	{
+		const uf::stl::string key = "skybox/town";
+		uf::stl::vector<uint8_t> pixels;
+		uf::procgen::paintSky( uf::procgen::SKY_SIZE, uf::procgen::skyAt( 12.0f ), pixels );
+		graph.images.emplace_back( key ); graph.textures.emplace_back( key ); graph.materials.emplace_back( key );
+		storage.textures[key].index = graph.images.size() - 1;
+		storage.materials[key].colorBase = { 1.0f, 1.0f, 1.0f, 1.0f };
+		graph.metadata["cubemaps"].emplace_back( key );
+		graph.metadata["sky"]["image"] = key;
+		graph.metadata["town"]["sky"] = key;
+		storage.images[key].data.loadFromBuffer( pixels, { uf::procgen::SKY_SIZE, uf::procgen::SKY_SIZE * 6 }, 8, 4 );
+		storage.images[key].handle.viewType = uf::renderer::enums::Image::VIEW_TYPE_CUBE;
+	}
 	graph.metadata["lights"]["lightmap"] = false;
 }
 

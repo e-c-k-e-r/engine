@@ -1,0 +1,105 @@
+#include "behavior.h"
+
+#include <uf/engine/graph/graph.h>
+#include <uf/engine/procgen/sky.h>
+#include <uf/utils/math/transform.h>
+#include <uf/utils/math/quaternion.h>
+#include <uf/utils/serialize/serializer.h>
+#include <uf/utils/io/console.h>
+#include "../nav/agent/behavior.h"
+#include "../light/behavior.h"
+#include "../scene/behavior.h"
+
+#include <cmath>
+
+UF_BEHAVIOR_REGISTER_CPP(ext::DaySkyBehavior)
+UF_BEHAVIOR_TRAITS_CPP(ext::DaySkyBehavior, ticks = true, renders = false, thread = "")
+#define this (&self)
+
+namespace {
+	constexpr uint32_t SIZE = uf::procgen::SKY_SIZE;
+
+	// the sky as of an hour: the cube map, the sun, the ambient light
+	bool apply( uf::Object& self, ext::DaySkyBehavior::Metadata& metadata, float hour ) {
+		const auto sky = uf::procgen::skyAt( hour );
+		metadata.hour = hour;
+		bool complete = true;
+
+		// the cube map: each layer is a write of its own
+	#if UF_USE_VULKAN
+		if ( this->hasComponent<pod::Graph>() ) {
+			auto& graph = this->getComponent<pod::Graph>();
+			const auto key = graph.metadata["town"]["sky"].as<uf::stl::string>( "" );
+			auto& storage = uf::graph::getStorage( graph );
+			if ( !key.empty() && storage.images.map.count( key ) && storage.images.map[key].handle.generated() ) {
+				uf::stl::vector<uint8_t> pixels;
+				uf::procgen::paintSky( SIZE, sky, pixels );
+				const size_t layer = (size_t) SIZE * SIZE * 4;
+				for ( uint32_t i = 0; i < 6; ++i ) storage.images.map[key].handle.update( pixels.data() + layer * i, layer, i );
+			} else complete = false;
+		}
+	#endif
+
+		// the sun (the moon when the sun has no light): the light travels from it
+		if ( auto* sun = uf::scene::getCurrentScene().findByName( metadata.settings.sun ); sun && sun->hasComponent<ext::LightBehavior::Metadata>() ) {
+			const bool moon = sky.moonPower > sky.sunPower;
+			const auto& from = moon ? sky.moon : sky.sun;
+			const pod::Vector3f forward = { -from.x, -from.y, -from.z };
+			auto& transform = sun->getComponent<pod::Transform<>>();
+			const pod::Vector3f axis = { -forward.y, forward.x, 0.0f }; // z x forward
+			const float length = std::sqrt( axis.x * axis.x + axis.y * axis.y );
+			transform.orientation = length < 0.0001f ? uf::quaternion::identity() : uf::quaternion::axisAngle( pod::Vector3f{ axis.x / length, axis.y / length, 0.0f }, std::acos( std::clamp( forward.z, -1.0f, 1.0f ) ) );
+			auto& light = sun->getComponent<ext::LightBehavior::Metadata>();
+			light.color = moon ? sky.moonColour : sky.sunColour;
+			light.power = moon ? sky.moonPower : sky.sunPower;
+			++ext::LightBehavior::revision;
+		} else complete = false;
+
+		if ( metadata.settings.ambient ) uf::scene::getCurrentScene().getComponent<ext::ExtSceneBehavior::Metadata>().light.ambient = sky.ambient;
+		return complete;
+	}
+}
+
+void ext::DaySkyBehavior::initialize( uf::Object& self ) {
+	auto& metadata = this->getComponent<ext::DaySkyBehavior::Metadata>();
+	auto& metadataJson = this->getComponent<uf::Serializer>();
+	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	static bool commanded = false;
+	if ( !commanded ) {
+		commanded = true;
+		uf::console::registerCommand( "sky", "The town's sky: `sky` (the hour it is made for), `sky fine|coarse` (a step of the fine one's or the coarse one's: the sky and the light are made again that often)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+			for ( auto* entity : uf::scene::getCurrentScene().getGraph() ) {
+				if ( !entity->hasComponent<ext::DaySkyBehavior::Metadata>() ) continue;
+				auto& metadata = entity->getComponent<ext::DaySkyBehavior::Metadata>();
+				if ( !arguments.empty() && ( arguments[0] == "fine" || arguments[0] == "coarse" ) ) { metadata.settings.fine = arguments[0] == "fine"; metadata.stepped = -1; }
+				return FMT_FORMAT( "sky of the hour {:.2f}, {} (a step of {} hours)", metadata.hour, metadata.settings.fine ? "fine" : "coarse", metadata.settings.fine ? metadata.settings.fineStep : metadata.settings.step );
+			}
+			return "no sky behavior in the scene";
+		});
+	}
+}
+void ext::DaySkyBehavior::tick( uf::Object& self ) {
+	auto& metadata = this->getComponent<ext::DaySkyBehavior::Metadata>();
+	const float step = std::max( metadata.settings.fine ? metadata.settings.fineStep : metadata.settings.step, 0.001f );
+	const float hour = ext::NavAgentBehavior::hour();
+	const int64_t stepped = (int64_t) std::floor( hour / step );
+	if ( stepped == metadata.stepped ) return;
+	metadata.stepped = stepped;
+	if ( !apply( self, metadata, stepped * step ) ) metadata.stepped = -1; // and again next tick
+}
+void ext::DaySkyBehavior::render( uf::Object& self ){}
+void ext::DaySkyBehavior::destroy( uf::Object& self ){}
+void ext::DaySkyBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
+	serializer["day"]["sun"] = /*this->*/settings.sun;
+	serializer["day"]["step"] = /*this->*/settings.step;
+	serializer["day"]["fineStep"] = /*this->*/settings.fineStep;
+	serializer["day"]["fine"] = /*this->*/settings.fine;
+	serializer["day"]["ambient"] = /*this->*/settings.ambient;
+}
+void ext::DaySkyBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
+	/*this->*/settings.sun = serializer["day"]["sun"].as( /*this->*/settings.sun );
+	/*this->*/settings.step = serializer["day"]["step"].as( /*this->*/settings.step );
+	/*this->*/settings.fineStep = serializer["day"]["fineStep"].as( /*this->*/settings.fineStep );
+	/*this->*/settings.fine = serializer["day"]["fine"].as( /*this->*/settings.fine );
+	/*this->*/settings.ambient = serializer["day"]["ambient"].as( /*this->*/settings.ambient );
+}
