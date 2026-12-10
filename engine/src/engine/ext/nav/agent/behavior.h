@@ -5,6 +5,7 @@
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/nav/nav.h>
+#include <uf/engine/agent/agent.h>
 #include <uf/utils/math/vector.h>
 #include <uf/utils/memory/unordered_map.h>
 
@@ -26,9 +27,21 @@ namespace ext {
 				uf::stl::string walk = "walk_all";
 				struct { bool enabled = false; float pauseMin = 2.0f, pauseMax = 8.0f; uf::stl::vector<uf::stl::string> places; uf::stl::vector<Stop> routine; } wander;
 				uf::stl::string home;
+				struct {
+					bool enabled = false;
+					bool model = false;
+					float timeout = 30.0f;
+					bool traits = false, randomTraits = false;
+					uf::agent::Traits character;
+				} brain;
 				struct { float radius = 0.7f; } avoid;
 				struct { float range = 1.6f; float cooldown = 5.0f; } doors;
 			} settings;
+			uf::agent::Brain brain; // what it needs, remembers and has decided
+			uint64_t request = 0;
+			double asked = 0.0;
+			bool characterSet = false;
+			double brainTime = -1.0; // the town's time that its needs are of
 			size_t stop = 0; // where it is in its routine
 			float waiting = -1.0f;
 			uint32_t random = 0;
@@ -54,5 +67,6 @@ namespace ext {
 		// Whether it goes to places of its own when it has nowhere to go (and `places`: only to these)
 		void UF_API wander( uf::Object& agent, bool on );
 		float UF_API hour();
+		double UF_API time();
 	}
 }

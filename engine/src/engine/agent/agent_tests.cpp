@@ -1,0 +1,170 @@
+// What an agent of a town decides (`test Agent`)
+#include <uf/engine/agent/agent.h>
+#include <uf/utils/tests/tests.h>
+
+namespace {
+	// a world that is filled in by hand, and what was done to it
+	struct World {
+		uf::agent::Brain brain;
+		uf::agent::Context context;
+		uf::stl::string went, said, saidTo;
+		World( float hour = 12.0f, const uf::stl::string& place = "Plaza" ) {
+			context.name = "Ann"; context.hour = hour; context.time = hour; context.place = place; context.home = "House 1";
+			context.places = { "Plaza", "Main Street", "House 1", "Shop 1", "Shop 2" };
+			context.needs = &brain.needs; context.memory = &brain.memory;
+			context.goTo = [this]( const uf::stl::string& p ) { went = p; return true; };
+			context.say = [this]( const uf::stl::string& to, const uf::stl::string& words ) { saidTo = to; said = words; };
+		}
+	};
+}
+
+TEST(Agent_MemoryKeepsWhatMattersAndRecentAndLetsGoOfTheLeastWhenFull, {
+	uf::agent::Memory memory( 3 );
+	memory.add( { 0.0, "went", "Plaza", "", 0.1f, "" }, 0.0 );
+	memory.add( { 1.0, "met", "Plaza", "Bob", 0.9f, "" }, 1.0 );
+	memory.add( { 2.0, "went", "Shop 1", "", 0.2f, "" }, 2.0 );
+	memory.add( { 30.0, "said", "Plaza", "Bob", 0.5f, "hello" }, 30.0 );
+	EXPECT_EQ( memory.size(), size_t( 3 ) );
+	for ( const auto& record : memory.records() ) EXPECT_TRUE( record.time != 0.0 );
+	const auto about = memory.recall( { "", "Bob", "" }, 30.0, 2 );
+	EXPECT_EQ( about.size(), size_t( 2 ) );
+	EXPECT_EQ( about[0].subject, uf::stl::string( "Bob" ) );
+})
+
+TEST(Agent_NeedsGrowWithTheHoursAndAreBroughtDownBy, {
+	uf::agent::Needs needs; needs.define( "energy", 0.1f );
+	needs.step( 4.0 );
+	EXPECT_TRUE( std::abs( needs.get( "energy" ) - 0.4f ) < 0.001f );
+	needs.satisfy( "energy", 0.3f ); EXPECT_TRUE( std::abs( needs.get( "energy" ) - 0.1f ) < 0.001f );
+	needs.step( 100.0 ); EXPECT_EQ( needs.get( "energy" ), 1.0f );
+	EXPECT_EQ( needs.get( "nothing" ), 0.0f );
+})
+
+TEST(Agent_TheCodeGoesToWhereItsRoutineSaysAndHomeWhenItIsLateAndTired, {
+	const auto& registry = uf::agent::standard();
+	{
+		World world( 12.0f, "Plaza" ); world.context.routine = "Shop 2";
+		const auto choice = registry.choose( world.context, 0.0f );
+		EXPECT_TRUE( choice.action != NULL );
+		if ( choice.action ) { EXPECT_EQ( choice.action->name, uf::stl::string( "go_to" ) ); EXPECT_EQ( choice.args.at( "place" ), uf::stl::string( "Shop 2" ) ); }
+	}
+	{
+		World world( 23.0f, "Main Street" ); world.brain.needs.step( 12.0 );
+		const auto choice = registry.choose( world.context, 0.0f );
+		EXPECT_TRUE( choice.action && choice.action->name == "go_home" );
+	}
+	{
+		World world( 23.0f, "House 1" ); world.brain.needs.step( 12.0 );
+		const float before = world.brain.needs.get( "energy" );
+		EXPECT_TRUE( world.brain.act( registry, registry.choose( world.context, 0.0f ), world.context ) );
+		EXPECT_TRUE( world.brain.needs.get( "energy" ) < before );
+		EXPECT_EQ( world.brain.log.size(), size_t( 1 ) ); EXPECT_EQ( world.brain.log[0].source, uf::stl::string( "code" ) );
+	}
+})
+
+TEST(Agent_ASocialAgentThatIsNearSomeoneTalksAndTheShopsAreOnlyOpenByDay, {
+	const auto& registry = uf::agent::standard();
+	World world( 14.0f, "Plaza" ); world.brain.needs.define( "social", 0.0f, 0.9f );
+	world.context.nearby = { { "Bob", "Plaza", 0.5f } };
+	auto choice = registry.choose( world.context, 0.0f );
+	EXPECT_TRUE( choice.action && choice.action->name == "chat" );
+	EXPECT_TRUE( world.brain.act( registry, choice, world.context ) );
+	EXPECT_EQ( world.saidTo, uf::stl::string( "Bob" ) );
+	EXPECT_TRUE( !world.said.empty() );
+	EXPECT_TRUE( world.brain.needs.get( "social" ) < 0.5f );
+	EXPECT_EQ( world.brain.memory.size(), size_t( 1 ) );
+	World night( 23.0f, "Plaza" );
+	for ( const auto& c : registry.candidates( night.context ) ) EXPECT_TRUE( c.action->name != "visit_shop" );
+	auto tools = registry.tools( night.context );
+	for ( size_t i = 0; i < tools.size(); ++i ) EXPECT_TRUE( tools[i]["name"].as<uf::stl::string>() != "visit_shop" );
+})
+
+TEST(Agent_TheToolsAreTheActionsThatArePossibleWithTheValuesThatThereAreNow, {
+	const auto& registry = uf::agent::standard();
+	World world( 14.0f, "Plaza" ); world.brain.needs.define( "social", 0.0f, 0.5f ); world.context.nearby = { { "Bob", "Plaza", 0.0f } };
+	auto tools = registry.tools( world.context );
+	bool goTo = false, chat = false;
+	for ( size_t i = 0; i < tools.size(); ++i ) {
+		const auto name = tools[i]["name"].as<uf::stl::string>();
+		if ( name == "go_to" ) {
+			goTo = true;
+			auto& places = tools[i]["input_schema"]["properties"]["place"]["enum"];
+			EXPECT_EQ( places.size(), size_t( 4 ) ); // every place but the one that it is at
+			for ( size_t p = 0; p < places.size(); ++p ) EXPECT_TRUE( places[p].as<uf::stl::string>() != "Plaza" );
+		}
+		if ( name == "chat" ) { chat = true; EXPECT_EQ( tools[i]["input_schema"]["properties"]["to"]["enum"][0].as<uf::stl::string>(), uf::stl::string( "Bob" ) ); EXPECT_TRUE( tools[i]["input_schema"]["properties"]["words"]["enum"].size() == 0 ); }
+	}
+	EXPECT_TRUE( goTo && chat );
+})
+
+TEST(Agent_AModelsPickIsCheckedAgainstTheSameChoicesAndDoneByTheSameCode, {
+	const auto& registry = uf::agent::standard();
+	World world( 14.0f, "Plaza" ); world.brain.needs.define( "social", 0.0f, 0.5f ); world.context.nearby = { { "Bob", "Plaza", 0.0f } };
+	uf::stl::string error;
+	uf::Serializer arguments;
+	arguments["place"] = "The Moon";
+	EXPECT_TRUE( !world.brain.actAs( registry, "go_to", arguments, world.context, error ) ); EXPECT_TRUE( !error.empty() ); EXPECT_TRUE( world.went.empty() );
+	EXPECT_TRUE( !world.brain.actAs( registry, "fly", arguments, world.context, error ) );
+	uf::Serializer wrong; wrong["to"] = "Carol"; wrong["words"] = "hi";
+	EXPECT_TRUE( !world.brain.actAs( registry, "chat", wrong, world.context, error ) ); EXPECT_TRUE( world.said.empty() );
+	uf::Serializer missing; missing["to"] = "Bob";
+	EXPECT_TRUE( !world.brain.actAs( registry, "chat", missing, world.context, error ) );
+	EXPECT_TRUE( world.brain.log.empty() );
+	arguments["place"] = "Shop 1";
+	EXPECT_TRUE( world.brain.actAs( registry, "go_to", arguments, world.context, error ) );
+	EXPECT_EQ( world.went, uf::stl::string( "Shop 1" ) );
+	EXPECT_EQ( world.brain.log.back().source, uf::stl::string( "model" ) );
+	uf::Serializer right; right["to"] = "Bob"; right["words"] = "Lovely day.";
+	EXPECT_TRUE( world.brain.actAs( registry, "chat", right, world.context, error ) );
+	EXPECT_EQ( world.said, uf::stl::string( "Lovely day." ) );
+})
+
+TEST(Agent_AWalkIsNotDoneUntilItArrivesWhereTheShopperIsServed, {
+	const auto& registry = uf::agent::standard();
+	World world( 11.0f, "Plaza" ); world.brain.needs.define( "errand", 0.0f, 0.9f );
+	auto choice = registry.choose( world.context, 0.0f );
+	EXPECT_TRUE( choice.action && choice.action->name == "visit_shop" );
+	EXPECT_TRUE( world.brain.act( registry, choice, world.context ) );
+	EXPECT_TRUE( world.brain.travelling() );
+	EXPECT_TRUE( world.brain.needs.get( "errand" ) > 0.8f ); // not served by setting out
+	world.context.place = "Main Street"; world.brain.arrive( registry, world.context ); // on the way
+	EXPECT_TRUE( world.brain.needs.get( "errand" ) > 0.8f );
+	world.context.place = world.went; world.brain.arrive( registry, world.context );
+	EXPECT_TRUE( world.brain.needs.get( "errand" ) < 0.2f ); EXPECT_TRUE( !world.brain.travelling() );
+	EXPECT_TRUE( world.brain.summary( world.context ).find( "shopped" ) != uf::stl::string::npos );
+})
+
+TEST(Agent_ThePlannerGetsWhatIsAskedAndTheReplyComesBackToTheOneThatAsked, {
+	uf::agent::QueuePlanner queue;
+	uf::agent::Request request; request.agent = "Ann"; request.summary = "Ann is at the Plaza.";
+	const auto a = queue.submit( request ), b = queue.submit( request );
+	EXPECT_TRUE( a != b ); EXPECT_EQ( queue.pending().size(), size_t( 2 ) );
+	uf::agent::Reply reply;
+	EXPECT_TRUE( !queue.poll( a, reply ) ); // not answered
+	uf::agent::Reply answer; answer.ok = true; answer.action = "go_home";
+	EXPECT_TRUE( queue.reply( a, answer ) ); EXPECT_TRUE( !queue.reply( a, answer ) ); // once
+	EXPECT_TRUE( !queue.poll( b, reply ) );
+	EXPECT_TRUE( queue.poll( a, reply ) ); EXPECT_EQ( reply.action, uf::stl::string( "go_home" ) );
+	EXPECT_EQ( queue.pending().size(), size_t( 1 ) );
+	queue.cancel( b ); EXPECT_EQ( queue.pending().size(), size_t( 0 ) );
+})
+
+TEST(Agent_WhatItIsLikeChangesWhatItWantsAndHowSoon, {
+	const auto& registry = uf::agent::standard();
+	uf::agent::Traits chatty; chatty.sociable = 2.0f; uf::agent::Traits shy; shy.sociable = 0.4f;
+	float utility[2] = {};
+	for ( int i = 0; i < 2; ++i ) {
+		World world( 14.0f, "Plaza" ); world.brain.needs.define( "social", 0.0f, 0.5f ); world.context.nearby = { { "Bob", "Plaza", 0.0f } };
+		world.context.traits = i ? shy : chatty;
+		for ( const auto& c : registry.candidates( world.context ) ) if ( c.action->name == "chat" ) utility[i] = c.utility;
+	}
+	EXPECT_TRUE( utility[0] > utility[1] * 2.0f );
+	uf::agent::Brain slow, quick; uf::agent::Traits hardy, frail; hardy.hardy = 2.0f; frail.hardy = 0.5f;
+	slow.setTraits( hardy ); quick.setTraits( frail ); slow.needs.step( 5.0 ); quick.needs.step( 5.0 );
+	EXPECT_TRUE( quick.needs.get( "energy" ) > slow.needs.get( "energy" ) * 3.0f );
+	// a character from a number is the same each time
+	const auto a = uf::agent::Traits::fromSeed( 7 ), b = uf::agent::Traits::fromSeed( 7 ), c = uf::agent::Traits::fromSeed( 8 );
+	EXPECT_EQ( a.sociable, b.sociable ); EXPECT_TRUE( a.sociable != c.sociable || a.curious != c.curious );
+	uf::agent::Traits told; told.sociable = 2.0f; told.persona = "Runs the bakery.";
+	EXPECT_TRUE( told.describe().find( "sociable" ) != uf::stl::string::npos ); EXPECT_TRUE( told.describe().find( "bakery" ) != uf::stl::string::npos );
+})

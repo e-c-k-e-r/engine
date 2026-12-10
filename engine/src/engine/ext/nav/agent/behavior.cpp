@@ -82,6 +82,44 @@ namespace {
 		static auto* list = new uf::stl::vector<uf::Object*>;
 		return *list;
 	}
+	// what the brain is told of the world and what it can do: walk, say
+	uf::agent::Context contextOf( uf::Object& self, ext::NavAgentBehavior::Metadata& metadata ) {
+		uf::agent::Context context;
+		context.time = ext::NavAgentBehavior::time(); context.hour = ext::NavAgentBehavior::hour();
+		context.name = self.getName(); context.home = metadata.settings.home;
+		const auto at = worldOf( self );
+		context.place = ext::NavBehavior::placeAt( at );
+		for ( const auto& place : ext::NavBehavior::places() ) if ( place.rfind( "House", 0 ) != 0 || place == context.home ) context.places.emplace_back( place );
+		for ( const auto& stop : metadata.settings.wander.routine ) if ( active( stop, context.hour ) ) { context.routine = stop.place == "@home" ? metadata.settings.home : stop.place; break; }
+		context.needs = &metadata.brain.needs; context.memory = &metadata.brain.memory;
+		for ( auto* other : instances() ) {
+			if ( other == &self ) continue;
+			const auto there = worldOf( *other );
+			if ( ( there.x - at.x ) * ( there.x - at.x ) + ( there.z - at.z ) * ( there.z - at.z ) > 8.0f * 8.0f ) continue;
+			size_t met = 0;
+			for ( const auto& record : metadata.brain.memory.records() ) if ( record.subject == other->getName() ) ++met;
+			context.nearby.push_back( { other->getName(), ext::NavBehavior::placeAt( there ), std::min( 1.0f, 0.2f * (float) met ) } );
+		}
+		uf::Object* me = &self;
+		context.goTo = [me]( const uf::stl::string& place ) { return ext::NavAgentBehavior::goToPlace( *me, place ); };
+		context.say = [me]( const uf::stl::string& to, const uf::stl::string& words ) {
+			UF_MSG_INFO( "{}: \"{}\" (to {})", me->getName(), words, to );
+			for ( auto* other : instances() ) {
+				if ( other->getName() != to ) continue;
+				auto& heard = other->getComponent<ext::NavAgentBehavior::Metadata>();
+				heard.brain.memory.add( { ext::NavAgentBehavior::time(), "heard", ext::NavBehavior::placeAt( worldOf( *other ) ), me->getName(), 0.5f, words }, ext::NavAgentBehavior::time() );
+				heard.brain.needs.satisfy( "social", 0.4f );
+			}
+		};
+		context.random = [&metadata]() { return random( metadata ); };
+		return context;
+	}
+	void bring( uf::agent::Brain& brain, uf::agent::Context& context, double& was ) {
+		if ( was >= 0.0 ) brain.needs.step( std::max( context.time - was, 0.0 ) );
+		was = context.time;
+		brain.arrive( uf::agent::standard(), context );
+	}
+
 	uf::stl::string describe( const uf::stl::vector<uf::stl::string>& arguments ) {
 		std::ostringstream out;
 		auto number = []( const uf::stl::string& text ) { return (float) std::strtod( text.c_str(), NULL ); };
@@ -101,12 +139,62 @@ namespace {
 			for ( auto* door : doors( -1.0e9 ) ) { const auto at = worldOf( *door ); out << door->getUid() << ": " << door->getName() << " at " << at.x << " " << at.y << " " << at.z << " place=" << ext::NavBehavior::placeAt( at ) << "\n"; }
 			return out.str().empty() ? "no doors in the scene" : out.str();
 		}
+		if ( arguments[0] == "plans" || arguments[0] == "reply" ) {
+			auto* queue = uf::agent::queue();
+			if ( !queue ) return "no queue planner (an agent with `brain.model` and no other planner makes it)";
+			if ( arguments[0] == "plans" ) {
+				for ( const auto& pending : queue->pending() ) out << "#" << pending.first << " " << pending.second.agent << "\n" << pending.second.summary << "\n" << pending.second.tools.serialize() << "\n";
+				return out.str().empty() ? "nothing is asked" : out.str();
+			}
+			if ( arguments.size() < 3 ) return "agent reply <id> <action> [key=value ...], agent reply <id> fail <why>";
+			uf::agent::Reply reply; reply.ok = arguments[2] != "fail"; reply.action = arguments[2];
+			uf::stl::string key;
+			for ( size_t k = 3; k < arguments.size(); ++k ) {
+				const auto eq = arguments[k].find( '=' );
+				if ( !reply.ok ) reply.error += ( reply.error.empty() ? "" : " " ) + arguments[k];
+				else if ( eq != uf::stl::string::npos ) { key = arguments[k].substr( 0, eq ); reply.arguments[key] = arguments[k].substr( eq + 1 ); }
+				else if ( !key.empty() ) reply.arguments[key] = reply.arguments[key].as<uf::stl::string>( "" ) + " " + arguments[k];
+			}
+			return queue->reply( (uint64_t) std::strtoull( arguments[1].c_str(), NULL, 10 ), reply ) ? "answered" : "nothing is asked with that id";
+		}
+		if ( arguments.size() >= 2 && ( arguments[1] == "brain" || arguments[1] == "tools" || arguments[1] == "act" ) ) {
+			for ( size_t i = 0; i < instances().size(); ++i ) {
+				auto& agent = *instances()[i];
+				if ( arguments[0] != std::to_string( i ) && agent.getName() != arguments[0] ) continue;
+				auto& metadata = agent.getComponent<ext::NavAgentBehavior::Metadata>();
+				auto context = contextOf( agent, metadata );
+				if ( arguments[1] == "tools" ) return uf::agent::standard().tools( context ).serialize();
+				if ( arguments[1] == "act" ) {
+					if ( arguments.size() < 3 ) return "agent <index|name> act <action> [key=value ...]";
+					uf::Serializer given; uf::stl::string key;
+					for ( size_t k = 3; k < arguments.size(); ++k ) {
+						const auto eq = arguments[k].find( '=' );
+						if ( eq != uf::stl::string::npos ) { key = arguments[k].substr( 0, eq ); given[key] = arguments[k].substr( eq + 1 ); }
+						else if ( !key.empty() ) given[key] = given[key].as<uf::stl::string>( "" ) + " " + arguments[k];
+					}
+					uf::stl::string error;
+					if ( !metadata.brain.actAs( uf::agent::standard(), arguments[2], given, context, error ) ) return "refused: " + error;
+					agent.wake();
+					return "done";
+				}
+				out << metadata.brain.summary( context ) << "\n";
+				for ( const auto& d : metadata.brain.log ) { out << "  " << d.time << " " << d.source << " " << d.action; for ( const auto& a : d.args ) out << " " << a.first << "=" << a.second; out << " (" << d.utility << ")\n"; }
+				return out.str();
+			}
+			return "no such agent";
+		}
 		if ( arguments.size() < 2 ) return "agent, agent <index|name|all> goto <x y z|place>, agent <index|name|all> stop, agent <index|name|all> wander [on|off]";
 		size_t done = 0, refused = 0;
 		for ( size_t i = 0; i < instances().size(); ++i ) {
 			auto& agent = *instances()[i];
 			if ( arguments[0] != "all" && arguments[0] != std::to_string( i ) && agent.getName() != arguments[0] ) continue;
 			if ( arguments[1] == "stop" ) { ext::NavAgentBehavior::stop( agent ); ++done; continue; }
+			if ( arguments[1] == "model" ) {
+				auto& m = agent.getComponent<ext::NavAgentBehavior::Metadata>();
+				m.settings.brain.model = arguments.size() < 3 || arguments[2] != "off"; m.settings.brain.enabled = true; m.settings.wander.enabled = true;
+				if ( m.settings.brain.model ) uf::agent::queue( true );
+				agent.wake(); ++done; continue;
+			}
 			if ( arguments[1] == "wander" ) { ext::NavAgentBehavior::wander( agent, arguments.size() < 3 || arguments[2] != "off" ); ++done; continue; }
 			if ( arguments[1] != "goto" || arguments.size() < 3 ) return "agent <index|name|all> goto <x y z|place>";
 			uf::stl::string place = arguments[2];
@@ -155,7 +243,41 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 		if ( metadata.waiting < 0.0f ) metadata.waiting = metadata.settings.wander.pauseMin + random( metadata ) * std::max( metadata.settings.wander.pauseMax - metadata.settings.wander.pauseMin, 0.0f );
 		metadata.waiting -= dt;
 		if ( !metadata.settings.wander.routine.empty() && metadata.stop > 0 && !active( metadata.settings.wander.routine[( metadata.stop - 1 ) % metadata.settings.wander.routine.size()], ext::NavAgentBehavior::hour() ) ) metadata.waiting = std::min( metadata.waiting, 0.0f );
-		if ( metadata.waiting <= 0.0f ) {
+		if ( metadata.waiting <= 0.0f && metadata.settings.brain.enabled ) {
+			metadata.waiting = -1.0f;
+			if ( !metadata.characterSet ) {
+				metadata.characterSet = true;
+				if ( metadata.settings.brain.randomTraits ) metadata.settings.brain.character = uf::agent::Traits::fromSeed( (uint32_t) std::hash<uf::stl::string>()( self.getName() ) );
+				if ( metadata.settings.brain.traits ) metadata.brain.setTraits( metadata.settings.brain.character );
+			}
+			auto context = contextOf( self, metadata );
+			bring( metadata.brain, context, metadata.brainTime );
+			const auto& registry = uf::agent::standard();
+			auto byCode = [&]() {
+				const auto choice = registry.choose( context, 0.1f, 0.08f );
+				if ( choice.action && metadata.brain.act( registry, choice, context ) && choice.action->name == "rest" ) metadata.waiting = 10.0f; // a rest is a while
+			};
+			if ( metadata.settings.brain.model ) uf::agent::queue( true ); // the console's, when no other is set
+			auto* planner = uf::agent::planner();
+			if ( metadata.request ) {
+				uf::agent::Reply reply;
+				if ( planner && planner->poll( metadata.request, reply ) ) {
+					metadata.request = 0;
+					uf::stl::string error = reply.error;
+					if ( reply.ok && metadata.brain.actAs( registry, reply.action, reply.arguments, context, error, "model" ) ) { if ( reply.action == "rest" ) metadata.waiting = 10.0f; }
+					else { metadata.brain.note( { context.time, "model-rejected", reply.action, { { "error", error } }, 0.0f } ); byCode(); }
+				} else if ( !planner || uf::time::current - metadata.asked > metadata.settings.brain.timeout ) {
+					if ( planner ) planner->cancel( metadata.request );
+					metadata.request = 0;
+					metadata.brain.note( { context.time, "model-timeout", "", {}, 0.0f } );
+					byCode();
+				} else metadata.waiting = 0.5f; // not yet
+			} else if ( metadata.settings.brain.model && planner ) {
+				metadata.request = planner->submit( { context.name, metadata.brain.summary( context ), registry.tools( context ) } );
+				metadata.asked = uf::time::current;
+				metadata.waiting = 0.5f;
+			} else byCode();
+		} else if ( metadata.waiting <= 0.0f ) {
 			metadata.waiting = -1.0f;
 			const auto& places = metadata.settings.wander.places;
 			const float pick[3] = { random( metadata ), random( metadata ), random( metadata ) };
@@ -252,6 +374,9 @@ void ext::NavAgentBehavior::Metadata::serialize( uf::Object& self, uf::Serialize
 	serializer["agent"]["wander"]["enabled"] = /*this->*/settings.wander.enabled;
 	serializer["agent"]["wander"]["pause"][0] = /*this->*/settings.wander.pauseMin;
 	serializer["agent"]["wander"]["pause"][1] = /*this->*/settings.wander.pauseMax;
+	serializer["agent"]["brain"]["enabled"] = /*this->*/settings.brain.enabled;
+	serializer["agent"]["brain"]["model"] = /*this->*/settings.brain.model;
+	serializer["agent"]["brain"]["timeout"] = /*this->*/settings.brain.timeout;
 	serializer["agent"]["avoid"]["radius"] = /*this->*/settings.avoid.radius;
 	serializer["agent"]["doors"]["range"] = /*this->*/settings.doors.range;
 	serializer["agent"]["doors"]["cooldown"] = /*this->*/settings.doors.cooldown;
@@ -276,6 +401,19 @@ void ext::NavAgentBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 	} );
 	/*this->*/settings.wander.places.clear();
 	ext::json::forEach( serializer["agent"]["wander"]["places"], [&]( ext::json::Value& value ){ /*this->*/settings.wander.places.emplace_back( value.as<uf::stl::string>() ); } );
+	/*this->*/settings.brain.enabled = serializer["agent"]["brain"]["enabled"].as( /*this->*/settings.brain.enabled );
+	/*this->*/settings.brain.model = serializer["agent"]["brain"]["model"].as( /*this->*/settings.brain.model );
+	/*this->*/settings.brain.timeout = serializer["agent"]["brain"]["timeout"].as( /*this->*/settings.brain.timeout );
+	{
+		auto& personality = serializer["agent"]["personality"];
+		auto& character = /*this->*/settings.brain.character;
+		/*this->*/settings.brain.randomTraits = personality.is<uf::stl::string>() && personality.as<uf::stl::string>() == "random";
+		/*this->*/settings.brain.traits = settings.brain.randomTraits || ext::json::isObject( personality );
+		if ( ext::json::isObject( personality ) ) {
+			character.sociable = personality["sociable"].as( character.sociable ); character.hardy = personality["hardy"].as( character.hardy ); character.errands = personality["errands"].as( character.errands );
+			character.curious = personality["curious"].as( character.curious ); character.diligent = personality["diligent"].as( character.diligent ); character.persona = personality["persona"].as( character.persona );
+		}
+	}
 	/*this->*/settings.avoid.radius = serializer["agent"]["avoid"]["radius"].as( /*this->*/settings.avoid.radius );
 	/*this->*/settings.doors.range = serializer["agent"]["doors"]["range"].as( /*this->*/settings.doors.range );
 	/*this->*/settings.doors.cooldown = serializer["agent"]["doors"]["cooldown"].as( /*this->*/settings.doors.cooldown );
@@ -297,9 +435,12 @@ bool ext::NavAgentBehavior::goToPlace( uf::Object& agent, const uf::stl::string&
 	if ( !ext::NavBehavior::placeTarget( uf::transform::flatten( agent.getComponent<pod::Transform<>>() ).position, place, at ) ) return false;
 	return goTo( agent, at );
 }
-float ext::NavAgentBehavior::hour() {
+double ext::NavAgentBehavior::time() {
 	const double scale = uf::config["engine"]["ext"]["nav"]["day"]["scale"].as<double>( 60.0 ), start = uf::config["engine"]["ext"]["nav"]["day"]["start"].as<double>( 8.0 );
-	const double hours = start + dayOffset() + uf::time::current * scale / 3600.0;
+	return start + dayOffset() + uf::time::current * scale / 3600.0;
+}
+float ext::NavAgentBehavior::hour() {
+	const double hours = ext::NavAgentBehavior::time();
 	return (float) ( hours - 24.0 * std::floor( hours / 24.0 ) );
 }
 void ext::NavAgentBehavior::wander( uf::Object& agent, bool on ) {
