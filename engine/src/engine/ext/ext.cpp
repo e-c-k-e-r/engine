@@ -47,6 +47,7 @@
 #include <uf/ext/ffx/fsr.h>
 #include <uf/ext/imgui/imgui.h>
 #include <uf/ext/vall_e/vall_e.h>
+#include <uf/ext/volta/volta.h>
 #include "raytrace/behavior.h"
 #include <uf/ext/valve/vpk.h>
 
@@ -102,6 +103,11 @@ namespace {
 					std::string model_path = "";
 					std::string encodec_path = "";
 				} vall_e;
+				struct {
+					bool enabled = false;
+					bool planner = true;
+					uf::stl::string launch;
+				} volta;
 			} ext;
 
 			struct {
@@ -154,6 +160,9 @@ void UF_API uf::load( ext::json::Value& json ) {
 #endif
 #if UF_USE_VALL_E
 	auto& configEngineExtValleJson = configEngineExtJson["vall_e"];
+#endif
+#if UF_USE_VOLTA
+	auto& configEngineExtVoltaJson = configEngineExtJson["volta"];
 #endif
 #if UF_USE_ULTRALIGHT
 	auto& configEngineExtUltralightJson = configEngineExtJson["ultralight"];
@@ -380,6 +389,15 @@ void UF_API uf::load( ext::json::Value& json ) {
 		::config.engine.ext.vall_e.enabled = configEngineExtValleJson["enabled"].as(::config.engine.ext.vall_e.enabled);
 		::config.engine.ext.vall_e.model_path = configEngineExtValleJson["model_path"].as(::config.engine.ext.vall_e.model_path);
 		::config.engine.ext.vall_e.encodec_path = configEngineExtValleJson["encodec_path"].as(::config.engine.ext.vall_e.encodec_path);
+	}
+#endif
+#if UF_USE_VOLTA
+	// libvolta: `launch` is a volta_server launch config (or a path to one), plus `planner` {system, max_tokens, temperature}
+	{
+		::config.engine.ext.volta.enabled = configEngineExtVoltaJson["enabled"].as(::config.engine.ext.volta.enabled);
+		::config.engine.ext.volta.planner = configEngineExtVoltaJson["planner"].as(::config.engine.ext.volta.planner);
+		uf::Serializer launch = configEngineExtVoltaJson["launch"];
+		::config.engine.ext.volta.launch = launch.serialize();
 	}
 #endif
 
@@ -758,6 +776,68 @@ void UF_API uf::initialize() {
 	//	ext::imgui::initialize();
 	}
 #endif
+#if UF_USE_VOLTA
+	// after the renderer, so the arena takes what is left
+	if ( ::config.engine.ext.volta.enabled ) {
+		ext::volta::initialize( ::config.engine.ext.volta.launch );
+		ext::volta::plan( ::config.engine.ext.volta.planner );
+	}
+	uf::console::registerCommand( "volta", "libvolta: `volta` status, `volta say <text>`, `volta speak <text>`, `volta plan on|off`", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+		if ( arguments.empty() || arguments[0].empty() ) return ext::volta::status();
+		uf::stl::string text;
+		for ( size_t i = 1; i < arguments.size(); ++i ) text += ( i > 1 ? " " : "" ) + arguments[i];
+		if ( arguments[0] == "plan" ) {
+			ext::volta::plan( arguments.size() < 2 || arguments[1] != "off" );
+			return ext::volta::status();
+		}
+		if ( arguments[0] == "say" ) {
+			uf::Serializer body = uf::Serializer( uf::stl::string( "{}" ) );
+			body["messages"][0]["role"] = "user";
+			body["messages"][0]["content"] = text;
+			body["max_tokens"] = 200;
+			const auto id = ext::volta::chat( body.serialize(), []( const ext::volta::Result& result ) {
+				UF_MSG_INFO( "[volta] {} ({} prompt, {} cached, {} out, {:.0f} ms to first, {:.1f} tok/s): {}", result.finish, result.promptTokens, result.cachedTokens, result.completionTokens, result.ttft, result.rate, result.content );
+			});
+			return id ? FMT_FORMAT( "asked ({})", id ) : "not ready: " + ext::volta::status();
+		}
+		if ( arguments[0] == "speak" ) {
+			ext::json::Value payload;
+			payload["text"] = text;
+			payload["play"] = true;
+			uf::hooks.call( "llm:VALL-E.synthesize", payload );
+			return "speaking";
+		}
+		return "unknown: " + arguments[0];
+	});
+	// speech, as the vall_e.cpp hook took it: {text, voice, play, callback} plus `speaker` (a voice kept per name) and any of volta's speech fields
+	if ( ::config.engine.ext.volta.enabled ) uf::hooks.addHook( "llm:VALL-E.synthesize", [&](ext::json::Value& json){
+		uf::Serializer body = json;
+		const auto play = body["play"].as<bool>(false);
+		const auto callback = body["callback"].as<uf::stl::string>("");
+		const auto speaker = body["speaker"].as<uf::stl::string>("");
+		body["input"] = body["text"];
+		for ( auto key : { "text", "play", "callback", "prom", "speaker" } ) body.erase( key );
+		const bool queued = ext::volta::speak( body.serialize(), [play, callback]( bool ok, const pod::PCM& pcm, const uf::stl::string& error ) {
+			if ( !ok ) { UF_MSG_ERROR( "[volta] speech failed: {}", error ); return; }
+			uf::thread::queue( uf::thread::mainThreadName, [pcm, play, callback]() {
+				if ( callback != "" ) { auto copy = pcm; uf::hooks.call( callback, copy ); }
+				if ( play ) {
+					static pod::AudioClip clip;
+					static pod::AudioSource source;
+					static bool made = false;
+					if ( made ) { uf::audio::stop( source ); source.alSource.set( AL_BUFFER, (ALint) 0 ); }
+					if ( uf::audio::load( clip, pcm ) ) {
+						if ( !made ) uf::audio::initialize( source );
+						made = true;
+						uf::audio::bind( source, &clip );
+						uf::audio::play( source );
+					}
+				}
+			});
+		}, speaker );
+		if ( !queued && ext::volta::status().rfind( "failed", 0 ) == 0 ) UF_MSG_WARNING( "[volta] no speech: {}", ext::volta::status() );
+	});
+#endif
 	/* Add hooks */ {
 		uf::hooks.addHook( "game:Scene.Load", [&](ext::json::Value& json){
 			::sceneTransition.payload = json;
@@ -788,6 +868,9 @@ void UF_API uf::tick() {
 	static pod::Thread& threadMain = uf::thread::get(uf::thread::mainThreadName);
 #if UF_THREAD_METRICS
 	auto activeStart = std::chrono::high_resolution_clock::now();
+#endif
+#if UF_USE_VOLTA
+	ext::volta::ready(); // puts its planner in once the model is loaded
 #endif
 
 #if 1
@@ -996,6 +1079,9 @@ void UF_API uf::terminate() {
 	if ( ::config.engine.ext.vall_e.enabled ) {
 		ext::vall_e::terminate();
 	}
+#endif
+#if UF_USE_VOLTA
+	ext::volta::terminate();
 #endif
 #if UF_USE_IMGUI
 	if ( ::config.engine.ext.imgui.enabled ) {

@@ -13,6 +13,10 @@ UF_BEHAVIOR_REGISTER_CPP(ext::AudioEmitterBehavior)
 UF_BEHAVIOR_TRAITS_CPP(ext::AudioEmitterBehavior, ticks = true, renders = false, thread = uf::thread::asyncThreadName)
 #define this ((uf::Object*) &self)
 
+namespace {
+	struct Spoken { pod::AudioClip clip; };
+}
+
 void ext::AudioEmitterBehavior::initialize( uf::Object& self ) {
 	auto& metadataJson = this->getComponent<uf::Serializer>();
 	auto& metadata = this->getComponent<ext::AudioEmitterBehavior::Metadata>();
@@ -29,16 +33,21 @@ void ext::AudioEmitterBehavior::initialize( uf::Object& self ) {
 		}
 	});
 
+	// a waveform from memory (speech): one at a time, a new one cuts the last
 	this->addHook( "sound:Emit.%UID%", [&]( pod::PCM& waveform ){
 		this->wake();
-		/*
-		uf::stl::string fakeUri = FMT_FORMAT("pcm_dynamic_{}", (size_t)&waveform);
-		if ( !uf::asset::has(fakeUri) ) {
-			auto payload = uf::asset::resolveToPayload(fakeUri, "");
-			payload.type = uf::asset::Type::AUDIO;
-			uf::audio::load( clip, waveform );
-		}
-		*/
+		auto& spoken = this->getComponent<Spoken>();
+		if ( emitter.has( "pcm" ) ) { auto& last = emitter.get( "pcm" ); uf::audio::stop( last ); last.alSource.set( AL_BUFFER, (ALint) 0 ); }
+		if ( !uf::audio::load( spoken.clip, waveform ) ) return;
+		pod::AudioSource& source = emitter.emit( "pcm", &spoken.clip, true );
+		uf::audio::spatial( source, metadataJson["audio"]["spatial"].as<bool>( true ) );
+	#if UF_AUDIO_MAPPED_VOLUMES
+		const float volume = uf::audio::volumes.count( "voice" ) > 0 ? uf::audio::volumes.at( "voice" ) : 1.0f;
+	#else
+		const float volume = uf::audio::volumes::voice;
+	#endif
+		uf::audio::gain( source, volume * metadataJson["audio"]["gain"].as<float>( 1.0f ) );
+		uf::audio::play( source );
 	});
 
 	this->addHook( "sound:Emit.%UID%", [&](ext::json::Value& json){
@@ -287,7 +296,12 @@ void ext::AudioEmitterBehavior::tick( uf::Object& self ) {
 
 static uf::StaticInitialization AudioEmitterBehaviorSleeper( []{ uf::scene::registerSleeper( &ext::AudioEmitterBehavior::tick, uf::scene::SLEEP_AUDIO ); } );
 void ext::AudioEmitterBehavior::render( uf::Object& self ){}
-void ext::AudioEmitterBehavior::destroy( uf::Object& self ){}
+void ext::AudioEmitterBehavior::destroy( uf::Object& self ){
+	if ( !this->hasComponent<Spoken>() ) return;
+	auto& emitter = this->getComponent<uf::SoundEmitter>();
+	if ( emitter.has( "pcm" ) ) { auto& last = emitter.get( "pcm" ); uf::audio::stop( last ); last.alSource.set( AL_BUFFER, (ALint) 0 ); }
+	uf::audio::destroy( this->getComponent<Spoken>().clip );
+}
 void ext::AudioEmitterBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
 	for ( auto it : /*this->*/tracks ) {
 		serializer["bgm"]["tracks"][it.first]["filename"] = it.first;

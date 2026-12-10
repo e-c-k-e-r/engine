@@ -165,9 +165,13 @@ uf::stl::string uf::agent::Traits::describe() const {
 		const char* word = weight >= 1.3f ? high : weight <= 0.77f ? low : NULL;
 		if ( word ) out += ( out.empty() ? "" : ", " ) + uf::stl::string( word );
 	};
-	add( sociable, "sociable", "keeps to itself" ); add( hardy, "hardy", "tires easily" ); add( errands, "always has errands", "rarely has errands" );
-	add( curious, "curious", "a creature of habit" ); add( diligent, "keeps to its routine", "drifts from its routine" );
-	if ( !persona.empty() ) out += ( out.empty() ? "" : ". " ) + persona;
+	add( sociable, "sociable", "reserved" ); add( hardy, "hardy", "easily tired" ); add( errands, "busy", "unhurried" );
+	add( curious, "curious", "set in its ways" ); add( diligent, "punctual", "easily distracted" );
+	if ( !persona.empty() ) {
+		auto text = persona;
+		while ( !text.empty() && ( text.back() == '.' || text.back() == ' ' ) ) text.pop_back();
+		out += ( out.empty() ? "" : ". " ) + text;
+	}
 	return out;
 }
 void uf::agent::Brain::setTraits( const Traits& t ) {
@@ -217,7 +221,7 @@ uf::stl::string uf::agent::Brain::summary( const Context& context, size_t recall
 	for ( const auto& record : memory.recall( Recall{ context.place, "", "" }, context.time, recalled ) ) {
 		out += FMT_FORMAT( "\n{:.1f} h ago: {}", std::max( context.time - record.time, 0.0 ), record.kind );
 		if ( !record.subject.empty() ) out += " " + record.subject;
-		if ( !record.place.empty() ) out += " at " + record.place;
+		if ( !record.place.empty() ) out += ( record.kind == "went" ? " to " : " at " ) + record.place;
 		if ( !record.text.empty() ) out += ": " + record.text;
 	}
 	return out;
@@ -236,6 +240,13 @@ namespace {
 	}
 	void remember( Context& context, const char* kind, const uf::stl::string& place, const uf::stl::string& subject, float importance, const uf::stl::string& text = "" ) {
 		if ( context.memory ) context.memory->add( Record{ context.time, kind, place, subject, importance, text }, context.time );
+	}
+	// it spoke to them last and they haven't answered yet: its turn is over for a while
+	bool awaiting( const Context& context, const uf::stl::string& name ) {
+		if ( !context.memory ) return false;
+		const Record* last = NULL;
+		for ( const auto& record : context.memory->records() ) if ( record.subject == name && ( record.kind == "said" || record.kind == "heard" ) && ( !last || record.time >= last->time ) ) last = &record;
+		return last && last->kind == "said" && context.time - last->time < 0.5;
 	}
 	bool visited( const Context& context, const uf::stl::string& place, double within ) {
 		if ( !context.memory ) return false;
@@ -289,8 +300,8 @@ namespace {
 		{
 			Action a; a.name = "chat"; a.description = "Talk to someone who is near.";
 			a.params = { { Param::AGENT, "to", "who to talk to" }, { Param::TEXT, "words", "what to say, a sentence" } };
-			a.possible = []( const Context& c ) { return !c.nearby.empty(); };
-			a.values = []( const Context& c, const Param& ) { uf::stl::vector<uf::stl::string> out; for ( const auto& o : c.nearby ) out.emplace_back( o.name ); return out; };
+			a.possible = []( const Context& c ) { for ( const auto& o : c.nearby ) if ( !awaiting( c, o.name ) ) return true; return false; };
+			a.values = []( const Context& c, const Param& ) { uf::stl::vector<uf::stl::string> out; for ( const auto& o : c.nearby ) if ( !awaiting( c, o.name ) ) out.emplace_back( o.name ); return out; };
 			a.compose = []( const Context& c, const Args& args ) {
 				const char* greeting = c.hour < 12.0f ? "Good morning" : c.hour < 18.0f ? "Good afternoon" : "Good evening";
 				const char* remark = need( c, "errand" ) > 0.5f ? "I have to get to the shop." : need( c, "energy" ) > 0.7f ? "I'm worn out." : "Nice town, isn't it?";

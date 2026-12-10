@@ -30,6 +30,8 @@ namespace ext {
 				uf::stl::string rest, gesture;
 				struct { bool enabled = false; float pauseMin = 2.0f, pauseMax = 8.0f; uf::stl::vector<uf::stl::string> places; uf::stl::vector<Stop> routine; } wander;
 				uf::stl::string home;
+				bool startHome = false; // `agent.start: "home"`: placed in its house once the mesh is there
+				bool voice = false; // says its lines aloud through llm:VALL-E.synthesize
 				struct {
 					bool enabled = false;
 					bool model = false;

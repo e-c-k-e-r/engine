@@ -184,3 +184,17 @@ TEST(Agent_RestingAtHomeIsOnTheBedAtNightAndOnTheChairByDay, {
 	uf::Serializer none; uf::stl::string error;
 	EXPECT_TRUE( away.brain.actAs( registry, "rest", none, away.context, error ) ); EXPECT_TRUE( settled.empty() );
 })
+
+TEST(Agent_OneWhoSpokeWaitsForAnAnswerBeforeSpeakingAgain, {
+	const auto& registry = uf::agent::standard();
+	World world( 14.0f, "Plaza" ); world.brain.needs.define( "social", 0.0f, 0.5f ); world.context.nearby = { { "Bob", "Plaza", 0.0f } };
+	uf::Serializer args = uf::Serializer( uf::stl::string( "{}" ) ); args["to"] = "Bob"; args["words"] = "Morning, Bob!";
+	uf::stl::string error;
+	EXPECT_TRUE( world.brain.actAs( registry, "chat", args, world.context, error ) );
+	EXPECT_TRUE( !world.brain.actAs( registry, "chat", args, world.context, error ) ); // not until Bob answers
+	world.brain.memory.add( { world.context.time + 0.01, "heard", "Plaza", "Bob", 0.5f, "Morning." }, world.context.time + 0.01 );
+	world.context.time += 0.02;
+	EXPECT_TRUE( world.brain.actAs( registry, "chat", args, world.context, error ) );
+	world.context.time += 1.0; // or until a while has gone by
+	EXPECT_TRUE( world.brain.actAs( registry, "chat", args, world.context, error ) );
+})

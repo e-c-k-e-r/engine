@@ -46,6 +46,7 @@ namespace uf {
 		void UF_API initialize( pod::AudioClip& clip, uint8_t buffers = uf::audio::buffers );
 		void UF_API initialize( pod::AudioSource& source );
 		bool UF_API load( pod::AudioClip& clip, const uf::stl::string& filename );
+		bool UF_API load( pod::AudioClip& clip, const pod::PCM& pcm );
 		void UF_API destroy( pod::AudioClip& clip );
 		void UF_API bind( pod::AudioSource& source, pod::AudioClip* clip );
 		void UF_API play( pod::AudioSource& source );

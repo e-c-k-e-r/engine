@@ -8,6 +8,7 @@
 
 namespace ext {
 	namespace pcm {
+		void UF_API load( pod::AudioClip& ); // a .pcm file: nothing to read it by
 		void UF_API load( pod::AudioClip&, const pod::PCM& );
 		void UF_API open( pod::AudioSource& );
 		void UF_API update( pod::AudioSource& );

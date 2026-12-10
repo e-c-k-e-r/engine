@@ -87,6 +87,13 @@ namespace {
 	void speak( uf::Object& self, ext::NavAgentBehavior::Metadata& metadata, const uf::stl::string& words ) {
 		metadata.said = words; metadata.saidUntil = uf::time::current + 3.0 + 0.06 * (double) words.size();
 		self.wake();
+		if ( metadata.settings.voice ) {
+			ext::json::Value payload;
+			payload["text"] = words;
+			payload["speaker"] = self.getName(); // the same voice each time
+			payload["callback"] = FMT_FORMAT( "sound:Emit.{}", self.getUid() ); // the same hash as "sound:Emit.%UID%"
+			uf::hooks.call( "llm:VALL-E.synthesize", payload );
+		}
 	}
 	// onto the bed or chair of its home, moved there and back to where it stood when done
 	bool settle( uf::Object& self, ext::NavAgentBehavior::Metadata& metadata, const uf::stl::string& kind ) {
@@ -269,7 +276,11 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 	if ( !metadata.grounded ) {
 		if ( !ext::NavBehavior::available() ) { this->stayAwake( uf::scene::SLEEP_NAV ); return; }
 		const pod::Vector3f at = worldOf( self ); float y;
-		if ( ext::NavBehavior::floorAt( at, 2.0f, 4.0f, y ) ) transform.position.y += y - at.y;
+		pod::Vector3f start;
+		const uint32_t seed = uint32_t( self.getUid() * 2654435761u );
+		const float pick[3] = { ( seed & 0xFF ) / 255.0f, ( ( seed >> 8 ) & 0xFF ) / 255.0f, ( ( seed >> 16 ) & 0xFF ) / 255.0f };
+		if ( metadata.settings.startHome && !metadata.settings.home.empty() && ext::NavBehavior::randomPoint( metadata.settings.home, pick, start ) ) transform.position = transform.position + ( start - at );
+		else if ( ext::NavBehavior::floorAt( at, 2.0f, 4.0f, y ) ) transform.position.y += y - at.y;
 		metadata.grounded = true;
 		play( self, metadata, metadata.settings.idle, 1.0f );
 	}
@@ -317,7 +328,11 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 					metadata.request = 0;
 					uf::stl::string error = reply.error;
 					if ( reply.ok && metadata.brain.actAs( registry, reply.action, reply.arguments, context, error, "model" ) ) { if ( reply.action == "rest" ) { metadata.waiting = 10.0f; metadata.restUntil = uf::time::current + 10.0; } }
-					else { metadata.brain.note( { context.time, "model-rejected", reply.action, { { "error", error } }, 0.0f } ); byCode(); }
+					else {
+						metadata.brain.note( { context.time, "model-rejected", reply.action, { { "error", error } }, 0.0f } );
+						byCode();
+						if ( !metadata.moving && metadata.waiting <= 0.0f ) metadata.waiting = 5.0f; // nothing it could do: don't ask again every tick
+					}
 				} else if ( !planner || uf::time::current - metadata.asked > metadata.settings.brain.timeout ) {
 					if ( planner ) planner->cancel( metadata.request );
 					metadata.request = 0;
@@ -424,6 +439,8 @@ void ext::NavAgentBehavior::Metadata::serialize( uf::Object& self, uf::Serialize
 	for ( size_t i = 0; i < settings.idles.size(); ++i ) serializer["agent"]["idles"][i] = settings.idles[i];
 	serializer["agent"]["gesture"] = /*this->*/settings.gesture;
 	serializer["agent"]["home"] = /*this->*/settings.home;
+	if ( settings.startHome ) serializer["agent"]["start"] = "home";
+	serializer["agent"]["voice"] = /*this->*/settings.voice;
 	for ( size_t i = 0; i < settings.wander.routine.size(); ++i ) {
 		const auto& stop = settings.wander.routine[i];
 		if ( !stop.timed ) { serializer["agent"]["wander"]["routine"][i] = stop.place; continue; }
@@ -456,6 +473,8 @@ void ext::NavAgentBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 	/*this->*/settings.wander.pauseMin = serializer["agent"]["wander"]["pause"][0].as( /*this->*/settings.wander.pauseMin );
 	/*this->*/settings.wander.pauseMax = serializer["agent"]["wander"]["pause"][1].as( /*this->*/settings.wander.pauseMax );
 	/*this->*/settings.home = serializer["agent"]["home"].as( /*this->*/settings.home );
+	/*this->*/settings.startHome = serializer["agent"]["start"].as<uf::stl::string>( settings.startHome ? "home" : "" ) == "home";
+	/*this->*/settings.voice = serializer["agent"]["voice"].as( /*this->*/settings.voice );
 	/*this->*/settings.wander.routine.clear();
 	ext::json::forEach( serializer["agent"]["wander"]["routine"], [&]( ext::json::Value& value ){
 		ext::NavAgentBehavior::Stop stop;

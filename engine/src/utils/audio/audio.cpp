@@ -68,7 +68,19 @@ bool uf::audio::load( pod::AudioClip& clip, const uf::stl::string& filename ) {
 	return true;
 }
 
-// to-do: PCM audio load
+bool uf::audio::load( pod::AudioClip& clip, const pod::PCM& pcm ) {
+	if ( uf::audio::muted ) return false;
+#if UF_USE_PCM
+	uf::audio::destroy( clip );
+	clip.filename = "";
+	clip.extension = "pcm";
+	if ( !clip.streamed ) uf::audio::initialize( clip, 1 );
+	ext::pcm::load( clip, pcm );
+	return true;
+#else
+	return false;
+#endif
+}
 
 void uf::audio::bind( pod::AudioSource& source, pod::AudioClip* clip ) {
 	source.info.elapsed = 0.0f;

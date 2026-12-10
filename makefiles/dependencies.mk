@@ -91,6 +91,10 @@ ifneq (,$(findstring wav,$(REQ_DEPS)))
 	endif
 endif
 
+ifneq (,$(findstring pcm,$(REQ_DEPS)))
+	FLAGS += -DUF_USE_PCM
+endif
+
 ifneq (,$(findstring adp,$(REQ_DEPS)))
 	FLAGS += -DUF_USE_ADP
 	ifneq (,$(findstring UF_DEV_ENV,$(FLAGS)))
@@ -159,6 +163,11 @@ ifneq (,$(findstring vall_e,$(REQ_DEPS)))
 	FLAGS += -DUF_USE_VALL_E
 	INCS  += -I./dep/include/vall_e.cpp/
 	DEPS  += -lvall_e
+endif
+
+ifneq (,$(findstring volta,$(REQ_DEPS)))
+	FLAGS += -DUF_USE_VOLTA
+	DEPS  += -lvolta
 endif
 
 ifneq (,$(findstring draco,$(REQ_DEPS)))

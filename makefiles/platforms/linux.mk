@@ -3,9 +3,13 @@ FLAGS 				+= -DUF_DEV_ENV
 ifneq (,$(findstring -DUF_DEV_ENV,$(FLAGS)))
 	REQ_DEPS 			+= meshoptimizer toml xatlas curl dc:texconv valve lgs # ffx:fsr cpptrace vall_e # ncurses openvr draco discord bullet ultralight-ux 
 	FLAGS 				+= -march=native -g # -flto # -g
+	# libvolta (~/Programs/volta-engine, ENGINE_LIBRARY=ON) only when it's been dropped in
+	ifneq (,$(wildcard ./engine/lib/linux/libvolta.so))
+		REQ_DEPS 		+= volta
+	endif
 endif
 
-REQ_DEPS 			+= $(RENDERER) json:nlohmann zlib lz4 luajit simd ctti gltf imgui fmt ttf openal ogg wav
+REQ_DEPS 			+= $(RENDERER) json:nlohmann zlib lz4 luajit simd ctti gltf imgui fmt ttf openal ogg wav pcm
 FLAGS 				+= -DUF_ENV_LINUX -fPIC
 DEPS 				+= -pthread -ldl -lX11 -lXrandr
 INCS 				:= -I./dep/master/include $(INCS)

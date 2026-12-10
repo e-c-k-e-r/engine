@@ -57,6 +57,10 @@ namespace {
 	}
 }
 
+void ext::pcm::load( pod::AudioClip& clip ) {
+	UF_MSG_ERROR( "PCM: {} has no header to say its rate and channels, load it from memory instead", clip.filename );
+}
+
 void ext::pcm::load( pod::AudioClip& clip, const pod::PCM& pcm ) {
 	clip.info.channels = pcm.channels;
 	clip.info.bitDepth = 16;
