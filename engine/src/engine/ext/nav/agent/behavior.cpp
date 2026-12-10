@@ -5,6 +5,7 @@
 
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/io/console.h>
+#include <uf/utils/text/world.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/quaternion.h>
 #include <uf/utils/serialize/serializer.h>
@@ -82,6 +83,11 @@ namespace {
 		static auto* list = new uf::stl::vector<uf::Object*>;
 		return *list;
 	}
+	// speech as text over the head for as long as it takes to read, billboard, depth tested
+	void speak( uf::Object& self, ext::NavAgentBehavior::Metadata& metadata, const uf::stl::string& words ) {
+		metadata.said = words; metadata.saidUntil = uf::time::current + 3.0 + 0.06 * (double) words.size();
+		self.wake();
+	}
 	// what the brain is told of the world and what it can do: walk, say
 	uf::agent::Context contextOf( uf::Object& self, ext::NavAgentBehavior::Metadata& metadata ) {
 		uf::agent::Context context;
@@ -104,6 +110,7 @@ namespace {
 		context.goTo = [me]( const uf::stl::string& place ) { return ext::NavAgentBehavior::goToPlace( *me, place ); };
 		context.say = [me]( const uf::stl::string& to, const uf::stl::string& words ) {
 			UF_MSG_INFO( "{}: \"{}\" (to {})", me->getName(), words, to );
+			speak( *me, me->getComponent<ext::NavAgentBehavior::Metadata>(), words );
 			for ( auto* other : instances() ) {
 				if ( other->getName() != to ) continue;
 				auto& heard = other->getComponent<ext::NavAgentBehavior::Metadata>();
@@ -223,6 +230,10 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::NavAgentBehavior::Metadata>();
 	auto& transform = this->getComponent<pod::Transform<>>();
 	const float dt = std::min( (float) uf::time::delta, 0.1f );
+	if ( !metadata.said.empty() ) {
+		if ( uf::time::current < metadata.saidUntil ) { const auto head = worldOf( self ); { uf::text::World text; text.string = metadata.said; text.position = { head.x, head.y + 2.1f, head.z }; text.size = 0.22f; text.width = 5.0f; text.range = 30.0f; uf::text::drawWorld( text ); } this->stayAwake( uf::scene::SLEEP_NAV ); }
+		else metadata.said.clear();
+	}
 
 	if ( !metadata.grounded ) {
 		if ( !ext::NavBehavior::available() ) { this->stayAwake( uf::scene::SLEEP_NAV ); return; }

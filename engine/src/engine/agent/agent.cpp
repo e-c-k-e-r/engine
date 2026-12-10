@@ -289,14 +289,14 @@ namespace {
 		{
 			Action a; a.name = "chat"; a.description = "Talk to someone who is near.";
 			a.params = { { Param::AGENT, "to", "who to talk to" }, { Param::TEXT, "words", "what to say, a sentence" } };
-			a.possible = []( const Context& c ) { return !c.nearby.empty() && need( c, "social" ) > 0.3f; }; // one that has no need to talk does not
+			a.possible = []( const Context& c ) { return !c.nearby.empty(); };
 			a.values = []( const Context& c, const Param& ) { uf::stl::vector<uf::stl::string> out; for ( const auto& o : c.nearby ) out.emplace_back( o.name ); return out; };
 			a.compose = []( const Context& c, const Args& args ) {
 				const char* greeting = c.hour < 12.0f ? "Good morning" : c.hour < 18.0f ? "Good afternoon" : "Good evening";
 				const char* remark = need( c, "errand" ) > 0.5f ? "I have to get to the shop." : need( c, "energy" ) > 0.7f ? "I'm worn out." : "Nice town, isn't it?";
 				return FMT_FORMAT( "{}, {}. {}", greeting, args.at( "to" ), remark );
 			};
-			a.utility = []( const Context& c, const Args& args ) { const Other* o = other( c, args.at( "to" ) ); return std::min( ( need( c, "social" ) * 0.9f + ( o ? o->affinity * 0.2f : 0.0f ) ) * c.traits.sociable, 1.0f ); };
+			a.utility = []( const Context& c, const Args& args ) { if ( need( c, "social" ) <= 0.3f ) return 0.0f; /* (one that has no need to talk does not, but can) */ const Other* o = other( c, args.at( "to" ) ); return std::min( ( need( c, "social" ) * 0.9f + ( o ? o->affinity * 0.2f : 0.0f ) ) * c.traits.sociable, 1.0f ); };
 			a.execute = []( Context& c, const Args& args ) {
 				if ( c.say ) c.say( args.at( "to" ), args.at( "words" ) );
 				if ( c.needs ) c.needs->satisfy( "social", 0.6f );

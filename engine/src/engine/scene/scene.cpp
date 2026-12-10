@@ -8,6 +8,7 @@
 #include <uf/utils/math/physics.h>
 #include <uf/utils/renderer/renderer.h>
 #include <uf/utils/debug/draw.h>
+#include <uf/utils/text/world.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/io/vfs.h>
 #include <uf/engine/ext.h>
@@ -411,6 +412,7 @@ void uf::scene::tick() {
 	{ UF_PROFILE_ZONE("graph tick"); uf::graph::tick(); }
 
 	uf::debug::draw( uf::time::delta );
+	uf::text::drawWorlds( uf::time::delta );
 }
 void uf::scene::render() {
 	if ( scenes.empty() ) return;

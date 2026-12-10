@@ -32,6 +32,8 @@ namespace pod {
 
 namespace uf {
 	namespace glyph {
+		// layout boxes are in fractions of this (x by 1920, y by 1080)
+		pod::Vector2ui UF_API referenceSize();
 		size_t UF_API hashSettings( uint64_t c, const pod::GlyphSettings& metadata );
 		size_t UF_API hashSettings( const uf::stl::string& c, const pod::GlyphSettings& metadata );
 

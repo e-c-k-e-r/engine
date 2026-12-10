@@ -38,6 +38,8 @@ namespace ext {
 				struct { float range = 1.6f; float cooldown = 5.0f; } doors;
 			} settings;
 			uf::agent::Brain brain; // what it needs, remembers and has decided
+			uf::stl::string said;
+			double saidUntil = 0.0;
 			uint64_t request = 0;
 			double asked = 0.0;
 			bool characterSet = false;

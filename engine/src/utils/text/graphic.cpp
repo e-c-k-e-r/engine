@@ -151,6 +151,8 @@ uf::stl::vector<pod::TextToken> uf::glyph::parseTextTokens( const uf::stl::strin
 	return tokens;
 }
 
+pod::Vector2ui uf::glyph::referenceSize() { return ::defaults.size; }
+
 // compute the boxes for a given string and settings
 uf::stl::vector<pod::GlyphBox> uf::glyph::calculateLayout( const uf::stl::vector<pod::TextToken>& tokens, const pod::GlyphSettings& metadata ) {
 	uf::stl::vector<pod::GlyphBox> layout;
