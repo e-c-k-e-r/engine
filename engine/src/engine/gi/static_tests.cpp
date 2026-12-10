@@ -332,3 +332,13 @@ TEST(GiStatic_TheMasksAreNotMadeForLightsThatKeepChanging, {
 	EXPECT_EQ( guard.update( 40 ), 40u );
 })
 #endif
+
+TEST(GiStatic_AWorldThatIsMadeFromASeedKeepsItsMasksUnderTheSeed, {
+	World plain, seeded, other;
+	plain.graph.name = "a.town"; seeded.graph.name = "a.town"; other.graph.name = "a.town";
+	seeded.graph.metadata["gi"]["cache"] = "seed 1"; other.graph.metadata["gi"]["cache"] = "seed 2";
+	uf::gi::meshChanged( plain.graph ); uf::gi::meshChanged( seeded.graph ); uf::gi::meshChanged( other.graph );
+	EXPECT_EQ( plain.storage.giWorld->name, uf::stl::string( "a.town" ) );
+	EXPECT_TRUE( seeded.storage.giWorld->name != plain.storage.giWorld->name );
+	EXPECT_TRUE( seeded.storage.giWorld->name != other.storage.giWorld->name );
+})

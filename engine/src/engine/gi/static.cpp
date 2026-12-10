@@ -105,13 +105,15 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID, double budgetMs )
 	if ( reach > 0.0f && !world.centered ) return 0; // the eye is not known yet: see `follow`
 	const Clip clip = reach > 0.0f ? clipFor( world.center, reach ) : Clip{};
 
+	// masks are kept under the graph's name, or its seed when the world is made
+	const uf::stl::string cacheName = graph.metadata["gi"]["cache"].is<uf::stl::string>() ? graph.name + "#" + graph.metadata["gi"]["cache"].as<uf::stl::string>() : graph.name;
 	size_t rebuilt = 0;
 	for ( auto& node : graph.nodes ) {
 		if ( !( 0 <= node.mesh && node.mesh < (int32_t) graph.meshes.size() ) ) continue;
 		if ( 0 <= meshID && node.mesh != meshID ) continue;
 		if ( node.object == uf::graph::OBJECT_GIVEN_BACK ) continue;
 		if ( !uf::graph::isStaticWorld( node ) ) continue;
-		if ( world.name.empty() || graph.name < world.name ) world.name = graph.name;
+		if ( world.name.empty() || cacheName < world.name ) world.name = cacheName;
 
 		auto meshIt = storage.meshes.map.find( graph.meshes[node.mesh] );
 		auto primitivesIt = storage.primitives.map.find( graph.primitives[node.mesh] );

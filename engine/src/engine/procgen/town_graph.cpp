@@ -379,6 +379,7 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 		storage.images[key].data.loadFromBuffer( pixels, { uf::procgen::SKY_SIZE, uf::procgen::SKY_SIZE * 6 }, 8, 4 );
 		storage.images[key].handle.viewType = uf::renderer::enums::Image::VIEW_TYPE_CUBE;
 	}
+	graph.metadata["gi"]["cache"] = FMT_FORMAT( "seed{} {}x{} cell{} relief{} {}", town.seed, town.width, town.depth, cell, relief, town.plots.size() );
 	graph.metadata["lights"]["lightmap"] = false;
 }
 
