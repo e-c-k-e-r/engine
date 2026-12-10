@@ -323,5 +323,24 @@ namespace uf {
 		extern UF_API uf::stl::unordered_map<uf::stl::string, key_t> binds;
 		key_t UF_API nameToEnum( uf::stl::string );
 		key_t UF_API getBindAlias( const uf::stl::string& );
+
+		// what was typed and pressed, a frame at a time, for whatever has the keyboard (the console, a text field)
+		struct UF_API Event {
+			enum Type : uint8_t { TEXT, KEY } type = TEXT;
+			uf::stl::string text; // TEXT: printable UTF-8; KEY: the key's name (Enter, BackSpace, Tilde, PageUp, ...)
+			bool pressed = true; // KEY: false when released (a key held down repeats its press)
+			bool repeat = false; // KEY: a press of a key that was already down (a toggle wants only the first)
+			bool shift = false, ctrl = false, alt = false;
+		};
+		void UF_API initialize(); // listens to window:Key and window:Text.Entered
+		void UF_API push( const Event& event );
+		// once a frame, after the window's events: what came since the last is this frame's, and the keyboard and mouse read as released while something has focus
+		void UF_API frame();
+		// the end of the frame: the keys hidden from it are as they were (the next poll, or a headless `key`, is not overwritten)
+		void UF_API endFrame();
+		const uf::stl::vector<Event>& UF_API events();
+		void UF_API focus( const void* owner );
+		void UF_API release( const void* owner );
+		const void* UF_API focused();
 	}
 }

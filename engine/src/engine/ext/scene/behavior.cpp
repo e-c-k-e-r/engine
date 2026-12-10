@@ -71,11 +71,8 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 	});
 	this->addHook( "menu:Open", [&](pod::payloads::menuOpen& payload){
 		TIMER(2) {
-			uf::Object* manager = (uf::Object*) this->globalFindByName("Gui Manager");
-			if ( !manager ) return;
-
 			uf::stl::string key = payload.name;
-			uf::Object& gui = manager->loadChild(metadataJson["menus"][key].as<uf::stl::string>("/gui/"+key+"/main.json"), false);
+			uf::Object& gui = this->loadChild(metadataJson["menus"][key].as<uf::stl::string>("/gui/"+key+"/main.json"), false);
 			if ( ext::json::isObject( payload.metadata ) ) {
 				uf::Serializer& metadataJson = gui.getComponent<uf::Serializer>();
 				metadataJson.import( payload.metadata );

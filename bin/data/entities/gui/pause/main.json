@@ -2,8 +2,7 @@
 	"name": "Gui: Menu",
 	"type": "Gui",
 	"behaviors": [
-		"GuiBehavior",
-		"ImguiBehavior"
+		"GuiBehavior"
 	],
 	"ignore": false,
 	"transform": {

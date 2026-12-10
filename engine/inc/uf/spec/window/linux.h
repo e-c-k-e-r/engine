@@ -41,6 +41,7 @@ namespace spec {
 
 			vector_t						m_lastSize;
 			bool							m_keyRepeatEnabled;
+			bool							m_keysDown[256] = {}; // by keycode: a press of a key that is down is a repeat
 			bool							m_resizing;
 			bool							m_mouseGrabbed;
 			bool							m_syncParse;

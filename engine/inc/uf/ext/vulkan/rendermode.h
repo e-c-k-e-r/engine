@@ -44,6 +44,7 @@ namespace ext {
 			float scale = 0;
 
 			ext::vulkan::Graphic blitter;
+			uf::stl::vector<ext::vulkan::Graphic*> overlays; // its own, drawn after the scene's (the immediate Gui)
 
 			struct {			
 				uf::Serializer json;

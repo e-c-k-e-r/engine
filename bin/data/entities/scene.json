@@ -1,8 +1,6 @@
 {
 	"name": "Scene",
-	"assets": [
-		"/gui.json"
-	],
+	"assets": [],
 	"behaviors": [
 		"SceneBehavior",
 		"ExtSceneBehavior",

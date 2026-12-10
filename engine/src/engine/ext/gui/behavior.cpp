@@ -1,6 +1,5 @@
 #include "behavior.h"
 #include "./glyph/behavior.h"
-#include "./manager/behavior.h"
 
 #include <uf/utils/hook/hook.h>
 #include <uf/utils/image/atlas.h>
@@ -22,8 +21,12 @@
 #include <uf/utils/http/http.h>
 #include <uf/utils/audio/audio.h>
 #include <uf/utils/window/payloads.h>
+#include <uf/engine/gui/gui.h>
 
 #include "./payload.h"
+
+#include <algorithm>
+#include <mutex>
 
 #if UF_USE_OPENGL
 #define EXT_COLOR_FLOATS 0
@@ -64,6 +67,93 @@ namespace {
 			/*alignas(8)*/ float padding2;
 		} gui;
 	};
+
+	// the widgets that take the mouse, in the order they came: one handler for all of them, the front-most under the mouse gets it
+	std::mutex listenersMutex;
+	uf::stl::vector<uf::Object*> listeners;
+
+	pod::Vector2f toGui( const pod::Vector2i& position, const uf::stl::string& invoker ) {
+		if ( invoker == "vr" ) return { (float) position.x, (float) position.y };
+	#if UF_USE_OPENVR
+		const pod::Vector2ui size = uf::renderer::device.window->getSize();
+	#else
+		const pod::Vector2ui size = { uf::renderer::settings::width, uf::renderer::settings::height };
+	#endif
+		return { (float) position.x / (float) size.x * 2.0f - 1.0f, (float) position.y / (float) size.y * 2.0f - 1.0f };
+	}
+	bool under( const ext::GuiBehavior::Metadata& m, const pod::Vector2f& at ) {
+		if ( m.space != "screen" || m.boxMin.x > m.boxMax.x || m.boxMin.y > m.boxMax.y ) return false;
+		return m.boxMin.x <= at.x && m.boxMin.y <= at.y && m.boxMax.x >= at.x && m.boxMax.y >= at.y;
+	}
+	// nearer depth first, then the later one (drawn over the earlier)
+	uf::Object* front( const uf::stl::vector<uf::Object*>& widgets, const pod::Vector2f& at, bool ext::GuiBehavior::Metadata::* wants ) {
+		uf::Object* best = NULL; float depth = 0.0f;
+		for ( auto* widget : widgets ) {
+			const auto& m = widget->getComponent<ext::GuiBehavior::Metadata>();
+			if ( !( m.*wants ) || !under( m, at ) ) continue;
+			if ( !best || m.depth <= depth ) { best = widget; depth = m.depth; }
+		}
+		return best;
+	}
+	uf::stl::vector<uf::Object*> snapshot() { std::lock_guard<std::mutex> lock( listenersMutex ); return listeners; }
+
+	void clicked( pod::payloads::windowMouseClick& payload ) {
+		const auto widgets = snapshot();
+		uf::Object* target = payload.mouse.state == -1 ? front( widgets, toGui( payload.mouse.position, payload.invoker ), &ext::GuiBehavior::Metadata::clickable ) : NULL;
+		for ( auto* widget : widgets ) {
+			auto& m = widget->getComponent<ext::GuiBehavior::Metadata>();
+			if ( !m.clickable ) continue;
+			const bool now = widget == target;
+			if ( !m.clicked && now ) widget->callHook( "gui:ClickStart.%UID%", payload );
+			else if ( m.clicked && !now ) widget->callHook( "gui:ClickEnd.%UID%", payload );
+			m.clicked = now;
+			if ( now ) widget->callHook( "gui:Clicked.%UID%", payload );
+			widget->callHook( "gui:Mouse.Clicked.%UID%", payload );
+		}
+	}
+	void moved( pod::payloads::windowMouseMoved& payload ) {
+		const auto widgets = snapshot();
+		uf::Object* target = front( widgets, toGui( payload.mouse.position, payload.invoker ), &ext::GuiBehavior::Metadata::hoverable );
+		for ( auto* widget : widgets ) {
+			auto& m = widget->getComponent<ext::GuiBehavior::Metadata>();
+			if ( !m.hoverable ) continue;
+			const bool now = widget == target;
+			if ( !m.hovered && now ) widget->callHook( "gui:HoverStart.%UID%", payload );
+			else if ( m.hovered && !now ) widget->callHook( "gui:HoverEnd.%UID%", payload );
+			else if ( now ) widget->callHook( "gui:Hovered.%UID%", payload );
+			m.hovered = now;
+			widget->callHook( "gui:Mouse.Moved.%UID%", payload );
+		}
+	}
+	void addListener( uf::Object& widget ) {
+		static bool hooked = false;
+		std::lock_guard<std::mutex> lock( listenersMutex );
+		if ( !hooked ) {
+			hooked = true;
+			uf::hooks.addHook( "window:Mouse.Click", []( pod::payloads::windowMouseClick& payload ){ clicked( payload ); } );
+			uf::hooks.addHook( "window:Mouse.Moved", []( pod::payloads::windowMouseMoved& payload ){ moved( payload ); } );
+			uf::gui::setConsole( []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+				if ( arguments.size() >= 3 && ( arguments[0] == "move" || arguments[0] == "click" ) ) {
+					const pod::Vector2i at = { std::atoi( arguments[1].c_str() ), std::atoi( arguments[2].c_str() ) };
+					if ( arguments[0] == "move" ) { pod::payloads::windowMouseMoved payload; payload.mouse.position = at; moved( payload ); }
+					else { pod::payloads::windowMouseClick payload; payload.mouse.position = at; payload.mouse.button = "Left"; payload.mouse.state = -1; clicked( payload ); payload.mouse.state = 1; clicked( payload ); }
+				}
+				const pod::Vector2f size = { (float) uf::renderer::settings::width, (float) uf::renderer::settings::height };
+				uf::stl::string out = FMT_FORMAT( "{}x{}\n", size.x, size.y );
+				for ( auto* widget : snapshot() ) {
+					const auto& m = widget->getComponent<ext::GuiBehavior::Metadata>();
+					const pod::Vector2f centre = { ( ( m.boxMin.x + m.boxMax.x ) * 0.25f + 0.5f ) * size.x, ( ( m.boxMin.y + m.boxMax.y ) * 0.25f + 0.5f ) * size.y };
+					out += FMT_FORMAT( "{} uid={}{}{} box [{:.2f} {:.2f}]-[{:.2f} {:.2f}] at {} {} depth {}{}{}\n", widget->getName(), widget->getUid(), m.clickable ? " clickable" : "", m.hoverable ? " hoverable" : "", m.boxMin.x, m.boxMin.y, m.boxMax.x, m.boxMax.y, (int) centre.x, (int) centre.y, m.depth, m.hovered ? " HOVERED" : "", m.clicked ? " CLICKED" : "" );
+				}
+				return out;
+			});
+		}
+		if ( std::find( listeners.begin(), listeners.end(), &widget ) == listeners.end() ) listeners.emplace_back( &widget );
+	}
+	void removeListener( uf::Object& widget ) {
+		std::lock_guard<std::mutex> lock( listenersMutex );
+		listeners.erase( std::remove( listeners.begin(), listeners.end(), &widget ), listeners.end() );
+	}
 }
 
 UF_VERTEX_DESCRIPTOR(GuiVertex,
@@ -278,65 +368,6 @@ void ext::GuiBehavior::initialize( uf::Object& self ) {
 
 
 	if ( metadata.clickable ) {
-		uf::Timer<long long> clickTimer(false);
-		clickTimer.start( uf::Time<>(-1000000) );
-		if ( !clickTimer.running() ) clickTimer.start();
-
-		this->addHook( "window:Mouse.Click", [&](pod::payloads::windowMouseClick& payload){
-			if ( metadata.space != "screen" ) return;
-			if ((metadata.boxMin.x > metadata.boxMax.x)||(metadata.boxMin.y > metadata.boxMax.y)) return;
-
-		#if UF_USE_OPENVR
-			pod::Vector2ui guiSize = uf::renderer::device.window->getSize();
-		#else
-			pod::Vector2ui guiSize = pod::Vector2ui{ uf::renderer::settings::width, uf::renderer::settings::height };
-		#endif
-			
-			bool clicked = false;
-			if ( payload.mouse.state == -1 ) {
-				pod::Vector2f click;
-				click.x = (float) payload.mouse.position.x / (float) guiSize.x;
-				click.y = (float) payload.mouse.position.y / (float) guiSize.y;
-
-				click.x = (click.x * 2.0f) - 1.0f;
-				click.y = (click.y * 2.0f) - 1.0f;
-
-				float x = click.x;
-				float y = click.y;
-
-
-				if (payload.invoker == "vr" ) {
-					x = payload.mouse.position.x;
-					y = payload.mouse.position.y;
-				}
-				clicked = ( metadata.boxMin.x <= x && metadata.boxMin.y <= y && metadata.boxMax.x >= x && metadata.boxMax.y >= y );
-			
-				int minX = (metadata.boxMin.x * 0.5f + 0.5f) * guiSize.x;
-				int minY = (metadata.boxMin.y * 0.5f + 0.5f) * guiSize.y;
-
-				int maxX = (metadata.boxMax.x * 0.5f + 0.5f) * guiSize.x;
-				int maxY = (metadata.boxMax.y * 0.5f + 0.5f) * guiSize.y;
-
-				int mouseX = payload.mouse.position.x;
-				int mouseY = payload.mouse.position.y;
-			}
-
-			if ( !metadata.clicked && clicked ) {
-				this->callHook("gui:ClickStart.%UID%", payload);
-			} else if ( metadata.clicked && !clicked ) {
-				this->callHook("gui:ClickEnd.%UID%", payload);
-			}
-			
-			metadata.clicked = clicked;
-
-			if ( clicked ) {
-				this->callHook("gui:Clicked.%UID%", payload);
-			}
-
-			this->callHook("gui:Mouse.Clicked.%UID%", payload);
-		} );
-
-
 		this->addHook( "gui:ClickStart.%UID%", [&]( pod::payloads::windowMouseClick& payload ){
 			uf::Serializer jsonPayload;
 			this->callHook("gui:ClickStart.%UID%", jsonPayload);
@@ -375,58 +406,6 @@ void ext::GuiBehavior::initialize( uf::Object& self ) {
 		});
 	}
 	if ( metadata.hoverable ) {
-		uf::Timer<long long> hoverTimer(false);
-		hoverTimer.start( uf::Time<>(-1000000) );
-
-		this->addHook( "window:Mouse.Moved", [&](pod::payloads::windowMouseMoved& payload){
-			if ( metadata.space != "screen" ) return;
-			if ((metadata.boxMin.x > metadata.boxMax.x)||(metadata.boxMin.y > metadata.boxMax.y)) return;
-
-		#if UF_USE_OPENVR
-			pod::Vector2ui guiSize = uf::renderer::device.window->getSize();
-		#else
-			pod::Vector2ui guiSize = pod::Vector2ui{ uf::renderer::settings::width, uf::renderer::settings::height };
-		#endif
-
-			bool hovered = false;
-			pod::Vector2f click;
-			click.x = (float) payload.mouse.position.x / (float) guiSize.x;
-			click.y = (float) payload.mouse.position.y / (float) guiSize.y;
-
-			click.x = (click.x * 2.0f) - 1.0f;
-			click.y = (click.y * 2.0f) - 1.0f;
-
-			float x = click.x;
-			float y = click.y;
-
-			hovered = ( metadata.boxMin.x <= x && metadata.boxMin.y <= y && metadata.boxMax.x >= x && metadata.boxMax.y >= y );
-
-			if ( hovered ) {
-				int minX = (metadata.boxMin.x * 0.5f + 0.5f) * guiSize.x;
-				int minY = (metadata.boxMin.y * 0.5f + 0.5f) * guiSize.y;
-
-				int maxX = (metadata.boxMax.x * 0.5f + 0.5f) * guiSize.x;
-				int maxY = (metadata.boxMax.y * 0.5f + 0.5f) * guiSize.y;
-
-				int mouseX = payload.mouse.position.x;
-				int mouseY = payload.mouse.position.y;
-			}
-
-			uf::Serializer jsonPayload = ext::json::null();
-
-			// to-do: do something about trying to trigger json-bound hooks
-			if ( !metadata.hovered && hovered ) {
-				this->callHook("gui:HoverStart.%UID%", payload);
-			} else if ( metadata.hovered && !hovered ) {
-				this->callHook("gui:HoverEnd.%UID%", payload);
-			} else if ( hovered ) { /*&& hoverTimer.elapsed().asDouble() >= 1 ) {
-				hoverTimer.reset();*/
-				this->callHook("gui:Hovered.%UID%", payload);
-			}
-
-			metadata.hovered = hovered;
-			this->callHook("gui:Mouse.Moved.%UID%", payload);
-		});
 
 		this->addHook( "gui:HoverStart.%UID%", [&]( pod::payloads::windowMouseMoved& payload ){
 			uf::Serializer jsonPayload;
@@ -465,6 +444,7 @@ void ext::GuiBehavior::initialize( uf::Object& self ) {
 			}
 		});
 	}
+	if ( metadata.clickable || metadata.hoverable ) ::addListener( self );
 }
 void ext::GuiBehavior::tick( uf::Object& self ) {
 	if ( !this->hasComponent<uf::Graphic>() ) return;
@@ -608,7 +588,7 @@ void ext::GuiBehavior::tick( uf::Object& self ) {
 	}
 }
 void ext::GuiBehavior::render( uf::Object& self ){}
-void ext::GuiBehavior::destroy( uf::Object& self ){}
+void ext::GuiBehavior::destroy( uf::Object& self ){ ::removeListener( self ); }
 void ext::GuiBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
 	serializer["depth"] = /*this->*/depth;
 	serializer["mode"] = /*this->*/mode;

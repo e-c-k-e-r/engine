@@ -1068,12 +1068,32 @@ void spec::win32::Window::processEvent(UINT message, WPARAM wParam, LPARAM lPara
 		} break;
 		// Text event
 		case WM_CHAR: if ( /*true ||*/ this->m_syncParse ) {
+			// UTF-16 to UTF-8: a character past the BMP comes as two messages, its surrogates
+			static uint32_t high = 0;
+			uint32_t codepoint = (uint32_t) wParam;
+			if ( codepoint >= 0xD800 && codepoint <= 0xDBFF ) { high = codepoint; break; }
+			if ( codepoint >= 0xDC00 && codepoint <= 0xDFFF ) {
+				if ( !high ) break;
+				codepoint = 0x10000 + ( ( high - 0xD800 ) << 10 ) + ( codepoint - 0xDC00 );
+			}
+			high = 0;
+			uf::stl::string utf8;
+			if ( codepoint < 0x80 ) utf8 += (char) codepoint;
+			else if ( codepoint < 0x800 ) { utf8 += (char) ( 0xC0 | ( codepoint >> 6 ) ); utf8 += (char) ( 0x80 | ( codepoint & 0x3F ) ); }
+			else if ( codepoint < 0x10000 ) { utf8 += (char) ( 0xE0 | ( codepoint >> 12 ) ); utf8 += (char) ( 0x80 | ( ( codepoint >> 6 ) & 0x3F ) ); utf8 += (char) ( 0x80 | ( codepoint & 0x3F ) ); }
+			else { utf8 += (char) ( 0xF0 | ( codepoint >> 18 ) ); utf8 += (char) ( 0x80 | ( ( codepoint >> 12 ) & 0x3F ) ); utf8 += (char) ( 0x80 | ( ( codepoint >> 6 ) & 0x3F ) ); utf8 += (char) ( 0x80 | ( codepoint & 0x3F ) ); }
+			pod::payloads::windowTextEntered event{ { "window:Text.Entered", "os" }, { codepoint, utf8 } };
+		#if UF_HOOK_USE_USERDATA
+			this->pushEvent( event.type, event );
+		#endif
 		} break;
 		case WM_KEYDOWN:
 		case WM_SYSKEYDOWN:
 		case WM_KEYUP:
 		case WM_SYSKEYUP: if ( /*true ||*/ this->m_syncParse ) {
-			if (this->m_keyRepeatEnabled || ((HIWORD(lParam) & KF_REPEAT) == 0)) {
+			// KF_REPEAT is the key's previous state, which is always down for a key-up: only a key-down can be a repeat
+			const bool released = message == WM_KEYUP || message == WM_SYSKEYUP;
+			if (this->m_keyRepeatEnabled || released || ((HIWORD(lParam) & KF_REPEAT) == 0)) {
 				int_fast8_t state = 0;
 				switch ( message ) {
 					case WM_KEYDOWN:
@@ -1122,6 +1142,11 @@ void spec::win32::Window::processEvent(UINT message, WPARAM wParam, LPARAM lPara
 					this->pushEvent(event.type, json);
 					this->pushEvent(eventName, json);
 				#endif
+			} else if ( message == WM_KEYDOWN || message == WM_SYSKEYDOWN ) {
+				// the hooks don't get repeats (window.keyboard.repeat), but whatever has the keyboard does (a held Backspace)
+				uf::inputs::Event repeat; repeat.type = uf::inputs::Event::KEY; repeat.text = this->getKey(wParam, lParam); repeat.pressed = true;
+				repeat.shift = HIWORD(GetAsyncKeyState(VK_SHIFT)) != 0; repeat.ctrl = HIWORD(GetAsyncKeyState(VK_CONTROL)) != 0; repeat.alt = HIWORD(GetAsyncKeyState(VK_MENU)) != 0;
+				uf::inputs::push( repeat );
 			}
 		} break;
 		case WM_MOUSEWHEEL: {

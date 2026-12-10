@@ -34,6 +34,7 @@ void uf::thread::tick( pod::Thread& thread ) {
 #if UF_ENV_WINDOWS
 	bool res = SetThreadAffinityMask(GetCurrentThread(), (1ull << thread.affinity));
 #endif
+	uf::profile::nameThread( thread.name );
 	thread.timer.start();
 	
 	while ( thread.running ) {

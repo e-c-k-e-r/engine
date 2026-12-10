@@ -1,5 +1,10 @@
 #include <uf/utils/io/inputs.h>
 #include <uf/utils/string/ext.h>
+#include <uf/utils/hook/hook.h>
+#include <uf/utils/window/payloads.h>
+
+#include <atomic>
+#include <mutex>
 
 uf::inputs::state_t uf::inputs::kbm::states::LShift = false;
 uf::inputs::state_t uf::inputs::kbm::states::RShift = false;
@@ -457,3 +462,106 @@ uf::inputs::key_t uf::inputs::nameToEnum( uf::stl::string key ) {
 
 	return 0;
 }
+
+namespace {
+	std::mutex eventsMutex;
+	uf::stl::vector<uf::inputs::Event> pending, current;
+	uf::stl::unordered_map<uf::stl::string, bool> keysDown; // by name, from the events: a press of one that is down is a repeat
+	std::atomic<const void*> owner{ NULL };
+
+	// the backends name some keys their own way (X11's keysyms)
+	uf::stl::string normalize( const uf::stl::string& name ) {
+		if ( name == "grave" || name == "asciitilde" || name == "dead_grave" ) return "Tilde";
+		if ( name == "Prior" ) return "PageUp";
+		if ( name == "Next" ) return "PageDown";
+		if ( name == "KP_Enter" || name == "Return" ) return "Enter";
+		if ( name == "ISO_Left_Tab" ) return "Tab";
+		if ( name == "KP_Delete" ) return "Delete";
+		return name;
+	}
+}
+
+void uf::inputs::initialize() {
+	static bool listening = false;
+	if ( listening ) return;
+	listening = true;
+	uf::hooks.addHook( "window:Key", []( pod::payloads::windowKey& payload ){
+		Event event; event.type = Event::KEY; event.text = ::normalize( payload.key.code ); event.pressed = payload.key.state == -1;
+		event.shift = payload.key.modifier.shift; event.ctrl = payload.key.modifier.ctrl; event.alt = payload.key.modifier.alt;
+		uf::inputs::push( event );
+	});
+	uf::hooks.addHook( "window:Text.Entered", []( pod::payloads::windowTextEntered& payload ){
+		Event event; event.type = Event::TEXT; event.text = payload.text.unicode;
+		uf::inputs::push( event );
+	});
+}
+void uf::inputs::push( const Event& event ) {
+	Event kept = event;
+	if ( kept.type == Event::TEXT ) {
+		// control characters (backspace, enter, escape...) come as keys
+		kept.text.clear();
+		for ( char c : event.text ) if ( (uint8_t) c >= 32 && c != 127 ) kept.text += c;
+		if ( kept.text.empty() ) return;
+	}
+	std::lock_guard<std::mutex> lock( ::eventsMutex );
+	if ( kept.type == Event::KEY ) {
+		auto& held = ::keysDown[kept.text];
+		kept.repeat = kept.pressed && held;
+		held = kept.pressed;
+	}
+	::pending.emplace_back( kept );
+	if ( ::pending.size() > 256 ) ::pending.erase( ::pending.begin(), ::pending.begin() + ( ::pending.size() - 256 ) ); // nobody took them
+}
+namespace {
+	// every key and button that something reads as held
+	uf::stl::vector<uf::inputs::state_t*>& held() {
+		using namespace uf::inputs::kbm::states;
+		static uf::stl::vector<uf::inputs::state_t*> keys = {
+			&LShift, &RShift, &LAlt, &RAlt, &LControl, &RControl, &LSystem, &RSystem, &Menu, &SemiColon, &Slash, &Equal, &Dash, &LBracket, &RBracket, &Comma, &Period, &Quote,
+			&BackSlash, &Tilde, &Escape, &Space, &Enter, &BackSpace, &Tab, &PageUp, &PageDown, &End, &Home, &Insert, &Delete, &Add, &Subtract, &Multiply, &Divide, &Pause,
+			&F1, &F2, &F3, &F4, &F5, &F6, &F7, &F8, &F9, &F10, &F11, &F12, &F13, &F14, &F15, &Left, &Right, &Up, &Down,
+			&Numpad0, &Numpad1, &Numpad2, &Numpad3, &Numpad4, &Numpad5, &Numpad6, &Numpad7, &Numpad8, &Numpad9,
+			&Q, &W, &E, &R, &T, &Y, &U, &I, &O, &P, &A, &S, &D, &F, &G, &H, &J, &K, &L, &Z, &X, &C, &V, &B, &N, &M,
+			&Num1, &Num2, &Num3, &Num4, &Num5, &Num6, &Num7, &Num8, &Num9, &Num0, &Mouse1, &Mouse2, &Mouse3,
+		};
+		return keys;
+	}
+	uf::stl::vector<bool> down, swallowed, hidden; // held when last seen by the one with focus; held when it let go (released before they count again); hidden from this frame
+	bool masked = false;
+}
+void uf::inputs::frame() {
+	{
+		std::lock_guard<std::mutex> lock( ::eventsMutex );
+		::current.swap( ::pending );
+		::pending.clear();
+		// a release that never came (focus lost, a remote desktop's keys) would leave a key down for good: what the states say is up is up
+		for ( auto& [ name, held ] : ::keysDown ) {
+			if ( !held ) continue;
+			const auto canonical = uf::inputs::nameToEnum( name ); // (X11 names letters in lower case)
+			if ( canonical && !uf::inputs::key( uf::stl::string( canonical ) ) ) held = false;
+		}
+	}
+	auto& keys = ::held();
+	::down.resize( keys.size(), false ); ::swallowed.resize( keys.size(), false ); ::hidden.assign( keys.size(), false );
+	const bool focused = ::owner.load() != NULL;
+	for ( size_t i = 0; i < keys.size(); ++i ) {
+		if ( focused ) ::down[i] = *keys[i];
+		// something has the keyboard, or the key was held when it was given back (the Escape that closed the console): not held for this frame
+		else if ( ::swallowed[i] && !*keys[i] ) ::swallowed[i] = false;
+		if ( ( focused || ::swallowed[i] ) && *keys[i] ) { ::hidden[i] = true; *keys[i] = false; ::masked = true; }
+	}
+	if ( focused ) {
+		uf::inputs::kbm::states::Mouse = {};
+		uf::inputs::kbm::states::MouseWheel = 0.0f;
+	}
+}
+void uf::inputs::endFrame() {
+	if ( !::masked ) return;
+	::masked = false;
+	auto& keys = ::held();
+	for ( size_t i = 0; i < keys.size() && i < ::hidden.size(); ++i ) if ( ::hidden[i] ) *keys[i] = true;
+}
+const uf::stl::vector<uf::inputs::Event>& uf::inputs::events() { return ::current; }
+void uf::inputs::focus( const void* owner ) { ::owner = owner; }
+void uf::inputs::release( const void* owner ) { const void* expected = owner; if ( ::owner.compare_exchange_strong( expected, NULL ) ) ::swallowed = ::down; }
+const void* uf::inputs::focused() { return ::owner.load(); }

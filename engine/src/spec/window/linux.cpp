@@ -25,6 +25,7 @@
 #include <X11/Xutil.h>
 #include <X11/extensions/Xrandr.h>
 #include <X11/keysym.h>
+#include <X11/XKBlib.h>
 #include <unistd.h>
 
 #include <cstring>
@@ -46,6 +47,8 @@ namespace {
 				UF_MSG_ERROR("Failed to open X11 display.");
 				exit(1);
 			}
+			// a held key repeats its press, not a release and a press (which looks like the key tapped again)
+			XkbSetDetectableAutoRepeat(globalDisplay, True, nullptr);
 		}
 		++windowCount;
 	}
@@ -944,8 +947,17 @@ void spec::x11::Window::processEvents() {
 					  .ctrl = (ev.xkey.state & ControlMask),
 					  .shift = (ev.xkey.state & ShiftMask),
 					  .sys = (ev.xkey.state & Mod4Mask)}}};
-				this->pushEvent(keyEvent.type, keyEvent);
-				this->pushEvent(keyEvent.type + "." + keyName, keyEvent);
+				const bool repeat = m_keysDown[ev.xkey.keycode & 0xFF];
+				m_keysDown[ev.xkey.keycode & 0xFF] = true;
+				if (!repeat || m_keyRepeatEnabled) {
+					this->pushEvent(keyEvent.type, keyEvent);
+					this->pushEvent(keyEvent.type + "." + keyName, keyEvent);
+				} else {
+					// the hooks don't get repeats (window.keyboard.repeat), but whatever has the keyboard does (a held Backspace)
+					uf::inputs::Event held; held.type = uf::inputs::Event::KEY; held.text = keyName; held.pressed = true;
+					held.shift = keyEvent.key.modifier.shift; held.ctrl = keyEvent.key.modifier.ctrl; held.alt = keyEvent.key.modifier.alt;
+					uf::inputs::push(held);
+				}
 
 				if (len > 0) {
 					uf::stl::string utf8(buffer);
@@ -960,6 +972,7 @@ void spec::x11::Window::processEvents() {
 			case KeyRelease: {
 				KeySym sym = XLookupKeysym(&ev.xkey, 0);
 				uf::stl::string keyName = NormalizeKeyName(KeySymToString(sym));
+				m_keysDown[ev.xkey.keycode & 0xFF] = false;
 
 				pod::payloads::windowKey keyEvent{
 					{"window:Key", "os"},

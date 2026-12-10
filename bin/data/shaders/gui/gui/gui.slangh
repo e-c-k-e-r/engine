@@ -19,6 +19,6 @@ struct Glyph {
 
 	float fillWeight;
 	float scale;
-	uint padding2;
+	uint strokeVertices; // the glyphs are there twice, the strokes first
 	uint padding3;
 };

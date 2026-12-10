@@ -12,8 +12,8 @@
 #include <sstream>
 #include <mutex>
 #include <thread>
-#include <unordered_map>
-#include <unordered_set>
+#include <uf/utils/memory/unordered_map.h>
+#include <uf/utils/memory/unordered_set.h>
 
 namespace {
 	std::unique_ptr<::volta::Engine> engine;
@@ -85,15 +85,15 @@ namespace {
 	private:
 		std::atomic<uint64_t> m_next{ 1 };
 		std::mutex m_mutex;
-		std::unordered_map<uint64_t, uint64_t> m_chats;
-		std::unordered_map<uint64_t, uf::agent::Reply> m_replies;
-		std::unordered_set<uint64_t> m_cancelled;
+		uf::stl::unordered_map<uint64_t, uint64_t> m_chats;
+		uf::stl::unordered_map<uint64_t, uf::agent::Reply> m_replies;
+		uf::stl::unordered_set<uint64_t> m_cancelled;
 	};
 	Planner* planner = NULL;
 	bool planning = false;
 
 	std::mutex voicesMutex;
-	std::unordered_set<std::string> voices; // speakers whose voice volta has
+	uf::stl::unordered_set<std::string> voices; // speakers whose voice volta has
 	std::atomic<size_t> spoken{ 0 };
 
 	void installPlanner() {

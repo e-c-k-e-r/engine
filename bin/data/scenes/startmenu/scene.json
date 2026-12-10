@@ -3,11 +3,9 @@
 	"behaviors": [
 		"SceneBehavior",
 		"ExtSceneBehavior",
-		"ImguiBehavior",
 		"AudioEmitterBehavior"
 	],
 	"assets": [
-		"/gui.json",
 		"/gui/mainmenu/menu.json"
 	],
 	"metadata": {

@@ -27,7 +27,6 @@
 
 #include "../payload.h"
 #include "../behavior.h"
-#include "../manager/behavior.h"
 
 UF_BEHAVIOR_REGISTER_CPP(ext::GuiGlyphBehavior)
 UF_BEHAVIOR_TRAITS_CPP(ext::GuiGlyphBehavior, ticks = true, renders = false, thread = "")
@@ -66,6 +65,15 @@ void ext::GuiGlyphBehavior::initialize( uf::Object& self ) {
 		auto tokens = uf::glyph::parseTextTokens( string, metadataGui.color );
 		auto layout = uf::glyph::calculateLayout( tokens, settings );
 		uf::glyph::generateAtlas( layout, settings, atlas );
+		// a glyph's stroke drawn with it covers its neighbour's fill: the glyphs twice, every stroke first (the shader tells them apart by vertex)
+		metadata.shader.strokeVertices = 0;
+	#if !UF_USE_OPENGL
+		if ( metadata.spread > 0 && metadata.shader.stroke[3] > 0.0f && metadata.shader.weight < metadata.shader.fillWeight ) {
+			const size_t count = layout.size();
+			for ( size_t i = 0; i < count; ++i ) layout.emplace_back( layout[i] );
+			metadata.shader.strokeVertices = (uint32_t) ( count * 4 );
+		}
+	#endif
 		uf::glyph::generateMesh( layout, settings, atlas, mesh );
 
 		// set proper shaders
@@ -117,8 +125,8 @@ void ext::GuiGlyphBehavior::tick( uf::Object& self ) {
 
 				/*alignas(4)*/ float fillWeight;
 				/*alignas(4)*/ float scale;
-				/*alignas(4)*/ float padding1;
-				/*alignas(4)*/ float padding2;
+				/*alignas(4)*/ uint32_t strokeVertices;
+				/*alignas(4)*/ float padding;
 			} ubo = {
 				.stroke = metadata.shader.stroke,
 				.range = metadata.shader.range,
@@ -127,6 +135,7 @@ void ext::GuiGlyphBehavior::tick( uf::Object& self ) {
 				.weight = metadata.shader.weight,
 				.fillWeight = metadata.shader.fillWeight,
 				.scale = metadata.shader.scale,
+				.strokeVertices = metadata.shader.strokeVertices,
 			};
 
 			shader.updateBuffer( (const void*) &ubo, sizeof(ubo), uniformBuffer );

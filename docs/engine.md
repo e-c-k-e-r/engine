@@ -405,7 +405,7 @@ Enabled through the `gltf` compile feature flag, and flagged through `UF_USE_GLT
 
 This abstracts around the `Dear ImGui` library for a more-in-depth GUI system.
 
-For the most part, this only (poorly) implements a console window.
+It is kept for the editor's panels; nothing in a normal run uses it (the console and the frame's cost are drawn by the Gui's own immediate layer, `uf::gui`).
 
 Enabled through the `imgui` compile feature flag, and flagged through `UF_USE_IMGUI`.
 

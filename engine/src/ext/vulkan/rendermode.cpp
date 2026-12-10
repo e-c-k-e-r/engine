@@ -284,6 +284,7 @@ void ext::vulkan::RenderMode::createCommandBuffers() {
 			graphics.emplace_back(&graphic);
 		}
 	}
+	for ( auto* graphic : overlays ) if ( graphic->initialized && graphic->process ) graphics.emplace_back( graphic );
 
 //	this->synchronize();
 //	bindPipelines( graphics );

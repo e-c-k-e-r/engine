@@ -6,6 +6,8 @@
 #include <uf/utils/mesh/mesh.h>
 
 namespace pod {
+	struct Glyph;
+
 	struct GlyphBox {
 		struct {
 			float x = 0, y = 0, w = 0, h = 0, z = 0;
@@ -41,5 +43,7 @@ namespace uf {
 		uf::stl::vector<pod::GlyphBox> UF_API calculateLayout( const uf::stl::vector<pod::TextToken>& tokens, const pod::GlyphSettings& metadata );
 		bool UF_API generateAtlas( const uf::stl::vector<pod::GlyphBox>& layout, const pod::GlyphSettings& metadata, uf::Atlas& atlas );
 		void UF_API generateMesh( const uf::stl::vector<pod::GlyphBox>& layout, const pod::GlyphSettings& metadata, const uf::Atlas& atlas, uf::Mesh& mesh );
+		// a glyph's size, bearing and advance in pixels at metadata.size, made if it isn't yet (null without a font backend)
+		const pod::Glyph* UF_API metrics( uint64_t c, const pod::GlyphSettings& metadata );
 	}
 }

@@ -466,6 +466,7 @@ namespace {
 					{ "shift", &LShift }, { "rshift", &RShift }, { "alt", &LAlt }, { "ralt", &RAlt },
 					{ "ctrl", &LControl }, { "rctrl", &RControl }, { "lshift", &LShift }, { "lalt", &LAlt }, { "lctrl", &LControl },
 					{ "insert", &Insert }, { "home", &Home }, { "end", &End }, { "pageup", &PageUp }, { "pagedown", &PageDown }, { "delete", &Delete },
+					{ "tilde", &Tilde },
 				};
 				for ( auto& e : named ) table.emplace_back( e );
 				uf::stl::vector<uf::inputs::state_t*> functionKeys = { &F1,&F2,&F3,&F4,&F5,&F6,&F7,&F8,&F9,&F10,&F11,&F12,&F13,&F14,&F15 };
@@ -474,9 +475,19 @@ namespace {
 			}();
 			for ( auto& entry : keys ) if ( entry.first == name ) {
 				*entry.second = down;
+				// and as the window's event, for whatever has the keyboard
+				uf::inputs::Event event; event.type = uf::inputs::Event::KEY; event.pressed = down;
+				const auto canonical = uf::inputs::nameToEnum( name );
+				event.text = canonical ? uf::stl::string( canonical ) : name;
+				uf::inputs::push( event );
 				return FMT_FORMAT( "{}={}", name, down ? "down" : "up" );
 			}
 			return "error: unknown key: " + name;
+		});
+		uf::console::registerCommand( "type", "Types text as the window would (to whatever has the keyboard, e.g. the console): 'type <text>'", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+			uf::inputs::Event event; event.type = uf::inputs::Event::TEXT; event.text = arguments;
+			uf::inputs::push( event );
+			return "typed";
 		});
 
 		// mouse injection

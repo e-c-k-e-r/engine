@@ -54,9 +54,13 @@ Currently, this behavior loads glyphs through `TrueType`, and handles the gorey 
 
 Like the overall GUI system, most of this is still a bit of a mess from its past iterations.
 
-##### `ext/behavior/gui/manager/`
+##### The `Gui` rendermode and the mouse
 
-The `ext::GuiManagerBehavior` behavior handles the `gui` rendermode layer, in which all GUI elements render to, and the shader used when blitting to the swapchain.
+The `Gui` rendermode layer, which all GUI elements (and imgui) render to, is owned by `uf::gui` (`engine/gui/`) for as long as the renderer lives, so a scene needs no manager entity for its GUI to draw. Menus opened with `menu:Open` load under the scene.
+
+Clickable / hoverable GUI elements don't each listen to the window: one handler gives a click or a hover to the front-most element under the mouse (the nearest `depth`, then the one made last). The console's `gui` lists them, and `gui move|click <x> <y>` sends the window's events.
+
+Besides GUI entities, `uf::gui` draws immediately: `rect`, `text` (a proportional or a monospace SDF font, an outline), `measure` and `clip`, asked for each frame and drawn in that order into the `Gui` rendermode (`gui card` shows a test card). Code that has something to show every frame registers it with `uf::gui::overlay( name, draw )`. The drop-down console (the backquote key) and the frame's cost (F3, or `perf [on|timeline|off]`: frame times, each thread's load, the GPU's time, and the last frame's profiler zones a thread) are drawn this way; while the console is open it has the keyboard (`uf::inputs::focus`), and gameplay reads every key as released.
 
 #### `ext/behavior/light/`
 

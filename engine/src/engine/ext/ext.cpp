@@ -48,6 +48,7 @@
 #include <uf/ext/imgui/imgui.h>
 #include <uf/ext/vall_e/vall_e.h>
 #include <uf/ext/volta/volta.h>
+#include <uf/engine/gui/gui.h>
 #include "raytrace/behavior.h"
 #include <uf/ext/valve/vpk.h>
 
@@ -753,6 +754,9 @@ void UF_API uf::initialize() {
 
 	/* Initialize Vulkan/OpenGL */ {
 		uf::renderer::initialize();
+		uf::profile::nameThread( uf::thread::mainThreadName );
+		uf::gui::initialize();
+		uf::inputs::initialize();
 	}
 
 	pod::Thread& threadMain = uf::thread::get(uf::thread::mainThreadName);
@@ -869,9 +873,11 @@ void UF_API uf::tick() {
 #if UF_THREAD_METRICS
 	auto activeStart = std::chrono::high_resolution_clock::now();
 #endif
+	uf::inputs::frame(); // after the window's events (client::tick)
 #if UF_USE_VOLTA
 	ext::volta::ready(); // puts its planner in once the model is loaded
 #endif
+	uf::gui::tick();
 
 #if 1
 	// skip the next tick to load the next scene to ensure nothing's happening
@@ -902,6 +908,7 @@ void UF_API uf::tick() {
 	#endif
 		uf::renderer::synchronize();
 
+		uf::inputs::endFrame();
 		return;
 	}
 #endif
@@ -1045,6 +1052,7 @@ void UF_API uf::tick() {
 			::times.frames = 0;
 		}
 	}
+	uf::inputs::endFrame(); // the keys hidden from this frame (something had the keyboard) are as they were
 }
 void UF_API uf::render() {
 	if ( uf::scene::scenes.empty() ) return;
@@ -1130,6 +1138,7 @@ void UF_API uf::terminate() {
 	#endif
 		uf::renderer::synchronize();
 
+		uf::gui::terminate();
 		uf::renderer::destroy();
 	}
 

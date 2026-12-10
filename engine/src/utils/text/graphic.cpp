@@ -53,13 +53,23 @@ UF_VERTEX_DESCRIPTOR(GlyphVertex,
 namespace {
 	struct {
 	#if UF_USE_TRUETYPE
-		pod::TrueTypeFont face;
+		uf::stl::unordered_map<uf::stl::string, pod::TrueTypeFont> faces; // one a font: a glyph of one font must not come from another's
 		uf::stl::unordered_map<uf::stl::string, uf::stl::unordered_map<size_t, pod::Glyph>> cache;
 	#else
 		char glyph;
 		uf::stl::unordered_map<uf::stl::string, uf::stl::unordered_map<size_t, char>> cache;
 	#endif
 	} glyphs;
+
+#if UF_USE_TRUETYPE
+	pod::TrueTypeFont& face( const uf::stl::string& font ) {
+		auto it = ::glyphs.faces.find( font );
+		if ( it != ::glyphs.faces.end() ) return it->second;
+		auto& made = ::glyphs.faces[font];
+		ext::truetype::initialize( made, uf::io::root + "/fonts/" + font );
+		return made;
+	}
+#endif
 
 	float hexToFloat( const uf::stl::string& str ) {
 		int value;
@@ -158,9 +168,7 @@ uf::stl::vector<pod::GlyphBox> uf::glyph::calculateLayout( const uf::stl::vector
 	uf::stl::vector<pod::GlyphBox> layout;
 	auto& cache = ::glyphs.cache[metadata.font];
 
-	if ( cache.empty() ) {
-		ext::truetype::initialize( ::glyphs.face, uf::io::root + "/fonts/" + metadata.font );
-	}
+	auto& face = ::face( metadata.font );
 
 	pod::Vector2f anchor = ::parseAnchor( metadata.alignment );
 	pod::Vector2f cursor = { 0.0f, 0.0f };
@@ -184,7 +192,7 @@ uf::stl::vector<pod::GlyphBox> uf::glyph::calculateLayout( const uf::stl::vector
 			if ( glyph.buffer.empty() ) {
 				glyph.padding = { metadata.padding[0], metadata.padding[1] };
 				glyph.spread = metadata.spread;
-				uf::glyph::generate( glyph, ::glyphs.face, c, metadata.size );
+				uf::glyph::generate( glyph, face, c, metadata.size );
 			}
 
 			float g_y = (float)(glyph.size.y);
@@ -196,6 +204,10 @@ uf::stl::vector<pod::GlyphBox> uf::glyph::calculateLayout( const uf::stl::vector
 	}
 
 	if ( charCount > 0 ) averageTabWidth = (totalWidth / (float)(charCount)) * 4.0f;
+	// a space advances as far as the font says (it was a quarter of a tab of the string's average glyph: as wide as a letter)
+	float spaceWidth = averageTabWidth / 4.0f;
+	if ( const auto* space = uf::glyph::metrics( ' ', metadata ); space && space->advance.x > 0 ) spaceWidth = (float) space->advance.x;
+	const float tabWidth = spaceWidth * 4.0f;
 	cursor.y = tallestGlyphY;
 
 	// calculate positions
@@ -209,10 +221,10 @@ uf::stl::vector<pod::GlyphBox> uf::glyph::calculateLayout( const uf::stl::vector
 				cursor.x = 0;
 				continue;
 			} else if ( c == '\t' ) {
-				cursor.x = ((int)(cursor.x / averageTabWidth) + 1) * averageTabWidth;
+				if ( tabWidth > 0.0f ) cursor.x = ((int)(cursor.x / tabWidth) + 1) * tabWidth;
 				continue;
 			} else if ( c == ' ' ) {
-				cursor.x += averageTabWidth / 4.0f;
+				cursor.x += spaceWidth;
 				continue;
 			}
 
@@ -360,4 +372,19 @@ void uf::glyph::generateMesh( const uf::stl::vector<pod::GlyphBox>& layout, cons
 
 	mesh.insertVertices(vertices);
 	mesh.insertIndices(indices);
+}
+
+const pod::Glyph* uf::glyph::metrics( uint64_t c, const pod::GlyphSettings& metadata ) {
+#if UF_USE_TRUETYPE
+	auto& face = ::face( metadata.font );
+	auto& glyph = ::glyphs.cache[metadata.font][uf::glyph::hashSettings( c, metadata )];
+	if ( glyph.buffer.empty() && glyph.advance.x == 0 ) {
+		glyph.padding = { (int) metadata.padding[0], (int) metadata.padding[1] };
+		glyph.spread = metadata.spread;
+		uf::glyph::generate( glyph, face, c, metadata.size );
+	}
+	return &glyph;
+#else
+	return NULL;
+#endif
 }

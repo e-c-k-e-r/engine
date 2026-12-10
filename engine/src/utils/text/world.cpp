@@ -75,7 +75,10 @@ void uf::text::drawWorlds( float dt ) {
 		}
 		batch.texts.clear();
 		if ( layout.empty() && !batch.drawn ) continue;
-		for ( auto g : layout ) (void) g;
+		// every edge under every fill (an edge drawn with its own glyph covers the neighbour's fill): the edges are the copies with a negative alpha
+		const size_t glyphCount = layout.size();
+		for ( size_t i = 0; i < glyphCount; ++i ) { auto edge = layout[i]; edge.color.w = -std::max( edge.color.w, 1.0e-3f ); layout.emplace_back( edge ); }
+		std::rotate( layout.begin(), layout.begin() + glyphCount, layout.end() );
 		const bool dirty = uf::glyph::generateAtlas( layout, SETTINGS, glyphs );
 		uf::glyph::generateMesh( layout, SETTINGS, glyphs, batch.mesh );
 		batch.mesh.generateIndirect();
@@ -113,6 +116,7 @@ void uf::text::drawWorlds( float dt ) {
 				graphic.material.textures.clear();
 				auto& texture = graphic.material.textures.emplace_back();
 				texture.loadFromImage( glyphs.getAtlas() );
+				graphic.updateAllDescriptorSets(); // the sets hold the old image's view, not the texture
 			}
 			if ( graphic.updateMesh( batch.mesh ) ) uf::renderer::states::rebuild = true;
 		}

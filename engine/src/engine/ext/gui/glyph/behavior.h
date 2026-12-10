@@ -23,6 +23,7 @@ namespace ext {
 				float fillWeight = 0.5;
 				pod::Vector4f stroke = { 0, 0, 0, 1 };
 				pod::Vector2i range = { -1, -1 };
+				uint32_t strokeVertices = 0; // the glyphs twice, strokes first, when it has a stroke
 			} shader;
 		);
 	}

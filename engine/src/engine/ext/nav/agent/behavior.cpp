@@ -1,6 +1,9 @@
 #include <uf/config.h>
 #include <uf/engine/ext.h>
 #include "behavior.h"
+#include <uf/utils/string/ext.h>
+#include <uf/utils/io/inputs.h>
+#include <uf/engine/gui/gui.h>
 #include "../behavior.h"
 
 #include <uf/engine/graph/graph.h>
@@ -164,6 +167,83 @@ namespace {
 		brain.arrive( uf::agent::standard(), context );
 	}
 
+
+	// the town's HUD: the clock, and what one agent is (the one pinned, else the nearest to the camera)
+	struct { bool shown = true; uf::stl::string pinned; } hud;
+	uf::stl::string clockOf( double hours ) {
+		const double h = std::fmod( std::max( hours, 0.0 ), 24.0 );
+		return FMT_FORMAT( "{:02d}:{:02d}", (int) h, (int) ( ( h - std::floor( h ) ) * 60.0 ) );
+	}
+	void drawHud() {
+		for ( const auto& e : uf::inputs::events() ) if ( !uf::inputs::focused() && e.type == uf::inputs::Event::KEY && e.pressed && !e.repeat && uf::string::lowercase( e.text ) == "h" ) hud.shown = !hud.shown;
+		if ( !hud.shown || instances().empty() || uf::scene::scenes.empty() ) return;
+		const auto size = uf::gui::screen();
+		const pod::Vector4f panel = { 0.035f, 0.04f, 0.055f, 0.82f }, accent = { 0.9f, 0.6f, 0.2f, 1 }, dim = { 0.6f, 0.63f, 0.68f, 1 };
+		const uf::gui::Style small = { .size = 13.0f, .color = { 0.85f, 0.87f, 0.9f, 1 }, .mono = true };
+
+		// the clock
+		const double now = ext::NavAgentBehavior::time();
+		const float hour = ext::NavAgentBehavior::hour();
+		const char* part = hour < 6.0f || hour >= 21.0f ? "night" : hour < 12.0f ? "morning" : hour < 17.0f ? "afternoon" : "evening";
+		uf::gui::rect( { 12, 12, 176, 62 }, panel );
+		uf::gui::rect( { 12, 12, 176, 2 }, accent );
+		uf::gui::text( { 22, 16 }, clockOf( hour ), { .size = 30.0f } );
+		uf::gui::text( { 22, 52 }, FMT_FORMAT( "day {}  {}", (int) std::floor( now / 24.0 ) + 1, part ), { .size = small.size, .color = dim, .mono = true } );
+
+		// whom
+		auto& scene = uf::scene::getCurrentScene();
+		const auto eye = uf::transform::flatten( scene.getController().getComponent<pod::Transform<>>() ).position;
+		uf::Object* who = NULL; float nearest = 40.0f * 40.0f;
+		for ( auto* agent : instances() ) {
+			if ( !hud.pinned.empty() ) { if ( agent->getName() == hud.pinned ) { who = agent; break; } continue; }
+			const auto d = worldOf( *agent ) - eye;
+			const float distance = d.x * d.x + d.y * d.y + d.z * d.z;
+			if ( distance < nearest ) { nearest = distance; who = agent; }
+		}
+		if ( !who ) return;
+		auto& metadata = who->getComponent<ext::NavAgentBehavior::Metadata>();
+		const auto& brain = metadata.brain;
+		const float width = 380.0f, pad = 10.0f, line = uf::gui::lineHeight( small );
+		const size_t decisions = std::min<size_t>( brain.log.size(), 4 );
+		const float height = pad * 2 + 26 + line * ( 2 + brain.needs.names().size() + decisions ) + ( metadata.said.empty() ? 0 : line ) + 8;
+		const float x = 12, top = size.y - height - 12;
+		uf::gui::rect( { x, top, width, height }, panel );
+		uf::gui::rect( { x, top, width, 2 }, accent );
+		float y = top + pad;
+		const auto name = uf::gui::text( { x + pad, y }, who->getName(), { .size = 22.0f } );
+		const auto at = ext::NavBehavior::placeAt( worldOf( *who ) );
+		uf::gui::text( { x + pad + name.x + 10, y + 7 }, FMT_FORMAT( "{}{}", at.empty() ? "outside" : at, hud.pinned.empty() ? "" : "  (pinned)" ), { .size = small.size, .color = dim, .mono = true } );
+		y += 26;
+		uf::gui::clip( { x, top, width - pad, height } );
+		const auto character = brain.traits.describe();
+		uf::gui::text( { x + pad, y }, character.empty() ? uf::stl::string( "ordinary" ) : character, { .size = 14.0f, .color = dim } );
+		y += line;
+		const double resting = metadata.restUntil - uf::time::current;
+		uf::gui::text( { x + pad, y }, FMT_FORMAT( "{}{}", !metadata.settled.empty() ? "resting in the " + metadata.settled : resting > 0.0 ? uf::stl::string( "resting" ) : metadata.status, metadata.request ? "  (thinking)" : "" ), small );
+		y += line;
+		// needs: 0 met, 1 urgent
+		for ( const auto& need : brain.needs.names() ) {
+			const float value = std::clamp( brain.needs.get( need ), 0.0f, 1.0f );
+			uf::gui::text( { x + pad, y }, need, small );
+			const pod::Vector4f track = { x + pad + 70, y + 4, 200, line - 8 };
+			uf::gui::rect( track, { 1, 1, 1, 0.08f } );
+			uf::gui::rect( { track.x, track.y, track.z * value, track.w }, value < 0.4f ? pod::Vector4f{ 0.35f, 0.8f, 0.45f, 1 } : value < 0.7f ? pod::Vector4f{ 0.95f, 0.75f, 0.3f, 1 } : pod::Vector4f{ 1.0f, 0.4f, 0.35f, 1 } );
+			uf::gui::text( { track.x + track.z + 8, y }, FMT_FORMAT( "{:.2f}", value ), small );
+			y += line;
+		}
+		// what it decided last, newest first
+		for ( size_t i = 0; i < decisions; ++i ) {
+			const auto& d = brain.log[brain.log.size() - 1 - i];
+			uf::stl::string args;
+			for ( const auto& [ key, value ] : d.args ) args += " " + key + "=" + ( value.size() > 32 ? value.substr( 0, 30 ) + ".." : value );
+			const pod::Vector4f color = d.source == "model" ? pod::Vector4f{ 0.45f, 0.85f, 1.0f, 1 } : d.source.rfind( "model-", 0 ) == 0 ? pod::Vector4f{ 1.0f, 0.5f, 0.45f, 1 } : dim;
+			uf::gui::text( { x + pad, y }, FMT_FORMAT( "{} {:<6} {}{}", clockOf( d.time ), d.source.substr( 0, 6 ), d.action, args ), { .size = small.size, .color = color, .mono = true } );
+			y += line;
+		}
+		if ( !metadata.said.empty() ) uf::gui::text( { x + pad, y }, "\"" + metadata.said + "\"", { .size = 14.0f, .color = { 1, 1, 1, 1 } } );
+		uf::gui::unclip();
+	}
+
 	uf::stl::string describe( const uf::stl::vector<uf::stl::string>& arguments ) {
 		std::ostringstream out;
 		auto number = []( const uf::stl::string& text ) { return (float) std::strtod( text.c_str(), NULL ); };
@@ -178,6 +258,14 @@ namespace {
 			if ( arguments.size() > 1 ) dayOffset() += number( arguments[1] ) - ext::NavAgentBehavior::hour();
 			out << "hour " << ext::NavAgentBehavior::hour();
 			return out.str();
+		}
+		if ( arguments[0] == "hud" ) {
+			const auto& what = arguments.size() > 1 ? arguments[1] : uf::stl::string();
+			if ( what == "on" || what == "off" ) hud.shown = what == "on";
+			else if ( what == "auto" ) hud.pinned.clear();
+			else if ( !what.empty() ) { for ( size_t i = 0; i < instances().size(); ++i ) if ( what == std::to_string( i ) || what == instances()[i]->getName() ) hud.pinned = instances()[i]->getName(); }
+			else hud.shown = !hud.shown;
+			return FMT_FORMAT( "hud {}{}", hud.shown ? "on" : "off", hud.pinned.empty() ? ", the nearest agent" : ", " + hud.pinned );
 		}
 		if ( arguments[0] == "doors" ) {
 			for ( auto* door : doors( -1.0e9 ) ) { const auto at = worldOf( *door ); out << door->getUid() << ": " << door->getName() << " at " << at.x << " " << at.y << " " << at.z << " place=" << ext::NavBehavior::placeAt( at ) << "\n"; }
@@ -260,7 +348,8 @@ void ext::NavAgentBehavior::initialize( uf::Object& self ) {
 	static bool commanded = false;
 	if ( !commanded ) {
 		commanded = true;
-		uf::console::registerCommand( "agent", "The characters that walk the navigation mesh: `agent` (list), `agent <index|name|all> goto <x y z|place>`, `agent <index|name|all> stop`", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string { return describe( arguments ); });
+		uf::console::registerCommand( "agent", "The characters that walk the navigation mesh: `agent` (list), `agent <index|name|all> goto <x y z|place>`, `agent <index|name|all> stop`, `agent hud [on|off|auto|<index|name>]` (H)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string { return describe( arguments ); });
+		uf::gui::overlay( "town", drawHud );
 	}
 }
 void ext::NavAgentBehavior::tick( uf::Object& self ) {

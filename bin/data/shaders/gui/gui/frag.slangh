@@ -27,17 +27,29 @@ float4 main( FragmentInput input ) : SV_Target0 {
 	const float mip = mipLevel(ddx(input.inUv), ddy(input.inUv));
 	float4 C = input.inGui.color;
 #if GLYPH
+	uint vertexID = input.inVertexID;
+	const bool stroked = input.inGlyph.strokeVertices > 0;
+	const bool stroke = stroked && vertexID < input.inGlyph.strokeVertices;
+	if ( stroked && !stroke ) vertexID -= input.inGlyph.strokeVertices;
 	if ( !(input.inGlyph.range.x < 0 || input.inGlyph.range.y < 0) ) {
-		if ( !(input.inGlyph.range.x <= (input.inVertexID / 6) && (input.inVertexID / 6) < input.inGlyph.range.y ) ) discard;
+		if ( !(input.inGlyph.range.x <= (vertexID / 6) && (vertexID / 6) < input.inGlyph.range.y ) ) discard;
 	}
 
 	const float sampled = samplerTexture.Sample(input.inUv).r;
 	const float smoothing = ( input.inGlyph.spread > 0 && input.inGlyph.scale > 0 ) ? 0.25 / (input.inGlyph.spread * input.inGlyph.scale) : 0.25 / (4 * 1.5);
-	const float outlining = smoothstep(input.inGlyph.fillWeight - smoothing, input.inGlyph.fillWeight + smoothing, sampled);
-	const float alpha = smoothstep(input.inGlyph.weight - smoothing, input.inGlyph.weight + smoothing, sampled);
-	if ( alpha < 0.001 || alpha > 1 ) discard;
-	C = lerp(input.inGlyph.stroke, input.inGui.color, outlining);
-	C.a = input.inGui.color.a * alpha;
+	if ( stroked ) {
+		const float weight = stroke ? input.inGlyph.weight : input.inGlyph.fillWeight;
+		const float alpha = smoothstep(weight - smoothing, weight + smoothing, sampled);
+		if ( alpha < 0.001 ) discard;
+		C = stroke ? input.inGlyph.stroke : input.inGui.color;
+		C.a = input.inGui.color.a * alpha;
+	} else {
+		const float outlining = smoothstep(input.inGlyph.fillWeight - smoothing, input.inGlyph.fillWeight + smoothing, sampled);
+		const float alpha = smoothstep(input.inGlyph.weight - smoothing, input.inGlyph.weight + smoothing, sampled);
+		if ( alpha < 0.001 || alpha > 1 ) discard;
+		C = lerp(input.inGlyph.stroke, input.inGui.color, outlining);
+		C.a = input.inGui.color.a * alpha;
+	}
 /*
 	if ( enabled(input.inGui.mode, 1) ) {
 		return input.inGui.color;

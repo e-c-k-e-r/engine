@@ -79,9 +79,9 @@ namespace {
 	// frame timing
 	constexpr size_t frameCapacity = 1 << 12;
 	std::mutex frameMutex;
-	std::vector<double> frameTimes( frameCapacity ); // ms
+	std::vector<double> frameMs( frameCapacity ); // ms
 	size_t frameHead = 0;
-	uint64_t lastFrame = 0;
+	uint64_t latestFrame = 0, frameBefore = 0;
 	uint64_t zonesSinceFrames = 0;
 	size_t framesWhileEnabled = 0;
 
@@ -205,9 +205,43 @@ void uf::profile::count( const char* name, int64_t amount ) {
 void uf::profile::frame() {
 	uint64_t t = now();
 	std::lock_guard<std::mutex> lock( frameMutex );
-	if ( lastFrame ) frameTimes[frameHead++ % frameCapacity] = ( t - lastFrame ) / 1e6;
-	lastFrame = t;
+	if ( latestFrame ) frameMs[frameHead++ % frameCapacity] = ( t - latestFrame ) / 1e6;
+	frameBefore = latestFrame;
+	latestFrame = t;
 	if ( enabled ) ++framesWhileEnabled;
+}
+
+void uf::profile::spans( uint64_t from, uint64_t to, const std::function<void( const uf::stl::string& thread, const Span& span )>& visit ) {
+	std::lock_guard<std::mutex> lock( buffersMutex );
+	for ( auto* b : buffers ) {
+		std::lock_guard<std::mutex> inner( b->mutex );
+		const size_t count = std::min( b->head, Buffer::capacity );
+		// a thread's zones are written as they end, so the newest end last
+		for ( size_t i = b->head; i > b->head - count; --i ) {
+			const auto& e = b->events[( i - 1 ) % Buffer::capacity];
+			if ( e.end < from ) break;
+			if ( e.start <= to ) visit( b->name, { e.name, e.start, e.end } );
+		}
+	}
+}
+uf::stl::vector<double> uf::profile::frameTimes( size_t count ) {
+	std::lock_guard<std::mutex> lock( frameMutex );
+	count = std::min( { count, frameHead, frameCapacity } );
+	uf::stl::vector<double> out;
+	out.reserve( count );
+	for ( size_t i = frameHead - count; i < frameHead; ++i ) out.emplace_back( frameMs[i % frameCapacity] );
+	return out;
+}
+void uf::profile::nameThread( const uf::stl::string& name ) {
+	auto& b = local();
+	std::lock_guard<std::mutex> lock( buffersMutex );
+	b.name = name;
+}
+bool uf::profile::lastFrame( uint64_t& start, uint64_t& end ) {
+	std::lock_guard<std::mutex> lock( frameMutex );
+	if ( !frameBefore ) return false;
+	start = frameBefore; end = latestFrame;
+	return true;
 }
 
 namespace {
@@ -355,7 +389,7 @@ namespace {
 
 	std::string frames() {
 		std::vector<double> v;
-		{ std::lock_guard<std::mutex> lock( frameMutex ); v.assign( frameTimes.begin(), frameTimes.begin() + std::min( frameHead, frameCapacity ) ); }
+		{ std::lock_guard<std::mutex> lock( frameMutex ); v.assign( frameMs.begin(), frameMs.begin() + std::min( frameHead, frameCapacity ) ); }
 		if ( v.empty() ) return "no frames recorded yet";
 		std::vector<double> s = v; std::sort( s.begin(), s.end() );
 		auto pct = [&]( double p ) { return s[std::min( s.size() - 1, (size_t)( p * s.size() ) )]; };
