@@ -65,7 +65,8 @@ namespace {
 		const uf::stl::string filter = arguments.empty() ? uf::stl::string() : arguments[0];
 		std::ostringstream out;
 		size_t total = 0, problems = 0, untextured = 0;
-		for ( auto& name : storage.materials.keys ) {
+		for ( size_t place = 0; place < storage.materials.keys.size(); ++place ) {
+			auto& name = storage.materials.keys[place];
 			auto it = storage.materials.map.find( name );
 			if ( it == storage.materials.map.end() ) continue; // a hole of the list
 			++total;
@@ -78,7 +79,7 @@ namespace {
 			const bool empty = material.indexAlbedo < 0;
 			untextured += empty; problems += problem;
 			if ( filter.empty() ? !problem : name.find( filter ) == uf::stl::string::npos ) continue;
-			out << name << ": albedo " << albedo << ", normal " << normal;
+			out << "#" << place << " " << name << ": albedo " << albedo << ", normal " << normal;
 			if ( 0 <= material.indexEmissive ) out << ", emissive " << emissive;
 			if ( 0 <= material.indexOcclusion ) out << ", occlusion " << occlusion;
 			out << ( empty ? "  [no albedo: it draws as its colour]" : "" ) << ( problem ? "  [PROBLEM]" : "" );

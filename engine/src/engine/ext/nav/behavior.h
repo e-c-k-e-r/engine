@@ -12,14 +12,8 @@ namespace ext {
 		UF_BEHAVIOR_DEFINE_TYPE();
 		EXT_BEHAVIOR_DEFINE_TRAITS();
 		EXT_BEHAVIOR_DEFINE_FUNCTIONS();
-		// The navigation mesh of a scene (uf/engine/nav/nav.h), read from the file that it says, and where characters can ask for a way. It goes on the entity that has the map's graph, or any entity of the scene (it
-		// finds the graph that has a world, to know where the map is: the mesh is in the map's space).
-		//
-		//   "nav": { "file": "valve://maps/cs_office.nav",   // a Source navigation mesh (the games ship them with their maps, in the VPKs)
-		//            "radius": 0.3,                             // how far from a corner a way keeps (the body of what walks it)
-		//            "debug": { "draw": false, "range": 25 } } // the areas near the controller, and the way that `nav goto` found
-		//
-		// The console's `nav` says what it has (`nav`, `nav here`, `nav places`, `nav path x y z x y z`, `nav goto x y z`, `nav draw [on|off]`).
+		// the scene's navigation mesh (uf/engine/nav/nav.h) read from its file, where characters ask for a way
+		// goes on the entity with the map's graph or any in the scene, the mesh is in the map's space
 		UF_BEHAVIOR_DEFINE_METADATA(
 			struct {
 				uf::stl::string file = "";
@@ -54,5 +48,10 @@ namespace ext {
 		bool UF_API placeTarget( const pod::Vector3f& from, const uf::stl::string& place, pod::Vector3f& at );
 		// y of the mesh surface under a point, within `above` over and `below` under
 		bool UF_API floorAt( const pod::Vector3f& at, float above, float below, float& y );
+		// a point not near a wall, in an area of the place (any when ""), areas weighed by size; `random` is three numbers in [0, 1)
+		// false if there is no such place
+		bool UF_API randomPoint( const uf::stl::string& place, const float random[3], pod::Vector3f& at );
+		// The names of the places of the map
+		uf::stl::vector<uf::stl::string> UF_API places();
 	}
 }

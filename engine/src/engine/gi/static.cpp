@@ -17,6 +17,10 @@
 #include <chrono>
 #include <atomic>
 #include <uf/utils/time/time.h>
+#include <uf/utils/io/file.h>
+#if UF_USE_LZ4
+#include <uf/ext/lz4/lz4.h>
+#endif
 
 namespace {
 	pod::Matrix4f worldOf( const pod::Graph& graph, const pod::Node& node ) {
@@ -107,6 +111,7 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID, double budgetMs )
 		if ( 0 <= meshID && node.mesh != meshID ) continue;
 		if ( node.object == uf::graph::OBJECT_GIVEN_BACK ) continue;
 		if ( !uf::graph::isStaticWorld( node ) ) continue;
+		if ( world.name.empty() || graph.name < world.name ) world.name = graph.name;
 
 		auto meshIt = storage.meshes.map.find( graph.meshes[node.mesh] );
 		auto primitivesIt = storage.primitives.map.find( graph.primitives[node.mesh] );
@@ -246,6 +251,84 @@ namespace {
 	uint64_t lightMaskBytes( uint64_t bricks, uint32_t words ) { return ( uf::gi::GI_LIGHT_MASK_HEADER + bricks * uf::gi::BRICK_VOXELS * ( uint64_t( words ) + 1 ) ) * sizeof(uint32_t); }
 }
 
+namespace {
+	std::atomic<uint32_t> keptEpoch{ 0 };
+	std::atomic<size_t> keptUntil{ 0 };
+	constexpr size_t KEPT_FRAMES = 600;
+	uint64_t hashBytes( uint64_t hash, const void* data, size_t size ) {
+		const uint8_t* bytes = (const uint8_t*) data; size_t i = 0;
+		for ( ; i + 8 <= size; i += 8 ) { uint64_t word; std::memcpy( &word, bytes + i, 8 ); hash = ( hash ^ word ) * 0x100000001B3ull; hash ^= hash >> 29; }
+		for ( ; i < size; ++i ) hash = ( hash ^ bytes[i] ) * 0x100000001B3ull;
+		return hash;
+	}
+	// what a brick is for the masks: where it is and how far its voxels are from a surface
+	uint64_t brickKeyOf( const uf::gi::Brick& brick ) {
+		uint64_t hash = hashBytes( 0xCBF29CE484222325ull, &brick.cell, sizeof(brick.cell) );
+		int16_t distances[uf::gi::BRICK_VOXELS];
+		for ( uint32_t v = 0; v < uf::gi::BRICK_VOXELS; ++v ) distances[v] = brick.voxels[v].distance;
+		hash = hashBytes( hash, distances, sizeof(distances) );
+		return hash ? hash : 1ull;
+	}
+	// masks kept per graph: each brick's key and its block (epoch word, mask words per voxel)
+	struct MaskFile { uint32_t words = 0, epoch = 0; uf::stl::vector<uint64_t> keys; uf::stl::vector<uint32_t> blocks; };
+	struct MaskHeader { uint32_t magic, version, words, epoch, bricks, pad; };
+	constexpr uint32_t MASK_MAGIC = 0x4B53414D;
+	uf::stl::string maskPath( const uf::stl::string& name ) { return uf::io::root + FMT_FORMAT( "/cache/gi/masks.{:016x}.lz4", hashBytes( 0xCBF29CE484222325ull, name.data(), name.size() ) ); }
+	bool readMasks( const uf::stl::string& name, MaskFile& out ) {
+	#if UF_USE_LZ4
+		if ( name.empty() ) return false;
+		const auto path = maskPath( name );
+		if ( !uf::io::exists( path ) ) return false;
+		uf::stl::vector<uint8_t> bytes;
+		if ( !ext::lz4::decompressFromFile( bytes, path ) || bytes.size() < sizeof(MaskHeader) ) return false;
+		MaskHeader header; std::memcpy( &header, bytes.data(), sizeof(header) );
+		const size_t block = size_t( uf::gi::BRICK_VOXELS ) * ( header.words + 1 );
+		if ( header.magic != MASK_MAGIC || header.version != 4 || !header.words || bytes.size() != sizeof(header) + size_t( header.bricks ) * ( sizeof(uint64_t) + block * sizeof(uint32_t) ) ) return false;
+		out.words = header.words; out.epoch = header.epoch;
+		out.keys.resize( header.bricks ); out.blocks.resize( header.bricks * block );
+		std::memcpy( out.keys.data(), bytes.data() + sizeof(header), header.bricks * sizeof(uint64_t) );
+		std::memcpy( out.blocks.data(), bytes.data() + sizeof(header) + header.bricks * sizeof(uint64_t), out.blocks.size() * sizeof(uint32_t) );
+		return true;
+	#else
+		return false;
+	#endif
+	}
+	void writeMasks( const uf::stl::string& name, uint32_t words, uint32_t epoch, const uf::stl::vector<uint64_t>& keys, const uf::stl::vector<uint32_t>& masks ) {
+	#if UF_USE_LZ4
+		const size_t block = size_t( uf::gi::BRICK_VOXELS ) * ( words + 1 );
+		MaskHeader header = { MASK_MAGIC, 4, words, epoch, uint32_t( keys.size() ), 0 };
+		uf::stl::vector<uint8_t> bytes( sizeof(header) + keys.size() * ( sizeof(uint64_t) + block * sizeof(uint32_t) ) );
+		std::memcpy( bytes.data(), &header, sizeof(header) );
+		std::memcpy( bytes.data() + sizeof(header), keys.data(), keys.size() * sizeof(uint64_t) );
+		std::memcpy( bytes.data() + sizeof(header) + keys.size() * sizeof(uint64_t), masks.data() + uf::gi::GI_LIGHT_MASK_HEADER, keys.size() * block * sizeof(uint32_t) );
+		uf::io::mkdir( uf::io::root + "/cache/gi" );
+		ext::lz4::compressToFile( maskPath( name ), bytes.data(), bytes.size() );
+	#endif
+	}
+}
+
+void uf::gi::maskTick( pod::Graph::Storage& storage ) {
+#if UF_USE_VULKAN && UF_USE_LZ4
+	if ( storage.giMaskState != 1 || storage.giBrickKeys.size() != storage.giPass.bricks || storage.giLightWords == 0 || !storage.giWorld ) return;
+	if ( ++storage.giMaskTicks < GI_LIGHT_SPREAD * 2 + 60 ) return;
+	const uint32_t epoch = currentLightEpoch();
+	if ( !epoch ) return;
+	storage.giMaskTicks = GI_LIGHT_SPREAD;
+	uf::stl::vector<uint32_t> masks( lightMaskBytes( storage.giPass.bricks, storage.giLightWords ) / sizeof(uint32_t), 0u );
+	if ( !storage.buffers.giLightMask.download( masks.data(), masks.size() * sizeof(uint32_t) ) ) { storage.giMaskState = 0; return; }
+	const uint32_t words = storage.giLightWords;
+	size_t made = 0;
+	for ( size_t base = GI_LIGHT_MASK_HEADER; base < masks.size(); base += words + 1 ) made += masks[base] == epoch;
+	if ( made < storage.giPass.surface ) {
+		if ( ++storage.giMaskTries >= 3 ) storage.giMaskState = 0; // it does not get made: not kept
+		return;
+	}
+	writeMasks( storage.giWorld->name, words, epoch, storage.giBrickKeys, masks );
+	storage.giMaskState = 2;
+	UF_MSG_INFO( "GI static: the masks of the lights were saved to the cache ({} voxels of {} at the surface made, {:.1f} MiB)", made, storage.giPass.surface, double( masks.size() * sizeof(uint32_t) ) / ( 1024.0 * 1024.0 ) );
+#endif
+}
+
 bool uf::gi::upload( pod::Graph::Storage& storage ) {
 #if UF_USE_VULKAN
 	if ( !storage.giStaticDirty || !storage.giWorld ) return false;
@@ -339,10 +422,33 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	rebuild = storage.buffers.giSurface.update( (const void*) surface.data(), surface.size() * sizeof(uint32_t) ) || rebuild;
 	{
 		uint32_t words = lightMasksOn() ? lightWordsAsked.load( std::memory_order_relaxed ) : 0u;
+		MaskFile kept;
+		storage.giMaskState = 0; storage.giMaskTries = 0; storage.giMaskTicks = 0; storage.giBrickKeys.clear();
+		if ( words && reach() <= 0.0f && !storage.giWorld->name.empty() ) {
+			storage.giBrickKeys.resize( bricks.size() );
+			for ( size_t b = 0; b < bricks.size(); ++b ) storage.giBrickKeys[b] = brickKeyOf( bricks[b] );
+			if ( readMasks( storage.giWorld->name, kept ) ) words = std::max( words, kept.words );
+			storage.giMaskState = 1; // to be saved when they are made
+		}
 		while ( words > 1 && lightMaskBytes( bricks.size(), words ) > limit ) words >>= 1;
 		if ( words == 1 && lightMaskBytes( bricks.size(), words ) > limit ) words = 0;
 		storage.giLightWords = words;
 		uf::stl::vector<uint32_t> masks( words ? lightMaskBytes( bricks.size(), words ) / sizeof(uint32_t) : 4, 0u );
+		if ( words && kept.words == words ) {
+			uf::stl::unordered_map<uint64_t, uint32_t> where;
+			for ( size_t i = 0; i < kept.keys.size(); ++i ) where.emplace( kept.keys[i], uint32_t( i ) );
+			const size_t block = size_t( BRICK_VOXELS ) * ( words + 1 );
+			size_t found = 0;
+			for ( size_t b = 0; b < bricks.size(); ++b ) {
+				auto it = where.find( storage.giBrickKeys[b] );
+				if ( it == where.end() ) continue;
+				std::memcpy( &masks[GI_LIGHT_MASK_HEADER + b * block], &kept.blocks[size_t( it->second ) * block], block * sizeof(uint32_t) ); ++found;
+			}
+			if ( found == bricks.size() ) storage.giMaskState = 2; // all of them: nothing to save
+			// masks are for the epoch they were made for, wait for the scene's lights
+			if ( found ) { keptEpoch.store( kept.epoch, std::memory_order_relaxed ); keptUntil.store( uf::time::frame + KEPT_FRAMES, std::memory_order_relaxed ); }
+			UF_MSG_INFO( "GI static: {} of {} bricks have their masks of the lights from the cache (made for the lights' epoch {:08X})", found, bricks.size(), kept.epoch );
+		}
 		masks[0] = words;
 		rebuild = storage.buffers.giLightMask.update( (const void*) masks.data(), masks.size() * sizeof(uint32_t) ) || rebuild;
 	}
@@ -440,6 +546,12 @@ uint32_t uf::gi::currentLightEpoch() {
 	static size_t guardFrame = size_t( -1 );
 	static uint32_t guarded = 0;
 	if ( guardFrame != uf::time::frame ) { guardFrame = uf::time::frame; guarded = guard.update( lightEpochNow.load( std::memory_order_relaxed ) ); }
+	// kept masks are waited for (a few seconds) instead of overwritten
+	const uint32_t kept = keptEpoch.load( std::memory_order_relaxed );
+	if ( kept ) {
+		if ( guarded == kept || uf::time::frame >= keptUntil.load( std::memory_order_relaxed ) ) keptEpoch.store( 0, std::memory_order_relaxed );
+		else return 0;
+	}
 	return guarded;
 }
 bool uf::gi::dynamicActive = false;

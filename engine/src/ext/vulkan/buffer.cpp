@@ -216,6 +216,39 @@ bool ext::vulkan::Buffer::update( const void* data, VkDeviceSize length ) const 
 	device->flushCommandBuffer(commandBuffer);
 	return false;
 }
+bool ext::vulkan::Buffer::download( void* data, VkDeviceSize length ) const {
+	if ( !buffer || !data || !length || length > allocationInfo.size ) return false;
+	ext::vulkan::Device* device = this->device ? this->device : &ext::vulkan::device;
+	ext::vulkan::synchronize();
+	if ( !this->staged && this->memoryProperties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT ) {
+		auto* self = const_cast<ext::vulkan::Buffer*>(this);
+		uf::stl::memcpy( data, self->map( length ), length );
+		self->unmap();
+		return true;
+	}
+	if ( !( usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT ) ) return false;
+
+	VkBufferCreateInfo info = ext::vulkan::initializers::bufferCreateInfo( VK_BUFFER_USAGE_TRANSFER_DST_BIT, length );
+	VmaAllocationCreateInfo allocationCreateInfo = {};
+	allocationCreateInfo.usage = VMA_MEMORY_USAGE_GPU_TO_CPU;
+	VkBuffer staging = VK_NULL_HANDLE; VmaAllocation allocation = {}; VmaAllocationInfo allocationInfo = {};
+	if ( vmaCreateBuffer( allocator, &info, &allocationCreateInfo, &staging, &allocation, &allocationInfo ) != VK_SUCCESS ) return false;
+	{
+		auto commandBuffer = device->fetchCommandBuffer( QueueEnum::TRANSFER, true );
+		VkBufferCopy region = { 0, 0, length };
+		vkCmdCopyBuffer( commandBuffer, buffer, staging, 1, &region );
+		device->flushCommandBuffer( commandBuffer );
+	}
+	void* mapped = NULL;
+	const bool ok = vmaMapMemory( allocator, allocation, &mapped ) == VK_SUCCESS;
+	if ( ok ) {
+		vmaInvalidateAllocation( allocator, allocation, 0, length );
+		uf::stl::memcpy( data, mapped, length );
+		vmaUnmapMemory( allocator, allocation );
+	}
+	vmaDestroyBuffer( allocator, staging, allocation );
+	return ok;
+}
 bool ext::vulkan::Buffer::updateRanges( const void* data, VkDeviceSize length, const uf::stl::vector<std::pair<size_t, size_t>>& spans ) const {
 	if ( !length || !buffer ) return false;
 	if ( length > allocationInfo.size || !this->written || this->count != 1 ) return update( data, length );

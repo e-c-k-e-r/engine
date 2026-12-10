@@ -179,3 +179,38 @@ TEST(NavBuilder_TheWorkIsDoneOverCallsAndIsTheSameWhole, {
 	EXPECT_EQ( whole.areas.size(), parts.areas.size() );
 	EXPECT_EQ( whole.links(), parts.links() );
 })
+
+TEST(Nav_AMeshIsTheSameOnceItIsPackedAndUnpacked, {
+	uf::nav::Mesh mesh;
+	for ( uint32_t i = 0; i < 3; ++i ) { auto area = rect( i + 7, i * 4.0f, 0, i * 4.0f + 4, 2, 0.25f * i ); area.place = i == 1 ? 0 : -1; area.flags = i; mesh.add( area ); }
+	mesh.places.push_back( "Hall" );
+	mesh.link( 0, 1 ); mesh.link( 1, 2 );
+	mesh.ladder( 0, 2, { 1, 0, 1 }, { 9, 0.5f, 1 }, false );
+	mesh.finish();
+	auto bytes = uf::nav::pack( mesh );
+	uf::nav::Mesh back; uf::stl::string error;
+	EXPECT_TRUE( uf::nav::unpack( bytes.data(), bytes.size(), back, error ) );
+	EXPECT_EQ( back.areas.size(), mesh.areas.size() );
+	EXPECT_EQ( back.links(), mesh.links() );
+	EXPECT_EQ( back.places.size(), size_t( 1 ) );
+	if ( back.places.size() == 1 && back.areas.size() == 3 ) {
+		EXPECT_EQ( back.places[0], uf::stl::string( "Hall" ) );
+		EXPECT_EQ( back.areas[1].place, 0 );
+	}
+	EXPECT_EQ( back.index( 9 ), 2 );
+	auto a = uf::nav::find( mesh, { 1, 0, 1 }, { 11, 0.5f, 1 } ), b = uf::nav::find( back, { 1, 0, 1 }, { 11, 0.5f, 1 } );
+	EXPECT_EQ( a.steps.size(), b.steps.size() );
+	EXPECT_NEAR( a.length, b.length, 1.0e-5f );
+})
+
+TEST(Nav_BytesThatAreNotAMeshAreSaidSoAndLeaveNothing, {
+	uf::nav::Mesh mesh; mesh.add( rect( 1, 0, 0, 4, 4 ) ); mesh.finish();
+	auto bytes = uf::nav::pack( mesh );
+	uf::nav::Mesh out; uf::stl::string error;
+	EXPECT_FALSE( uf::nav::unpack( bytes.data(), bytes.size() - 3, out, error ) ); // cut short
+	EXPECT_TRUE( out.areas.empty() );
+	EXPECT_FALSE( error.empty() );
+	bytes[0] ^= 0xFF;
+	EXPECT_FALSE( uf::nav::unpack( bytes.data(), bytes.size(), out, error ) );
+	EXPECT_FALSE( uf::nav::unpack( bytes.data(), 0, out, error ) );
+})

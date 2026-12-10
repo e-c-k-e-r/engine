@@ -357,6 +357,9 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 #endif
 
 	rebuild = ::rebindBuffers( storage ) || rebuild; // and the ones this tick made bigger
+#if !UF_ENV_DREAMCAST
+	uf::gi::maskTick( storage );
+#endif
 	if ( rebuild ) requestRebuild( storage );
 
 	return rebuild;

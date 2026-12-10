@@ -25,6 +25,53 @@ namespace {
 		metadata.playing = name;
 		uf::graph::animate( self.getComponent<pod::Graph>(), name, speed );
 	}
+	uf::stl::vector<uf::Object*>& instances();
+	float random( ext::NavAgentBehavior::Metadata& metadata ) { // (xorshift: [0, 1))
+		uint32_t& x = metadata.random;
+		x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+		return ( x >> 8 ) * ( 1.0f / 16777216.0f );
+	}
+	// push away from nearer agents, up to `radius` a second, none without a floor
+	pod::Vector3f separation( uf::Object& self, const pod::Vector3f& at, float radius ) {
+		pod::Vector3f push = {};
+		for ( auto* other : instances() ) {
+			if ( other == &self ) continue;
+			const pod::Vector3f d = at - worldOf( *other );
+			const float flat = std::sqrt( d.x * d.x + d.z * d.z );
+			if ( flat >= radius || std::abs( d.y ) > 1.5f ) continue;
+			if ( flat < 1.0e-3f ) { push.x += ( self.getUid() < other->getUid() ? 1.0f : -1.0f ); continue; }
+			const float weight = ( radius - flat ) / radius;
+			push.x += d.x / flat * weight; push.z += d.z / flat * weight;
+		}
+		return push * radius;
+	}
+	// doors found from time to time, not every frame
+	const uf::stl::vector<uf::Object*>& doors( double now ) {
+		static uf::stl::vector<uf::Object*> list; static double found = -1.0e9; static void* scene = NULL;
+		void* current = &uf::scene::getCurrentScene();
+		if ( now - found < 3.0 && scene == current ) return list;
+		found = now; scene = current; list.clear();
+		for ( auto* entity : uf::scene::getCurrentScene().getGraph() ) {
+			if ( !entity->hasComponent<uf::Serializer>() || !entity->hasComponent<pod::Transform<>>() ) continue;
+			if ( !entity->getComponent<uf::Serializer>().contains( "door" ) ) continue;
+			list.emplace_back( (uf::Object*) entity );
+		}
+		return list;
+	}
+	void openDoors( uf::Object& self, ext::NavAgentBehavior::Metadata& metadata, const pod::Vector3f& at ) {
+		const double now = uf::time::current;
+		if ( now - metadata.doorsLooked < 0.25 ) return;
+		metadata.doorsLooked = now;
+		for ( auto* door : doors( now ) ) {
+			const pod::Vector3f d = uf::transform::flatten( door->getComponent<pod::Transform<>>() ).position - at;
+			if ( d.x * d.x + d.z * d.z > metadata.settings.doors.range * metadata.settings.doors.range || std::abs( d.y ) > 3.0f ) continue;
+			auto& when = metadata.opened[door->getUid()];
+			if ( now - when < metadata.settings.doors.cooldown ) continue;
+			when = now;
+			ext::json::Value payload; payload["input"] = "Open"; payload["caller"] = self.getUid(); payload["user"] = self.getUid(); payload["uid"] = door->getUid();
+			door->lazyCallHook( "io:Input.%UID%", payload );
+		}
+	}
 	uf::stl::vector<uf::Object*>& instances() {
 		static auto* list = new uf::stl::vector<uf::Object*>;
 		return *list;
@@ -39,12 +86,17 @@ namespace {
 			}
 			return instances().empty() ? "no agents in the scene" : out.str();
 		}
-		if ( arguments.size() < 2 ) return "agent, agent <index|name|all> goto <x y z|place>, agent <index|name|all> stop";
+		if ( arguments[0] == "doors" ) {
+			for ( auto* door : doors( -1.0e9 ) ) { const auto at = worldOf( *door ); out << door->getUid() << ": " << door->getName() << " at " << at.x << " " << at.y << " " << at.z << " place=" << ext::NavBehavior::placeAt( at ) << "\n"; }
+			return out.str().empty() ? "no doors in the scene" : out.str();
+		}
+		if ( arguments.size() < 2 ) return "agent, agent <index|name|all> goto <x y z|place>, agent <index|name|all> stop, agent <index|name|all> wander [on|off]";
 		size_t done = 0, refused = 0;
 		for ( size_t i = 0; i < instances().size(); ++i ) {
 			auto& agent = *instances()[i];
 			if ( arguments[0] != "all" && arguments[0] != std::to_string( i ) && agent.getName() != arguments[0] ) continue;
 			if ( arguments[1] == "stop" ) { ext::NavAgentBehavior::stop( agent ); ++done; continue; }
+			if ( arguments[1] == "wander" ) { ext::NavAgentBehavior::wander( agent, arguments.size() < 3 || arguments[2] != "off" ); ++done; continue; }
 			if ( arguments[1] != "goto" || arguments.size() < 3 ) return "agent <index|name|all> goto <x y z|place>";
 			const bool numeric = arguments.size() >= 5 && ( std::isdigit( (unsigned char) arguments[2][0] ) || arguments[2][0] == '-' );
 			( numeric ? ext::NavAgentBehavior::goTo( agent, { number( arguments[2] ), number( arguments[3] ), number( arguments[4] ) } ) : ext::NavAgentBehavior::goToPlace( agent, arguments[2] ) ) ? ++done : ++refused;
@@ -78,9 +130,31 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 		metadata.grounded = true;
 		play( self, metadata, metadata.settings.idle, 1.0f );
 	}
-	if ( !metadata.moving ) { this->sleepAt( uf::scene::SLEEP_NAV, token ); return; }
-
+	if ( !metadata.random ) metadata.random = ( 2463534242u ^ uint32_t( self.getUid() * 2654435761u ) ) | 1u;
 	pod::Vector3f at = worldOf( self );
+	if ( !metadata.moving ) {
+		const pod::Vector3f push = metadata.settings.avoid.radius > 0.0f ? separation( self, at, metadata.settings.avoid.radius * 0.5f ) : pod::Vector3f{};
+		if ( push.x != 0.0f || push.z != 0.0f ) {
+			const pod::Vector3f to = at + push * dt; float y;
+			if ( ext::NavBehavior::floorAt( to, 0.6f, 1.0f, y ) ) { transform.position = transform.position + pod::Vector3f{ to.x - at.x, y - at.y, to.z - at.z }; at = worldOf( self ); }
+		}
+		if ( !metadata.settings.wander.enabled ) { if ( push.x != 0.0f || push.z != 0.0f ) this->stayAwake( uf::scene::SLEEP_NAV ); else this->sleepAt( uf::scene::SLEEP_NAV, token ); return; }
+		if ( metadata.waiting < 0.0f ) metadata.waiting = metadata.settings.wander.pauseMin + random( metadata ) * std::max( metadata.settings.wander.pauseMax - metadata.settings.wander.pauseMin, 0.0f );
+		metadata.waiting -= dt;
+		if ( metadata.waiting <= 0.0f ) {
+			metadata.waiting = -1.0f;
+			const auto& places = metadata.settings.wander.places;
+			const float pick[3] = { random( metadata ), random( metadata ), random( metadata ) };
+			pod::Vector3f target;
+			const uf::stl::string place = places.empty() ? uf::stl::string() : places[std::min<size_t>( places.size() - 1, size_t( random( metadata ) * places.size() ) )];
+			if ( ext::NavBehavior::randomPoint( place, pick, target ) ) ext::NavAgentBehavior::goTo( self, target );
+		}
+		this->stayAwake( uf::scene::SLEEP_NAV );
+		return;
+	}
+	metadata.waiting = -1.0f;
+	if ( metadata.settings.doors.range > 0.0f ) openDoors( self, metadata, at );
+
 	const auto& steps = metadata.path.steps;
 	while ( metadata.next < steps.size() ) {
 		const pod::Vector3f d = steps[metadata.next].at - at;
@@ -109,6 +183,13 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 		const float along = legFlat > 1.0e-4f ? std::clamp( std::sqrt( here.x * here.x + here.z * here.z ) / legFlat, 0.0f, 1.0f ) : 1.0f;
 		move.y = metadata.from.y + leg.y * along - at.y;
 	}
+	if ( metadata.settings.avoid.radius > 0.0f ) {
+		const pod::Vector3f push = separation( self, at, metadata.settings.avoid.radius );
+		if ( push.x != 0.0f || push.z != 0.0f ) {
+			const pod::Vector3f to = at + move + push * dt; float y;
+			if ( ext::NavBehavior::floorAt( to, 0.6f, 1.0f, y ) ) { move.x += push.x * dt; move.z += push.z * dt; move.y = y - at.y; }
+		}
+	}
 	transform.position = transform.position + move;
 	// facing where it goes, at the rate that it turns
 	if ( flat > 0.05f ) {
@@ -135,6 +216,12 @@ void ext::NavAgentBehavior::Metadata::serialize( uf::Object& self, uf::Serialize
 	serializer["agent"]["stride"] = /*this->*/settings.stride;
 	serializer["agent"]["idle"] = /*this->*/settings.idle;
 	serializer["agent"]["walk"] = /*this->*/settings.walk;
+	serializer["agent"]["wander"]["enabled"] = /*this->*/settings.wander.enabled;
+	serializer["agent"]["wander"]["pause"][0] = /*this->*/settings.wander.pauseMin;
+	serializer["agent"]["wander"]["pause"][1] = /*this->*/settings.wander.pauseMax;
+	serializer["agent"]["avoid"]["radius"] = /*this->*/settings.avoid.radius;
+	serializer["agent"]["doors"]["range"] = /*this->*/settings.doors.range;
+	serializer["agent"]["doors"]["cooldown"] = /*this->*/settings.doors.cooldown;
 }
 void ext::NavAgentBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
 	/*this->*/settings.speed = serializer["agent"]["speed"].as( /*this->*/settings.speed );
@@ -143,6 +230,14 @@ void ext::NavAgentBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 	/*this->*/settings.stride = serializer["agent"]["stride"].as( /*this->*/settings.stride );
 	/*this->*/settings.idle = serializer["agent"]["idle"].as( /*this->*/settings.idle );
 	/*this->*/settings.walk = serializer["agent"]["walk"].as( /*this->*/settings.walk );
+	/*this->*/settings.wander.enabled = serializer["agent"]["wander"]["enabled"].as( /*this->*/settings.wander.enabled );
+	/*this->*/settings.wander.pauseMin = serializer["agent"]["wander"]["pause"][0].as( /*this->*/settings.wander.pauseMin );
+	/*this->*/settings.wander.pauseMax = serializer["agent"]["wander"]["pause"][1].as( /*this->*/settings.wander.pauseMax );
+	/*this->*/settings.wander.places.clear();
+	ext::json::forEach( serializer["agent"]["wander"]["places"], [&]( ext::json::Value& value ){ /*this->*/settings.wander.places.emplace_back( value.as<uf::stl::string>() ); } );
+	/*this->*/settings.avoid.radius = serializer["agent"]["avoid"]["radius"].as( /*this->*/settings.avoid.radius );
+	/*this->*/settings.doors.range = serializer["agent"]["doors"]["range"].as( /*this->*/settings.doors.range );
+	/*this->*/settings.doors.cooldown = serializer["agent"]["doors"]["cooldown"].as( /*this->*/settings.doors.cooldown );
 }
 #undef this
 
@@ -160,6 +255,11 @@ bool ext::NavAgentBehavior::goToPlace( uf::Object& agent, const uf::stl::string&
 	pod::Vector3f at;
 	if ( !ext::NavBehavior::placeTarget( uf::transform::flatten( agent.getComponent<pod::Transform<>>() ).position, place, at ) ) return false;
 	return goTo( agent, at );
+}
+void ext::NavAgentBehavior::wander( uf::Object& agent, bool on ) {
+	auto& metadata = agent.getComponent<ext::NavAgentBehavior::Metadata>();
+	metadata.settings.wander.enabled = on; metadata.waiting = -1.0f;
+	agent.wake();
 }
 void ext::NavAgentBehavior::stop( uf::Object& agent ) {
 	auto& metadata = agent.getComponent<ext::NavAgentBehavior::Metadata>();

@@ -49,6 +49,8 @@ namespace ext {
 			bool update( const void*, VkDeviceSize ) const; // returns true if a reallocation occurred (to signal rebuilding command buffers)
 			// the buffer holds `length` bytes of which only the given ranges changed, those are what gets copied (packed for a staged buffer)
 			bool updateRanges( const void*, VkDeviceSize, const uf::stl::vector<std::pair<size_t, size_t>>& ) const;
+			// first `length` bytes copied to `data` once the GPU is done, needs TRANSFER_SRC, waits so not per frame
+			bool download( void* data, VkDeviceSize length ) const;
 			void destroy(bool = VK_DEFAULT_DEFER_BUFFER_DESTROY);
 
 			void swap( Buffer& );

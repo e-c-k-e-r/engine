@@ -11,6 +11,9 @@
 
 #include <uf/utils/mesh/grid.h>
 #include <uf/ext/valve/envmap.h>
+#include <uf/ext/valve/nav.h>
+#include <uf/engine/nav/nav.h>
+#include <uf/utils/string/base64.h>
 #include <uf/ext/valve/water.h>
 #include <uf/engine/ext.h>
 #include <uf/utils/memory/unordered_set.h>
@@ -1168,6 +1171,21 @@ namespace impl {
 		}
 	}
 
+	// faces with no lightmap are drawn full bright (cs_office ceiling light covers)
+	uint32_t fullbrightMaterial( pod::Graph& graph, pod::Graph::Storage& storage, uint32_t matID ) {
+		if ( matID >= graph.materials.size() || graph.materials[matID].starts_with( "tools/" ) ) return matID;
+		const auto name = graph.materials[matID] + "|fullbright";
+		const auto found = std::find( graph.materials.begin(), graph.materials.end(), name );
+		if ( found != graph.materials.end() ) return (uint32_t) std::distance( graph.materials.begin(), found );
+		auto material = storage.materials[graph.materials[matID]];
+		if ( material.modeAlpha == pod::Material::AlphaMode::EMISSIVE ) return matID;
+		material.colorEmissive = { 1.0f, 1.0f, 1.0f, 1.0f };
+		material.modeAlpha = pod::Material::AlphaMode::EMISSIVE;
+		graph.materials.emplace_back( name );
+		storage.materials[name] = material;
+		return (uint32_t) graph.materials.size() - 1;
+	}
+
 	void compileWorldModel( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, const impl::Lightmaps& faceLightmaps, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives ) {
 		uf::meshgrid::Grid grid;
 		grid.divisions = {8, 1, 8};
@@ -1232,9 +1250,12 @@ namespace impl {
 				uint32_t matID = slice.primitive.instance.materialID;
 				uint32_t faceID = slice.primitive.instance.lightmapID;
 
-				auto& merged = mergedMeshlets[matID];
+				// a face with no game lightmap is not in the atlas, lit as if it has none
+				const bool lit = textureID != -1 && faceLightmaps.find( faceID ) != faceLightmaps.end();
+				if ( !lit && !context.lighting.empty() ) matID = impl::fullbrightMaterial( graph, storage, matID );
+				auto& merged = mergedMeshlets[matID * 2 + ( lit ? 1u : 0u )];
 				merged.primitive.instance.materialID = matID;
-				merged.primitive.instance.lightmapID = textureID;
+				merged.primitive.instance.lightmapID = lit ? textureID : -1;
 				merged.primitive.instance.auxID = nodeID;
 
 				uint32_t vertOffset = (uint32_t)merged.vertices.size();
@@ -1308,9 +1329,11 @@ namespace impl {
 			uint32_t matID = mlet.primitive.instance.materialID;
 			uint32_t faceID = mlet.primitive.instance.lightmapID;
 
-			auto& merged = mergedMeshlets[matID];
+			const bool lit = textureID != -1 && faceLightmaps.find( faceID ) != faceLightmaps.end(); // see compileWorldModel
+			if ( !lit && !context.lighting.empty() ) matID = impl::fullbrightMaterial( graph, storage, matID );
+			auto& merged = mergedMeshlets[matID * 2 + ( lit ? 1u : 0u )];
 			merged.primitive.instance.materialID = matID;
-			merged.primitive.instance.lightmapID = textureID;
+			merged.primitive.instance.lightmapID = lit ? textureID : -1;
 
 			uint32_t vertOffset = (uint32_t)merged.vertices.size();
 			for ( auto idx : mlet.indices ) {
@@ -2056,8 +2079,23 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	impl::loadCubemaps( graph, storage, context, impl::mapNameOf( filename ) );
 	// game's navigation mesh from the VPKs, read by the scene's navigation behavior (see ext::NavBehavior)
 	{
-		const auto nav = FMT_FORMAT( "valve://maps/{}.nav", impl::mapNameOf( filename ) );
-		if ( uf::io::exists( nav ) ) graph.metadata["nav"]["file"] = nav;
+		// made into the graph's own so the map runs without the game's files: the map's, or the node graph the AI walks where it has none
+		uf::stl::vector<uint8_t> bytes; uf::nav::Mesh mesh; uf::stl::string error, nav;
+		for ( auto candidate : { FMT_FORMAT( "valve://maps/{}.nav", impl::mapNameOf( filename ) ), FMT_FORMAT( "valve://maps/graphs/{}.ain", impl::mapNameOf( filename ) ) } ) {
+			if ( !uf::io::exists( candidate ) ) continue;
+			nav = candidate;
+			break;
+		}
+		if ( !nav.empty() && uf::io::readAsBuffer( bytes, nav ) ) {
+			if ( ext::valve::loadNav( bytes, mesh, error ) ) {
+				const auto packed = uf::nav::pack( mesh );
+				graph.metadata["nav"]["mesh"] = uf::base64::encode( packed.data(), packed.size() );
+				graph.metadata["nav"]["source"] = nav;
+			} else {
+				UF_MSG_ERROR( "Nav: {}: {}", nav, error );
+				graph.metadata["nav"]["file"] = nav; // what the scene's behavior may still try
+			}
+		}
 	}
 	impl::readMaterials( graph, storage, context );
 	auto faceLightmaps = impl::readLightmaps( context );

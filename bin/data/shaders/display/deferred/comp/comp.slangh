@@ -239,6 +239,7 @@ void postProcess() {
 			else if ( ubo.settings.mode.type == 0x0007 ) outFragColor = float4(float3(surface.material.metallic), 1);
 			else if ( ubo.settings.mode.type == 0x0008 ) outFragColor = float4(float3(surface.material.roughness * 4), 1);
 			else if ( ubo.settings.mode.type == 0x0009 ) outFragColor = float4(float3(surface.material.occlusion), 1);
+			else if ( ubo.settings.mode.type == 0x000A ) { const uint id = uint( surface.instance.materialID ); outFragColor = float4( float( id & 255u ) / 255.0, float( ( id >> 8u ) & 255u ) / 255.0, 0, 1 ); }
 			else if ( ubo.settings.mode.type == UBO_RENDER_MODE_MOTION ) outFragColor = float4(0.5 + surface.motion * float2(renderSize) / 128.0, 0.5, 1);
 		}
 	}

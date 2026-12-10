@@ -112,6 +112,7 @@ namespace {
 		UNIFORM, // `bytes` of a uniform buffer
 		SIZED,
 		NOTHING,
+		READABLE,
 	};
 	struct Entry {
 		Member buffer;
@@ -143,7 +144,7 @@ namespace {
 		{ &B::giDynDraws, NOTHING, 0, true },
 		{ &B::giDynamic, NOTHING, 0, true },
 		{ &B::giDynRadiance, NOTHING, 0, true },
-		{ &B::giLightMask, NOTHING, 0, true },
+		{ &B::giLightMask, READABLE, 0, true },
 		{ &B::giScreen, NOTHING, 0, true },
 		{ &B::ptHistory, NOTHING, 0, true },
 		{ &B::ptEmitters, NOTHING, 0, true },
@@ -167,6 +168,7 @@ void uf::graph::initialize( pod::Graph::Storage& storage, size_t initialElements
 			case UNIFORM: buffer.initialize( (const void*) nullptr, entry.bytes, uf::renderer::enums::Buffer::UNIFORM ); break;
 			case SIZED: buffer.initialize( (const void*) nullptr, entry.bytes * initialElements, uf::renderer::enums::Buffer::STORAGE ); break;
 			case NOTHING: buffer.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE ); break;
+			case READABLE: buffer.initialize( (const void*) nothing, sizeof(nothing), uf::renderer::enums::Buffer::STORAGE | uf::renderer::enums::Buffer::TRANSFER_SRC ); break;
 		}
 	}
 }

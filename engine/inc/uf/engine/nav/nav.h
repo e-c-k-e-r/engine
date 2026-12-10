@@ -67,6 +67,10 @@ namespace uf {
 			bool finished = false;
 		};
 
+		// the mesh as bytes, kept by the graph when saved, and back. `unpack` says what's wrong, little endian
+		uf::stl::vector<uint8_t> UF_API pack( const Mesh& mesh );
+		bool UF_API unpack( const uint8_t* data, size_t size, Mesh& out, uf::stl::string& error );
+
 		struct UF_API Step {
 			pod::Vector3f at = {};
 			uint8_t kind = WALK;

@@ -507,6 +507,15 @@ namespace {
 				info.direction = uf::vector::normalize( uf::quaternion::rotate( flatten.orientation, pod::Vector3f{ 0, 0, 1 } ) );
 			}
 		}
+		// The lights are in the buffer in the order of what they are and where, and not of the order that they came in (the graph's, which is the order that the entities were made in, and that is not the same twice): the masks of the
+		// grid are of the place of each light in the buffer, and are kept from one run to the next. The lights that move, which the masks leave alone, come last, so that what comes and goes of them is not a place that any other has.
+		std::stable_sort( entities.begin(), entities.end(), []( const SceneLight& a, const SceneLight& b ) {
+			const bool movesA = a.type <= 0, movesB = b.type <= 0;
+			if ( movesA != movesB ) return movesB;
+			const float ka[] = { (float) a.type, a.position.x, a.position.y, a.position.z, a.direction.x, a.direction.y, a.direction.z, a.range, a.cosOuter };
+			const float kb[] = { (float) b.type, b.position.x, b.position.y, b.position.z, b.direction.x, b.direction.y, b.direction.z, b.range, b.cosOuter };
+			return std::lexicographical_compare( std::begin( ka ), std::end( ka ), std::begin( kb ), std::end( kb ) );
+		});
 	}
 
 	// how many frames a shadow map that changed may wait for the nearer ones to be drawn first (see ext::LightBehavior::chooseRedraws)

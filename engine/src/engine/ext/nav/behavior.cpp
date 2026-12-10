@@ -10,6 +10,7 @@
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/narrowphase/ray.h>
 #include <uf/engine/nav/nav.h>
+#include <uf/utils/string/base64.h>
 #include "agent/behavior.h"
 #if UF_USE_VALVE
 #include <uf/ext/valve/nav.h>
@@ -47,9 +48,22 @@ namespace {
 			for ( auto& node : entity->getComponent<pod::Graph>().nodes ) if ( node.name == "worldspawn" ) { metadata.host = entity->getUid(); return; }
 		}
 	}
+	// the graph keeps the mesh made on import, packed (see uf::nav::pack)
+	constexpr const char* GRAPH = "graph";
+	uf::stl::string packedOf( const ext::NavBehavior::Metadata& metadata ) {
+		auto* host = uf::Entity::find( metadata.host );
+		return host && host->hasComponent<pod::Graph>() ? host->getComponent<pod::Graph>().metadata["nav"]["mesh"].as<uf::stl::string>( "" ) : uf::stl::string();
+	}
 	bool load( ext::NavBehavior::Metadata& metadata ) {
 		metadata.loaded.clear(); metadata.error.clear(); metadata.mesh = uf::nav::Mesh();
 		if ( metadata.settings.file.empty() ) return false;
+		if ( metadata.settings.file == GRAPH ) {
+			const auto bytes = uf::base64::decode( packedOf( metadata ) );
+			if ( !uf::nav::unpack( bytes.data(), bytes.size(), metadata.mesh, metadata.error ) ) return false;
+			metadata.loaded = GRAPH;
+			UF_MSG_INFO( "Nav: the graph's: {} areas, {} links, {} places", metadata.mesh.areas.size(), metadata.mesh.links(), metadata.mesh.places.size() );
+			return true;
+		}
 #if UF_USE_VALVE
 		uf::stl::vector<uint8_t> bytes;
 		if ( !uf::io::readAsBuffer( bytes, metadata.settings.file ) ) { metadata.error = "the file cannot be read"; return false; }
@@ -195,6 +209,14 @@ namespace {
 			if ( generated != ( metadata.loaded == "generated" ) ) { std::swap( metadata.mesh, metadata.generated ); metadata.loaded = generated ? "generated" : metadata.settings.file; metadata.shown = {}; }
 			return metadata.loaded + ": " + std::to_string( metadata.mesh.areas.size() ) + " areas";
 		}
+		if ( sub == "bake" ) {
+			auto* host = uf::Entity::find( metadata.host );
+			if ( !host || !host->hasComponent<pod::Graph>() ) return "no graph to keep it with";
+			const auto bytes = uf::nav::pack( metadata.mesh );
+			host->getComponent<pod::Graph>().metadata["nav"]["mesh"] = uf::base64::encode( bytes.data(), bytes.size() );
+			out << "kept with the graph: " << metadata.mesh.areas.size() << " areas, " << metadata.mesh.places.size() << " places, " << bytes.size() << " bytes\n";
+			return out.str();
+		}
 		if ( sub == "compare" ) {
 			const bool onGenerated = metadata.loaded == "generated";
 			auto& game = onGenerated ? metadata.generated : metadata.mesh; auto& made = onGenerated ? metadata.mesh : metadata.generated;
@@ -234,7 +256,7 @@ namespace {
 			for ( auto* instance : instances() ) instance->wake();
 			return say( metadata.shown );
 		}
-		return "nav, nav here, nav places, nav path x y z x y z, nav goto <x y z|place>, nav draw [on|off], nav build [cell], nav use <generated|file>, nav compare";
+		return "nav, nav here, nav places, nav path x y z x y z, nav goto <x y z|place>, nav draw [on|off], nav build [cell], nav use <generated|file>, nav compare, nav bake";
 	}
 }
 
@@ -259,8 +281,11 @@ void ext::NavBehavior::tick( uf::Object& self ) {
 	findHost( self, metadata );
 	auto* host = uf::Entity::find( metadata.host );
 	const bool graphed = host && host->hasComponent<pod::Graph>() && !host->getComponent<pod::Graph>().nodes.empty();
-	// (a map that was imported says which mesh is its own, when the game has one)
-	if ( metadata.settings.file.empty() && metadata.error.empty() && metadata.loaded.empty() && graphed ) metadata.settings.file = host->getComponent<pod::Graph>().metadata["nav"]["file"].as<uf::stl::string>( "" );
+	if ( metadata.settings.file.empty() && metadata.error.empty() && metadata.loaded.empty() && graphed ) {
+		auto& graphMetadata = host->getComponent<pod::Graph>().metadata;
+		if ( !graphMetadata["nav"]["mesh"].as<uf::stl::string>( "" ).empty() ) metadata.settings.file = GRAPH;
+		else metadata.settings.file = graphMetadata["nav"]["file"].as<uf::stl::string>( "" );
+	}
 	if ( metadata.loaded != metadata.settings.file && metadata.error.empty() && !metadata.settings.file.empty() ) load( metadata );
 	if ( metadata.builder ) {
 		const bool done = metadata.builder->advance( [&]( float x, float z, uf::stl::vector<float>& floors ) { floorsAt( metadata, x, z, floors ); }, [&]( const pod::Vector3f& a, const pod::Vector3f& b ) { return blockedBetween( metadata, a, b ); }, 4.0 );
@@ -317,6 +342,35 @@ uf::stl::string ext::NavBehavior::placeAt( const pod::Vector3f& at ) {
 bool ext::NavBehavior::placeTarget( const pod::Vector3f& from, const uf::stl::string& place, pod::Vector3f& at ) {
 	auto* metadata = first();
 	return metadata && placeNear( *metadata, from, place, at );
+}
+bool ext::NavBehavior::randomPoint( const uf::stl::string& place, const float random[3], pod::Vector3f& at ) {
+	auto* metadata = first();
+	if ( !metadata || metadata->mesh.areas.empty() ) return false;
+	auto& mesh = metadata->mesh;
+	int32_t wanted = -2; // -2: any place
+	if ( !place.empty() ) { wanted = -1; for ( size_t p = 0; p < mesh.places.size(); ++p ) if ( mesh.places[p] == place ) wanted = (int32_t) p; if ( wanted < 0 ) return false; }
+	float total = 0.0f;
+	for ( auto& area : mesh.areas ) if ( !area.links.empty() && ( wanted == -2 || area.place == wanted ) ) total += ( area.x1 - area.x0 ) * ( area.z1 - area.z0 );
+	if ( total <= 0.0f ) return false;
+	float pick = std::clamp( random[0], 0.0f, 0.99999f ) * total;
+	const uf::nav::Area* chosen = NULL;
+	for ( auto& area : mesh.areas ) {
+		if ( area.links.empty() || !( wanted == -2 || area.place == wanted ) ) continue;
+		chosen = &area;
+		const float size = ( area.x1 - area.x0 ) * ( area.z1 - area.z0 );
+		if ( pick < size ) break;
+		pick -= size;
+	}
+	if ( !chosen ) return false;
+	const float margin = std::min( 0.4f, 0.5f * std::min( chosen->x1 - chosen->x0, chosen->z1 - chosen->z0 ) );
+	const float x = chosen->x0 + margin + std::clamp( random[1], 0.0f, 1.0f ) * ( chosen->x1 - chosen->x0 - 2.0f * margin );
+	const float z = chosen->z0 + margin + std::clamp( random[2], 0.0f, 1.0f ) * ( chosen->z1 - chosen->z0 - 2.0f * margin );
+	at = pod::Vector3f{ x, chosen->height( x, z ), z } + originOf( *metadata );
+	return true;
+}
+uf::stl::vector<uf::stl::string> ext::NavBehavior::places() {
+	auto* metadata = first();
+	return metadata ? metadata->mesh.places : uf::stl::vector<uf::stl::string>();
 }
 bool ext::NavBehavior::floorAt( const pod::Vector3f& at, float above, float below, float& y ) {
 	auto* metadata = first();

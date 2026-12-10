@@ -19,12 +19,55 @@ namespace {
 		pod::Vector3f vector() { pod::Vector3f v; v.x = get<float>(); v.y = get<float>(); v.z = get<float>(); return v; }
 	};
 	struct Ladder { uint32_t id = 0; pod::Vector3f top, bottom; uint32_t topForward = 0, topLeft = 0, topRight = 0, topBehind = 0, bottomArea = 0; };
+
+	// HL2 node graph (`maps/graphs/<map>.ain`, version 37): per node origin, yaw, hull offset height for the 10 hulls, kind (1 byte, +4 more), and links with the move each hull takes
+	// only ground nodes are kept, each a small area at its height, with the links between them, so the funnel keeps paths off corners
+	bool loadAin( Reader& in, uf::nav::Mesh& mesh, uf::stl::string& error, float scale ) {
+		auto fail = [&]( const char* why ) { error = why; return false; };
+		const uint32_t version = in.get<uint32_t>();
+		if ( version != 37 ) return fail( "not a navigation mesh, nor a node graph of a version that is read (37)" );
+		in.get<uint32_t>(); // the map's version
+		const uint32_t count = in.get<uint32_t>();
+		if ( in.bad || count > 100000 ) return fail( "the count of nodes is not one" );
+		constexpr uint8_t GROUND = 2;
+		constexpr float half = 0.4f;
+		mesh = uf::nav::Mesh();
+		uf::stl::vector<int32_t> areas( count, -1 );
+		for ( uint32_t i = 0; i < count && !in.bad; ++i ) {
+			const pod::Vector3f at = impl::convertPos( in.vector(), scale );
+			in.get<float>(); in.skip( 10 * sizeof( float ) );
+			const uint8_t type = in.get<uint8_t>(); in.skip( 4 );
+			if ( in.bad || type != GROUND ) continue;
+			uf::nav::Area area;
+			area.key = i;
+			area.x0 = at.x - half; area.x1 = at.x + half; area.z0 = at.z - half; area.z1 = at.z + half;
+			for ( float& y : area.y ) y = at.y;
+			areas[i] = (int32_t) mesh.add( area );
+		}
+		if ( in.bad ) return fail( "the file ends in the middle of a node" );
+		const uint32_t links = in.get<uint32_t>();
+		if ( in.bad || links > 1000000 ) return fail( "the count of links is not one" );
+		for ( uint32_t i = 0; i < links && !in.bad; ++i ) {
+			const uint16_t from = in.get<uint16_t>(), to = in.get<uint16_t>();
+			uint8_t moves = 0; for ( int hull = 0; hull < 10; ++hull ) moves |= in.get<uint8_t>();
+			if ( in.bad ) break;
+			if ( !moves || from >= count || to >= count || from == to || areas[from] < 0 || areas[to] < 0 ) continue;
+			mesh.link( (uint32_t) areas[from], (uint32_t) areas[to], true );
+		}
+		if ( in.bad ) return fail( "the file ends in the middle of a link" );
+		mesh.finish();
+		return true;
+	}
 }
 
 bool ext::valve::loadNav( const uf::stl::vector<uint8_t>& data, uf::nav::Mesh& mesh, uf::stl::string& error, float scale ) {
 	Reader in{ data.data(), data.size() };
 	auto fail = [&]( const char* why ) { error = why; return false; };
-	if ( in.get<uint32_t>() != 0xFEEDFACE ) return fail( "not a navigation mesh (no 0xFEEDFACE)" );
+	const uint32_t magic = in.get<uint32_t>();
+	if ( magic != 0xFEEDFACE ) {
+		Reader again{ data.data(), data.size() };
+		return loadAin( again, mesh, error, scale );
+	}
 	const uint32_t version = in.get<uint32_t>();
 	if ( version < 5 || version > 16 ) return fail( "a version of navigation mesh that is not read (5 to 16)" );
 	if ( version >= 10 ) in.get<uint32_t>();

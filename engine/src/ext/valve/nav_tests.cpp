@@ -76,4 +76,39 @@ TEST(ValveNav_AFileThatIsNotOneOrEndsTooSoonIsRefusedAndSaysWhy, {
 	broken = file.bytes; broken[4] = 99; // a version that is not read
 	EXPECT_FALSE( ext::valve::loadNav( broken, mesh, error ) );
 })
+
+namespace {
+	uf::stl::vector<uint8_t> graph() {
+		File file;
+		file.put<uint32_t>( 37 ); file.put<uint32_t>( 1 ); file.put<uint32_t>( 4 );
+		auto node = [&]( float x, uint8_t type ) {
+			for ( float f : { x, 0.0f, 16.0f, 0.0f } ) file.put<float>( f ); // the origin, the yaw
+			for ( int i = 0; i < 10; ++i ) file.put<float>( -10.0f );
+			file.put<uint8_t>( type ); file.put<uint32_t>( 0 );
+		};
+		node( 0, 2 ); node( 200, 2 ); node( 400, 2 ); node( 600, 3 );
+		file.put<uint32_t>( 4 );
+		auto link = [&]( uint16_t a, uint16_t b, uint8_t move ) { file.put<uint16_t>( a ); file.put<uint16_t>( b ); for ( int i = 0; i < 10; ++i ) file.put<uint8_t>( i == 0 ? move : 0 ); };
+		link( 0, 1, 1 ); link( 1, 2, 1 ); link( 2, 3, 1 ); link( 0, 2, 0 );
+		return file.bytes;
+	}
+}
+
+TEST(ValveNav_ANodeGraphIsMadeIntoAnAreaForEachNodeOfTheGroundAndTheLinksTheyHave, {
+	const auto bytes = graph();
+	uf::nav::Mesh mesh; uf::stl::string error;
+	EXPECT_TRUE( ext::valve::loadNav( bytes, mesh, error, 0.01f ) );
+	EXPECT_EQ( mesh.areas.size(), size_t( 3 ) ); // the node of the air is not one
+	if ( mesh.areas.size() != 3 ) return;
+	EXPECT_NEAR( mesh.areas[1].centre().z, 2.0f, 1.0e-4f ); EXPECT_NEAR( mesh.areas[1].height( mesh.areas[1].centre().x, 2.0f ), 0.16f, 1.0e-4f );
+	EXPECT_EQ( mesh.areas[0].links.size(), size_t( 1 ) );
+	auto path = uf::nav::find( mesh, mesh.areas[0].centre(), mesh.areas[2].centre() );
+	EXPECT_TRUE( path.complete );
+	auto broken = bytes; broken[0] = 9;
+	EXPECT_FALSE( ext::valve::loadNav( broken, mesh, error ) );
+	broken = bytes; broken.resize( 12 + 61 * 2 + 10 );
+	error.clear();
+	EXPECT_FALSE( ext::valve::loadNav( broken, mesh, error ) );
+	EXPECT_FALSE( error.empty() );
+})
 #endif

@@ -33,6 +33,8 @@ namespace uf {
 		void UF_API wantLightWords( size_t lights );
 		// words for the masks of `bricks` bricks: as many as the lights need, up to what `limit` bytes hold
 		uint32_t UF_API lightWordsToGrow( uint32_t current, uint64_t bricks, uint32_t wanted, uint64_t limit );
+		// masks are expensive for the first seconds, saved once made when the grid doesn't follow the eye
+		void UF_API maskTick( pod::Graph::Storage& storage );
 		bool UF_API growLightMasks( pod::Graph::Storage& storage );
 		// what the masks depend on: places, ranges and cones of lights that do not move. never 0
 		uint32_t UF_API lightEpoch( const pod::Light* lights, size_t count );

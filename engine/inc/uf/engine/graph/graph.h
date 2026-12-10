@@ -154,6 +154,9 @@ namespace pod {
 			// threads the radiance passes take
 			struct GIPass { uint32_t surface = 0, bricks = 0; uint32_t lattice[4] = {}; } giPass;
 			uint32_t giLightWords = 0;
+			// mask file state: grid key, whether still to save or read, ticks since
+			uint64_t giMaskKey = 0; uint8_t giMaskState = 0; uint8_t giMaskTries = 0; uint32_t giMaskTicks = 0;
+			uf::stl::vector<uint64_t> giBrickKeys;
 #endif
 
 			// lights that change lightmaps (Source styles, Dark animated lights) and their brightness

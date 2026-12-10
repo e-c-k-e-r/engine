@@ -3,7 +3,7 @@
 		"/scene.json",
 		"./sourceengine.json"
 	],
-	"assets": [ { "filename": "./worldregion.json" } ],
+	"assets": [ { "filename": "./worldregion.json" }, { "filename": "./citizen_0.json", "delay": 5 }, { "filename": "./citizen_1.json", "delay": 5 }, { "filename": "./citizen_2.json", "delay": 5 } ],
 	"metadata": {
 		"light": {
 			"fog-": {
