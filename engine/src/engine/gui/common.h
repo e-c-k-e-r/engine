@@ -82,11 +82,12 @@ namespace uf {
 			void arrow( const pod::Vector4f& box, bool down, const pod::Vector4f& colour );
 		}
 		// a popup's root (a dropdown's list): detached now, deleted the next frame (what this frame holds of it stays whole)
-		void bury( Root* root );
+		void bury( Root* root ); // (again: nothing)
+		bool buried( const Root* root );
 		// the keyboard, held by a field (panel.cpp): what is typed from the next frame on is its
 		namespace keyboard {
 			void take( Panel& panel );
-			void give( const Panel& panel ); // back, if it has it
+			void give( Panel& panel ); // back, if it has it
 			Panel* holder();
 		}
 		// drawing in a skin's way (skin.cpp)

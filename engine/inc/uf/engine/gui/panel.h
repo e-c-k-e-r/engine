@@ -59,7 +59,7 @@ namespace uf {
 
 		struct Panel;
 		struct UF_API Event {
-			// click, double, press, release, drag (while pressed), enter, leave, wheel, select, back (Escape on a root's panel), step (Left, Right on what is chosen),
+			// click, double, press, release, drag (while pressed), context (a right click), enter, leave, wheel, select, back (Escape on a root's panel), step (Left, Right on what is chosen),
 			// move (Up, Down on what is chosen: a list's rows; not taken, the keys go to the next), change (a value), submit (Enter in a field), close (a window's), use (a list's row, twice)
 			uf::stl::string type;
 			pod::Vector2f mouse = {}; // Gui pixels
@@ -99,10 +99,16 @@ namespace uf {
 			bool flow = false; // its children one after another, left to right, wrapped at its width (icons)
 			float spacing = 0.0f; // between them
 			bool scroll = false; // its children scroll up and down in it, a bar at its side when they are taller
-			float scrolled = 0.0f; // how far, pixels
+			bool scrollX = false; // and across, a bar under them when they are wider ("scroll": "x", "both")
+			float scrolled = 0.0f, scrolledX = 0.0f; // how far, pixels
+			// docked, its edge toward the rest is dragged to size it (a side panel), between these (0: no end)
+			bool resizable = false;
+			pod::Vector2f limits = {};
+			ext::json::Value menu; // its context menu's items (texts, or { text, value }): right-clicked, a `menu` event with what was chosen
 
 			bool visible = true;
 			bool enabled = true;
+			bool usable() const { return enabled && ( !parent || parent->usable() ); } // it and what it is in are enabled (a disabled panel's children are too)
 			bool mouse = true; // takes the mouse (or lets it through to what is under it)
 			bool control = false; // shown only while the player has control (the cursor is hidden: a crosshair)
 			float alpha = 1.0f; // and its children's
@@ -118,7 +124,7 @@ namespace uf {
 			// laid out (the screen's, Gui pixels) and how it is with the mouse
 			pod::Vector4f box = {};
 			pod::Vector4f view = {}; // where its children are seen (inside its padding, its bar)
-			float content = 0.0f; // how tall its children are
+			float content = 0.0f, contentX = 0.0f; // how tall, how wide its children are
 			bool hovered = false;
 			bool pressed = false;
 			bool selected = false; // by the keys
@@ -142,6 +148,9 @@ namespace uf {
 			virtual bool grabs( const pod::Vector2f& point ) const; // a point that is its own, over its children (a scroll bar)
 			// what it does with an event itself, before its handlers (a box is checked, a window moved); true: taken
 			virtual bool act( const Event& event );
+			virtual void blur() {} // the keyboard was taken from it
+			virtual bool wraps() const { return false; } // a drag of it goes on past the window's edges (the mouse wrapped round: a number's)
+			virtual bool typed() const { return false; } // what is typed goes to it while it has the keyboard (an entry)
 			// can be chosen with the keys and used with Enter
 			virtual bool focusable() const { return false; }
 			// a property by name, as a definition or a script gives it
@@ -166,6 +175,9 @@ namespace uf {
 			float align = 0.0f; // 0 left, 0.5 the middle, 1 right
 			bool wrap = false; // at its width
 			int reveal = -1; // how many of its characters are shown (a typewriter's), -1: all
+			// what it measured last, and for what (text is measured a glyph at a time: a long list's rows are not each frame)
+			struct Measured { uf::stl::string text; float width = -1.0f, size = 0.0f; int font = -1; bool wrap = false, mono = false; pod::Vector2f out = {}; };
+			mutable Measured measured;
 
 			Label() { kind = "label"; fit = true; style.size = 0.0f; style.color = { 0, 0, 0, 0 }; }
 			pod::Vector2f measure( float width = 0.0f ) const override;
@@ -199,7 +211,7 @@ namespace uf {
 			ext::json::Value get( const uf::stl::string& key ) const override;
 			pod::Vector2f measure( float width = 0.0f ) const override;
 			void draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const override;
-			bool focusable() const override { return enabled && visible; }
+			bool focusable() const override { return usable() && visible; }
 		};
 
 		// a box to check, its text beside it
@@ -211,7 +223,7 @@ namespace uf {
 			bool act( const Event& event ) override;
 			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
 			ext::json::Value get( const uf::stl::string& key ) const override;
-			bool focusable() const override { return enabled && visible; }
+			bool focusable() const override { return usable() && visible; }
 		};
 
 		// a number between two, dragged along a track: its text left of it, its value right
@@ -229,11 +241,12 @@ namespace uf {
 			bool act( const Event& event ) override;
 			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
 			ext::json::Value get( const uf::stl::string& key ) const override;
-			bool focusable() const override { return enabled && visible; }
+			bool focusable() const override { return usable() && visible; }
 		};
 
 		// a line typed into: clicked (or Enter on it), it has the keyboard until Enter, Escape or a click elsewhere
 		struct UF_API Entry : public Label {
+			virtual void edited(); // its text was changed by what was typed: a change
 			uf::stl::string hint = ""; // shown while it is empty
 			size_t caret = 0; // bytes into its text
 			bool numeric = false; // digits, a sign and a point only
@@ -242,13 +255,14 @@ namespace uf {
 			bool typing() const; // it has the keyboard
 			void focus( bool typing );
 			void insert( const uf::stl::string& typed ); // at the caret: a change
-			void key( const uf::stl::string& name, bool ctrl ); // BackSpace, Delete, Left, Right, Home, End, Enter (a submit), Escape
+			virtual void key( const uf::stl::string& name, bool ctrl ); // BackSpace, Delete, Left, Right, Home, End, Enter (a submit), Escape
+			bool typed() const override { return true; }
 			pod::Vector2f measure( float width = 0.0f ) const override;
 			void draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const override;
 			bool act( const Event& event ) override;
 			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
 			ext::json::Value get( const uf::stl::string& key ) const override;
-			bool focusable() const override { return enabled && visible; }
+			bool focusable() const override { return usable() && visible; }
 		};
 
 		// a panel with a title bar it is moved by, a box that closes it (hidden, unless something takes its `close`), and a corner it is sized by
@@ -327,7 +341,7 @@ namespace uf {
 			void choose( Node* node, bool tell = true, bool keys = false );
 			void reveal( Node* node );
 			void draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const override;
-			bool focusable() const override { return enabled && visible && !children.empty(); }
+			bool focusable() const override { return usable() && visible && !children.empty(); }
 			bool act( const Event& event ) override;
 			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
 			ext::json::Value get( const uf::stl::string& key ) const override;
@@ -367,7 +381,90 @@ namespace uf {
 			bool act( const Event& event ) override;
 			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
 			ext::json::Value get( const uf::stl::string& key ) const override;
-			bool focusable() const override { return enabled && visible; }
+			bool focusable() const override { return usable() && visible; }
+		};
+
+		// a number dragged across (and on past the window's edges) or typed into, clicked: unbounded unless its `min` is under its `max`
+		struct UF_API Number : public Entry {
+			double value = 0.0;
+			double min = 0.0, max = 0.0;
+			float speed = 0.01f; // a pixel's, dragged (Shift: a tenth, Ctrl: ten times)
+			int decimals = -1; // shown with, -1: as few as it needs (4 figures)
+			bool integer = false;
+			uf::stl::string label = ""; // at its left (a vector's X, Y, Z)
+			pod::Vector4f labelColor = { 0, 0, 0, 0 }; // a = 0: the skin's dim
+			bool held = false; // pressed, not typed into
+			float moved = 0.0f; // how far it has been dragged
+			Number() { kind = "number"; numeric = true; align = 0.5f; }
+			void to( double value, bool tell = true ); // clamped, rounded: a change when it is another
+			uf::stl::string shown() const;
+			void commit(); // what was typed, as its value
+			void edited() override {}
+			void blur() override;
+			void key( const uf::stl::string& name, bool ctrl ) override; // (Escape: what was typed let go)
+			bool wraps() const override { return held; }
+			pod::Vector2f measure( float width = 0.0f ) const override;
+			void draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const override;
+			bool act( const Event& event ) override;
+			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
+			ext::json::Value get( const uf::stl::string& key ) const override;
+		};
+		// numbers side by side (a position: X, Y, Z), told as one; `value` an array of them
+		struct UF_API Vector : public Panel {
+			ext::json::Value settings; // what its numbers are given (speed, decimals, min, max)
+			Vector() { kind = "vector"; }
+			uf::stl::vector<Number*> numbers() const;
+			void resize( size_t count );
+			void arrange() override;
+			pod::Vector2f measure( float width = 0.0f ) const override;
+			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
+			ext::json::Value get( const uf::stl::string& key ) const override;
+		};
+		// a colour: a swatch that opens a picker over everything, and its components (`hdr`: past 1, `alpha`: a fourth)
+		struct UF_API Colour : public Panel {
+			pod::Vector4f value = { 1, 1, 1, 1 };
+			bool alpha = false, hdr = false;
+			Root* popup = NULL;
+			Colour() { kind = "colour"; }
+			~Colour();
+			void to( const pod::Vector4f& value, bool tell = true );
+			void open();
+			void close();
+			pod::Vector4f swatch( const Skin& skin, const pod::Vector4f& box, float scale ) const;
+			pod::Vector2f measure( float width = 0.0f ) const override;
+			pod::Vector4f inner( const Skin& skin, const pod::Vector4f& box ) const override;
+			void draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const override;
+			bool takes() const override { return visible && mouse; }
+			bool act( const Event& event ) override;
+			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
+			ext::json::Value get( const uf::stl::string& key ) const override;
+		};
+		// a colour's picker: its saturation and brightness across and down a square, its hue (and alpha) along bars
+		struct UF_API Picker : public Panel {
+			uint32_t owner = 0; // its colour
+			int grabbed = 0; // while pressed: 1 the square, 2 the hue, 3 the alpha
+			float hue = 0.0f; // (kept: a grey has none of its own)
+			Picker() { kind = "picker"; }
+			void parts( const Skin& skin, const pod::Vector4f& box, float scale, pod::Vector4f& square, pod::Vector4f& hues, pod::Vector4f& alphas ) const;
+			pod::Vector2f measure( float width = 0.0f ) const override;
+			void draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const override;
+			bool takes() const override { return visible && mouse; }
+			bool act( const Event& event ) override;
+		};
+		// a header that opens and closes what is under it (`open`, `title`)
+		struct UF_API Section : public Panel {
+			bool open = true;
+			Section() { kind = "section"; dock = Dock::TOP; }
+			float header( const Skin& skin ) const;
+			pod::Vector2f measure( float width = 0.0f ) const override;
+			pod::Vector4f inner( const Skin& skin, const pod::Vector4f& box ) const override;
+			void arrange() override;
+			void draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const override;
+			bool takes() const override { return visible && mouse; }
+			bool focusable() const override { return usable() && visible; }
+			bool act( const Event& event ) override;
+			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
+			ext::json::Value get( const uf::stl::string& key ) const override;
 		};
 
 		// how far along something is (0 to 1), its text over it
@@ -412,6 +509,11 @@ namespace uf {
 		UF_API uf::stl::string describe();
 		// the mouse is over a panel that takes it (a click is the Gui's, not the game's or the editor's)
 		UF_API bool hovering();
+		UF_API bool active(); // a panel is pressed, or a field typed into (a drag is going on: the editor's undo waits for it)
+		// keeps a drag going past the window's edges (Blender's): the mouse at one goes on from the other; what it jumped by, in window pixels ({ 0, 0 }: it did not)
+		UF_API pod::Vector2i wrapMouse( int margin = 2 );
+		// a list of items over everything, at a box (under it, or over it where the screen ends): a popup that a press outside, Escape or a choice closes
+		UF_API Root* popup( Panel& owner, const ext::json::Value& items, const pod::Vector4f& under, int chosen, const std::function<void( int )>& picked );
 		// a modal Gui is shown (a menu): the player has no control, and the cursor is out
 		UF_API bool modal();
 		UF_API pod::Vector2f mouse(); // where it is, Gui pixels

@@ -75,10 +75,14 @@ uf::stl::vector<uf::stl::string> uf::gui::Label::lines( float width ) const {
 }
 pod::Vector2f uf::gui::Label::measure( float width ) const {
 	const auto st = styled( uf::gui::skinOf( *this ) );
+	const float w0 = wrap ? width : 0.0f; // (unwrapped, the width says nothing)
+	auto& m = measured;
+	if ( m.width == w0 && m.size == st.size && m.font == st.font && m.wrap == wrap && m.mono == st.mono && m.text == text ) return m.out;
 	const auto ls = lines( width );
 	float w = 0.0f;
 	for ( const auto& l : ls ) w = std::max( w, uf::gui::measure( l, st ).x );
-	return { w, uf::gui::lineHeight( st ) * (float) std::max<size_t>( 1, ls.size() ) };
+	m = { text, w0, st.size, st.font, wrap, st.mono, { w, uf::gui::lineHeight( st ) * (float) std::max<size_t>( 1, ls.size() ) } };
+	return m.out;
 }
 void uf::gui::Label::draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const {
 	Panel::draw( skin, box, alpha, scale );
@@ -142,25 +146,25 @@ pod::Vector2f uf::gui::Button::measure( float width ) const {
 	return { s.x + skin.pad * 4.0f + icons, s.y + skin.pad };
 }
 void uf::gui::Button::draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const {
-	const bool lit = enabled && ( hovered || selected );
+	const bool lit = usable() && ( hovered || selected );
 	if ( plain ) {
 		Panel::draw( skin, box, alpha, scale );
 		if ( lit ) uf::gui::rect( { box.x - ( skin.pad + skin.edge ) * scale, box.y + box.w * 0.2f, skin.edge * scale, box.w * 0.6f }, v::tinted( skin.accent, color, alpha ) );
-		drawText( skin, box, alpha, scale, !enabled ? skin.dim : lit ? skin.lit : style.color.w > 0.0f ? style.color : skin.text );
+		drawText( skin, box, alpha, scale, !usable() ? skin.dim : lit ? skin.lit : style.color.w > 0.0f ? style.color : skin.text );
 		return;
 	}
 	if ( ground.w != 0.0f ) Panel::draw( skin, box, alpha, scale );
-	else paint::control( skin, box, scale, lit, pressed, enabled, color, alpha );
+	else paint::control( skin, box, scale, lit, pressed, usable(), color, alpha );
 	if ( lit && !skin.bevel ) {
 		// what is lit, flat: an accent's edge at its left (or round it, when its corners are)
 		if ( skin.roundControl > 0.0f ) paint::frame( box, v::tinted( skin.accent, color, alpha ), skin.edge * scale, skin.roundControl * scale );
 		else uf::gui::rect( { box.x, box.y, skin.edge * scale, box.w }, v::tinted( skin.accent, color, alpha ) );
 	}
 	if ( selected && skin.bevel ) { const float e = 3.0f * scale; paint::frame( { box.x + e, box.y + e, box.z - e * 2, box.w - e * 2 }, v::tinted( skin.accent, color, alpha * 0.6f ), std::max( 1.0f, scale ), 0.0f ); }
-	const auto colour = style.color.w > 0.0f ? style.color : !enabled ? skin.dim : skin.bevel && lit ? skin.lit : skin.text;
+	const auto colour = style.color.w > 0.0f ? style.color : !usable() ? skin.dim : skin.bevel && lit ? skin.lit : skin.text;
 	pod::Vector4f textBox = box;
 	if ( !icon.empty() ) {
-		const auto tint = v::tinted( enabled ? pod::Vector4f{ 1, 1, 1, 1 } : skin.dim, color, alpha );
+		const auto tint = v::tinted( usable() ? pod::Vector4f{ 1, 1, 1, 1 } : skin.dim, color, alpha );
 		if ( text.empty() ) { const float p = skin.pad * scale; ::contain( { box.x + p, box.y + p, box.z - p * 2, box.w - p * 2 }, icon, tint ); }
 		else {
 			const float line = uf::gui::lineHeight( styled( skin ) ) * scale, p = skin.pad * scale;
@@ -197,17 +201,17 @@ void uf::gui::Checkbox::draw( const Skin& skin, const pod::Vector4f& box, float 
 	Panel::draw( skin, box, alpha, scale );
 	const float b = ::boxSize( *this, skin ) * scale, gap = skin.pad * 0.75f * scale;
 	const pod::Vector4f square = { box.x, box.y + std::round( ( box.w - b ) * 0.5f ), b, b };
-	const bool lit = enabled && ( hovered || selected );
+	const bool lit = usable() && ( hovered || selected );
 	paint::well( skin, square, scale, color, alpha );
 	if ( lit && !skin.bevel ) paint::frame( square, v::tinted( skin.accent, color, alpha ), std::max( 1.0f, scale ), skin.roundControl * scale );
 	if ( checked && !paint::part( skin, "check", square, scale, color, alpha ) ) {
 		const float inset = b * 0.22f;
-		paint::check( { square.x + inset, square.y + inset, b - inset * 2, b - inset * 2 }, std::max( 1.5f, b * 0.14f ), v::tinted( !enabled ? skin.dim : skin.bevel ? skin.lit : skin.accent, color, alpha ) );
+		paint::check( { square.x + inset, square.y + inset, b - inset * 2, b - inset * 2 }, std::max( 1.5f, b * 0.14f ), v::tinted( !usable() ? skin.dim : skin.bevel ? skin.lit : skin.accent, color, alpha ) );
 	}
-	drawText( skin, { square.x + b + gap, box.y, std::max( 0.0f, box.z - b - gap ), box.w }, alpha, scale, style.color.w > 0.0f ? style.color : !enabled ? skin.dim : lit && skin.bevel ? skin.lit : skin.text );
+	drawText( skin, { square.x + b + gap, box.y, std::max( 0.0f, box.z - b - gap ), box.w }, alpha, scale, style.color.w > 0.0f ? style.color : !usable() ? skin.dim : lit && skin.bevel ? skin.lit : skin.text );
 }
 bool uf::gui::Checkbox::act( const Event& e ) {
-	if ( e.type != "click" || !enabled ) return false;
+	if ( e.type != "click" || !usable() ) return false;
 	checked = !checked;
 	tell( *this, "change", ::boolean( checked ) );
 	return true;
@@ -256,25 +260,25 @@ pod::Vector2f uf::gui::Slider::measure( float width ) const {
 void uf::gui::Slider::draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const {
 	Panel::draw( skin, box, alpha, scale );
 	const auto t = track( skin, box, scale );
-	const bool lit = enabled && ( hovered || selected || sliding );
-	if ( !text.empty() ) drawText( skin, { box.x, box.y, box.z * label, box.w }, alpha, scale, !enabled ? skin.dim : style.color.w > 0.0f ? style.color : skin.text );
+	const bool lit = usable() && ( hovered || selected || sliding );
+	if ( !text.empty() ) drawText( skin, { box.x, box.y, box.z * label, box.w }, alpha, scale, !usable() ? skin.dim : style.color.w > 0.0f ? style.color : skin.text );
 	// the track, filled to the knob (flat), the knob
 	const float knobW = std::round( skin.size * 0.55f * scale ), knobH = std::round( std::min( box.w, skin.size * 1.1f * scale ) ), lineH = std::max( 2.0f, std::round( skin.size * 0.25f * scale ) );
 	const float span = std::max( 0.0f, t.z - knobW ), f = max != min ? std::clamp( ( value - min ) / ( max - min ), 0.0f, 1.0f ) : 0.0f;
 	const float cx = t.x + knobW * 0.5f + span * f, cy = t.y + t.w * 0.5f;
 	const pod::Vector4f line = { t.x, std::round( cy - lineH * 0.5f ), t.z, lineH };
 	paint::well( skin, line, scale, color, alpha, false );
-	if ( !skin.bevel && enabled ) paint::fill( { line.x, line.y, cx - line.x, line.w }, v::tinted( skin.accent, color, alpha * 0.8f ), skin.roundControl * scale );
+	if ( !skin.bevel && usable() ) paint::fill( { line.x, line.y, cx - line.x, line.w }, v::tinted( skin.accent, color, alpha * 0.8f ), skin.roundControl * scale );
 	const pod::Vector4f knob = { std::round( cx - knobW * 0.5f ), std::round( cy - knobH * 0.5f ), knobW, knobH };
 	if ( paint::part( skin, "knob", knob, scale, color, alpha ) ) {}
 	else if ( skin.bevel ) { paint::fill( knob, v::tinted( skin.dim, color, alpha ), skin.roundControl * scale ); paint::bevel( skin, knob, scale, false, color, alpha ); }
-	else paint::fill( knob, v::tinted( !enabled ? skin.dim : lit ? skin.accent : skin.text, color, alpha ), skin.roundControl * scale );
+	else paint::fill( knob, v::tinted( !usable() ? skin.dim : lit ? skin.accent : skin.text, color, alpha ), skin.roundControl * scale );
 	// its value
 	const float right = ::valueWidth( *this, skin ) * scale;
-	words( skin, { box.x + box.z - right, box.y, right, box.w }, ::shown( value, decimals ), 1.0f, scale, v::tinted( !enabled ? skin.dim : skin.text, color, alpha ), 0.0f, style.mono );
+	words( skin, { box.x + box.z - right, box.y, right, box.w }, ::shown( value, decimals ), 1.0f, scale, v::tinted( !usable() ? skin.dim : skin.text, color, alpha ), 0.0f, style.mono );
 }
 bool uf::gui::Slider::act( const Event& e ) {
-	if ( !enabled ) return false;
+	if ( !usable() ) return false;
 	const auto& skin = uf::gui::skinOf( *this );
 	const float s = scaleOf( *this );
 	const auto t = track( skin, drawn, s );
@@ -321,9 +325,9 @@ void uf::gui::Entry::insert( const uf::stl::string& typed ) {
 	caret = std::min( caret, text.size() );
 	text.insert( caret, kept );
 	caret += kept.size();
-	ext::json::Value j; j = text;
-	tell( *this, "change", j );
+	edited();
 }
+void uf::gui::Entry::edited() { ext::json::Value j; j = text; tell( *this, "change", j ); }
 void uf::gui::Entry::key( const uf::stl::string& name, bool ctrl ) {
 	caret = std::min( caret, text.size() );
 	const auto before = text;
@@ -342,14 +346,14 @@ void uf::gui::Entry::key( const uf::stl::string& name, bool ctrl ) {
 		tell( *this, "submit", j );
 		if ( !uf::gui::find( self ) ) return;
 	}
-	if ( text != before ) { ext::json::Value j; j = text; tell( *this, "change", j ); }
+	if ( text != before ) edited();
 }
 pod::Vector2f uf::gui::Entry::measure( float width ) const {
 	const auto& skin = uf::gui::skinOf( *this );
 	return { width > 0.0f ? width : 200.0f, uf::gui::lineHeight( styled( skin ) ) + skin.pad * 0.75f };
 }
 void uf::gui::Entry::draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const {
-	const bool on = typing(), lit = enabled && ( hovered || selected );
+	const bool on = typing(), lit = usable() && ( hovered || selected );
 	paint::well( skin, box, scale, color, alpha );
 	if ( !skin.bevel && on ) uf::gui::rect( { box.x, box.y + box.w - skin.edge * scale, box.z, skin.edge * scale }, v::tinted( skin.accent, color, alpha ) );
 	else if ( !skin.bevel && lit ) paint::frame( box, v::tinted( skin.hover, color, alpha ), std::max( 1.0f, scale ), skin.roundControl * scale );
@@ -367,12 +371,12 @@ void uf::gui::Entry::draw( const Skin& skin, const pod::Vector4f& box, float alp
 	st.size *= scale;
 	const float y = inside.y + ( inside.w - uf::gui::lineHeight( st ) ) * 0.5f;
 	if ( text.empty() && !hint.empty() ) { st.color = v::tinted( skin.dim, color, alpha ); uf::gui::text( { inside.x, y }, hint, st ); }
-	else { st.color = v::tinted( !enabled ? skin.dim : style.color.w > 0.0f ? style.color : skin.text, color, alpha ); uf::gui::text( { inside.x - shift * scale, y }, text, st ); }
+	else { st.color = v::tinted( !usable() ? skin.dim : style.color.w > 0.0f ? style.color : skin.text, color, alpha ); uf::gui::text( { inside.x - shift * scale, y }, text, st ); }
 	if ( on && std::fmod( uf::time::current, 1.0 ) < 0.6 ) uf::gui::rect( { std::round( inside.x + caretX - shift * scale ), y + 2 * scale, std::max( 1.0f, 2.0f * scale ), uf::gui::lineHeight( st ) - 4 * scale }, v::tinted( skin.bevel ? skin.text : skin.accent, color, alpha ) );
 	v::clip( outer );
 }
 bool uf::gui::Entry::act( const Event& e ) {
-	if ( !enabled ) return false;
+	if ( !usable() ) return false;
 	if ( e.type == "press" ) {
 		focus( true );
 		// the caret where it was pressed
@@ -654,6 +658,11 @@ uf::gui::Panel* uf::gui::make( const uf::stl::string& kind ) {
 	if ( kind == "node" ) return new Node;
 	if ( kind == "dropdown" ) return new Dropdown;
 	if ( kind == "progress" ) return new Progress;
+	if ( kind == "number" ) return new Number;
+	if ( kind == "vector" ) return new Vector;
+	if ( kind == "colour" || kind == "color" ) return new Colour;
+	if ( kind == "picker" ) return new Picker;
+	if ( kind == "section" ) return new Section;
 	UF_MSG_WARNING( "gui: no panel of the kind {}", kind );
 	return NULL;
 }

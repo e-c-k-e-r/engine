@@ -105,7 +105,7 @@ void uf::gui::List::draw( const Skin& skin, const pod::Vector4f& box, float alph
 	for ( size_t i = 0; i < columns.size(); ++i ) {
 		const pod::Vector4f cell = { strip.x + sp[i].x * scale, strip.y, ( i + 1 == columns.size() ? strip.z - sp[i].x * scale : sp[i].y * scale ), h };
 		const bool over = hovered && v::within( mouse, cell );
-		paint::control( skin, cell, scale, over, false, enabled, color, alpha );
+		paint::control( skin, cell, scale, over, false, usable(), color, alpha );
 		if ( !skin.bevel && i > 0 ) uf::gui::rect( { cell.x, cell.y + 3 * scale, std::max( 1.0f, scale ), cell.w - 6 * scale }, v::tinted( skin.hover, color, alpha ) );
 		const float a = std::round( skin.size * 0.4f * scale );
 		const bool marked = (int) i == sorted;
@@ -117,9 +117,9 @@ void uf::gui::List::draw( const Skin& skin, const pod::Vector4f& box, float alph
 		}
 	}
 }
-bool uf::gui::List::focusable() const { return enabled && visible && !rows().empty(); }
+bool uf::gui::List::focusable() const { return usable() && visible && !rows().empty(); }
 bool uf::gui::List::act( const Event& e ) {
-	if ( e.type == "move" && enabled ) {
+	if ( e.type == "move" && usable() ) {
 		const int n = (int) rows().size();
 		if ( !n ) return false;
 		const int next = chosen < 0 ? ( e.wheel > 0.0f ? 0 : n - 1 ) : chosen + ( e.wheel > 0.0f ? 1 : -1 );
@@ -197,9 +197,9 @@ void uf::gui::Row::draw( const Skin& skin, const pod::Vector4f& box, float alpha
 	const List* list = parent && parent->kind == "list" ? (const List*) parent : NULL;
 	const bool chosen = list && list->chosen == index();
 	if ( chosen ) { if ( !paint::part( skin, "selection", box, scale, color, alpha ) ) uf::gui::rect( box, v::tinted( skin.selection, color, alpha ) ); }
-	else if ( hovered && enabled ) uf::gui::rect( box, v::tinted( skin.hover, color, alpha ) );
+	else if ( hovered && usable() ) uf::gui::rect( box, v::tinted( skin.hover, color, alpha ) );
 	else Panel::draw( skin, box, alpha, scale );
-	const auto colour = !enabled ? skin.dim : chosen ? skin.chosen : style.color.w > 0.0f ? style.color : skin.text;
+	const auto colour = !usable() ? skin.dim : chosen ? skin.chosen : style.color.w > 0.0f ? style.color : skin.text;
 	const float inset = skin.pad * 0.75f * scale;
 	if ( !list || list->columns.empty() ) { drawText( skin, { box.x + inset, box.y, std::max( 0.0f, box.z - inset * 2 ), box.w }, alpha, scale, colour ); return; }
 	// a cell a column, each cut to it
@@ -215,9 +215,9 @@ void uf::gui::Row::draw( const Skin& skin, const pod::Vector4f& box, float alpha
 	v::clip( outer );
 }
 bool uf::gui::Row::act( const Event& e ) {
-	if ( !enabled || !parent || parent->kind != "list" ) return false;
+	if ( !usable() || !parent || parent->kind != "list" ) return false;
 	auto* list = (List*) parent;
-	if ( e.type == "click" ) { list->choose( index(), true, e.keys ); return true; }
+	if ( e.type == "click" || e.type == "context" ) { list->choose( index(), true, e.keys ); return true; }
 	if ( e.type == "double" ) { tell( *list, "use", ::number( index() ) ); return true; }
 	return false;
 }
@@ -278,7 +278,7 @@ void uf::gui::Tree::draw( const Skin& skin, const pod::Vector4f& box, float alph
 }
 bool uf::gui::Tree::act( const Event& e ) {
 	auto* n = node();
-	if ( e.type == "move" && enabled ) {
+	if ( e.type == "move" && usable() ) {
 		const auto list = shown();
 		if ( list.empty() ) return false;
 		const auto at = std::find( list.begin(), list.end(), n );
@@ -288,7 +288,7 @@ bool uf::gui::Tree::act( const Event& e ) {
 		choose( list[next], true, e.keys ); reveal( list[next] );
 		return true;
 	}
-	if ( e.type == "step" && enabled && n ) {
+	if ( e.type == "step" && usable() && n ) {
 		// Left closes it, or goes to what it is in; Right opens it, or goes into it
 		if ( e.wheel < 0.0f ) {
 			if ( n->open && n->branches() ) { n->open = false; n->arrange(); }
@@ -348,24 +348,24 @@ void uf::gui::Node::draw( const Skin& skin, const pod::Vector4f& box, float alph
 	const float l = line( skin ) * scale, indent = skin.size * scale;
 	const pod::Vector4f own = { box.x, box.y, box.z, l };
 	const auto* t = tree();
-	const bool chosen = t && t->chosen == id, over = hovered && enabled && v::within( uf::gui::mouse(), own );
+	const bool chosen = t && t->chosen == id, over = hovered && usable() && v::within( uf::gui::mouse(), own );
 	if ( chosen ) { if ( !paint::part( skin, "selection", own, scale, color, alpha ) ) uf::gui::rect( own, v::tinted( skin.selection, color, alpha ) ); }
 	else if ( over ) uf::gui::rect( own, v::tinted( skin.hover, color, alpha ) );
 	if ( branches() ) {
 		const float a = std::round( skin.size * 0.4f * scale );
 		uf::gui::widgets::arrow( { box.x + ( indent - a ) * 0.5f, box.y + ( l - a ) * 0.5f, a, a }, open, v::tinted( chosen ? skin.chosen : skin.dim, color, alpha ) );
 	}
-	drawText( skin, { box.x + indent, box.y, std::max( 0.0f, box.z - indent ), l }, alpha, scale, !enabled ? skin.dim : chosen ? skin.chosen : style.color.w > 0.0f ? style.color : skin.text );
+	drawText( skin, { box.x + indent, box.y, std::max( 0.0f, box.z - indent ), l }, alpha, scale, !usable() ? skin.dim : chosen ? skin.chosen : style.color.w > 0.0f ? style.color : skin.text );
 }
 bool uf::gui::Node::act( const Event& e ) {
-	if ( !enabled ) return false;
+	if ( !usable() ) return false;
 	auto* t = tree();
 	const auto& skin = uf::gui::skinOf( *this );
 	const float s = scaleOf( *this );
 	const pod::Vector4f arrowBox = { drawn.x, drawn.y, skin.size * s, line( skin ) * s };
 	const bool onArrow = branches() && v::within( e.mouse, arrowBox );
 	if ( e.type == "press" && onArrow ) { open = !open; arrange(); return true; }
-	if ( e.type == "click" ) { if ( !onArrow && t ) t->choose( this, true, e.keys ); return true; }
+	if ( e.type == "click" || e.type == "context" ) { if ( !onArrow && t ) t->choose( this, true, e.keys ); return true; } // (a right click chooses it: its tree's menu is opened after)
 	if ( e.type == "double" ) {
 		if ( branches() ) { open = !open; arrange(); }
 		if ( t ) tell( *t, "use", ::valueOf( this ) );
@@ -399,14 +399,10 @@ void uf::gui::Dropdown::choose( int index, bool told ) {
 	chosen = index;
 	if ( told ) tell( *this, "change", ::number( chosen ) );
 }
-void uf::gui::Dropdown::close() {
-	if ( !popup ) return;
-	uf::gui::bury( popup );
-	popup = NULL;
-}
-void uf::gui::Dropdown::open( bool keys ) {
-	if ( popup || !enabled || !items.is_array() || items.empty() ) return;
-	const auto& skin = uf::gui::skinOf( *this );
+// a popup list: over everything, modal while it is open (the keys move along it, Enter picks, Escape closes); a row clicked picks it, a press outside closes it
+uf::gui::Root* uf::gui::popup( Panel& owner, const ext::json::Value& items, const pod::Vector4f& under, int chosen, const std::function<void( int )>& picked ) {
+	if ( !items.is_array() || items.empty() ) return NULL;
+	const auto& skin = uf::gui::skinOf( owner );
 	auto* list = new List;
 	list->skin = skin.name;
 	// (over what is under it: not seen through, an edge round it)
@@ -415,27 +411,46 @@ void uf::gui::Dropdown::open( bool keys ) {
 	list->padding = { 1, 1, 1, 1 };
 	list->set( "items", items );
 	list->chosen = chosen;
-	// under it (over it, where the screen ends), as wide, eight rows at most
-	const float rowH = std::round( uf::gui::lineHeight( styled( skin ) ) + skin.pad * 0.5f );
-	const float h = std::min<float>( (float) items.size(), 8.0f ) * rowH + 2.0f;
+	// under the box (over it, where the screen ends), as wide or as its widest row, eight rows at most
+	const uf::gui::Style st = { .size = skin.size, .font = skin.face };
+	float widest = 0.0f;
+	for ( auto* row : list->rows() ) widest = std::max( widest, uf::gui::measure( ( (Row*) row )->text, st ).x );
+	const float rowH = std::round( uf::gui::lineHeight( st ) + skin.pad * 0.5f );
+	const float w = std::max( under.z, widest + skin.pad * 3.0f ), h = std::min<float>( (float) items.size(), 8.0f ) * rowH + 2.0f;
 	const auto screen = uf::gui::screen();
-	const float y = drawn.y + drawn.w + h > screen.y && drawn.y - h >= 0.0f ? drawn.y - h : drawn.y + drawn.w;
-	list->position = { drawn.x, y };
-	list->size = { drawn.z, h };
+	const float y = under.y + under.w + h > screen.y && under.y - h >= 0.0f ? under.y - h : under.y + under.w;
+	list->position = { std::min( under.x, std::max( 0.0f, screen.x - w ) ), y };
+	list->size = { w, h };
 	list->scrolled = std::max( 0.0f, ( (float) chosen + 0.5f ) * rowH - h * 0.5f );
+	auto* root = new Root;
+	root->panel = list;
+	root->layer = 1 << 20;
+	root->modal = true;
+	root->selected = list->id;
+	root->owner = owner.id;
+	// (each way it closes buries it and tells, once: what it was buried by already is not told again)
+	const auto finish = [root, picked]( int index ) { if ( uf::gui::buried( root ) ) return; uf::gui::bury( root ); if ( picked ) picked( index ); };
+	list->on( "change", [finish]( Panel& p, const Event& e ) { if ( !e.keys ) finish( ( (List&) p ).chosen ); } ); // (a row clicked; the keys only move along it)
+	list->on( "use", [finish]( Panel& p, const Event& ) { finish( ( (List&) p ).chosen ); } );
+	list->on( "back", [finish]( Panel&, const Event& ) { finish( -1 ); } );
+	root->dismiss = [finish]{ finish( -1 ); };
+	uf::gui::attach( *root );
+	return root;
+}
+void uf::gui::Dropdown::close() {
+	if ( !popup ) return;
+	uf::gui::bury( popup );
+	popup = NULL;
+}
+void uf::gui::Dropdown::open( bool keys ) {
+	if ( popup || !usable() || !items.is_array() || items.empty() ) return;
 	const uint32_t self = id;
-	const auto pick = [self]( Panel& p ) { if ( auto* d = (Dropdown*) uf::gui::find( self ) ) { d->choose( ( (List&) p ).chosen ); d->close(); } };
-	list->on( "change", [pick]( Panel& p, const Event& e ) { if ( !e.keys ) pick( p ); } ); // (a row clicked; the keys only move along it)
-	list->on( "use", [pick]( Panel& p, const Event& ) { pick( p ); } );
-	list->on( "back", [self]( Panel&, const Event& ) { if ( auto* d = (Dropdown*) uf::gui::find( self ) ) d->close(); } );
-	popup = new Root;
-	popup->panel = list;
-	popup->layer = 1 << 20;
-	popup->modal = true;
-	popup->selected = list->id;
-	popup->owner = id;
-	popup->dismiss = [self]{ if ( auto* d = (Dropdown*) uf::gui::find( self ) ) d->close(); };
-	uf::gui::attach( *popup );
+	popup = uf::gui::popup( *this, items, drawn, chosen, [self]( int index ) {
+		auto* d = (Dropdown*) uf::gui::find( self );
+		if ( !d ) return;
+		d->popup = NULL;
+		if ( index >= 0 ) d->choose( index );
+	} );
 	(void) keys;
 }
 pod::Vector2f uf::gui::Dropdown::measure( float width ) const {
@@ -450,16 +465,16 @@ pod::Vector2f uf::gui::Dropdown::measure( float width ) const {
 	return { width > 0.0f ? width : widest + skin.pad * 2.0f + h, h };
 }
 void uf::gui::Dropdown::draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const {
-	const bool lit = enabled && ( hovered || selected || popup );
-	paint::control( skin, box, scale, lit, pressed || popup, enabled, color, alpha );
+	const bool lit = usable() && ( hovered || selected || popup );
+	paint::control( skin, box, scale, lit, pressed || popup, usable(), color, alpha );
 	if ( lit && !skin.bevel ) uf::gui::rect( { box.x, box.y, skin.edge * scale, box.w }, v::tinted( skin.accent, color, alpha ) );
 	const float a = std::round( skin.size * 0.4f * scale ), p = skin.pad * scale;
 	const auto text = shown();
-	words( skin, { box.x, box.y, box.z - a - p, box.w }, text.empty() ? hint : text, 0.0f, scale, v::tinted( !enabled || text.empty() ? skin.dim : skin.text, color, alpha ), skin.pad * 0.75f, style.mono );
-	uf::gui::widgets::arrow( { box.x + box.z - a - p, box.y + ( box.w - a ) * 0.5f, a, a }, true, v::tinted( !enabled ? skin.dim : lit ? ( skin.bevel ? skin.lit : skin.accent ) : skin.text, color, alpha ) );
+	words( skin, { box.x, box.y, box.z - a - p, box.w }, text.empty() ? hint : text, 0.0f, scale, v::tinted( !usable() || text.empty() ? skin.dim : skin.text, color, alpha ), skin.pad * 0.75f, style.mono );
+	uf::gui::widgets::arrow( { box.x + box.z - a - p, box.y + ( box.w - a ) * 0.5f, a, a }, true, v::tinted( !usable() ? skin.dim : lit ? ( skin.bevel ? skin.lit : skin.accent ) : skin.text, color, alpha ) );
 }
 bool uf::gui::Dropdown::act( const Event& e ) {
-	if ( !enabled ) return false;
+	if ( !usable() ) return false;
 	if ( e.type == "click" ) { if ( popup ) close(); else open( e.keys ); return true; }
 	if ( e.type == "step" ) { const int n = items.is_array() ? (int) items.size() : 0; if ( n ) choose( std::clamp( chosen + ( e.wheel > 0.0f ? 1 : -1 ), 0, n - 1 ) ); return true; }
 	return false;

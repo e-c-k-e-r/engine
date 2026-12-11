@@ -263,3 +263,103 @@ TEST(GuiSkin_AnImagePartIsCutInNine, {
 	uf::gui::paint::slices( { 0, 0, 20, 40 }, { 16, 16, 16, 16 }, { 0, 0, 1, 1 }, { 0.25f, 0.25f, 0.25f, 0.25f }, boxes, uvs );
 	EXPECT_TRUE( near( boxes[0], { 0, 0, 10, 16 } ) ); // (16 + 16 across a box of 20: 10 each)
 })
+
+namespace {
+	void drawnAsLaidOut( uf::gui::Panel& p ) { p.drawn = p.box; for ( auto* c : p.children ) drawnAsLaidOut( *c ); }
+}
+
+// a number is dragged by its speed (past a few pixels: a click is not a drag), clamped and rounded; clicked, it is typed into, Enter keeps what was typed, Escape lets it go
+TEST(GuiFields_ANumberIsDraggedOrTyped, {
+	auto* number = (uf::gui::Number*) uf::gui::make( ::parsed( R"({ "kind": "number", "value": 1, "speed": 0.5, "min": 0, "max": 20 })" ) );
+	int told = 0;
+	number->on( "change", [&]( uf::gui::Panel&, const uf::gui::Event& ) { ++told; } );
+	number->fire( uf::gui::Event{ "press" } );
+	number->fire( uf::gui::Event{ "drag", {}, 0.0f, { 10, 0 } } );
+	EXPECT_NEAR( number->value, 6.0, 1e-9 );
+	number->fire( uf::gui::Event{ "drag", {}, 0.0f, { 100, 0 } } );
+	EXPECT_NEAR( number->value, 20.0, 1e-9 );
+	number->fire( uf::gui::Event{ "release" } );
+	EXPECT_FALSE( number->typing() );
+	EXPECT_EQ( told, 2 );
+	// a click: typed into
+	number->fire( uf::gui::Event{ "press" } );
+	number->fire( uf::gui::Event{ "release" } );
+	EXPECT_TRUE( number->typing() );
+	number->text.clear(); number->caret = 0;
+	number->insert( "12.5" );
+	number->key( "Enter", false );
+	EXPECT_NEAR( number->value, 12.5, 1e-9 );
+	number->fire( uf::gui::Event{ "press" } ); number->fire( uf::gui::Event{ "release" } );
+	number->insert( "999" );
+	number->key( "Escape", false );
+	EXPECT_NEAR( number->value, 12.5, 1e-9 );
+	number->integer = true; number->to( 3.6 );
+	EXPECT_NEAR( number->value, 4.0, 1e-9 );
+	delete number;
+})
+
+// a vector's numbers are its value's; one of them changed is the vector changed, all of it told
+TEST(GuiFields_AVectorTellsAllOfIt, {
+	auto* vector = (uf::gui::Vector*) uf::gui::make( ::parsed( R"({ "kind": "vector", "value": [ 1, 2, 3 ], "speed": 1 })" ) );
+	EXPECT_EQ( vector->numbers().size(), (size_t) 3 );
+	ext::json::Value told;
+	vector->on( "change", [&]( uf::gui::Panel&, const uf::gui::Event& e ) { told = e.value; } );
+	vector->numbers()[1]->to( 5.0 );
+	EXPECT_TRUE( told.is_array() && told.size() == 3 );
+	EXPECT_NEAR( told[1].as<float>( 0 ), 5.0f, 1e-6f );
+	EXPECT_NEAR( vector->numbers()[0]->speed, 1.0f, 1e-6f );
+	delete vector;
+})
+
+// a section's children are shown while it is open; closed it is as tall as its header, and a click on it opens it again
+TEST(GuiFields_ASectionOpensAndCloses, {
+	auto* root = uf::gui::make( "panel" );
+	auto* section = (uf::gui::Section*) root->add( uf::gui::make( ::parsed( R"({ "kind": "section", "title": "Transform", "padding": 4, "children": [ { "dock": "top", "height": 50 } ] })" ) ) );
+	uf::gui::layout( *root, { 0, 0, 400, 400 } );
+	const float header = section->header( uf::gui::skinOf( *section ) );
+	EXPECT_NEAR( section->box.w, header + 50.0f + 8.0f, 1e-3f );
+	section->set( "open", ext::json::Value( false ) );
+	uf::gui::layout( *root, { 0, 0, 400, 400 } );
+	EXPECT_FALSE( section->children[0]->visible );
+	EXPECT_NEAR( section->box.w, header, 1e-3f );
+	uf::gui::Event enter{ "click" }; enter.keys = true;
+	section->fire( enter );
+	EXPECT_TRUE( section->open && section->children[0]->visible );
+	delete root;
+})
+
+// what is wider than a panel that scrolls across is laid out as wide as it is, moved left by how far it is scrolled; a docked panel's edge sizes it, between its limits
+TEST(GuiFields_ScrolledAcrossAndSizedByAnEdge, {
+	auto* root = uf::gui::make( "panel" );
+	auto* side = root->add( uf::gui::make( ::parsed( R"({ "dock": "left", "width": 100, "resizable": [ 50, 200 ], "scroll": "x" })" ) ) );
+	auto* wide = side->add( uf::gui::make( ::parsed( R"({ "dock": "top", "width": 300, "height": 20 })" ) ) );
+	side->scrolledX = 1000;
+	uf::gui::layout( *root, { 0, 0, 800, 600 } );
+	EXPECT_NEAR( side->contentX, 300.0f, 1e-3f );
+	EXPECT_NEAR( wide->box.z, 300.0f, 1e-3f );
+	EXPECT_NEAR( side->scrolledX, 200.0f, 1e-3f );
+	EXPECT_NEAR( wide->box.x, -200.0f, 1e-3f );
+	::drawnAsLaidOut( *root );
+	side->fire( uf::gui::Event{ "press", { 97, 300 } } );
+	side->fire( uf::gui::Event{ "drag", { 127, 300 }, 0.0f, { 30, 0 } } );
+	EXPECT_NEAR( side->size.x, 130.0f, 1e-3f );
+	uf::gui::layout( *root, { 0, 0, 800, 600 } ); ::drawnAsLaidOut( *root );
+	side->fire( uf::gui::Event{ "drag", { 400, 300 }, 0.0f, { 300, 0 } } );
+	EXPECT_NEAR( side->size.x, 200.0f, 1e-3f );
+	side->fire( uf::gui::Event{ "release" } );
+	delete root;
+})
+
+// a popup list tells what was picked, once, and is gone
+TEST(GuiFields_APopupTellsWhatWasPicked, {
+	auto* owner = uf::gui::make( "button" );
+	int picked = -2, calls = 0;
+	auto* root = uf::gui::popup( *owner, ::parsed( R"([ "Duplicate", "Delete" ])" ), { 10, 10, 0, 0 }, -1, [&]( int i ) { picked = i; ++calls; } );
+	EXPECT_TRUE( root != NULL );
+	auto* list = (uf::gui::List*) root->panel;
+	list->rows()[1]->fire( uf::gui::Event{ "click" } );
+	EXPECT_EQ( picked, 1 );
+	list->fire( uf::gui::Event{ "back" } ); // (closed already: not told again)
+	EXPECT_EQ( calls, 1 );
+	delete owner;
+})

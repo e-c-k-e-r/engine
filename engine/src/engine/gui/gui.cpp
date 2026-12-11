@@ -182,6 +182,8 @@ namespace {
 		pod::Vector4f uv = {};
 		pod::Vector2f uvs[4] = {};
 		float round = 0.0f, ring = 0.0f; // corners' radius, an edge's width (0: filled): a round box
+		bool shaded = false; // a quad's colour a corner (`colors`), not `color`
+		pod::Vector4f colors[4] = {};
 	};
 	std::mutex mutex;
 	uf::stl::vector<Item> frame;
@@ -284,7 +286,7 @@ namespace {
 		return { width, line * lines };
 	}
 	// cuts a quad's corners (and their uvs) to the clip, a half-plane at a time: what is left, 0 to 8 corners
-	struct Corner { pod::Vector2f p, uv; };
+	struct Corner { pod::Vector2f p, uv; pod::Vector4f c; };
 	uf::stl::vector<Corner> cutQuad( const Corner corners[4], const pod::Vector4f& clip ) {
 		uf::stl::vector<Corner> poly( corners, corners + 4 ), next;
 		if ( clip.z < 0.0f ) return poly;
@@ -301,7 +303,7 @@ namespace {
 				if ( da >= 0.0f ) next.emplace_back( a );
 				if ( ( da >= 0.0f ) != ( db >= 0.0f ) ) {
 					const float t = da / ( da - db );
-					next.emplace_back( Corner{ a.p + ( b.p - a.p ) * t, a.uv + ( b.uv - a.uv ) * t } );
+					next.emplace_back( Corner{ a.p + ( b.p - a.p ) * t, a.uv + ( b.uv - a.uv ) * t, a.c + ( b.c - a.c ) * t } );
 				}
 			}
 			poly.swap( next );
@@ -353,6 +355,16 @@ void uf::gui::quad( const pod::Vector2f& a, const pod::Vector2f& b, const pod::V
 	std::lock_guard<std::mutex> lock( ::mutex );
 	Item item; item.quad = true; item.color = color; item.clip = ::clipping;
 	item.corners[0] = a * s; item.corners[1] = b * s; item.corners[2] = c * s; item.corners[3] = d * s;
+	::frame.emplace_back( item );
+}
+void uf::gui::gradient( const pod::Vector4f& box, const pod::Vector4f colors[4] ) {
+	if ( box.z <= 0.0f || box.w <= 0.0f ) return;
+	const float s = uf::gui::scale();
+	std::lock_guard<std::mutex> lock( ::mutex );
+	Item item; item.quad = true; item.shaded = true; item.clip = ::clipping;
+	item.corners[0] = pod::Vector2f{ box.x, box.y } * s; item.corners[1] = pod::Vector2f{ box.x + box.z, box.y } * s;
+	item.corners[2] = pod::Vector2f{ box.x + box.z, box.y + box.w } * s; item.corners[3] = pod::Vector2f{ box.x, box.y + box.w } * s;
+	for ( int i = 0; i < 4; ++i ) item.colors[i] = colors[i];
 	::frame.emplace_back( item );
 }
 void uf::gui::line( const pod::Vector2f& a, const pod::Vector2f& b, float width, const pod::Vector4f& color ) {
@@ -434,11 +446,11 @@ void uf::gui::flush() {
 		if ( item.quad ) {
 			auto ndc = [&]( const pod::Vector2f& p ) { return pod::Vector2f{ p.x / size.x * 2.0f - 1.0f, p.y / size.y * 2.0f - 1.0f }; };
 			Corner corners[4];
-			for ( int k = 0; k < 4; ++k ) corners[k] = { item.corners[k], item.image > 0 ? item.uvs[k] : pod::Vector2f{ -1, -1 } };
+			for ( int k = 0; k < 4; ++k ) corners[k] = { item.corners[k], item.image > 0 ? item.uvs[k] : pod::Vector2f{ -1, -1 }, item.shaded ? item.colors[k] : item.color };
 			const auto poly = ::cutQuad( corners, item.clip );
 			if ( poly.size() < 3 ) continue;
 			const uint32_t i = (uint32_t) vertices.size();
-			for ( const auto& c : poly ) vertices.emplace_back( ImmediateVertex{ ndc( c.p ), c.uv, item.color, item.image > 0 ? pod::Vector2f{ 4.0f, (float) item.image } : pod::Vector2f{ 0, 0 }, {} } );
+			for ( const auto& c : poly ) vertices.emplace_back( ImmediateVertex{ ndc( c.p ), c.uv, c.c, item.image > 0 ? pod::Vector2f{ 4.0f, (float) item.image } : pod::Vector2f{ 0, 0 }, {} } );
 			for ( uint32_t k = 1; k + 1 < (uint32_t) poly.size(); ++k ) indices.insert( indices.end(), { i, i + k, i + k + 1 } ); // (a fan: what is left of a convex quad is convex)
 			continue;
 		}
@@ -503,6 +515,7 @@ void uf::gui::flush() {
 #else
 void uf::gui::rect( const pod::Vector4f&, const pod::Vector4f& ) {}
 void uf::gui::rounded( const pod::Vector4f&, const pod::Vector4f&, float, float ) {}
+void uf::gui::gradient( const pod::Vector4f&, const pod::Vector4f[4] ) {}
 void uf::gui::quad( const pod::Vector2f&, const pod::Vector2f&, const pod::Vector2f&, const pod::Vector2f&, const pod::Vector4f& ) {}
 void uf::gui::line( const pod::Vector2f&, const pod::Vector2f&, float, const pod::Vector4f& ) {}
 pod::Vector2f uf::gui::text( const pod::Vector2f&, const uf::stl::string&, const Style& ) { return {}; }

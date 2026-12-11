@@ -58,3 +58,21 @@ TEST(Editor_EulerAnglesGiveBackTheRotation, {
 	const auto made = uf::editor::orientationOf( { -25 * D, 40 * D, 0 } );
 	EXPECT_NEAR( std::fabs( uf::vector::dot( pod::Vector4f{ camera.x, camera.y, camera.z, camera.w }, pod::Vector4f{ made.x, made.y, made.z, made.w } ) ), 1.0f, 1.0e-4f );
 })
+
+// an array's value is added after its last, in its layout (one made where there is none), and one taken out goes with its comma and its line
+TEST(Editor_AnArrayIsAddedToAndTakenFrom, {
+	uf::stl::string text = "{\n\t\"assets\": [\n\t\t{ \"filename\": \"./a.json\", \"delay\": 2 }, // the first\n\t\t{ \"filename\": \"./b.json\" }\n\t],\n\t\"metadata\": {}\n}";
+	EXPECT_TRUE( uf::editor::append( text, { "assets" }, "{ \"filename\": \"./c.json\" }" ) );
+	EXPECT_EQ( text, uf::stl::string( "{\n\t\"assets\": [\n\t\t{ \"filename\": \"./a.json\", \"delay\": 2 }, // the first\n\t\t{ \"filename\": \"./b.json\" },\n\t\t{ \"filename\": \"./c.json\" }\n\t],\n\t\"metadata\": {}\n}" ) );
+	const auto named = []( const char* file ) { return [file]( const ext::json::Value& v ) { return ext::json::isObject( v ) && v["filename"].as<uf::stl::string>( "" ) == file; }; };
+	EXPECT_TRUE( uf::editor::erase( text, { "assets" }, named( "./b.json" ) ) );
+	EXPECT_EQ( text, uf::stl::string( "{\n\t\"assets\": [\n\t\t{ \"filename\": \"./a.json\", \"delay\": 2 }, // the first\n\t\t{ \"filename\": \"./c.json\" }\n\t],\n\t\"metadata\": {}\n}" ) );
+	EXPECT_TRUE( uf::editor::erase( text, { "assets" }, named( "./c.json" ) ) ); // (the last: the comma before it goes)
+	EXPECT_EQ( text, uf::stl::string( "{\n\t\"assets\": [\n\t\t{ \"filename\": \"./a.json\", \"delay\": 2 } // the first\n\t],\n\t\"metadata\": {}\n}" ) );
+	EXPECT_FALSE( uf::editor::erase( text, { "assets" }, named( "./z.json" ) ) );
+	uf::stl::string flat = "{ \"a\": 1 }";
+	EXPECT_TRUE( uf::editor::append( flat, { "assets" }, "\"./x.json\"" ) );
+	EXPECT_EQ( flat, uf::stl::string( "{ \"a\": 1, \"assets\": [ \"./x.json\" ] }" ) );
+	EXPECT_TRUE( uf::editor::append( flat, { "assets" }, "\"./y.json\"" ) );
+	EXPECT_EQ( flat, uf::stl::string( "{ \"a\": 1, \"assets\": [ \"./x.json\", \"./y.json\" ] }" ) );
+})

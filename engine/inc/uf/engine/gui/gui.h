@@ -31,6 +31,8 @@ namespace uf {
 		// with round corners (their radius), or its edge alone (`width` > 0)
 		void UF_API rounded( const pod::Vector4f& box, const pod::Vector4f& color, float radius, float width = 0.0f );
 		void UF_API quad( const pod::Vector2f& a, const pod::Vector2f& b, const pod::Vector2f& c, const pod::Vector2f& d, const pod::Vector4f& color ); // its corners in order (a convex shape)
+		// a box of a colour a corner (top left, top right, bottom right, bottom left), blended between them
+		void UF_API gradient( const pod::Vector4f& box, const pod::Vector4f colors[4] );
 		void UF_API line( const pod::Vector2f& a, const pod::Vector2f& b, float width, const pod::Vector4f& color );
 		// from its top-left; returns the size it took
 		pod::Vector2f UF_API text( const pod::Vector2f& at, const uf::stl::string& string, const Style& style = {} );

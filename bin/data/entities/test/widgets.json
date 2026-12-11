@@ -50,6 +50,27 @@
 						{ "kind": "button", "name": "icon-16", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 16" },
 						{ "kind": "button", "name": "icon-17", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 17" },
 						{ "kind": "button", "name": "icon-18", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 18" }
+				] },
+				{ "name": "fields", "title": "Fields", "padding": 8, "children": [
+					{ "kind": "tree", "name": "outline", "dock": "left", "width": 170, "resizable": [ 100, 360 ], "scroll": "both", "margin": [ 0, 0, 8, 0 ], "items": [
+						{ "text": "Scene", "open": true, "children": [ { "text": "Station: a ragdoll whose name is long enough to scroll across", "open": true, "children": [ "pelvis", "spine" ] }, "crate_1", "crate_2", "ball" ] }
+					] },
+					{ "name": "inspector", "dock": "fill", "scroll": true, "children": [
+						{ "kind": "section", "name": "transform", "title": "Transform", "padding": 6, "menu": [ "Reset", "Copy", { "text": "Paste", "value": "paste" } ], "children": [
+							{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Position", "dock": "left", "width": 90 }, { "kind": "vector", "name": "position", "value": [ 0, 1.5, -2 ], "dock": "fill" } ] },
+							{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Rotation", "dock": "left", "width": 90 }, { "kind": "vector", "name": "rotation", "value": [ 0, 90, 0 ], "speed": 0.25, "dock": "fill" } ] },
+							{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Scale", "dock": "left", "width": 90 }, { "kind": "vector", "name": "scale", "value": [ 1, 1, 1 ], "dock": "fill" } ] }
+						] },
+						{ "kind": "section", "name": "light", "title": "Light", "padding": 6, "children": [
+							{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Colour", "dock": "left", "width": 90 }, { "kind": "colour", "name": "colour", "value": [ 1, 0.8, 0.6 ], "hdr": true, "dock": "fill" } ] },
+							{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Tint", "dock": "left", "width": 90 }, { "kind": "colour", "name": "tint", "value": [ 0.2, 0.6, 1, 0.5 ], "alpha": true, "dock": "fill" } ] },
+							{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Power", "dock": "left", "width": 90 }, { "kind": "number", "name": "power", "value": 6, "speed": 0.05, "min": 0, "max": 1000, "dock": "fill" } ] },
+							{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Samples", "dock": "left", "width": 90 }, { "kind": "number", "name": "samples", "value": 16, "integer": true, "min": 1, "max": 256, "speed": 0.25, "dock": "fill" } ] }
+						] },
+						{ "kind": "section", "name": "more", "title": "More", "open": false, "padding": 6, "children": [
+							{ "kind": "label", "text": "What a closed section holds", "dock": "top" }
+						] }
+					] }
 				] }
 			] }
 		] }

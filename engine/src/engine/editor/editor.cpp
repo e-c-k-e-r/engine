@@ -17,8 +17,8 @@
 #include <uf/utils/math/physics/draw.h>
 #include <uf/utils/io/vfs.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/graph/spawn.h>
 #include <uf/engine/ext.h>
-#include <uf/ext/imgui/imgui.h>
 #if UF_USE_VULKAN
 	#include <uf/ext/vulkan/rendermodes/deferred.h>
 #endif
@@ -26,10 +26,6 @@
 #include <atomic>
 #include <cmath>
 
-#if UF_USE_IMGUI
-	#include <imgui/imgui.h>
-	#include <imgui/imgui_stdlib.h>
-#endif
 
 bool uf::editor::enabled = false;
 
@@ -77,6 +73,7 @@ namespace {
 	uf::gizmo::Gizmo gizmo;
 	pod::Vector2i mouseAt = {};
 	bool mouseSeen = false;
+	pod::Vector2i warped = {}; // how far the mouse has been wrapped round the window's edges in a drag of the handles: the handles follow where it would be
 	uf::stl::unordered_map<const void*, bool> held; // keys as they were, for a press
 
 	bool pressed( const uf::inputs::state_t& key ) {
@@ -122,6 +119,15 @@ namespace {
 	void handle( const pod::Vector2i& at, bool panel, bool snapping );
 	struct State;
 	void step( bool back );
+	ext::json::Value get( uf::Object& entity, const uf::stl::vector<uf::stl::string>& path );
+	struct Change;
+	void restructure( Change& change, bool back );
+	uf::stl::string duplicate( uf::Object& entity );
+	uf::stl::string discard( uf::Object& entity );
+	void addMenu( uf::gui::Panel& owner, const pod::Vector4f& under );
+	uf::stl::string saveStatus; // what the last save (or add, duplicate, take out) said
+	uf::gui::Root* gui = NULL; // the editor's panels
+	uf::stl::vector<std::function<void()>> early; // done at the start of the next frame (uf::editor::early)
 	void commit();
 	void begin( uf::Object& entity, const State* was = NULL );
 	void touched( bool moved, const uf::stl::vector<uf::stl::string>* path );
@@ -137,7 +143,7 @@ namespace {
 
 		using namespace uf::inputs::kbm::states;
 		const bool shift = LShift || RShift, ctrl = LControl || RControl;
-		const bool panel = ext::imgui::capturingMouse || uf::gui::hovering(); // (a drag that started on the world goes on over a panel)
+		const bool panel = uf::gui::hovering(); // (a drag that started on the world goes on over a panel)
 		if ( !Mouse3 ) ::drag = Drag::NONE;
 		else if ( ::drag != Drag::NONE || !panel ) ::drag = shift ? Drag::PAN : ctrl ? Drag::ZOOM : Drag::ORBIT; // (what is held now: Shift pressed during a turn pans)
 
@@ -156,17 +162,25 @@ namespace {
 			case Drag::ZOOM: ::orbit.distance *= std::exp( moved.y * 0.01f ); break;
 			default: break;
 		}
+		// (Blender's: a drag goes on past the window's edges, the mouse round to the other; the jump is not a move)
+		if ( ::drag != Drag::NONE ) { const auto jump = uf::gui::wrapMouse(); ::mouseAt = { ::mouseAt.x + jump.x, ::mouseAt.y + jump.y }; }
 		if ( MouseWheel != 0 && !panel ) ::orbit.distance *= std::pow( 0.85f, MouseWheel / 120.0f );
 		::orbit.distance = std::clamp( ::orbit.distance, 0.05f, ::reach() * 0.5f );
 
 		// a press on the selection's handles drags them, else a left click on the world picks what is under it (nothing: none); W, E and R move, turn and size
 		::handle( at, panel, ctrl );
 		if ( !uf::inputs::focused() ) {
-			if ( ::pressed( Z ) && ctrl ) ::step( !shift );
-			if ( ::pressed( Y ) && ctrl ) ::step( false );
+			// (what takes entities out is done at the start of the next frame, before the scene's tick, as a script's or a button's is: taken out after it, the GC frees what its graph's buffers and the frame recorded still draw)
+			const auto later = []( const std::function<void()>& what ) { ::early.emplace_back( what ); };
+			if ( ::pressed( Z ) && ctrl ) later( [shift]{ ::step( !shift ); } );
+			if ( ::pressed( Y ) && ctrl ) later( []{ ::step( false ); } );
 			if ( ::pressed( W ) ) ::gizmo.mode = uf::gizmo::Mode::MOVE;
 			if ( ::pressed( E ) ) ::gizmo.mode = uf::gizmo::Mode::TURN;
 			if ( ::pressed( R ) ) ::gizmo.mode = uf::gizmo::Mode::SIZE;
+			// Blender's Shift+A adds (a menu at the mouse), Ctrl+D duplicates, Delete takes out
+			if ( ::pressed( A ) && shift && ::gui && ::gui->panel ) { const auto mouse = uf::gui::mouse(); ::addMenu( *::gui->panel, { mouse.x, mouse.y, 0, 0 } ); }
+			if ( ::pressed( D ) && ctrl ) later( []{ if ( auto* chosen = ::selection() ) ::saveStatus = ::duplicate( *chosen ); } );
+			if ( ::pressed( Delete ) ) later( []{ if ( auto* chosen = ::selection() ) ::saveStatus = ::discard( *chosen ); } );
 		}
 
 		if ( ::pressed( F ) ) ::frame();
@@ -388,16 +402,19 @@ namespace {
 		const pod::Vector2f at = { mouse.x + 0.5f, mouse.y + 0.5f };
 		const bool press = ::pressed( Mouse1 );
 		if ( ::gizmo.active != uf::gizmo::NONE ) {
-			if ( !Mouse1 || !movable ) { uf::gizmo::end( ::gizmo ); ::commit(); return; }
+			if ( !Mouse1 || !movable ) { uf::gizmo::end( ::gizmo ); ::commit(); ::warped = {}; return; }
 			const auto before = chosen->getComponent<pod::Transform<>>();
-			::put( *chosen, uf::gizmo::drag( ::gizmo, view, at, snapping ) );
+			// (where the mouse would be, had the window no edges: it is wrapped round them)
+			::put( *chosen, uf::gizmo::drag( ::gizmo, view, { at.x + ::warped.x, at.y + ::warped.y }, snapping ) );
 			::moved( *chosen, before );
+			const auto jump = uf::gui::wrapMouse();
+			::warped = { ::warped.x - jump.x, ::warped.y - jump.y };
 			return;
 		}
 		if ( movable && !panel ) uf::gizmo::hover( ::gizmo, view, ::worldOf( *chosen ), at ); else ::gizmo.hovered = uf::gizmo::NONE;
 		::hoveredJoint = panel || ::gizmo.hovered != uf::gizmo::NONE ? NULL : ::jointAt( at );
 		if ( !press || panel ) return;
-		if ( movable && uf::gizmo::begin( ::gizmo, view, ::worldOf( *chosen ), at ) ) { ::begin( *chosen ); ::touched( true, NULL ); return; }
+		if ( movable && uf::gizmo::begin( ::gizmo, view, ::worldOf( *chosen ), at ) ) { ::warped = {}; ::begin( *chosen ); ::touched( true, NULL ); return; }
 		if ( ::hoveredJoint ) { ::choose( ::hoveredJoint ); return; }
 		::choose( ::pick( mouse ) );
 	}
@@ -635,12 +652,27 @@ namespace {
 		ext::json::Value metadata;
 		bool held = false; // a bone held where it was put
 	};
+	// an entity added or taken out: how it is made again (its definition, its file, or its graph's node) and where the files say it is
+	struct Made {
+		ext::json::Value definition; // an added one's (an import of a template, or of what it was duplicated from)
+		uf::stl::string file; // an added one's to be written; one taken out's own (its graph's, for a node)
+		uf::stl::string listing; // the file whose assets list it
+		size_t parent = 0; // what it is under
+		size_t owner = 0; int32_t node = -1; uf::stl::string name; // a graph's node: its graph's entity, its index and name
+		bool added = false; // added and not saved yet
+		bool stated = false; State state; // as it was
+	};
 	struct Change {
+		enum Kind : uint8_t { CHANGED, ADDED, REMOVED } kind = CHANGED;
 		size_t uid = 0;
 		State before, after;
 		bool moved = false;
 		uf::stl::vector<uf::stl::vector<uf::stl::string>> paths; // (what a save would write, should it be done again)
+		Made made; // an added or a removed one's
 	};
+	// what is written into the files when it is saved: what was added (by its uid now), and what was taken out
+	struct Structural { bool added = true; size_t uid = 0; Made made; };
+	uf::stl::vector<Structural> structure;
 	uf::stl::vector<Change> undos, redos;
 	Change pending;
 	bool open = false;
@@ -698,6 +730,7 @@ namespace {
 		if ( from.empty() ) return;
 		auto change = std::move( from.back() );
 		from.pop_back();
+		if ( change.kind != Change::CHANGED ) { ::restructure( change, back ); to.emplace_back( std::move( change ) ); return; }
 		auto* entity = (uf::Object*) uf::scene::getCurrentScene().findByUid( change.uid );
 		if ( !entity ) return; // (gone)
 		auto& made = ::edited( *entity );
@@ -717,6 +750,238 @@ namespace {
 		::pending.paths = it->second.paths;
 		::revert( entity );
 		::commit();
+	}
+
+
+	// adding, duplicating and taking out: done in the scene now, written into the files when saved, undone as the rest is
+	uf::stl::string sceneFile() { auto& scene = uf::scene::getCurrentScene(); return scene.hasComponent<uf::ObjectBehavior::Metadata>() ? scene.getComponent<uf::ObjectBehavior::Metadata>().system.filename : uf::stl::string(); }
+	uf::stl::string directoryOf( const uf::stl::string& file ) { const auto at = file.find_last_of( '/' ); return at == uf::stl::string::npos ? uf::stl::string() : file.substr( 0, at + 1 ); }
+	uf::stl::string stemOf( const uf::stl::string& file ) {
+		auto name = file.substr( file.find_last_of( '/' ) == uf::stl::string::npos ? 0 : file.find_last_of( '/' ) + 1 );
+		if ( const auto dot = name.find_last_of( '.' ); dot != uf::stl::string::npos ) name = name.substr( 0, dot );
+		// (a copy of a copy is the original's next: light_2's is light_3)
+		if ( const auto under = name.find_last_of( '_' ); under != uf::stl::string::npos && under + 1 < name.size() && name.find_first_not_of( "0123456789", under + 1 ) == uf::stl::string::npos ) name = name.substr( 0, under );
+		return name.empty() ? uf::stl::string( "entity" ) : name;
+	}
+	// a file in a folder that is not there, nor to be written (light_2.json, light_3.json, ...)
+	uf::stl::string unused( const uf::stl::string& dir, const uf::stl::string& stem ) {
+		for ( int n = 2; n < 100000; ++n ) {
+			const auto file = FMT_FORMAT( "{}{}_{}.json", dir, stem, n );
+			bool taken = uf::vfs::exists( file );
+			for ( const auto& s : ::structure ) taken = taken || ( s.added && s.made.file == file );
+			for ( const auto* list : { &::undos, &::redos } ) for ( const auto& c : *list ) taken = taken || ( c.made.added && c.made.file == file );
+			if ( !taken ) return file;
+		}
+		return "";
+	}
+	void filed( uf::Object& entity, const uf::stl::string& file ) {
+		auto& system = entity.getComponent<uf::ObjectBehavior::Metadata>().system;
+		system.filename = file;
+		system.root = uf::io::directory( file );
+	}
+	ext::json::Value transformJson( const pod::Transform<>& transform ) {
+		ext::json::Value j;
+		j["position"] = uf::vector::encode( transform.position );
+		const auto& q = transform.orientation;
+		const float angle = 2.0f * std::acos( std::clamp( (float) q.w, -1.0f, 1.0f ) );
+		const float s = std::sqrt( std::max( 0.0f, 1.0f - (float) ( q.w * q.w ) ) );
+		j["rotation"]["axis"] = uf::vector::encode( s > 1.0e-5f ? pod::Vector3f{ q.x / s, q.y / s, q.z / s } : pod::Vector3f{ 0, 1, 0 } );
+		j["rotation"]["angle"] = angle;
+		j["scale"] = uf::vector::encode( transform.scale );
+		return j;
+	}
+	// a uid that was, now another's (made again): in the history, the edits and what is to be written
+	void renamed( size_t from, size_t to ) {
+		for ( auto* list : { &::undos, &::redos } ) for ( auto& c : *list ) { if ( c.uid == from ) c.uid = to; if ( c.made.parent == from ) c.made.parent = to; }
+		if ( ::pending.uid == from ) ::pending.uid = to;
+		if ( auto it = ::edits.find( from ); it != ::edits.end() ) { auto moved = std::move( it->second ); ::edits.erase( it ); ::edits[to] = std::move( moved ); }
+		for ( auto& s : ::structure ) { if ( s.uid == from ) s.uid = to; if ( s.made.parent == from ) s.made.parent = to; }
+	}
+	// a graph's node that is an entity: its graph's entity and its index
+	bool nodeOf( uf::Object& entity, uf::Object*& owner, int32_t& index ) {
+		for ( uf::Entity* at = entity.hasParent() ? &entity.getParent() : NULL; at; at = at->hasParent() ? &at->getParent() : NULL ) {
+			if ( !at->hasComponent<pod::Graph>() ) continue;
+			auto& graph = at->getComponent<pod::Graph>();
+			for ( size_t i = 0; i < graph.nodes.size(); ++i ) if ( graph.nodes[i].entity == &entity ) { owner = (uf::Object*) at; index = (int32_t) i; return true; }
+		}
+		return false;
+	}
+	// whether an asset entry of a file names another file (as it is read: from its folder)
+	bool names( const ext::json::Value& entry, const uf::stl::string& listing, const uf::stl::string& file ) {
+		const auto name = ext::json::isObject( entry ) ? entry["filename"].as<uf::stl::string>( "" ) : entry.as<uf::stl::string>( "" );
+		return !name.empty() && uf::io::resolveURI( name, uf::io::directory( listing ) ) == file;
+	}
+	ext::json::Value fileJson( const uf::stl::string& file ) {
+		uf::stl::vector<uint8_t> bytes;
+		ext::json::Value j;
+		if ( uf::vfs::read( file, bytes ) ) ext::json::decode( j, uf::stl::string( bytes.begin(), bytes.end() ) );
+		return j;
+	}
+	// the file whose assets list an entity's file: what it is under's, up to the scene's
+	uf::stl::string listingOf( uf::Object& entity ) {
+		const auto& file = entity.getComponent<uf::ObjectBehavior::Metadata>().system.filename;
+		if ( file.empty() ) return "";
+		for ( uf::Entity* at = entity.hasParent() ? &entity.getParent() : NULL; at; at = at->hasParent() ? &at->getParent() : NULL ) {
+			if ( !at->hasComponent<uf::ObjectBehavior::Metadata>() ) continue;
+			const auto listing = at->getComponent<uf::ObjectBehavior::Metadata>().system.filename;
+			if ( listing.empty() ) continue;
+			const auto json = ::fileJson( listing );
+			bool found = false;
+			if ( ext::json::isArray( json["assets"] ) ) ext::json::forEach( json["assets"], [&]( const ext::json::Value& entry ) { found = found || ::names( entry, listing, file ); } );
+			if ( found ) return listing;
+		}
+		return "";
+	}
+	// an entity by its uid, the scene's own too (a graph's entity can be the scene)
+	uf::Object* byUid( size_t uid ) {
+		auto& scene = uf::scene::getCurrentScene();
+		if ( !uid ) return NULL;
+		return uid == scene.getUid() ? (uf::Object*) &scene : (uf::Object*) scene.findByUid( uid );
+	}
+	// an entity made from what it was made from: its definition (added), its file, or its graph's node; NULL when it can't be
+	uf::Object* remake( const Made& made ) {
+		auto& scene = uf::scene::getCurrentScene();
+		uf::Object* entity = NULL;
+		if ( made.node >= 0 ) {
+			auto* owner = ::byUid( made.owner );
+			if ( !owner || !owner->hasComponent<pod::Graph>() ) return NULL;
+			auto& graph = owner->getComponent<pod::Graph>();
+			uf::graph::spawn( graph, made.node );
+			if ( made.node < (int32_t) graph.nodes.size() ) entity = (uf::Object*) graph.nodes[made.node].entity;
+		} else {
+			auto* parent = ::byUid( made.parent );
+			if ( !parent ) parent = &scene;
+			if ( made.added ) { entity = (uf::Object*) parent->loadChildPointer( uf::Serializer( made.definition ) ); if ( entity ) ::filed( *entity, made.file ); }
+			else if ( !made.file.empty() ) entity = (uf::Object*) parent->loadChildPointer( made.file );
+		}
+		if ( entity && made.stated ) ::restore( *entity, made.state );
+		return entity;
+	}
+	// an entity taken out of the scene (a graph's node despawned)
+	void takeOut( uf::Object& entity, const Made& made ) {
+		if ( ::selection() == &entity ) ::choose( NULL );
+		if ( made.node >= 0 ) {
+			auto* owner = ::byUid( made.owner );
+			if ( owner && owner->hasComponent<pod::Graph>() ) { uf::graph::despawn( owner->getComponent<pod::Graph>(), made.node ); return; }
+		}
+		entity.queueDeletion();
+	}
+	void remember( Change&& change ) {
+		::undos.emplace_back( std::move( change ) );
+		if ( ::undos.size() > 256 ) ::undos.erase( ::undos.begin() );
+		::redos.clear();
+	}
+	// a definition added under the scene, its file planned beside the scene's (in a folder of its own: `dir`)
+	uf::Object* add( const ext::json::Value& definition, const uf::stl::string& stem ) {
+		auto& scene = uf::scene::getCurrentScene();
+		::commit();
+		Made made;
+		made.added = true;
+		made.definition = definition;
+		made.listing = ::sceneFile();
+		made.file = ::unused( ::directoryOf( made.listing ), stem );
+		made.parent = scene.getUid();
+		auto* entity = ::remake( made );
+		if ( !entity ) return NULL;
+		Change change; change.kind = Change::ADDED; change.uid = entity->getUid(); change.made = made;
+		::remember( std::move( change ) );
+		::structure.push_back( { true, entity->getUid(), made } );
+		::choose( entity );
+		return entity;
+	}
+	// one of engine.editor.add's (a file imported, or a definition), at the pivot
+	uf::stl::string addTemplate( const ext::json::Value& item ) {
+		ext::json::Value definition;
+		uf::stl::string stem;
+		if ( item.contains( "file" ) ) { definition["import"] = item["file"]; stem = ::stemOf( item["file"].as<uf::stl::string>( "" ) ); }
+		else if ( item.contains( "definition" ) ) { definition = item["definition"]; stem = ::stemOf( item["name"].as<uf::stl::string>( "entity" ) ); }
+		else return "error: an add has a file or a definition";
+		for ( auto& c : stem ) c = std::isalnum( (unsigned char) c ) || c == '-' ? (char) std::tolower( (unsigned char) c ) : '_';
+		pod::Transform<> at = {};
+		at.position = ::orbit.pivot;
+		definition["transform"] = ::transformJson( at );
+		auto* entity = ::add( definition, stem );
+		return entity ? FMT_FORMAT( "added {} ({})", entity->getName(), entity->getUid() ) : uf::stl::string( "error: it could not be made" );
+	}
+	// a duplicate beside an entity: an import of its file (or of what it was added from), what was changed of it written over it
+	uf::stl::string duplicate( uf::Object& entity ) {
+		ext::json::Value definition;
+		uf::stl::string from;
+		for ( const auto& s : ::structure ) if ( s.added && s.uid == entity.getUid() ) { definition = s.made.definition; from = s.made.file; }
+		if ( from.empty() ) {
+			uf::Object* owner = NULL; int32_t index = -1;
+			if ( ::nodeOf( entity, owner, index ) ) return FMT_FORMAT( "{} is not duplicated: it is a node of its graph", entity.getName() );
+			from = entity.getComponent<uf::ObjectBehavior::Metadata>().system.filename;
+			if ( from.empty() ) return FMT_FORMAT( "{} is not duplicated: it has no file (made by the game)", entity.getName() );
+			definition["import"] = from;
+			if ( auto it = ::edits.find( entity.getUid() ); it != ::edits.end() && entity.hasComponent<uf::Serializer>() ) for ( const auto& path : it->second.paths ) {
+				uf::stl::vector<uf::stl::string> full = { "metadata" };
+				full.insert( full.end(), path.begin(), path.end() );
+				ext::json::Value* at = &definition;
+				for ( const auto& key : full ) at = &(*at)[key];
+				*at = ::get( entity, full );
+			}
+		}
+		// beside it: across the view by its width
+		pod::Transform<> transform = entity.hasComponent<pod::Transform<>>() ? entity.getComponent<pod::Transform<>>() : pod::Transform<>{};
+		float width = 1.0f;
+		if ( entity.hasComponent<pod::PhysicsBody>() ) { const auto bounds = impl::computeAABB( entity.getComponent<pod::PhysicsBody>() ); width = std::max( 0.25f, uf::vector::norm( bounds.max - bounds.min ) * 0.75f ); }
+		transform.position += uf::transform::axes( uf::editor::transformOf( ::orbit ) ).right * width;
+		definition["transform"] = ::transformJson( transform );
+		auto* made = ::add( definition, ::stemOf( from ) );
+		return made ? FMT_FORMAT( "duplicated {} ({})", made->getName(), made->getUid() ) : uf::stl::string( "error: it could not be made" );
+	}
+	// an entity taken out (made again by an undo)
+	uf::stl::string discard( uf::Object& entity ) {
+		auto& scene = uf::scene::getCurrentScene();
+		if ( &entity == &scene || &entity == ::entity || &entity == &scene.getPlayer() ) return FMT_FORMAT( "{} is not taken out", entity.getName() );
+		::commit();
+		Made made;
+		made.parent = entity.hasParent() ? entity.getParent().getUid() : 0;
+		bool added = false;
+		for ( auto it = ::structure.begin(); it != ::structure.end(); ++it ) if ( it->added && it->uid == entity.getUid() ) { made = it->made; ::structure.erase( it ); added = true; break; }
+		made.state = ::stateOf( entity ); made.stated = true;
+		if ( !added ) {
+			uf::Object* owner = NULL; int32_t index = -1;
+			if ( ::nodeOf( entity, owner, index ) ) {
+				made.owner = owner->getUid(); made.node = index; made.name = owner->getComponent<pod::Graph>().nodes[index].name;
+				made.file = owner->hasComponent<uf::ObjectBehavior::Metadata>() ? owner->getComponent<uf::ObjectBehavior::Metadata>().system.filename : uf::stl::string();
+			} else {
+				made.file = entity.getComponent<uf::ObjectBehavior::Metadata>().system.filename;
+				made.listing = ::listingOf( entity );
+			}
+		}
+		const bool again = added || made.node >= 0 || !made.file.empty(); // (what has none of these can't be made again: made by the game)
+		const auto name = entity.getName();
+		const size_t uid = entity.getUid();
+		::takeOut( entity, made );
+		if ( !added ) ::structure.push_back( { false, uid, made } );
+		if ( !again ) return FMT_FORMAT( "took out {} (it can't be undone: made by the game)", name );
+		Change change; change.kind = Change::REMOVED; change.uid = uid; change.made = made;
+		::remember( std::move( change ) );
+		return FMT_FORMAT( "took out {}", name );
+	}
+	// what an add or a take out is undone or done again by
+	void restructure( Change& change, bool back ) {
+		auto& scene = uf::scene::getCurrentScene();
+		const bool making = ( change.kind == Change::ADDED ) != back; // (an add done again, or a take out undone)
+		if ( making ) {
+			auto* entity = ::remake( change.made );
+			if ( !entity ) return;
+			// (what is to be written: the add again, or the take out no more)
+			::structure.erase( std::remove_if( ::structure.begin(), ::structure.end(), [&]( const Structural& s ) { return s.uid == change.uid; } ), ::structure.end() );
+			::renamed( change.uid, entity->getUid() );
+			change.uid = entity->getUid();
+			if ( change.made.added ) ::structure.push_back( { true, change.uid, change.made } );
+			::choose( entity );
+		} else {
+			auto* entity = ::byUid( change.uid );
+			if ( !entity ) return;
+			change.made.state = ::stateOf( *entity ); change.made.stated = true;
+			::structure.erase( std::remove_if( ::structure.begin(), ::structure.end(), [&]( const Structural& s ) { return s.uid == change.uid; } ), ::structure.end() );
+			if ( !change.made.added ) ::structure.push_back( { false, change.uid, change.made } );
+			::takeOut( *entity, change.made );
+		}
 	}
 
 	// a value by its path as a file writes it (transform/position, metadata/light/power): what the console's `editor get` and `editor set` take
@@ -822,17 +1087,57 @@ namespace {
 		uf::stl::vector<uf::stl::string> said;
 		uf::stl::vector<size_t> saved;
 		auto& scene = uf::scene::getCurrentScene();
+		const auto textOf = [&]( const uf::stl::string& file ) -> uf::stl::string* {
+			if ( texts.count( file ) ) return &texts[file];
+			if ( !uf::vfs::isPhysical( file ) ) return NULL;
+			uf::stl::vector<uint8_t> bytes;
+			if ( !uf::vfs::read( file, bytes ) ) return NULL;
+			return &( texts[file] = uf::stl::string( bytes.begin(), bytes.end() ) );
+		};
+		// what was added: its file (what it was made from, where it is now; what was changed of it is written over it below), listed where it is to be
+		// what was taken out: its entry where it is listed gone, or its graph's node's tag ignored
+		uf::stl::vector<Structural> unwritten;
+		for ( auto& s : ::structure ) {
+			if ( s.added ) {
+				auto* entity = (uf::Object*) scene.findByUid( s.uid );
+				auto* listing = s.made.listing.empty() ? NULL : textOf( s.made.listing );
+				if ( !listing || !uf::vfs::isPhysical( s.made.file ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} can't be written", entity ? entity->getName() : s.made.file, s.made.listing.empty() ? s.made.file : s.made.listing ) ); unwritten.emplace_back( s ); continue; }
+				auto definition = s.made.definition;
+				if ( entity && entity->hasComponent<pod::Transform<>>() ) definition["transform"] = ::transformJson( entity->getComponent<pod::Transform<>>() );
+				uf::stl::string text;
+				ext::json::forEach( definition, [&]( const uf::stl::string& key, const ext::json::Value& value ) { text += FMT_FORMAT( "{}\t\"{}\": {}", text.empty() ? "" : ",\r\n", key, uf::editor::dump( value ) ); } );
+				texts[s.made.file] = "{\r\n" + text + "\r\n}\r\n";
+				// (beside the scene's: by its name; the delay its other entities have)
+				float delay = 0.0f;
+				const auto listed = ::fileJson( s.made.listing );
+				if ( ext::json::isArray( listed["assets"] ) ) ext::json::forEach( listed["assets"], [&]( const ext::json::Value& entry ) { if ( ext::json::isObject( entry ) ) delay = std::max( delay, entry["delay"].as<float>( 0.0f ) ); } );
+				const auto name = ::directoryOf( s.made.file ) == ::directoryOf( s.made.listing ) ? "./" + s.made.file.substr( ::directoryOf( s.made.file ).size() ) : s.made.file;
+				ext::json::Value quoted; quoted = name;
+				uf::editor::append( *listing, { "assets" }, FMT_FORMAT( "{{ \"filename\": {}{} }}", uf::editor::dump( quoted ), delay > 0.0f ? FMT_FORMAT( ", \"delay\": {}", delay ) : uf::stl::string() ) );
+				said.emplace_back( FMT_FORMAT( "added {} to {}", s.made.file, s.made.listing ) );
+				if ( entity ) ::filed( *entity, s.made.file );
+			} else if ( s.made.node >= 0 ) {
+				auto* text = textOf( s.made.file );
+				if ( !text || !uf::editor::patch( *text, { "metadata", "graph", "tags", s.made.name, "ignore" }, "true" ) ) { said.emplace_back( FMT_FORMAT( "{}: its taking out not saved, {} can't be written", s.made.name, s.made.file ) ); unwritten.emplace_back( s ); continue; }
+				said.emplace_back( FMT_FORMAT( "took {} out of {}", s.made.name, s.made.file ) );
+			} else {
+				auto* text = s.made.listing.empty() ? NULL : textOf( s.made.listing );
+				const auto listing = s.made.listing, file = s.made.file;
+				if ( !text || !uf::editor::erase( *text, { "assets" }, [&]( const ext::json::Value& entry ) { return ::names( entry, listing, file ); } ) ) {
+					said.emplace_back( FMT_FORMAT( "{}: its taking out not saved, {}", file.empty() ? uf::stl::string( "an entity" ) : file, listing.empty() ? uf::stl::string( "nothing lists it" ) : listing + " can't be written" ) );
+					continue; // (nothing to keep: it is gone here, and there is no file that says it)
+				}
+				said.emplace_back( FMT_FORMAT( "took {} out of {}", file, listing ) );
+			}
+		}
+		::structure = unwritten;
 		for ( auto& [ uid, edit ] : ::edits ) {
 			auto* entity = (uf::Object*) scene.findByUid( uid );
 			if ( !entity ) { saved.emplace_back( uid ); continue; } // (gone)
 			const auto target = ::targetOf( *entity );
 			if ( target.file.empty() ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {}", entity->getName(), target.why ) ); continue; }
 			if ( !uf::vfs::isPhysical( target.file ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} is in an archive", entity->getName(), target.file ) ); continue; }
-			if ( !texts.count( target.file ) ) {
-				uf::stl::vector<uint8_t> bytes;
-				if ( !uf::vfs::read( target.file, bytes ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} cannot be read", entity->getName(), target.file ) ); continue; }
-				texts[target.file] = uf::stl::string( bytes.begin(), bytes.end() );
-			}
+			if ( !textOf( target.file ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} cannot be read", entity->getName(), target.file ) ); continue; }
 			auto& text = texts[target.file];
 			bool ok = true;
 			auto put = [&]( uf::stl::vector<uf::stl::string> path, const ext::json::Value& value ) {
@@ -881,268 +1186,407 @@ namespace {
 		for ( auto& line : said ) out += ( out.empty() ? "" : "\n" ) + line;
 		return out.empty() ? "nothing to save" : out;
 	}
-	uf::stl::string saveStatus;
+	// the editor's panels (uf::gui): a bar along the top, the scene's entities at the left, the selection at the right, over the world (which has the mouse where they are not)
+	// a panel by its name (remembered: the scene's tree can be thousands of them to look through)
+	uf::stl::unordered_map<uf::stl::string, uint32_t> named;
+	template<typename T = uf::gui::Panel> T* widget( const char* name ) {
+		if ( !::gui || !::gui->panel ) return NULL;
+		if ( auto it = ::named.find( name ); it != ::named.end() ) if ( auto* p = uf::gui::find( it->second ); p && p->name == name ) return (T*) p;
+		auto* p = ::gui->panel->find( name );
+		if ( p ) ::named[name] = p->id;
+		return (T*) p;
+	}
+	ext::json::Value parsed( const uf::stl::string& text ) { ext::json::Value j; ext::json::decode( j, text ); return j; }
+	uf::gui::Panel* made( uf::gui::Panel& into, const uf::stl::string& definition ) { return into.add( uf::gui::make( ::parsed( definition ) ) ); }
+	void mix( size_t& seed, size_t value ) { seed ^= value + 0x9e3779b9 + ( seed << 6 ) + ( seed >> 2 ); }
+	const char* LAYOUT = R"({ "name": "editor", "mouse": false, "children": [
+		{ "name": "bar", "dock": "top", "ground": true, "padding": [ 8, 4, 8, 4 ], "children": [
+			{ "kind": "label", "name": "scene", "dock": "left", "margin": [ 0, 0, 24, 0 ] },
+			{ "kind": "button", "name": "play", "text": "Pause", "dock": "left", "margin": [ 0, 0, 4, 0 ] },
+			{ "kind": "button", "name": "step", "text": "Step", "dock": "left", "margin": [ 0, 0, 16, 0 ] },
+			{ "kind": "label", "name": "clock", "dock": "left", "margin": [ 0, 0, 24, 0 ] },
+			{ "kind": "button", "name": "save", "text": "Save", "dock": "left", "margin": [ 0, 0, 8, 0 ] },
+			{ "kind": "label", "name": "saved", "dock": "left", "margin": [ 0, 0, 24, 0 ], "textColor": [ 0.55, 0.57, 0.62, 1 ] },
+			{ "kind": "button", "name": "undo", "text": "Undo", "dock": "left", "margin": [ 0, 0, 4, 0 ] },
+			{ "kind": "button", "name": "redo", "text": "Redo", "dock": "left", "margin": [ 0, 0, 24, 0 ] },
+			{ "kind": "button", "name": "add", "text": "Add", "dock": "left", "margin": [ 0, 0, 24, 0 ], "tooltip": "Shift+A" },
+			{ "kind": "button", "name": "move", "text": "Move", "dock": "left", "margin": [ 0, 0, 4, 0 ], "tooltip": "W" },
+			{ "kind": "button", "name": "rotate", "text": "Rotate", "dock": "left", "margin": [ 0, 0, 4, 0 ], "tooltip": "E" },
+			{ "kind": "button", "name": "scale", "text": "Scale", "dock": "left", "margin": [ 0, 0, 4, 0 ], "tooltip": "R" },
+			{ "kind": "button", "name": "space", "text": "World", "dock": "left", "margin": [ 0, 0, 24, 0 ], "tooltip": "The handles on the world's axes, or its own" },
+			{ "kind": "button", "name": "look", "dock": "left", "tooltip": "How what is selected is shown: its shape, a line round it, or both" },
+			{ "kind": "label", "name": "hint", "text": "F1 leaves", "dock": "right", "textColor": [ 0.55, 0.57, 0.62, 1 ] }
+		] },
+		{ "name": "outline", "dock": "left", "width": 300, "resizable": [ 160, 0 ], "ground": true, "padding": 6, "children": [
+			{ "kind": "entry", "name": "filter", "hint": "filter", "dock": "top", "margin": [ 0, 0, 0, 6 ] },
+			{ "kind": "tree", "name": "entities", "dock": "fill", "scroll": "both", "menu": [ "Duplicate", "Delete", "Frame" ] },
+			{ "kind": "list", "name": "found", "dock": "fill", "visible": false }
+		] },
+		{ "name": "inspector", "dock": "right", "width": 345, "resizable": [ 200, 0 ], "ground": true, "padding": 6, "children": [
+			{ "kind": "label", "name": "nothing", "text": "Nothing selected: click something in the world, or in the scene's tree.", "wrap": true, "dock": "top" },
+			{ "name": "chosen", "dock": "fill", "scroll": true, "padding": [ 0, 0, 4, 0 ] }
+		] }
+	] })";
 
-	float BAR = 34.0f; // the bar's height, as it was last drawn
-	float side() { return 300.0f * uf::gui::scale(); } // a panel's width to begin with
-	// a panel is sized again when the Gui scale changes (until then it is as wide as it was dragged)
-	ImGuiCond sizing( float& at ) { const bool changed = at != uf::gui::scale(); at = uf::gui::scale(); return changed ? ImGuiCond_Always : ImGuiCond_FirstUseEver; }
-
-	// the scene's entities by parent, from the graph's snapshot (what is ticked and drawn)
-	void tree() {
-		auto& io = ImGui::GetIO();
-		ImGui::SetNextWindowPos( ImVec2( 0, BAR ), ImGuiCond_Always );
-		static float sizedAt = 0.0f;
-		ImGui::SetNextWindowSize( ImVec2( ::side(), io.DisplaySize.y - BAR ), ::sizing( sizedAt ) );
-		ImGui::SetNextWindowSizeConstraints( ImVec2( 160 * uf::gui::scale(), io.DisplaySize.y - BAR ), ImVec2( io.DisplaySize.x * 0.5f, io.DisplaySize.y - BAR ) );
-		ImGui::Begin( "Scene", NULL, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings );
-		static uf::stl::string filter;
-		ImGui::SetNextItemWidth( -1 );
-		ImGui::InputTextWithHint( "##filter", "filter", &filter );
-
+	// the scene's entities by parent (from the graph's snapshot: what is ticked and drawn), or those of a name; made again when they change, what was open kept open
+	struct { size_t signature = 0, chosen = 0, reveal = 0; uf::stl::string filter; bool made = false; } listed;
+	uf::stl::unordered_set<size_t> opened;
+	uf::gui::Node* nodeOf( uf::gui::Panel& p, size_t uid ) {
+		for ( auto* c : p.children ) if ( c->kind == "node" ) {
+			auto* n = (uf::gui::Node*) c;
+			if ( n->value.as<size_t>( 0 ) == uid ) return n;
+			if ( auto* found = ::nodeOf( *n, uid ) ) return found;
+		}
+		return NULL;
+	}
+	void syncOutline() {
+		auto* entities = ::widget<uf::gui::Tree>( "entities" );
+		auto* found = ::widget<uf::gui::List>( "found" );
+		auto* filter = ::widget<uf::gui::Entry>( "filter" );
+		if ( !entities || !found || !filter ) return;
 		auto& scene = uf::scene::getCurrentScene();
 		auto graph = scene.getGraph();
-		uf::stl::unordered_map<const uf::Entity*, uf::stl::vector<uf::Object*>> children;
-		for ( auto* entity : graph ) if ( entity != &scene && entity != ::entity ) children[entity->hasParent() ? &entity->getParent() : NULL].emplace_back( (uf::Object*) entity );
-		auto* chosen = ::selection();
-		// open the way to what was picked in the world, once
-		static size_t revealed = 0;
-		uf::stl::unordered_set<const uf::Entity*> path;
-		if ( chosen && revealed != chosen->getUid() ) for ( const uf::Entity* at = chosen; at && at->hasParent(); at = &at->getParent() ) path.insert( &at->getParent() );
-		auto label = []( uf::Object& entity ) { return FMT_FORMAT( "{}##{}", entity.getName(), entity.getUid() ); };
-
-		// (a deep tree scrolls across, and goes in less far a level)
-		ImGui::BeginChild( "##entities", ImVec2( 0, 0 ), false, ImGuiWindowFlags_HorizontalScrollbar );
-		ImGui::PushStyleVar( ImGuiStyleVar_IndentSpacing, 10.0f * uf::gui::scale() );
-		if ( !filter.empty() ) {
-			// what is named so, in a list
-			const auto needle = uf::string::lowercase( filter );
-			uf::stl::vector<uf::Object*> found;
-			for ( auto* entity : graph ) if ( entity != &scene && entity != ::entity && uf::string::lowercase( entity->getName() ).find( needle ) != uf::stl::string::npos ) found.emplace_back( (uf::Object*) entity );
-			ImGuiListClipper clipper;
-			clipper.Begin( (int) found.size() );
-			while ( clipper.Step() ) for ( int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i ) {
-				if ( ImGui::Selectable( label( *found[i] ).c_str(), found[i] == chosen ) ) ::choose( found[i] );
-			}
-		} else {
-			std::function<void( uf::Object& )> node = [&]( uf::Object& entity ) {
-				auto it = children.find( &entity );
-				const bool leaf = it == children.end();
-				ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick; // (as wide as its name: a deep one widens the tree to scroll across)
-				if ( leaf ) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
-				if ( &entity == chosen ) flags |= ImGuiTreeNodeFlags_Selected;
-				if ( path.count( &entity ) ) ImGui::SetNextItemOpen( true );
-				const bool open = ImGui::TreeNodeEx( label( entity ).c_str(), flags );
-				// its name in sight across, when it is clicked or picked in the world
-				auto across = [](){ ImGui::SetScrollX( std::max( 0.0f, ImGui::GetScrollX() + ImGui::GetItemRectMin().x - ImGui::GetWindowPos().x - 24.0f * uf::gui::scale() ) ); };
-				if ( ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen() ) { ::choose( &entity ); across(); }
-				if ( &entity == chosen && revealed != entity.getUid() ) { ImGui::SetScrollHereY(); across(); revealed = entity.getUid(); }
-				if ( leaf || !open ) return;
-				for ( auto* child : it->second ) node( *child );
-				ImGui::TreePop();
-			};
-			if ( auto it = children.find( &scene ); it != children.end() ) for ( auto* entity : it->second ) node( *entity );
-		}
-		ImGui::PopStyleVar();
-		ImGui::EndChild();
-		ImGui::End();
-	}
-
-	// a value's widget, true when it was changed (in place)
-	bool field( const uf::stl::string& key, ext::json::Value& value ) {
-		const char* label = key.c_str();
-		if ( value.is<bool>() ) { bool v = value.as<bool>(); if ( !ImGui::Checkbox( label, &v ) ) return false; value = v; return true; }
-		if ( value.is<int64_t>( true ) ) { int v = value.as<int>(); if ( !ImGui::DragInt( label, &v ) ) return false; value = v; return true; }
-		if ( value.is<double>( true ) ) {
-			float v = value.as<float>();
-			if ( !ImGui::DragFloat( label, &v, std::max( 0.001f, std::fabs( v ) * 0.01f ), 0, 0, "%.4g" ) ) return false;
-			value = v;
-			return true;
-		}
-		if ( value.is<uf::stl::string>() ) { auto v = value.as<uf::stl::string>(); if ( !ImGui::InputText( label, &v ) ) return false; value = v; return true; }
-		// a vector or a colour on one line
-		if ( ext::json::isArray( value ) && 2 <= value.size() && value.size() <= 4 ) {
-			bool numbers = true;
-			ext::json::forEach( value, [&]( const ext::json::Value& member ) { numbers = numbers && member.is<double>(); } );
-			if ( numbers ) {
-				float v[4] = {};
-				for ( size_t i = 0; i < value.size(); ++i ) v[i] = value[i].as<float>();
-				const auto lower = uf::string::lowercase( key );
-				const bool colour = lower.find( "color" ) != uf::stl::string::npos || lower.find( "colour" ) != uf::stl::string::npos;
-				bool changed = false;
-				if ( colour && value.size() == 3 ) changed = ImGui::ColorEdit3( label, v, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR );
-				else if ( colour && value.size() == 4 ) changed = ImGui::ColorEdit4( label, v, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR );
-				else if ( value.size() == 2 ) changed = ImGui::DragFloat2( label, v, 0.01f, 0, 0, "%.4g" );
-				else if ( value.size() == 3 ) changed = ImGui::DragFloat3( label, v, 0.01f, 0, 0, "%.4g" );
-				else changed = ImGui::DragFloat4( label, v, 0.01f, 0, 0, "%.4g" );
-				if ( !changed ) return false;
-				for ( size_t i = 0; i < value.size(); ++i ) value[i] = v[i];
-				return true;
-			}
-		}
-		return false;
-	}
-	// the metadata's tree, objects and arrays opened as nodes; `path` where it is, `changed` called with the path of what was changed
-	void members( ext::json::Value& value, uf::stl::vector<uf::stl::string>& path, const std::function<void( const uf::stl::vector<uf::stl::string>&, const ext::json::Value& )>& changed ) {
-		auto one = [&]( const uf::stl::string& key, ext::json::Value& member ) {
-			path.emplace_back( key );
-			ImGui::PushID( key.c_str() );
-			const bool branch = ext::json::isObject( member ) || ( ext::json::isArray( member ) && !( 2 <= member.size() && member.size() <= 4 && member[0].is<double>() ) );
-			if ( branch ) {
-				if ( ImGui::TreeNodeEx( key.c_str(), 0, "%s%s", key.c_str(), ext::json::isArray( member ) ? FMT_FORMAT( " [{}]", member.size() ).c_str() : "" ) ) {
-					::members( member, path, changed );
-					ImGui::TreePop();
+		size_t signature = graph.size();
+		for ( auto* e : graph ) { ::mix( signature, e->getUid() ); ::mix( signature, e->hasParent() ? e->getParent().getUid() : 0 ); ::mix( signature, std::hash<uf::stl::string>{}( e->getName() ) ); }
+		const bool filtering = !filter->text.empty();
+		entities->visible = !filtering;
+		found->visible = filtering;
+		if ( !::listed.made || signature != ::listed.signature || filter->text != ::listed.filter ) {
+			::listed.made = true; ::listed.signature = signature; ::listed.filter = filter->text; ::listed.chosen = 0;
+			if ( filtering ) {
+				const auto needle = uf::string::lowercase( filter->text );
+				ext::json::Value items;
+				size_t count = 0;
+				for ( auto* e : graph ) {
+					if ( e == &scene || e == ::entity || uf::string::lowercase( e->getName() ).find( needle ) == uf::stl::string::npos ) continue;
+					if ( ++count > 500 ) break; // (what is named so, in a list: enough to choose from)
+					ext::json::Value item; item["text"] = e->getName(); item["value"] = e->getUid();
+					items.emplace_back( item );
 				}
-			} else if ( ext::json::isNull( member ) ) {} // (what a behavior wrote nothing to)
-			else { const ext::json::Value old = member; if ( ::field( key, member ) ) changed( path, old ); }
-			ImGui::PopID();
+				found->set( "items", items );
+			} else {
+				std::function<void( uf::gui::Panel& )> remember = [&]( uf::gui::Panel& p ) {
+					for ( auto* c : p.children ) if ( c->kind == "node" ) { auto* n = (uf::gui::Node*) c; const size_t uid = n->value.as<size_t>( 0 ); if ( n->open ) ::opened.insert( uid ); else ::opened.erase( uid ); remember( *n ); }
+				};
+				remember( *entities );
+				uf::stl::unordered_map<const uf::Entity*, uf::stl::vector<uf::Entity*>> children;
+				for ( auto* e : graph ) if ( e != &scene && e != ::entity ) children[e->hasParent() ? &e->getParent() : NULL].emplace_back( e );
+				std::function<ext::json::Value( uf::Entity& )> item = [&]( uf::Entity& e ) {
+					ext::json::Value j; j["text"] = e.getName(); j["value"] = e.getUid(); j["open"] = ::opened.count( e.getUid() ) > 0;
+					if ( auto it = children.find( &e ); it != children.end() ) for ( auto* c : it->second ) j["children"].emplace_back( item( *c ) );
+					return j;
+				};
+				ext::json::Value items;
+				if ( auto it = children.find( &scene ); it != children.end() ) for ( auto* e : it->second ) items.emplace_back( item( *e ) );
+				const float down = entities->scrolled, across = entities->scrolledX;
+				entities->set( "items", items );
+				entities->scrolled = down; entities->scrolledX = across;
+			}
+		}
+		// what is selected (in the world, or here) chosen in it: the way to it opened, and in sight once it is laid out
+		auto* chosen = ::selection();
+		const size_t uid = chosen ? chosen->getUid() : 0;
+		if ( uid != ::listed.chosen ) {
+			::listed.chosen = uid;
+			if ( filtering ) {
+				const auto rows = found->rows();
+				int at = -1;
+				for ( size_t i = 0; i < rows.size(); ++i ) if ( ( (uf::gui::Row*) rows[i] )->value.as<size_t>( 0 ) == uid ) at = (int) i;
+				found->choose( at, false );
+				::listed.reveal = uid;
+			} else {
+				auto* node = ::nodeOf( *entities, uid );
+				for ( auto* p = node ? node->parent : NULL; p && p->kind == "node"; p = p->parent ) { ( (uf::gui::Node*) p )->open = true; p->arrange(); ::opened.insert( ( (uf::gui::Node*) p )->value.as<size_t>( 0 ) ); }
+				entities->choose( node, false );
+				::listed.reveal = node ? uid : 0;
+			}
+		} else if ( ::listed.reveal && ::listed.reveal == uid ) {
+			if ( filtering ) { if ( found->chosen >= 0 ) found->reveal( found->chosen ); ::listed.reveal = 0; }
+			else if ( auto* node = ::nodeOf( *entities, uid ); node && node->box.w > 0.0f ) {
+				entities->reveal( node );
+				entities->scrolledX = std::max( 0.0f, entities->scrolledX + node->box.x - entities->view.x - 24.0f ); // (its name in sight across)
+				::listed.reveal = 0;
+			}
+		}
+	}
+
+	// the selection: its name, file, transform and metadata, to change
+	struct Bound { uint32_t id = 0; uf::stl::vector<uf::stl::string> path; };
+	uf::stl::vector<Bound> bound; // a metadata's field, and where in it
+	struct { size_t uid = 0, shape = 0; bool transform = false; } inspected;
+	uf::stl::unordered_set<uf::stl::string> openPaths; // its metadata's sections that are open
+	pod::Vector3f degrees = {}; // held while they are dragged (going back from the rotation jumps about at a right angle)
+	size_t shapeOf( const ext::json::Value& value, bool top = true ) {
+		size_t seed = ext::json::isObject( value ) ? 1 : ext::json::isArray( value ) ? 2 : value.is<bool>() ? 3 : value.is<int64_t>( true ) ? 4 : value.is<double>( true ) ? 5 : value.is<uf::stl::string>() ? 6 : 7;
+		if ( ext::json::isObject( value ) ) ext::json::forEach( value, [&]( const uf::stl::string& key, const ext::json::Value& member ) { if ( top && key == "system" ) return; ::mix( seed, std::hash<uf::stl::string>{}( key ) ); ::mix( seed, ::shapeOf( member, false ) ); } );
+		else if ( ext::json::isArray( value ) ) { ::mix( seed, value.size() ); for ( size_t i = 0; i < std::min<size_t>( value.size(), 64 ); ++i ) ::mix( seed, ::shapeOf( value[i], false ) ); }
+		return seed;
+	}
+	ext::json::Value* memberAt( ext::json::Value& root, const uf::stl::vector<uf::stl::string>& path ) {
+		ext::json::Value* at = &root;
+		for ( const auto& key : path ) {
+			if ( ext::json::isArray( *at ) ) { const size_t i = std::strtoul( key.c_str(), NULL, 10 ); if ( i >= at->size() ) return NULL; at = &(*at)[i]; }
+			else if ( ext::json::isObject( *at ) && at->contains( key ) ) at = &(*at)[key];
+			else return NULL;
+		}
+		return at;
+	}
+	// what was written to its transform: an edit begun (or gone on with), and made
+	void transformed( uf::Object& entity, const pod::Transform<>& before ) {
+		const auto& transform = entity.getComponent<pod::Transform<>>();
+		if ( before.position == transform.position && before.scale == transform.scale && before.orientation == transform.orientation ) return;
+		if ( !::open || ::pending.uid != entity.getUid() ) { auto was = ::stateOf( entity ); was.transform = before; ::begin( entity, &was ); }
+		::touched( true, NULL );
+		const bool first = !::edits.count( entity.getUid() );
+		auto& made = ::edited( entity );
+		if ( first ) made.transform = before;
+		made.moved = true;
+	}
+	// what was written to its metadata at a path: as it was before, for the edit (the old value put back where it changed)
+	void rewritten( uf::Object& entity, const uf::stl::vector<uf::stl::string>& where, const ext::json::Value& value ) {
+		auto& metadata = (ext::json::Value&) entity.getComponent<uf::Serializer>();
+		auto* at = ::memberAt( metadata, where );
+		if ( !at ) return;
+		const ext::json::Value old = *at;
+		// (a number stays the kind of number it was)
+		if ( old.is<int64_t>( true ) && value.is<double>( true ) ) *at = (int64_t) std::llround( value.as<double>( 0.0 ) ); else *at = value;
+		const bool first = !::edits.count( entity.getUid() );
+		const bool starting = !::open || ::pending.uid != entity.getUid();
+		if ( first || starting ) {
+			auto was = ::stateOf( entity );
+			if ( auto* back = ::memberAt( was.metadata, where ) ) *back = old;
+			if ( starting ) ::begin( entity, &was );
+			if ( first ) ::edited( entity ).metadata = was.metadata;
+		}
+		::touched( false, &where );
+		auto& made = ::edited( entity );
+		if ( std::find( made.paths.begin(), made.paths.end(), where ) == made.paths.end() ) made.paths.emplace_back( where );
+		entity.callHook( "object:Deserialize.%UID%" );
+	}
+	uf::stl::string joined( const uf::stl::vector<uf::stl::string>& path ) { uf::stl::string out; for ( const auto& k : path ) out += "/" + k; return out; }
+	// a value's widget, beside its key: a box to check, a number, a line of text, numbers side by side, a colour
+	void field( uf::gui::Panel& into, const uf::stl::string& key, const ext::json::Value& value, const uf::stl::vector<uf::stl::string>& path ) {
+		auto* row = ::made( into, R"({ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ] })" );
+		auto* label = ::made( *row, R"({ "kind": "label", "dock": "left", "width": "38%", "clip": true })" );
+		label->set( "text", ::parsed( "\"\"" ) ); ( (uf::gui::Label*) label )->text = key;
+		uf::gui::Panel* widget = NULL;
+		const auto lower = uf::string::lowercase( key );
+		const bool colour = lower.find( "color" ) != uf::stl::string::npos || lower.find( "colour" ) != uf::stl::string::npos;
+		bool numbers = ext::json::isArray( value ) && 2 <= value.size() && value.size() <= 4;
+		if ( numbers ) ext::json::forEach( value, [&]( const ext::json::Value& member ) { numbers = numbers && member.is<double>( true ); } );
+		if ( value.is<bool>() ) widget = ::made( *row, R"({ "kind": "checkbox", "dock": "left" })" );
+		else if ( value.is<int64_t>( true ) ) widget = ::made( *row, R"({ "kind": "number", "integer": true, "speed": 0.25, "dock": "fill" })" );
+		else if ( value.is<double>( true ) ) { widget = ::made( *row, R"({ "kind": "number", "dock": "fill" })" ); ( (uf::gui::Number*) widget )->speed = std::max( 0.001f, std::fabs( value.as<float>( 0.0f ) ) * 0.01f ); }
+		else if ( value.is<uf::stl::string>() ) widget = ::made( *row, R"({ "kind": "entry", "dock": "fill" })" );
+		else if ( numbers && colour ) { widget = ::made( *row, R"({ "kind": "colour", "hdr": true, "dock": "fill" })" ); widget->set( "alpha", ::parsed( value.size() == 4 ? "true" : "false" ) ); }
+		else if ( numbers ) widget = ::made( *row, R"({ "kind": "vector", "speed": 0.01, "dock": "fill" })" );
+		else { into.remove( row ); return; }
+		widget->set( value.is<bool>() ? "checked" : value.is<uf::stl::string>() ? "text" : "value", value );
+		widget->on( "change", [path]( uf::gui::Panel&, const uf::gui::Event& e ) { if ( auto* entity = ::selection() ) ::rewritten( *entity, path, e.value ); } );
+		::bound.push_back( { widget->id, path } );
+	}
+	// the metadata's members: objects and arrays as sections (closed, until opened), the rest as fields
+	void members( uf::gui::Panel& into, const ext::json::Value& value, uf::stl::vector<uf::stl::string>& path ) {
+		const auto one = [&]( const uf::stl::string& key, const ext::json::Value& member ) {
+			path.emplace_back( key );
+			const bool branch = ext::json::isObject( member ) || ( ext::json::isArray( member ) && !( 2 <= member.size() && member.size() <= 4 && member[0].is<double>( true ) ) );
+			if ( branch ) {
+				const auto at = ::joined( path );
+				auto* section = (uf::gui::Section*) ::made( into, R"({ "kind": "section", "padding": [ 12, 3, 0, 3 ], "margin": [ 0, 0, 0, 3 ] })" );
+				section->title = key + ( ext::json::isArray( member ) ? FMT_FORMAT( " [{}]", member.size() ) : uf::stl::string() );
+				section->open = ::openPaths.count( at ) > 0;
+				section->on( "change", [at]( uf::gui::Panel&, const uf::gui::Event& e ) { if ( e.value.as<bool>( false ) ) ::openPaths.insert( at ); else ::openPaths.erase( at ); } );
+				::members( *section, member, path );
+				section->arrange();
+			} else if ( !ext::json::isNull( member ) ) ::field( into, key, member, path ); // (null: what a behavior wrote nothing to)
 			path.pop_back();
 		};
-		if ( ext::json::isObject( value ) ) {
-			ext::json::forEach( value, [&]( const uf::stl::string& key, ext::json::Value& member ) { if ( path.empty() && key == "system" ) return; one( key, member ); } );
-		} else if ( ext::json::isArray( value ) ) {
+		if ( ext::json::isObject( value ) ) ext::json::forEach( value, [&]( const uf::stl::string& key, const ext::json::Value& member ) { if ( path.empty() && key == "system" ) return; one( key, member ); } );
+		else if ( ext::json::isArray( value ) ) {
 			const size_t shown = std::min<size_t>( value.size(), 64 );
 			for ( size_t i = 0; i < shown; ++i ) one( std::to_string( i ), value[i] );
-			if ( shown < value.size() ) ImGui::TextDisabled( "%zu more", value.size() - shown );
+			if ( shown < value.size() ) ::made( into, FMT_FORMAT( R"({{ "kind": "label", "dock": "top", "text": "{} more", "textColor": [ 0.55, 0.57, 0.62, 1 ] }})", value.size() - shown ) );
 		}
 	}
-
-	// the selection's name, file, transform and metadata, to change
-	void inspector() {
-		auto& io = ImGui::GetIO();
-		ImGui::SetNextWindowPos( ImVec2( io.DisplaySize.x, BAR ), ImGuiCond_Always, ImVec2( 1, 0 ) );
-		static float sizedAt = 0.0f;
-		ImGui::SetNextWindowSize( ImVec2( ::side() * 1.15f, io.DisplaySize.y - BAR ), ::sizing( sizedAt ) );
-		ImGui::SetNextWindowSizeConstraints( ImVec2( 200 * uf::gui::scale(), io.DisplaySize.y - BAR ), ImVec2( io.DisplaySize.x * 0.5f, io.DisplaySize.y - BAR ) );
-		ImGui::Begin( "Inspector", NULL, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings );
-		auto* chosen = ::selection();
-		if ( !chosen ) {
-			ImGui::TextWrapped( "Nothing selected: click something in the world, or in the scene's tree." );
-			ImGui::End();
-			return;
-		}
-		auto& entity = *chosen;
-		// what it says now (a behavior keeps its own copy of what it was given), on being picked
-		static size_t shown = 0;
-		if ( shown != entity.getUid() ) { shown = entity.getUid(); entity.callHook( "object:Serialize.%UID%" ); }
-
-		ImGui::Text( "%s", entity.getName().c_str() );
-		ImGui::SameLine();
-		ImGui::TextDisabled( "uid %zu", entity.getUid() );
+	void buildInspector( uf::Object& entity ) {
+		auto* body = ::widget( "chosen" );
+		if ( !body ) return;
+		body->clear();
+		body->scrolled = 0.0f;
+		::bound.clear();
+		// what it says now (a behavior keeps its own copy of what it was given)
+		entity.callHook( "object:Serialize.%UID%" );
+		auto* name = ::made( *body, R"({ "kind": "label", "name": "name", "dock": "top" })" );
+		( (uf::gui::Label*) name )->text = entity.getName();
 		const uf::stl::string file = entity.hasComponent<uf::ObjectBehavior::Metadata>() ? entity.getComponent<uf::ObjectBehavior::Metadata>().system.filename : "";
-		ImGui::TextDisabled( "%s", file.empty() ? "(no file of its own)" : file.c_str() );
-		auto it = ::edits.find( entity.getUid() );
-		ImGui::BeginDisabled( it == ::edits.end() );
-		if ( ImGui::Button( "Revert" ) ) ::reverted( entity );
-		ImGui::EndDisabled();
-		ImGui::Separator();
-
-		if ( entity.hasComponent<pod::Transform<>>() && ImGui::CollapsingHeader( "Transform", ImGuiTreeNodeFlags_DefaultOpen ) ) {
-			auto& transform = entity.getComponent<pod::Transform<>>();
-			const auto before = transform;
-			ImGui::DragFloat3( "position", &transform.position.x, 0.01f, 0, 0, "%.3f" );
-			// degrees, held while dragged (going back from the rotation jumps about at a right angle)
-			static pod::Vector3f degrees = {};
-			static bool turning = false;
-			if ( !turning ) degrees = uf::editor::eulerOf( transform.orientation ) * ( 180.0f / PI );
-			if ( ImGui::DragFloat3( "rotation", &degrees.x, 0.25f, 0, 0, "%.2f" ) ) transform.orientation = uf::editor::orientationOf( degrees * ( PI / 180.0f ) );
-			turning = ImGui::IsItemActive();
-			ImGui::DragFloat3( "scale", &transform.scale.x, 0.01f, 0, 0, "%.3f" );
-			// (a body follows what is written to its entity, see uf::physics::sync)
-			if ( before.position != transform.position || before.scale != transform.scale || before.orientation != transform.orientation ) {
-				if ( !::open || ::pending.uid != entity.getUid() ) { auto was = ::stateOf( entity ); was.transform = before; ::begin( entity, &was ); }
-				::touched( true, NULL );
-				const bool first = !::edits.count( entity.getUid() );
-				auto& made = ::edited( entity );
-				if ( first ) made.transform = before;
-				made.moved = true;
+		auto* about = ::made( *body, R"({ "kind": "label", "dock": "top", "wrap": true, "textColor": [ 0.55, 0.57, 0.62, 1 ] })" );
+		( (uf::gui::Label*) about )->text = FMT_FORMAT( "uid {}\n{}", entity.getUid(), file.empty() ? uf::stl::string( "(no file of its own)" ) : file );
+		auto* buttons = ::made( *body, R"({ "dock": "top", "height": 32, "margin": [ 0, 4, 0, 8 ], "children": [
+			{ "kind": "button", "name": "revert", "text": "Revert", "dock": "left", "margin": [ 0, 0, 4, 0 ], "tooltip": "What was changed of it, put back" },
+			{ "kind": "button", "name": "duplicate", "text": "Duplicate", "dock": "left", "margin": [ 0, 0, 4, 0 ], "tooltip": "Ctrl+D" },
+			{ "kind": "button", "name": "delete", "text": "Delete", "dock": "left", "tooltip": "Delete" }
+		] })" );
+		buttons->find( "revert" )->on( "click", []( uf::gui::Panel&, const uf::gui::Event& ) { if ( auto* e = ::selection() ) ::reverted( *e ); } );
+		buttons->find( "duplicate" )->on( "click", []( uf::gui::Panel&, const uf::gui::Event& ) { if ( auto* e = ::selection() ) ::saveStatus = ::duplicate( *e ); } );
+		buttons->find( "delete" )->on( "click", []( uf::gui::Panel&, const uf::gui::Event& ) { if ( auto* e = ::selection() ) ::saveStatus = ::discard( *e ); } );
+		if ( entity.hasComponent<pod::Transform<>>() ) {
+			auto* section = ::made( *body, R"({ "kind": "section", "name": "transform", "title": "Transform", "padding": [ 4, 4, 0, 4 ], "margin": [ 0, 0, 0, 4 ], "children": [
+				{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Position", "dock": "left", "width": "28%" }, { "kind": "vector", "name": "transform.position", "speed": 0.01, "decimals": 3, "dock": "fill" } ] },
+				{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Rotation", "dock": "left", "width": "28%" }, { "kind": "vector", "name": "transform.rotation", "speed": 0.25, "decimals": 2, "dock": "fill" } ] },
+				{ "dock": "top", "height": 30, "children": [ { "kind": "label", "text": "Scale", "dock": "left", "width": "28%" }, { "kind": "vector", "name": "transform.scale", "speed": 0.01, "decimals": 3, "dock": "fill" } ] }
+			] })" );
+			const auto apply = []( const char* which, const ext::json::Value& v ) {
+				auto* e = ::selection();
+				if ( !e || !e->hasComponent<pod::Transform<>>() || !v.is_array() || v.size() < 3 ) return;
+				auto& transform = e->getComponent<pod::Transform<>>();
+				const auto before = transform;
+				const pod::Vector3f to = { v[0].as<float>( 0 ), v[1].as<float>( 0 ), v[2].as<float>( 0 ) };
+				if ( !std::strcmp( which, "position" ) ) transform.position = to;
+				else if ( !std::strcmp( which, "scale" ) ) transform.scale = to;
+				else { ::degrees = to; transform.orientation = uf::editor::orientationOf( to * ( PI / 180.0f ) ); }
+				::transformed( *e, before );
+			};
+			for ( const char* which : { "position", "rotation", "scale" } ) section->find( FMT_FORMAT( "transform.{}", which ) )->on( "change", [apply, which]( uf::gui::Panel&, const uf::gui::Event& e ) { apply( which, e.value ); } );
+		}
+		if ( entity.hasComponent<uf::Serializer>() ) {
+			auto* section = ::made( *body, R"({ "kind": "section", "name": "metadata", "title": "Metadata", "padding": [ 4, 4, 0, 4 ] })" );
+			uf::stl::vector<uf::stl::string> path;
+			::members( *section, (const ext::json::Value&) entity.getComponent<uf::Serializer>(), path );
+			section->arrange();
+		}
+	}
+	// a field let go of: what is shown is what it is (a field held or typed into keeps what it has)
+	bool editing( const uf::gui::Panel* p ) {
+		if ( !p ) return false;
+		if ( p->kind == "number" ) return ( (const uf::gui::Number*) p )->held || ( (const uf::gui::Number*) p )->typing();
+		if ( p->kind == "entry" ) return ( (const uf::gui::Entry*) p )->typing();
+		for ( auto* c : p->children ) if ( ::editing( c ) ) return true;
+		return p->kind == "colour" && ( (const uf::gui::Colour*) p )->popup && uf::gui::active();
+	}
+	void syncInspector() {
+		auto* nothing = ::widget( "nothing" );
+		auto* body = ::widget( "chosen" );
+		if ( !nothing || !body ) return;
+		auto* chosen = ::selection();
+		nothing->visible = !chosen;
+		body->visible = chosen != NULL;
+		if ( !chosen ) { if ( ::inspected.uid ) { body->clear(); ::bound.clear(); ::inspected.uid = 0; } return; }
+		auto& entity = *chosen;
+		const bool hasTransform = entity.hasComponent<pod::Transform<>>();
+		const size_t shape = entity.hasComponent<uf::Serializer>() ? ::shapeOf( (const ext::json::Value&) entity.getComponent<uf::Serializer>() ) : 0;
+		if ( ::inspected.uid != entity.getUid() || ::inspected.shape != shape || ::inspected.transform != hasTransform ) {
+			if ( !uf::gui::active() || ::inspected.uid != entity.getUid() ) {
+				::inspected = { entity.getUid(), shape, hasTransform };
+				::buildInspector( entity );
 			}
 		}
-		if ( entity.hasComponent<uf::Serializer>() && ImGui::CollapsingHeader( "Metadata", ImGuiTreeNodeFlags_DefaultOpen ) ) {
+		if ( auto* revert = ::widget( "revert" ) ) revert->enabled = ::edits.count( entity.getUid() ) > 0;
+		if ( hasTransform ) {
+			const auto& transform = entity.getComponent<pod::Transform<>>();
+			const auto vec = []( const pod::Vector3f& v ) { ext::json::Value j; j.emplace_back( v.x ); j.emplace_back( v.y ); j.emplace_back( v.z ); return j; };
+			if ( auto* p = ::widget( "transform.position" ) ) p->set( "value", vec( transform.position ) );
+			if ( auto* p = ::widget( "transform.scale" ) ) p->set( "value", vec( transform.scale ) );
+			if ( auto* p = ::widget( "transform.rotation" ) ) {
+				if ( !::editing( p ) ) ::degrees = uf::editor::eulerOf( transform.orientation ) * ( 180.0f / PI );
+				p->set( "value", vec( ::degrees ) );
+			}
+		}
+		if ( entity.hasComponent<uf::Serializer>() ) {
 			auto& metadata = (ext::json::Value&) entity.getComponent<uf::Serializer>();
-			uf::stl::vector<uf::stl::string> path;
-			::members( metadata, path, [&]( const uf::stl::vector<uf::stl::string>& where, const ext::json::Value& old ) {
-				const bool first = !::edits.count( entity.getUid() );
-				const bool starting = !::open || ::pending.uid != entity.getUid();
-				if ( first || starting ) {
-					// as it was: as it is, with the old value put back where the widget changed it
-					auto was = ::stateOf( entity );
-					ext::json::Value* at = &was.metadata;
-					for ( const auto& key : where ) at = ext::json::isArray( *at ) ? &(*at)[std::strtoul( key.c_str(), NULL, 10 )] : &(*at)[key];
-					*at = old;
-					if ( starting ) ::begin( entity, &was );
-					if ( first ) ::edited( entity ).metadata = was.metadata;
-				}
-				::touched( false, &where );
-				auto& made = ::edited( entity );
-				if ( std::find( made.paths.begin(), made.paths.end(), where ) == made.paths.end() ) made.paths.emplace_back( where );
-				entity.callHook( "object:Deserialize.%UID%" );
-			});
+			for ( const auto& b : ::bound ) {
+				auto* p = uf::gui::find( b.id );
+				const auto* at = ::memberAt( metadata, b.path );
+				if ( !p || !at || ::editing( p ) ) continue;
+				if ( p->kind == "checkbox" ) ( (uf::gui::Checkbox*) p )->checked = at->as<bool>( false );
+				else if ( p->kind == "entry" ) ( (uf::gui::Entry*) p )->text = at->as<uf::stl::string>( "" );
+				else p->set( "value", *at );
+			}
 		}
 		// a field let go is the end of what was done
-		if ( ::open && !ImGui::IsAnyItemActive() && ::gizmo.active == uf::gizmo::NONE ) ::commit();
-		ImGui::End();
+		if ( ::open && !uf::gui::active() && ::gizmo.active == uf::gizmo::NONE ) ::commit();
 	}
 
-	void bar() {
-		auto& io = ImGui::GetIO();
-		ImGui::SetNextWindowPos( ImVec2( 0, 0 ) );
-		ImGui::SetNextWindowSize( ImVec2( io.DisplaySize.x, 0 ) );
-		ImGui::Begin( "##editor", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings );
-		ImGui::TextUnformatted( ::sceneName().c_str() );
-		ImGui::SameLine( 0, 24 );
+	void syncBar() {
 		auto& paused = uf::physics::time::paused;
-		if ( ImGui::Button( paused ? "Play" : "Pause" ) ) { paused = !paused; uf::physics::time::steps = 0; }
-		ImGui::SameLine();
-		ImGui::BeginDisabled( !paused );
-		if ( ImGui::Button( "Step" ) ) ++uf::physics::time::steps;
-		ImGui::EndDisabled();
-		ImGui::SameLine( 0, 24 );
-		ImGui::Text( "%s  %.2f s", paused ? "paused" : "running", uf::physics::time::current );
-		ImGui::SameLine( 0, 24 );
-		ImGui::BeginDisabled( ::edits.empty() );
-		if ( ImGui::Button( ::edits.empty() ? "Save" : FMT_FORMAT( "Save ({})", ::edits.size() ).c_str() ) ) ::saveStatus = ::save();
-		ImGui::EndDisabled();
-		if ( !::saveStatus.empty() ) {
-			ImGui::SameLine();
-			const auto first = ::saveStatus.substr( 0, ::saveStatus.find( '\n' ) );
-			ImGui::TextDisabled( "%s%s", first.c_str(), first.size() < ::saveStatus.size() ? " (...)" : "" );
-			if ( ImGui::IsItemHovered() ) ImGui::SetTooltip( "%s", ::saveStatus.c_str() );
+		const auto text = []( const char* name, const uf::stl::string& to ) { if ( auto* p = ::widget<uf::gui::Label>( name ) ) p->text = to; };
+		text( "scene", ::sceneName() );
+		text( "play", paused ? "Play" : "Pause" );
+		text( "clock", FMT_FORMAT( "{}  {:.2f} s", paused ? "paused" : "running", uf::physics::time::current ) );
+		const size_t unsaved = ::edits.size() + ::structure.size();
+		text( "save", !unsaved ? uf::stl::string( "Save" ) : FMT_FORMAT( "Save ({})", unsaved ) );
+		const auto first = ::saveStatus.substr( 0, ::saveStatus.find( '\n' ) );
+		text( "saved", first + ( first.size() < ::saveStatus.size() ? " (...)" : "" ) );
+		if ( auto* p = ::widget( "saved" ) ) p->tooltip = ::saveStatus;
+		text( "space", ::gizmo.space == uf::gizmo::Space::WORLD ? "World" : "Local" );
+		text( "look", FMT_FORMAT( "Selection: {}", ::nameOf( ::look ) ) );
+		const auto enable = []( const char* name, bool on ) { if ( auto* p = ::widget( name ) ) p->enabled = on; };
+		enable( "step", paused );
+		enable( "save", unsaved > 0 );
+		enable( "undo", !::undos.empty() || ::open );
+		enable( "redo", !::redos.empty() );
+		// the handles' mode that is on, lit
+		const std::pair<const char*, uf::gizmo::Mode> modes[] = { { "move", uf::gizmo::Mode::MOVE }, { "rotate", uf::gizmo::Mode::TURN }, { "scale", uf::gizmo::Mode::SIZE } };
+		for ( const auto& [ name, mode ] : modes ) if ( auto* p = ::widget( name ) ) p->ground = ::gizmo.mode == mode ? uf::gui::skin().press : pod::Vector4f{};
+		// (the panels' most: half the window)
+		const float half = uf::gui::screen().x * 0.5f;
+		if ( auto* p = ::widget( "outline" ) ) p->limits.y = half;
+		if ( auto* p = ::widget( "inspector" ) ) p->limits.y = half;
+	}
+
+	// engine.editor.add's names, in a popup under a box: the one picked added at the pivot
+	void addMenu( uf::gui::Panel& owner, const pod::Vector4f& under ) {
+		const auto list = uf::config["engine"]["editor"]["add"];
+		ext::json::Value items;
+		if ( ext::json::isArray( list ) ) ext::json::forEach( list, [&]( const ext::json::Value& item ) { items.emplace_back( item["name"].as<uf::stl::string>( "?" ) ); } );
+		if ( items.empty() ) { ::saveStatus = "nothing to add: engine.editor.add lists none"; return; }
+		uf::gui::popup( owner, items, under, -1, [list]( int i ) { if ( i >= 0 && i < (int) list.size() ) ::saveStatus = ::addTemplate( list[i] ); } );
+	}
+	void buildGui() {
+		::gui = new uf::gui::Root;
+		::gui->panel = uf::gui::make( ::parsed( ::LAYOUT ) );
+		const auto on = []( const char* name, const std::function<void()>& what ) { if ( auto* p = ::widget( name ) ) p->on( "click", [what]( uf::gui::Panel&, const uf::gui::Event& ) { what(); } ); };
+		on( "play", []{ uf::physics::time::paused = !uf::physics::time::paused; uf::physics::time::steps = 0; } );
+		on( "step", []{ ++uf::physics::time::steps; } );
+		on( "save", []{ ::saveStatus = ::save(); } );
+		on( "undo", []{ ::step( true ); } );
+		on( "redo", []{ ::step( false ); } );
+		on( "move", []{ ::gizmo.mode = uf::gizmo::Mode::MOVE; } );
+		on( "rotate", []{ ::gizmo.mode = uf::gizmo::Mode::TURN; } );
+		on( "scale", []{ ::gizmo.mode = uf::gizmo::Mode::SIZE; } );
+		on( "space", []{ ::gizmo.space = ::gizmo.space == uf::gizmo::Space::WORLD ? uf::gizmo::Space::LOCAL : uf::gizmo::Space::WORLD; } );
+		on( "look", []{ ::look = ::look == Look::SHAPE ? Look::OUTLINE : ::look == Look::OUTLINE ? Look::BOTH : Look::SHAPE; } );
+		on( "add", []{ if ( auto* p = ::widget( "add" ) ) ::addMenu( *p, p->drawn ); } );
+		const auto chooseUid = []( size_t uid ) {
+			auto* e = uid ? uf::scene::getCurrentScene().findByUid( uid ) : NULL;
+			::listed.chosen = uid; // (chosen here: not chosen again)
+			::choose( e ? (uf::Object*) e : NULL );
+		};
+		if ( auto* p = ::widget( "entities" ) ) {
+			p->on( "change", [chooseUid]( uf::gui::Panel&, const uf::gui::Event& e ) { chooseUid( e.value.as<size_t>( 0 ) ); } );
+			p->on( "use", []( uf::gui::Panel&, const uf::gui::Event& ) { ::frame(); } ); // (twice: in sight)
+			p->on( "menu", []( uf::gui::Panel&, const uf::gui::Event& e ) {
+				auto* chosen = ::selection();
+				const auto what = e.value.as<uf::stl::string>( "" );
+				if ( !chosen ) return;
+				if ( what == "Duplicate" ) ::saveStatus = ::duplicate( *chosen );
+				else if ( what == "Delete" ) ::saveStatus = ::discard( *chosen );
+				else if ( what == "Frame" ) ::frame();
+			} );
 		}
-		ImGui::SameLine( 0, 24 );
-		ImGui::BeginDisabled( ::undos.empty() && !::open );
-		if ( ImGui::Button( "Undo" ) ) ::step( true );
-		ImGui::EndDisabled();
-		ImGui::SameLine();
-		ImGui::BeginDisabled( ::redos.empty() );
-		if ( ImGui::Button( "Redo" ) ) ::step( false );
-		ImGui::EndDisabled();
-		// the handles: what they do (W, E, R) and on whose axes
-		ImGui::SameLine( 0, 24 );
-		const std::pair<const char*, uf::gizmo::Mode> modes[] = { { "Move", uf::gizmo::Mode::MOVE }, { "Rotate", uf::gizmo::Mode::TURN }, { "Scale", uf::gizmo::Mode::SIZE } };
-		for ( const auto& [ name, mode ] : modes ) {
-			const bool on = ::gizmo.mode == mode;
-			if ( on ) ImGui::PushStyleColor( ImGuiCol_Button, ImGui::GetStyle().Colors[ImGuiCol_ButtonActive] );
-			if ( ImGui::Button( name ) ) ::gizmo.mode = mode;
-			if ( on ) ImGui::PopStyleColor();
-			ImGui::SameLine();
-		}
-		if ( ImGui::Button( ::gizmo.space == uf::gizmo::Space::WORLD ? "World" : "Local" ) ) ::gizmo.space = ::gizmo.space == uf::gizmo::Space::WORLD ? uf::gizmo::Space::LOCAL : uf::gizmo::Space::WORLD;
-		ImGui::SameLine( 0, 24 );
-		if ( ImGui::Button( FMT_FORMAT( "Selection: {}###look", ::nameOf( ::look ) ).c_str() ) ) ::look = ::look == Look::SHAPE ? Look::OUTLINE : ::look == Look::OUTLINE ? Look::BOTH : Look::SHAPE;
-		if ( ImGui::IsItemHovered() ) ImGui::SetTooltip( "How what is selected is shown: its shape, a line round it, or both" );
-		const char* hint = "F1 leaves";
-		ImGui::SameLine( ImGui::GetWindowWidth() - ImGui::CalcTextSize( hint ).x - ImGui::GetStyle().WindowPadding.x );
-		ImGui::TextDisabled( "%s", hint );
-		::BAR = ImGui::GetWindowHeight();
-		ImGui::End();
+		if ( auto* p = ::widget( "found" ) ) p->on( "change", [chooseUid]( uf::gui::Panel& list, const uf::gui::Event& ) { chooseUid( list.get( "value" ).as<size_t>( 0 ) ); } );
+	}
+	void syncGui() {
+		if ( !::gui ) ::buildGui();
+		::syncBar();
+		::syncOutline();
+		::syncInspector();
 	}
 
 	uf::stl::string status() {
 		const auto eye = uf::editor::transformOf( ::orbit ).position;
 		auto* chosen = ::selection();
 		return FMT_FORMAT( "editing={} paused={} steps={} sim={:.3f} eye={:.2f},{:.2f},{:.2f} pivot={:.2f},{:.2f},{:.2f} yaw={:.1f} pitch={:.1f} distance={:.2f} unsaved={} undo={} redo={} gizmo={}{} hovered={} held={} look={} outlined={} selected={}:{}", uf::editor::editing(), uf::physics::time::paused, uf::physics::time::steps, uf::physics::time::current,
-			eye.x, eye.y, eye.z, ::orbit.pivot.x, ::orbit.pivot.y, ::orbit.pivot.z, ::orbit.yaw * 180.0f / PI, ::orbit.pitch * 180.0f / PI, ::orbit.distance, ::edits.size(), ::undos.size(), ::redos.size(), ::gizmo.mode == uf::gizmo::Mode::MOVE ? "move" : ::gizmo.mode == uf::gizmo::Mode::TURN ? "rotate" : "scale", ::gizmo.space == uf::gizmo::Space::WORLD ? "" : ",local", ::gizmo.hovered, chosen && uf::graph::nodeOf( *chosen ) && uf::graph::nodeOf( *chosen )->holding, ::nameOf( ::look ), ::outlined, chosen ? chosen->getUid() : 0, chosen ? chosen->getName() : uf::stl::string( "" ) );
+			eye.x, eye.y, eye.z, ::orbit.pivot.x, ::orbit.pivot.y, ::orbit.pivot.z, ::orbit.yaw * 180.0f / PI, ::orbit.pitch * 180.0f / PI, ::orbit.distance, ::edits.size() + ::structure.size(), ::undos.size(), ::redos.size(), ::gizmo.mode == uf::gizmo::Mode::MOVE ? "move" : ::gizmo.mode == uf::gizmo::Mode::TURN ? "rotate" : "scale", ::gizmo.space == uf::gizmo::Space::WORLD ? "" : ",local", ::gizmo.hovered, chosen && uf::graph::nodeOf( *chosen ) && uf::graph::nodeOf( *chosen )->holding, ::nameOf( ::look ), ::outlined, chosen ? chosen->getUid() : 0, chosen ? chosen->getName() : uf::stl::string( "" ) );
 	}
 }
 
@@ -1156,7 +1600,7 @@ void uf::editor::open( bool on ) {
 		::outlined = ::outline( NULL );
 		uf::physics::time::paused = false;
 		uf::physics::time::steps = 0;
-		--ext::imgui::menus;
+		if ( ::gui ) uf::gui::detach( *::gui );
 		return;
 	}
 	if ( uf::scene::scenes.empty() ) return;
@@ -1190,18 +1634,13 @@ void uf::editor::open( bool on ) {
 	::looking = ::entity;
 	uf::physics::time::paused = true;
 	uf::physics::time::steps = 0;
-	++ext::imgui::menus;
+	::syncGui();
+	uf::gui::attach( *::gui );
 }
 
 void uf::editor::initialize() {
 	::lookOf( uf::config["engine"]["editor"]["selection"].as<uf::stl::string>( ::nameOf( ::look ) ) );
-	uf::hooks.addHook( "gui:IMGUI.tick", [](){
-		if ( !uf::editor::editing() || uf::scene::scenes.empty() ) return;
-		::bar();
-		::tree();
-		::inspector();
-	});
-	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | undo | redo (Ctrl+Z, Ctrl+Y) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const uf::stl::string verb = arguments.empty() ? "" : arguments[0];
 		if ( verb == "on" || verb == "off" || verb == "toggle" ) uf::editor::open( verb == "toggle" ? !uf::editor::editing() : verb == "on" );
 		else if ( !verb.empty() && !uf::editor::editing() ) return "error: not editing (editor on)";
@@ -1248,6 +1687,21 @@ void uf::editor::initialize() {
 		}
 		else if ( verb == "selection" ) { if ( arguments.size() < 2 || !::lookOf( arguments[1] ) ) return "invalid invocation: editor selection shape|outline|both"; }
 		else if ( verb == "save" ) return ( ::saveStatus = ::save() );
+		else if ( verb == "add" && arguments.size() >= 2 ) {
+			// one of engine.editor.add's by its name, or a file
+			const auto list = uf::config["engine"]["editor"]["add"];
+			uf::stl::string name;
+			for ( size_t i = 1; i < arguments.size(); ++i ) name += ( name.empty() ? "" : " " ) + arguments[i];
+			ext::json::Value item;
+			if ( ext::json::isArray( list ) ) ext::json::forEach( list, [&]( const ext::json::Value& entry ) { if ( entry["name"].as<uf::stl::string>( "" ) == name ) item = entry; } );
+			if ( ext::json::isNull( item ) ) item["file"] = name;
+			return ( ::saveStatus = ::addTemplate( item ) );
+		}
+		else if ( verb == "duplicate" || verb == "delete" ) {
+			auto* chosen = ::selection();
+			if ( !chosen ) return "error: nothing selected";
+			return ( ::saveStatus = verb == "duplicate" ? ::duplicate( *chosen ) : ::discard( *chosen ) );
+		}
 		else if ( verb == "undo" || verb == "redo" ) ::step( verb == "undo" );
 		else if ( verb == "get" || verb == "set" || verb == "revert" ) {
 			auto* chosen = ::selection();
@@ -1282,6 +1736,11 @@ void uf::editor::initialize() {
 		return ::status();
 	});
 }
+void uf::editor::early() {
+	auto now = std::move( ::early );
+	::early.clear();
+	for ( auto& what : now ) what();
+}
 void uf::editor::tick() {
 	if ( ::pressed( uf::inputs::kbm::states::F1 ) && uf::editor::enabled ) uf::editor::open( !uf::editor::editing() );
 	if ( !uf::editor::editing() ) return;
@@ -1293,6 +1752,7 @@ void uf::editor::tick() {
 	::grid();
 	::marks();
 	::drawSkeleton();
+	::syncGui();
 	// the handles over the selection, in the Gui's pixels
 	if ( auto* chosen = ::selection(); chosen && chosen->hasComponent<pod::Transform<>>() ) {
 		const auto size = ::viewport();
@@ -1303,12 +1763,14 @@ void uf::editor::terminate() {
 	uf::editor::open( false );
 	delete ::entity;
 	::entity = NULL;
+	if ( ::gui ) { uf::gui::detach( *::gui ); delete ::gui->panel; ::gui->panel = NULL; delete ::gui; ::gui = NULL; }
 }
 #else
 bool uf::editor::editing() { return false; }
 uf::Object* uf::editor::camera() { return NULL; }
 void uf::editor::open( bool ) {}
 void uf::editor::initialize() {}
+void uf::editor::early() {}
 void uf::editor::tick() {}
 void uf::editor::terminate() {}
 #endif

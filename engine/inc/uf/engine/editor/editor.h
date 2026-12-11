@@ -6,6 +6,7 @@
 #include <uf/engine/entity/entity.h>
 #include <uf/utils/memory/vector.h>
 #include <uf/ext/json/json.h>
+#include <functional>
 
 namespace uf {
 	// the scene editor: the running game with panels over it (imgui), its own camera, the simulation paused (F1, or `editor`)
@@ -31,11 +32,15 @@ namespace uf {
 
 		// sets the value at `path` in a JSON file's text where it is written (its comments, layout and the rest kept), adding the keys that are missing; false when it is not an object on the way
 		bool UF_API patch( uf::stl::string& text, const uf::stl::vector<uf::stl::string>& path, const uf::stl::string& value );
+		// an array's: a value added after its last (the array made where there is none), and the first that `which` says taken out with its comma and its line
+		bool UF_API append( uf::stl::string& text, const uf::stl::vector<uf::stl::string>& path, const uf::stl::string& value );
+		bool UF_API erase( uf::stl::string& text, const uf::stl::vector<uf::stl::string>& path, const std::function<bool( const ext::json::Value& )>& which );
 		// a value on one line as the scene files write it ({ "a": [ 1, 2 ] }), a float as the float it is
 		uf::stl::string UF_API dump( const ext::json::Value& );
 
 		void UF_API initialize();
-		void UF_API tick(); // after the physics join, before imgui's frame
+		void UF_API early(); // at the start of a frame, before the scene's tick: what its keys asked for that takes entities out
+		void UF_API tick(); // after the physics join
 		void UF_API terminate();
 	}
 }

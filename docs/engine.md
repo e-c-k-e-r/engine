@@ -326,6 +326,8 @@ This system is responsible for binding behaviors to a named entity type, but use
 
 For the most part, this does handle allocation and garbage collection of entities.
 
+An entity taken out (`queueDeletion`) is released from its graph then, and freed by the GC at the end of the frame's tick: it must be taken out before the scene's tick (a script's, a console command's, a Gui's handler's), so the graph's buffers and the frame the renderer records leave it out. Taken out after it (the editor's keys are run at the start of the next frame for this: `uf::editor::early`), the GC frees buffers that frame still draws.
+
 ### `engine/engine/object/`
 
 This implements `uf::Object` and `uf::ObjectBehavior`, where an object extends upon an entity by implementing additional features, such as:
@@ -405,7 +407,7 @@ Enabled through the `gltf` compile feature flag, and flagged through `UF_USE_GLT
 
 This abstracts around the `Dear ImGui` library for a more-in-depth GUI system.
 
-It is kept for the editor's panels; nothing in a normal run uses it (the console and the frame's cost are drawn by the Gui's own immediate layer, `uf::gui`).
+Nothing uses it any more: the editor's panels, the console and the frame's cost are `uf::gui`'s (its panels and its immediate layer).
 
 Enabled through the `imgui` compile feature flag, and flagged through `UF_USE_IMGUI`.
 
