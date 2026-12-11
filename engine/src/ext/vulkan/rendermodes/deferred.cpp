@@ -14,6 +14,9 @@
 #include <uf/utils/camera/camera.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/io/fmt.h>
+#include <uf/utils/io/console.h>
+#include <cctype>
+#include <cstring>
 
 #include <uf/ext/vulkan/graphic.h>
 #include <uf/engine/graph/graph.h>
@@ -108,6 +111,66 @@ namespace {
 }
 
 #include "./transition.inl"
+
+namespace {
+	// a post pass's variable's attachment: imageColor, samplerDepthResolved, id: `color`, `depth_resolved`, `id`
+	uf::stl::string attachmentOf( const uf::stl::string& variable ) {
+		uf::stl::string name = variable;
+		for ( const uf::stl::string prefix : { "image", "sampler" } ) if ( name.size() > prefix.size() && name.starts_with( prefix ) && std::isupper( (unsigned char) name[prefix.size()] ) ) { name = name.substr( prefix.size() ); break; }
+		uf::stl::string out;
+		for ( size_t i = 0; i < name.size(); ++i ) {
+			const unsigned char c = name[i];
+			if ( std::isupper( c ) ) { if ( i > 0 ) out += '_'; out += (char) std::tolower( c ); } else out += (char) c;
+		}
+		return out;
+	}
+	// the graph's buffer a post pass's variable names (a storage buffer by its name, a uniform by its type's)
+	ext::vulkan::Buffer* graphBufferOf( pod::Graph::Storage& storage, const uf::stl::string& name ) {
+		using B = decltype( storage.buffers );
+		static const struct { const char* name; ext::vulkan::Buffer B::* buffer; } known[] = {
+			{ "Camera", &B::camera }, { "SceneTime", &B::time },
+			{ "drawCommands", &B::drawCommands }, { "instances", &B::instance }, { "addresses", &B::addresses }, { "objects", &B::object },
+			{ "materials", &B::material }, { "textures", &B::texture }, { "lights", &B::light }, { "joints", &B::joint }, { "jointsPrevious", &B::jointPrevious },
+		};
+		for ( const auto& k : known ) if ( name == k.name ) return &( storage.buffers.*k.buffer );
+		return NULL;
+	}
+	// a shader's bindings of the first set as its sets are written (in this order, each kind from its own list), with the names of their variables
+	struct Binding { VkDescriptorType type; uf::stl::string name; };
+	uf::stl::vector<Binding> bindingsOf( const ext::vulkan::Shader& shader ) {
+		uf::stl::vector<Binding> bindings;
+		auto it = shader.descriptorSetLayoutBindings.find( 0 );
+		if ( it == shader.descriptorSetLayoutBindings.end() ) return bindings;
+		for ( const auto& layout : it->second ) {
+			auto& binding = bindings.emplace_back( Binding{ layout.descriptorType, "" } );
+			for ( const auto* definitions : { &shader.metadata.definitions.textures, &shader.metadata.definitions.uniforms, &shader.metadata.definitions.storage } ) {
+				for ( const auto& [ name, definition ] : *definitions ) if ( definition.set == 0 && definition.binding == layout.binding ) { binding.name = name; break; }
+				if ( !binding.name.empty() ) break;
+			}
+		}
+		return bindings;
+	}
+	// a uniform's bytes from a post pass's params: by the names of its members (a number, a bool, or an array of them for a vector or an array)
+	void flatten( const ext::json::Value& value, uf::stl::vector<double>& values ) {
+		if ( value.is_array() ) { for ( size_t i = 0; i < value.size(); ++i ) ::flatten( value[i], values ); return; }
+		if ( value.is_boolean() ) values.emplace_back( value.get<bool>() ? 1.0 : 0.0 );
+		else if ( value.is_number() ) values.emplace_back( value.get<double>() );
+	}
+	void pack( const ext::vulkan::Shader::Metadata::Definition& definition, const ext::json::Value& params, uf::stl::vector<uint8_t>& bytes ) {
+		uf::stl::vector<double> values;
+		for ( const auto& member : definition.members ) {
+			if ( !member.kind || !params.is_object() || !params.contains( member.name ) ) continue;
+			values.clear();
+			::flatten( params[member.name], values );
+			for ( size_t i = 0; i < values.size() && i < size_t( member.count ) * member.components; ++i ) {
+				const size_t at = member.offset + ( i / member.components ) * member.stride + ( i % member.components ) * 4;
+				if ( at + 4 > bytes.size() ) break;
+				const float f = (float) values[i]; const int32_t s = (int32_t) values[i]; const uint32_t u = (uint32_t) values[i];
+				std::memcpy( &bytes[at], member.kind == 'f' ? (const void*) &f : member.kind == 'i' ? (const void*) &s : (const void*) &u, 4 );
+			}
+		}
+	}
+}
 
 const uf::stl::string ext::vulkan::DeferredRenderMode::getType() const {
 	return "Deferred";
@@ -558,6 +621,45 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			::postprocesses::depthPyramid.atomicCounter.initialize( (const void*) nullptr, sizeof(::AtomicCounter) * 1, uf::renderer::enums::Buffer::STORAGE | VK_BUFFER_USAGE_TRANSFER_DST_BIT  );
 			shader.aliasBuffer("atomicCounterDepth", ::postprocesses::depthPyramid.atomicCounter);
 		}
+
+		// the post passes: the renderer's, then the scene's
+		posts.clear();
+		for ( const ext::json::Value* list : { &uf::config["engine"]["ext"]["vulkan"]["post"], &metadata.json["post"] } ) if ( list->is_array() ) for ( size_t i = 0; i < list->size(); ++i ) {
+			const auto& entry = (*list)[i];
+			if ( !entry.is_object() || !entry.contains( "name" ) ) continue;
+			const auto name = entry["name"].as<uf::stl::string>( "" );
+			auto* post = this->post( name );
+			if ( !post ) { post = &posts.emplace_back(); post->name = name; }
+			if ( entry.contains( "shader" ) ) post->shader = entry["shader"].as<uf::stl::string>( post->shader );
+			if ( entry.contains( "stage" ) ) post->stage = entry["stage"].as<uf::stl::string>( post->stage );
+			if ( entry.contains( "enabled" ) ) post->enabled = entry["enabled"].as<bool>( post->enabled );
+			if ( entry.contains( "params" ) && entry["params"].is_object() ) for ( const auto& [ key, value ] : entry["params"].items() ) post->params[key] = value;
+		}
+		for ( auto& post : posts ) {
+			const auto filename = uf::io::resolveURI( post.shader.starts_with( "/" ) ? uf::io::root + post.shader : post.shader );
+			if ( post.stage != "lit" && post.stage != "final" ) { UF_MSG_ERROR( "post {}: no stage {} (lit, final)", post.name, post.stage ); continue; }
+			if ( !uf::io::exists( filename ) ) { UF_MSG_ERROR( "post {}: no shader at {}", post.name, filename ); continue; }
+			const auto pipeline = "post-" + post.name;
+			blitter.material.attachShader( filename, uf::renderer::enums::Shader::COMPUTE, pipeline );
+			auto& shader = blitter.material.getShader( "compute", pipeline );
+			post.usable = true;
+			for ( const auto& binding : ::bindingsOf( shader ) ) switch ( binding.type ) {
+				case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+				case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+				case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
+					const auto attachment = ::attachmentOf( binding.name );
+					if ( !this->hasAttachment( attachment ) ) { UF_MSG_ERROR( "post {}: {} is no attachment ({})", post.name, binding.name, attachment ); post.usable = false; break; }
+					// (the geometry's are multisampled with MSAA, a pass reads them as one sample each)
+					if ( this->getAttachment( attachment ).descriptor.samples > 1 ) { UF_MSG_ERROR( "post {}: {} is multisampled", post.name, attachment ); post.usable = false; break; }
+					shader.aliasAttachment( attachment, this, binding.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED );
+				} break;
+				case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+				case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+				case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+				case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: break; // (the graph's are bound when it is built)
+				default: UF_MSG_ERROR( "post {}: {} is of a kind it cannot be given", post.name, binding.name ); post.usable = false; break;
+			}
+		}
 	#if UF_USE_OPENVR
 		if ( ext::openvr::enabled ) {
 			uf::stl::string vertexShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/display/vr/stereo.vert.spv");
@@ -569,6 +671,32 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			shader.aliasAttachment("output", this);
 		}
 	#endif
+	}
+
+	static bool registered = false;
+	if ( !registered ) {
+		registered = true;
+		uf::console::registerCommand( "post", "The post passes (`engine.ext.vulkan.post`, a scene's `post`): `post` (each: its stage, whether it is on), `post <name> on|off`, `post <name> set <member> <json>`", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+			if ( !ext::vulkan::hasRenderMode( "", true ) || ext::vulkan::getRenderMode( "", true ).getType() != "Deferred" ) return "error: no deferred render mode";
+			auto& mode = (ext::vulkan::DeferredRenderMode&) ext::vulkan::getRenderMode( "", true );
+			if ( arguments.empty() || arguments[0].empty() ) {
+				uf::stl::string out;
+				for ( const auto& post : mode.posts ) out += FMT_FORMAT( "{}{} ({}, {}{}) {}", out.empty() ? "" : "\n", post.name, post.stage, post.enabled ? "on" : "off", post.usable ? "" : ", unusable", ext::json::encode( post.params ) );
+				return out.empty() ? "none" : out;
+			}
+			if ( !mode.post( arguments[0] ) ) return "error: no post pass " + arguments[0];
+			if ( arguments.size() >= 2 && ( arguments[1] == "on" || arguments[1] == "off" ) ) { mode.postEnable( arguments[0], arguments[1] == "on" ); return arguments[0] + " " + arguments[1]; }
+			if ( arguments.size() >= 4 && arguments[1] == "set" ) {
+				uf::stl::string text;
+				for ( size_t i = 3; i < arguments.size(); ++i ) text += ( i > 3 ? " " : "" ) + arguments[i];
+				if ( !ext::json::Value::accept( text ) ) return "error: not JSON: " + text;
+				ext::json::Value value;
+				ext::json::decode( value, text );
+				mode.postSet( arguments[0], arguments[2], value );
+				return arguments[0] + " " + arguments[2] + " = " + ext::json::encode( value );
+			}
+			return "invalid invocation: post | post <name> on|off | post <name> set <member> <json>";
+		});
 	}
 
 	this->build(true);
@@ -686,6 +814,21 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		uf::graph::aliasBuffers( shader, storage, true );
 	}
 
+	// a post pass's buffers: the graph's it names, its own uniforms (each in its place, the sets take them in order)
+	for ( auto& post : posts ) {
+		if ( !post.usable ) continue;
+		auto& shader = blitter.material.getShader( "compute", "post-" + post.name );
+		shader.metadata.aliases.buffers.clear();
+		for ( const auto& binding : ::bindingsOf( shader ) ) {
+			const bool uniform = binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+			if ( !uniform && binding.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && binding.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC ) continue;
+			if ( auto* buffer = ::graphBufferOf( storage, binding.name ) ) shader.aliasBuffer( binding.name, *buffer );
+			else if ( uniform && shader.hasUniform( binding.name ) ) shader.aliasBuffer( binding.name, shader.getUniformBuffer( binding.name ) );
+			else { UF_MSG_ERROR( "post {}: {} is no buffer it can be given", post.name, binding.name ); post.usable = false; break; }
+		}
+		post.writes = ext::vulkan::swapchain.buffers;
+	}
+
 	// (re)initialize pipelines
 	{
 		ext::vulkan::GraphicDescriptor descriptor = blitter.descriptor;
@@ -777,6 +920,14 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		if ( settings::pipelines::occlusion ) {
 			descriptor.aux = mips;
 			descriptor.pipeline = "depth-pyramid";
+			descriptor.subpass = 0;
+			descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
+			blitter.update( descriptor );
+		}
+
+		for ( const auto& post : posts ) if ( post.usable ) {
+			descriptor.aux = {};
+			descriptor.pipeline = "post-" + post.name;
 			descriptor.subpass = 0;
 			descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
 			blitter.update( descriptor );
@@ -884,6 +1035,38 @@ void ext::vulkan::DeferredRenderMode::tick() {
 	if ( rebuild && blitter.initialized ) {
 		this->build( resized );
 	}
+
+	// a post pass's params into its uniforms, one frame's each tick until each frame's has them
+	for ( auto& post : posts ) {
+		if ( !post.usable || !post.enabled || post.writes == 0 ) continue;
+		auto& shader = blitter.material.getShader( "compute", "post-" + post.name );
+		for ( const auto& [ name, definition ] : shader.metadata.definitions.uniforms ) {
+			if ( ::graphBufferOf( storage, name ) ) continue;
+			uf::stl::vector<uint8_t> bytes( definition.size, 0 );
+			::pack( definition, post.params, bytes );
+			shader.updateBuffer( (const void*) bytes.data(), bytes.size(), shader.getUniformBuffer( name ) );
+		}
+		--post.writes;
+	}
+}
+
+ext::vulkan::DeferredRenderMode::Post* ext::vulkan::DeferredRenderMode::post( const uf::stl::string& name ) {
+	for ( auto& post : posts ) if ( post.name == name ) return &post;
+	return NULL;
+}
+void ext::vulkan::DeferredRenderMode::postEnable( const uf::stl::string& name, bool enabled ) {
+	auto* post = this->post( name );
+	if ( !post || post->enabled == enabled ) return;
+	post->enabled = enabled;
+	post->writes = ext::vulkan::swapchain.buffers;
+	this->rerecord = true;
+}
+void ext::vulkan::DeferredRenderMode::postSet( const uf::stl::string& name, const uf::stl::string& key, const ext::json::Value& value ) {
+	auto* post = this->post( name );
+	if ( !post ) return;
+	if ( post->params.is_object() && post->params.contains( key ) && post->params[key] == value ) return;
+	post->params[key] = value;
+	post->writes = ext::vulkan::swapchain.buffers;
 }
 void ext::vulkan::DeferredRenderMode::render() {
 	if ( this->commands.container().empty() ) return;
@@ -1000,6 +1183,31 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 		}
 	}
 	bool shouldRecord = true; // ( settings::pipelines::rt && !uf::config["engine"]["scenes"]["rt"]["full"].as<bool>() ) || !settings::pipelines::rt;
+	// the post passes of a stage, in their order
+	const auto recordPosts = [&]( VkCommandBuffer commandBuffer, size_t frame, const uf::stl::string& stage ) {
+		bool any = false;
+		for ( const auto& post : posts ) {
+			const auto pipeline = "post-" + post.name;
+			if ( !post.usable || !post.enabled || post.stage != stage || !blitter.material.hasShader( "compute", pipeline ) ) continue;
+			auto& shader = blitter.material.getShader( "compute", pipeline );
+			ext::vulkan::GraphicDescriptor descriptor = blitter.descriptor;
+			descriptor.renderMode = "";
+			descriptor.pipeline = pipeline;
+			descriptor.bind.width = width;
+			descriptor.bind.height = height;
+			descriptor.bind.depth = metadata.eyes;
+			descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
+			descriptor.subpass = 0;
+
+			::computeBarrier( commandBuffer );
+			device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, FMT_FORMAT( "post[{}]", post.name ) );
+			::transitionAttachmentsTo( this, shader, commandBuffer, frame );
+			blitter.record( commandBuffer, descriptor );
+			::transitionAttachmentsFrom( this, shader, commandBuffer, frame );
+			any = true;
+		}
+		if ( any ) this->gpuMark( commandBuffer, frame, stage == "lit" ? "post lit" : "post final" );
+	};
 	for (size_t frame = 0; frame < commands.size(); ++frame) {
 		auto commandBuffer = commands[frame];
 		VK_CHECK_RESULT( vkBeginCommandBuffer(commandBuffer, &cmdBufInfo) );
@@ -1406,6 +1614,8 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				vkCmdEndRenderPass(commandBuffer);
 			}
 
+			recordPosts( commandBuffer, frame, "lit" );
+
 			if ( settings::pipelines::bloom && blitter.material.hasShader("compute", "bloom-down") ) {
 				auto& shader = blitter.material.getShader("compute", "bloom-down");
 				auto mips = uf::vector::mips( pod::Vector2ui{ width, height } );
@@ -1601,6 +1811,8 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				::transitionAttachmentsFrom( this, shader, commandBuffer, frame );
 				this->gpuMark( commandBuffer, frame, "dof up" );
 			}
+
+			recordPosts( commandBuffer, frame, "final" );
 
 			// post-renderpass commands
 			VK_COMMAND_BUFFER_CALLBACK( CALLBACK_END, commandBuffer, frame, {

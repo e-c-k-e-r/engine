@@ -52,6 +52,16 @@ namespace ext {
 					uint32_t size = 0;
 				//	 int32_t buffer = -1;
 					ext::vulkan::enums::Image::viewType_t type{};
+					// a uniform's: where each of its members is, to be written by name
+					struct Member {
+						uf::stl::string name = "";
+						uint32_t offset = 0;
+						uint32_t components = 1; // a vector's, a matrix's (its columns', each 16 bytes on)
+						uint32_t count = 1; // an array's elements,
+						uint32_t stride = 0; // this far apart
+						char kind = 0; // 'f', 'i', 'u' (a struct's: 0, not written)
+					};
+					uf::stl::vector<Member> members;
 				};
 				struct Definitions {
 					// unused?

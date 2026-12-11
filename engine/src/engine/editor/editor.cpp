@@ -16,8 +16,12 @@
 #include <uf/utils/math/physics/draw.h>
 #include <uf/utils/io/vfs.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/ext.h>
 #include "../ext/gui/behavior.h"
 #include <uf/ext/imgui/imgui.h>
+#if UF_USE_VULKAN
+	#include <uf/ext/vulkan/rendermodes/deferred.h>
+#endif
 
 #include <atomic>
 #include <cmath>
@@ -522,15 +526,65 @@ namespace {
 		}
 	}
 
-	// the bodiless things' marks, and what is selected: its body's bounds, or a bigger mark
+	// how what is selected is shown (`engine.editor.selection`): its shape (`volume`), a line round its pixels (the renderer's `outline` post pass), or both
+	enum class Look : uint8_t { SHAPE, OUTLINE, BOTH } look = Look::OUTLINE;
+	const char* nameOf( Look look ) { return look == Look::SHAPE ? "shape" : look == Look::OUTLINE ? "outline" : "both"; }
+	bool lookOf( const uf::stl::string& name ) {
+		for ( auto l : { Look::SHAPE, Look::OUTLINE, Look::BOTH } ) if ( name == ::nameOf( l ) ) { ::look = l; return true; }
+		return false;
+	}
+	// the objects that draw an entity and what is under it (the graph's: an instance's object), as many as the pass takes
+	void objectsOf( uf::Object& entity, uf::stl::vector<uint32_t>& objects, size_t depth = 0 ) {
+		const auto add = [&]( const pod::Node& node ) {
+			if ( node.mesh < 0 || node.object < 0 || objects.size() >= 64 ) return;
+			if ( std::find( objects.begin(), objects.end(), (uint32_t) node.object ) == objects.end() ) objects.emplace_back( node.object );
+		};
+		if ( const auto* node = uf::graph::nodeOf( entity ) ) add( *node );
+		else if ( entity.hasComponent<pod::Graph>() ) for ( const auto& node : entity.getComponent<pod::Graph>().nodes ) add( node );
+		if ( depth < 8 ) for ( auto* child : entity.getChildren() ) ::objectsOf( *(uf::Object*) child, objects, depth + 1 );
+	}
+	size_t outlined = 0;
+	// the line round what is selected, if it is drawn with objects and the renderer has the pass; how many objects it is round
+	size_t outline( uf::Object* chosen ) {
+	#if UF_USE_VULKAN
+		if ( !uf::renderer::hasRenderMode( "", true ) || uf::renderer::getRenderMode( "", true ).getType() != "Deferred" ) return 0;
+		auto& mode = (uf::renderer::DeferredRenderMode&) uf::renderer::getRenderMode( "", true );
+		const auto* post = mode.post( "outline" );
+		if ( !post || !post->usable ) return 0;
+		uf::stl::vector<uint32_t> objects;
+		if ( chosen && ::look != Look::SHAPE ) ::objectsOf( *chosen, objects );
+		if ( !objects.empty() ) {
+			ext::json::Value selected, count, scale, exposure, gamma;
+			for ( auto object : objects ) selected.emplace_back( object );
+			count = (uint64_t) objects.size();
+			scale = uf::gui::scale();
+			// (it is drawn before the tonemap and the gamma: its colour is undone through them)
+			auto& light = uf::scene::getCurrentScene().getComponent<uf::Serializer>()["light"];
+			exposure = light["exposure"].as<float>( 1.0f );
+			gamma = light["gamma"].as<float>( 1.0f );
+			mode.postSet( "outline", "selected", selected );
+			mode.postSet( "outline", "count", count );
+			mode.postSet( "outline", "scale", scale );
+			mode.postSet( "outline", "exposure", exposure );
+			mode.postSet( "outline", "gamma", gamma );
+		}
+		mode.postEnable( "outline", !objects.empty() );
+		return objects.size();
+	#else
+		return 0;
+	#endif
+	}
+
+	// the bodiless things' marks, and what is selected: its shape (a body's, its meshes' boxes, a bigger mark) unless a line is round it
 	void marks() {
 		const pod::Vector4f orange = { 1.0f, 0.55f, 0.1f, 1 };
 		auto* chosen = ::selection();
 		::bodiless( [&]( uf::Object& object, const pod::Vector3f& position ) {
 			if ( &object != chosen ) ::cross( position, 5.0f, { 0.6f, 0.6f, 0.65f, 1 } );
 		});
+		::outlined = ::outline( chosen );
 		if ( !chosen ) return;
-		::volume( *chosen, orange );
+		if ( ::look != Look::OUTLINE || ::outlined == 0 ) ::volume( *chosen, orange );
 		::constraintsOf( *chosen );
 	}
 
@@ -1074,6 +1128,9 @@ namespace {
 			ImGui::SameLine();
 		}
 		if ( ImGui::Button( ::gizmo.space == uf::gizmo::Space::WORLD ? "World" : "Local" ) ) ::gizmo.space = ::gizmo.space == uf::gizmo::Space::WORLD ? uf::gizmo::Space::LOCAL : uf::gizmo::Space::WORLD;
+		ImGui::SameLine( 0, 24 );
+		if ( ImGui::Button( FMT_FORMAT( "Selection: {}###look", ::nameOf( ::look ) ).c_str() ) ) ::look = ::look == Look::SHAPE ? Look::OUTLINE : ::look == Look::OUTLINE ? Look::BOTH : Look::SHAPE;
+		if ( ImGui::IsItemHovered() ) ImGui::SetTooltip( "How what is selected is shown: its shape, a line round it, or both" );
 		const char* hint = "F1 leaves";
 		ImGui::SameLine( ImGui::GetWindowWidth() - ImGui::CalcTextSize( hint ).x - ImGui::GetStyle().WindowPadding.x );
 		ImGui::TextDisabled( "%s", hint );
@@ -1084,8 +1141,8 @@ namespace {
 	uf::stl::string status() {
 		const auto eye = uf::editor::transformOf( ::orbit ).position;
 		auto* chosen = ::selection();
-		return FMT_FORMAT( "editing={} paused={} steps={} sim={:.3f} eye={:.2f},{:.2f},{:.2f} pivot={:.2f},{:.2f},{:.2f} yaw={:.1f} pitch={:.1f} distance={:.2f} unsaved={} undo={} redo={} gizmo={}{} hovered={} held={} selected={}:{}", uf::editor::editing(), uf::physics::time::paused, uf::physics::time::steps, uf::physics::time::current,
-			eye.x, eye.y, eye.z, ::orbit.pivot.x, ::orbit.pivot.y, ::orbit.pivot.z, ::orbit.yaw * 180.0f / PI, ::orbit.pitch * 180.0f / PI, ::orbit.distance, ::edits.size(), ::undos.size(), ::redos.size(), ::gizmo.mode == uf::gizmo::Mode::MOVE ? "move" : ::gizmo.mode == uf::gizmo::Mode::TURN ? "rotate" : "scale", ::gizmo.space == uf::gizmo::Space::WORLD ? "" : ",local", ::gizmo.hovered, chosen && uf::graph::nodeOf( *chosen ) && uf::graph::nodeOf( *chosen )->holding, chosen ? chosen->getUid() : 0, chosen ? chosen->getName() : uf::stl::string( "" ) );
+		return FMT_FORMAT( "editing={} paused={} steps={} sim={:.3f} eye={:.2f},{:.2f},{:.2f} pivot={:.2f},{:.2f},{:.2f} yaw={:.1f} pitch={:.1f} distance={:.2f} unsaved={} undo={} redo={} gizmo={}{} hovered={} held={} look={} outlined={} selected={}:{}", uf::editor::editing(), uf::physics::time::paused, uf::physics::time::steps, uf::physics::time::current,
+			eye.x, eye.y, eye.z, ::orbit.pivot.x, ::orbit.pivot.y, ::orbit.pivot.z, ::orbit.yaw * 180.0f / PI, ::orbit.pitch * 180.0f / PI, ::orbit.distance, ::edits.size(), ::undos.size(), ::redos.size(), ::gizmo.mode == uf::gizmo::Mode::MOVE ? "move" : ::gizmo.mode == uf::gizmo::Mode::TURN ? "rotate" : "scale", ::gizmo.space == uf::gizmo::Space::WORLD ? "" : ",local", ::gizmo.hovered, chosen && uf::graph::nodeOf( *chosen ) && uf::graph::nodeOf( *chosen )->holding, ::nameOf( ::look ), ::outlined, chosen ? chosen->getUid() : 0, chosen ? chosen->getName() : uf::stl::string( "" ) );
 	}
 }
 
@@ -1096,6 +1153,7 @@ void uf::editor::open( bool on ) {
 	if ( on == editing() ) return;
 	if ( !on ) {
 		::looking = NULL;
+		::outlined = ::outline( NULL );
 		uf::physics::time::paused = false;
 		uf::physics::time::steps = 0;
 		--ext::imgui::menus;
@@ -1136,13 +1194,14 @@ void uf::editor::open( bool on ) {
 }
 
 void uf::editor::initialize() {
+	::lookOf( uf::config["engine"]["editor"]["selection"].as<uf::stl::string>( ::nameOf( ::look ) ) );
 	uf::hooks.addHook( "gui:IMGUI.tick", [](){
 		if ( !uf::editor::editing() || uf::scene::scenes.empty() ) return;
 		::bar();
 		::tree();
 		::inspector();
 	});
-	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | undo | redo (Ctrl+Z, Ctrl+Y) | gizmo move|rotate|scale|world|local (the handles: W, E, R)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | undo | redo (Ctrl+Z, Ctrl+Y) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const uf::stl::string verb = arguments.empty() ? "" : arguments[0];
 		if ( verb == "on" || verb == "off" || verb == "toggle" ) uf::editor::open( verb == "toggle" ? !uf::editor::editing() : verb == "on" );
 		else if ( !verb.empty() && !uf::editor::editing() ) return "error: not editing (editor on)";
@@ -1187,6 +1246,7 @@ void uf::editor::initialize() {
 			else if ( what == "world" || what == "local" ) ::gizmo.space = what == "world" ? uf::gizmo::Space::WORLD : uf::gizmo::Space::LOCAL;
 			else return "invalid invocation: editor gizmo move|rotate|scale|world|local";
 		}
+		else if ( verb == "selection" ) { if ( arguments.size() < 2 || !::lookOf( arguments[1] ) ) return "invalid invocation: editor selection shape|outline|both"; }
 		else if ( verb == "save" ) return ( ::saveStatus = ::save() );
 		else if ( verb == "undo" || verb == "redo" ) ::step( verb == "undo" );
 		else if ( verb == "get" || verb == "set" || verb == "revert" ) {
@@ -1217,7 +1277,7 @@ void uf::editor::initialize() {
 			const auto size = ::viewport();
 			return FMT_FORMAT( "at {} {} ndc {:.3f} {:.3f} depth {:.4f}", (int) ( ( clip.x + 1.0f ) * 0.5f * size.x ), (int) ( ( clip.y + 1.0f ) * 0.5f * size.y ), clip.x, clip.y, clip.z );
 		}
-		else if ( !verb.empty() ) return "invalid invocation: editor [on|off|toggle] | play | pause | step [n] | view <side> | orbit <yaw> <pitch> | zoom <factor> | select <uid> | pick <x> <y> | project <uid> | frame | pivot <x> <y> <z> | get <path> | set <path> <json> | revert | save | undo | redo | gizmo move|rotate|scale|world|local";
+		else if ( !verb.empty() ) return "invalid invocation: editor [on|off|toggle] | play | pause | step [n] | view <side> | orbit <yaw> <pitch> | zoom <factor> | select <uid> | pick <x> <y> | project <uid> | frame | pivot <x> <y> <z> | get <path> | set <path> <json> | revert | save | undo | redo | gizmo move|rotate|scale|world|local | selection shape|outline|both";
 		if ( uf::editor::editing() ) ::place();
 		return ::status();
 	});

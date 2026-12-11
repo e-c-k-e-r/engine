@@ -77,7 +77,7 @@
 			"initial buffer elements": 128,
 			"storage mode": "scene"
 		},
-		"editor": { "enabled": false },
+		"editor": { "enabled": false, "selection": "outline" }, // selection: how what is selected is shown, "shape" (its body, its meshes' boxes), "outline" (the `outline` post pass), "both"
 		"gui": { "scale": "auto" }, // how big the Gui is: a number, or "auto" (the height over 1080); `gui scale`
 		"ext": {
 			"vulkan": {
@@ -143,6 +143,11 @@
 					"fsr": false,
 					"postProcess": false // "postProcess.chromab" // false
 				},
+				// compute shaders over the frame after a stage ("lit": shaded, before the bloom; "final": before the tonemap), in this order; a scene's `post` adds to them or changes the one of its name
+				// what a shader reads and writes is by its variables' names (imageColor, samplerId: the attachments `color`, `id`; instances, objects, ...: the graph's), `params` are its uniform's members; `post` in the console
+				"post": [
+					{ "name": "outline", "shader": "/shaders/display/post/outline.comp.spv", "stage": "final", "enabled": false, "params": { "colour": [ 1, 0.55, 0.1, 1 ], "width": 2, "exposure": 1, "gamma": 1 } } // the editor's selection (`editor.selection`)
+				],
 				"formats": {
 					"depth": "D32_SFLOAT",
 					"color": "R16G16B16A16_SFLOAT", // "R32G32B32A32_SFLOAT",

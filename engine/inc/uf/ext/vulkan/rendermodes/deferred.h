@@ -26,6 +26,22 @@ namespace ext {
 			std::chrono::steady_clock::time_point giStarted;
 			void giStart( const GraphicDescriptor& shading, const GraphicDescriptor& passes );
 			void giDone( bool succeeded );
+
+			// a compute shader over the frame, after its stage: `engine.ext.vulkan.post` and the scene's `post` (by name, a scene's changes the renderer's)
+			// what it reads and writes is by the names of its variables: an image is the attachment (imageColor, samplerId: `color`, `id`), a buffer the graph's (instances, objects, ...), a uniform's members are its `params`
+			struct Post {
+				uf::stl::string name = "";
+				uf::stl::string shader = "";
+				uf::stl::string stage = "final"; // "lit": the shaded frame before the bloom, "final": after the bloom and the dof, before the tonemap
+				bool enabled = true;
+				bool usable = false; // its shader is in and all it reads is there
+				ext::json::Value params;
+				uint8_t writes = 0; // frames whose uniforms are still to be written
+			};
+			uf::stl::vector<Post> posts;
+			Post* post( const uf::stl::string& name );
+			void postEnable( const uf::stl::string& name, bool );
+			void postSet( const uf::stl::string& name, const uf::stl::string& key, const ext::json::Value& );
 		};
 	}
 }

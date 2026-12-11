@@ -141,6 +141,10 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 
 			renderMode.blitter.descriptor.renderMode = "Swapchain";
 			renderMode.blitter.descriptor.subpass = 0;
+		#if UF_USE_VULKAN
+			// the scene's post passes (with the renderer's: see DeferredRenderMode::Post)
+			if ( metadataJson.contains( "post" ) ) renderMode.metadata.json["post"] = metadataJson["post"];
+		#endif
 		#if UF_USE_FFX_FSR || UF_USE_FFX_SDK
 			if ( uf::renderer::settings::pipelines::fsr ) {
 				auto mode = uf::string::lowercase( ext::fsr::preset );

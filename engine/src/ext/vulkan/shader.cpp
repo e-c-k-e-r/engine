@@ -548,6 +548,32 @@ void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl
 						.binding = binding,
 						.size = bufferSize,
 					};
+					auto& members = metadata.definitions.uniforms[name].members;
+					for ( uint32_t i = 0; i < base_type.member_types.size(); ++i ) {
+						auto& m = members.emplace_back();
+						m.name = comp.get_member_name( resource.base_type_id, i );
+						m.offset = comp.type_struct_member_offset( base_type, i );
+						// (Slang puts an array in a struct of it alone)
+						const spirv_cross::SPIRType* parent = &base_type;
+						uint32_t index = i;
+						while ( comp.get_type( parent->member_types[index] ).basetype == spirv_cross::SPIRType::BaseType::Struct && comp.get_type( parent->member_types[index] ).member_types.size() == 1 && comp.get_type( parent->member_types[index] ).array.empty() ) {
+							parent = &comp.get_type( parent->member_types[index] );
+							index = 0;
+							m.offset += comp.type_struct_member_offset( *parent, 0 );
+						}
+						const auto& member = comp.get_type( parent->member_types[index] );
+						m.components = member.vecsize * member.columns;
+						if ( !member.array.empty() ) {
+							m.count = member.array[0];
+							m.stride = comp.type_struct_member_array_stride( *parent, index );
+						}
+						switch ( member.basetype ) {
+							case spirv_cross::SPIRType::BaseType::Float: m.kind = 'f'; break;
+							case spirv_cross::SPIRType::BaseType::Int: m.kind = 'i'; break;
+							case spirv_cross::SPIRType::BaseType::UInt: case spirv_cross::SPIRType::BaseType::Boolean: m.kind = 'u'; break;
+							default: break;
+						}
+					}
 
 					if ( VK_UBO_USE_N_BUFFERS && IS_DYNAMIC(name) ) {
 						descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
