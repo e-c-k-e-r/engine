@@ -78,6 +78,7 @@
 			"storage mode": "scene"
 		},
 		"editor": { "enabled": false },
+		"gui": { "scale": "auto" }, // how big the Gui is: a number, or "auto" (the height over 1080); `gui scale`
 		"ext": {
 			"vulkan": {
 				"version": 1.3,

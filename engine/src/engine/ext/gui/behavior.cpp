@@ -7,6 +7,7 @@
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/userdata/userdata.h>
 #include <uf/utils/window/window.h>
+#include <uf/utils/window/payloads.h>
 #include <uf/utils/camera/camera.h>
 #include <uf/utils/mesh/mesh.h>
 #include <uf/utils/graphic/graphic.h>
@@ -257,6 +258,15 @@ void ext::GuiBehavior::initialize( uf::Object& self ) {
 	auto& scene = uf::scene::getCurrentScene();
 	
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+
+	// shown only while the player has control (a crosshair): not while the cursor is out, for a menu or the editor
+	if ( metadataJson["with control"].as<bool>( false ) ) this->addHook( "window:Mouse.CursorVisibility", [&]( pod::payloads::windowMouseCursorVisibility& payload ){
+		if ( !this->hasComponent<uf::Graphic>() ) return;
+		auto& graphic = this->getComponent<uf::Graphic>();
+		if ( graphic.process == !payload.mouse.visible ) return;
+		graphic.process = !payload.mouse.visible;
+		uf::renderer::states::rebuild = true;
+	});
 
 	this->addHook( "gui:Update.%UID%", [&](ext::payloads::GuiInitializationPayload& payload){
 		auto& graphic = this->getComponent<uf::Graphic>();

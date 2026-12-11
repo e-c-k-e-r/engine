@@ -542,7 +542,15 @@ namespace {
 				return FMT_FORMAT( "mouse at {} {}", position.x, position.y );
 			}
 
-			return "invalid invocation: mouse button <left|right|middle> down|up | mouse move <x> <y>";
+			// a look, for a frame: what a grabbed window's mouse moving dx, dy of its size gives
+			if ( mode == "look" ) {
+				const auto parts = uf::string::split( rest, " " );
+				if ( parts.size() < 2 ) return "invalid invocation: mouse look <dx> <dy>";
+				uf::inputs::look( { (float) std::atof( parts[0].c_str() ), (float) std::atof( parts[1].c_str() ) } );
+				return "looked";
+			}
+
+			return "invalid invocation: mouse button <left|right|middle> down|up | mouse move <x> <y> | mouse look <dx> <dy>";
 		});
 
 	#if UF_USE_LUA

@@ -4,6 +4,7 @@
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/text/graphic.h>
+#include <uf/engine/gui/gui.h>
 
 namespace impl {
 	struct Vertex {
@@ -259,7 +260,7 @@ void uf::debug::drawLines( float dt ) {
 		graphic.descriptor.renderTarget = 1; // "forward";
 		graphic.descriptor.topology = uf::renderer::enums::PrimitiveTopology::LINE_LIST;
 		graphic.descriptor.fill = uf::renderer::enums::PolygonMode::LINE;
-		graphic.descriptor.lineWidth = 2;
+		graphic.descriptor.lineWidth = std::max( 1.0f, std::round( 2.0f * uf::gui::scale() ) ); // (made with the scene's lines: a scale changed later is taken by the next scene)
 
 		uf::stl::string vertexShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/base/line/vert.spv");
 		uf::stl::string fragmentShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/base/line/frag.spv");

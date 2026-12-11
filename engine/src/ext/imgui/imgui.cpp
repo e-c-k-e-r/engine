@@ -8,6 +8,8 @@
 #include <uf/utils/window/payloads.h>
 #include <uf/utils/window/window.h>
 #include <uf/utils/io/inputs.h>
+#include <uf/utils/io/file.h>
+#include <uf/engine/gui/gui.h>
 
 #if UF_USE_VULKAN
 	#include <imgui/backends/imgui_impl_vulkan.h>
@@ -29,6 +31,30 @@ namespace {
 	bool initialized = false;
 	bool drawn = false; // the last frame had a menu's panels in it
 	const char typing = 0; // what has the keyboard while a text field does
+	float builtAt = 0.0f; // the Gui scale its font and style were made at
+
+	// the font made at the Gui scale (a TTF stays sharp; the built-in one is a 13 pixel bitmap), and the style's sizes with it
+	void fonts() {
+		const float scale = uf::gui::scale();
+		ImGuiIO& io = ImGui::GetIO();
+		io.Fonts->Clear();
+		// read through the engine's files (a path of its own is not one fopen knows), the atlas owns the copy
+		uf::stl::vector<uint8_t> bytes;
+		ImFontConfig config;
+		config.OversampleH = 2;
+		if ( uf::io::readAsBuffer( bytes, uf::io::root + "/fonts/consola.ttf" ) && !bytes.empty() ) {
+			void* data = IM_ALLOC( bytes.size() );
+			memcpy( data, bytes.data(), bytes.size() );
+			io.Fonts->AddFontFromMemoryTTF( data, (int) bytes.size(), std::round( 15.0f * scale ), &config );
+		} else {
+			config.SizePixels = std::round( 13.0f * scale );
+			io.Fonts->AddFontDefault( &config );
+		}
+		ImGui::GetStyle() = ImGuiStyle();
+		ImGui::StyleColorsDark();
+		ImGui::GetStyle().ScaleAllSizes( scale );
+		::builtAt = scale;
+	}
 
 	ImGuiKey keyOf( const uf::stl::string& name ) {
 		static const uf::stl::unordered_map<uf::stl::string, ImGuiKey> keys = {
@@ -165,6 +191,7 @@ void ext::imgui::initialize() {
 	io.IniFilename = nullptr;
 	io.BackendPlatformName = "uf"; // (fed by feed(), from the engine's input)
 
+	::fonts();
 	::initRenderer();
 
 	::initialized = true;
@@ -185,9 +212,11 @@ void ext::imgui::tick() {
 	// check if rendermode changed
 #if UF_USE_VULKAN
 	// (a render mode that was destroyed and made again can be where the old one was and have the render pass that one had, and what imgui had bound to the old one is not on it: the callback that draws is, which a new one never has)
-	if ( ::boundRenderMode != &renderMode || ::boundRenderPass != renderMode.renderTarget.renderPass || renderMode.commandBufferCallbacks.find( 0 ) == renderMode.commandBufferCallbacks.end() ) {
+	// (or the Gui scale changed: the font is made again, and its texture)
+	if ( ::boundRenderMode != &renderMode || ::boundRenderPass != renderMode.renderTarget.renderPass || renderMode.commandBufferCallbacks.find( 0 ) == renderMode.commandBufferCallbacks.end() || ::builtAt != uf::gui::scale() ) {
 		uf::renderer::synchronize(); // (the pipeline and the buffers it is about to destroy are in command buffers that may be executing)
 		::shutdownRenderer();
+		if ( ::builtAt != uf::gui::scale() ) ::fonts();
 		::initRenderer();
 	}
 #endif

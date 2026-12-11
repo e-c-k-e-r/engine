@@ -560,7 +560,12 @@ void uf::inputs::frame() {
 		uf::inputs::kbm::states::MouseWheel = 0.0f;
 	}
 }
+namespace {
+	bool looked = false;
+}
+void uf::inputs::look( const analog2_t& delta ) { uf::inputs::kbm::states::Mouse = delta; ::looked = true; }
 void uf::inputs::endFrame() {
+	if ( ::looked ) { uf::inputs::kbm::states::Mouse = {}; ::looked = false; }
 	if ( !::masked ) return;
 	::masked = false;
 	auto& keys = ::held();

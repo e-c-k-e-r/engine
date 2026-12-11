@@ -20,7 +20,10 @@ namespace uf {
 			bool mono = false; // the monospace font
 			float outline = 0.0f; // a dark edge, 0 to 1
 		};
-		pod::Vector2f UF_API screen();
+		// what a Gui pixel is of the screen's (1.33 lays a 1440 high screen out as a 1080 one, its text made at the size it is drawn): engine.gui.scale, a number or "auto" (the height over 1080), or `gui scale`
+		float UF_API scale();
+		void UF_API scale( float ); // 0: auto
+		pod::Vector2f UF_API screen(); // in Gui pixels
 		void UF_API rect( const pod::Vector4f& box, const pod::Vector4f& color ); // x, y, w, h
 		// from its top-left; returns the size it took
 		pod::Vector2f UF_API text( const pod::Vector2f& at, const uf::stl::string& string, const Style& style = {} );

@@ -1,6 +1,7 @@
 #include <uf/engine/gui/gui.h>
 #include <uf/utils/time/time.h>
 #include <uf/utils/io/console.h>
+#include <uf/engine/ext.h>
 
 #include <algorithm>
 #include <uf/utils/memory/map.h>
@@ -11,6 +12,7 @@ namespace {
 	std::function<uf::stl::string( const uf::stl::vector<uf::stl::string>& )> widgets;
 	uf::stl::vector<std::pair<uf::stl::string, std::function<void()>>> overlays;
 	double cardUntil = 0.0;
+	float fixedScale = 0.0f; // 0: auto
 	void releaseImmediate(); // the immediate layer's graphic
 
 	// rects, both fonts, an outline and a clipped block
@@ -46,6 +48,7 @@ void uf::gui::initialize() {
 	renderMode.metadata.name = "Gui";
 	renderMode.metadata.json["vr"] = true;
 	uf::renderer::addRenderMode( &renderMode, "Gui" );
+	if ( uf::config["engine"]["gui"]["scale"].is<float>() ) uf::gui::scale( uf::config["engine"]["gui"]["scale"].as<float>() );
 
 	uf::console::registerCommand( "perf", "The frame's and the threads' cost on screen (F3): `perf [off|on|timeline]`", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const auto& what = arguments.empty() ? uf::stl::string() : arguments[0];
@@ -53,12 +56,16 @@ void uf::gui::initialize() {
 		const char* names[] = { "off", "on", "timeline" };
 		return FMT_FORMAT( "perf {}", names[uf::gui::perf::shown()] );
 	});
-	uf::console::registerCommand( "gui", "The Gui: `gui card [seconds]` (a test card), `gui console [open|close|toggle]`, `gui` (the widgets that take the mouse), `gui move|click <x> <y>` (pixels, as the window would)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "gui", "The Gui: `gui scale [n|auto]`, `gui card [seconds]` (a test card), `gui console [open|close|toggle]`, `gui` (the widgets that take the mouse), `gui move|click <x> <y>` (pixels, as the window would)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		if ( !arguments.empty() && arguments[0] == "console" ) {
 			const auto& how = arguments.size() > 1 ? arguments[1] : uf::stl::string();
 			if ( how == "open" || how == "close" ) uf::gui::console::show( how == "open" );
 			else if ( how == "toggle" ) uf::gui::console::show( !uf::gui::console::opened() );
 			return uf::gui::console::opened() ? "the console is open" : "the console is closed";
+		}
+		if ( !arguments.empty() && arguments[0] == "scale" ) {
+			if ( arguments.size() > 1 ) uf::gui::scale( arguments[1] == "auto" ? 0.0f : (float) std::atof( arguments[1].c_str() ) );
+			return FMT_FORMAT( "scale {:.2f}{}", uf::gui::scale(), ::fixedScale > 0.0f ? "" : " (auto)" );
 		}
 		if ( !arguments.empty() && arguments[0] == "card" ) {
 			::cardUntil = uf::time::current + ( arguments.size() > 1 ? std::atof( arguments[1].c_str() ) : 10.0 );
@@ -99,7 +106,9 @@ void uf::gui::terminate() {
 }
 uf::renderer::RenderMode* uf::gui::renderMode() { return ::gui; }
 
-pod::Vector2f uf::gui::screen() { return { (float) uf::renderer::settings::width, (float) uf::renderer::settings::height }; }
+float uf::gui::scale() { return ::fixedScale > 0.0f ? ::fixedScale : std::max( 1.0f, (float) uf::renderer::settings::height / 1080.0f ); }
+void uf::gui::scale( float scale ) { ::fixedScale = std::max( 0.0f, scale ); }
+pod::Vector2f uf::gui::screen() { const float s = uf::gui::scale(); return { (float) uf::renderer::settings::width / s, (float) uf::renderer::settings::height / s }; }
 
 #if UF_USE_VULKAN && UF_USE_TRUETYPE
 #include <uf/engine/scene/scene.h>
@@ -172,7 +181,7 @@ namespace {
 		const int font = style.mono ? 1 : 0;
 		const auto& m = metricsOf( font );
 		const float scale = style.size / (float) FONTS[font].size;
-		const float line = uf::gui::lineHeight( style );
+		const float line = std::ceil( style.size * 1.25f );
 		const float cap = m.cap * scale;
 		const uint16_t pixels = style.outline <= 0.0f && style.size < BITMAP_BELOW ? (uint16_t) std::max( 6l, std::lround( style.size ) ) : 0;
 		const auto settings = settingsOf( font, pixels );
@@ -222,22 +231,29 @@ namespace {
 	void releaseImmediate() { delete ::immediate; ::immediate = NULL; }
 }
 
+// asked in Gui pixels, kept in the screen's (a glyph is made at the size it is drawn at)
+namespace {
+	uf::gui::Style scaled( const uf::gui::Style& style, float s ) { auto out = style; out.size *= s; return out; }
+}
 void uf::gui::rect( const pod::Vector4f& box, const pod::Vector4f& color ) {
 	if ( box.z <= 0.0f || box.w <= 0.0f || color.w <= 0.0f ) return;
+	const float s = uf::gui::scale();
 	std::lock_guard<std::mutex> lock( ::mutex );
-	Item item; item.box = box; item.color = color; item.clip = ::clipping;
+	Item item; item.box = box * s; item.color = color; item.clip = ::clipping;
 	::frame.emplace_back( item );
 }
 pod::Vector2f uf::gui::text( const pod::Vector2f& at, const uf::stl::string& string, const Style& style ) {
+	const float s = uf::gui::scale();
 	std::lock_guard<std::mutex> lock( ::mutex );
-	return ::layout( at, string, style, &::frame );
+	return ::layout( at * s, string, ::scaled( style, s ), &::frame ) / s;
 }
 pod::Vector2f uf::gui::measure( const uf::stl::string& string, const Style& style ) {
+	const float s = uf::gui::scale();
 	std::lock_guard<std::mutex> lock( ::mutex );
-	return ::layout( {}, string, style, NULL );
+	return ::layout( {}, string, ::scaled( style, s ), NULL ) / s;
 }
-float uf::gui::lineHeight( const Style& style ) { return std::ceil( style.size * 1.25f ); }
-void uf::gui::clip( const pod::Vector4f& box ) { std::lock_guard<std::mutex> lock( ::mutex ); ::clipping = box; }
+float uf::gui::lineHeight( const Style& style ) { const float s = uf::gui::scale(); return std::ceil( style.size * s * 1.25f ) / s; }
+void uf::gui::clip( const pod::Vector4f& box ) { const float s = uf::gui::scale(); std::lock_guard<std::mutex> lock( ::mutex ); ::clipping = box * s; }
 void uf::gui::unclip() { std::lock_guard<std::mutex> lock( ::mutex ); ::clipping = { 0, 0, -1, -1 }; }
 
 void uf::gui::flush() {
@@ -259,7 +275,7 @@ void uf::gui::flush() {
 	for ( const auto& [ key, boxes ] : wanted ) dirty = uf::glyph::generateAtlas( boxes, settingsOf( key.first, key.second ), ::atlas ) || dirty;
 	::seeded = true;
 
-	const auto size = uf::gui::screen();
+	const pod::Vector2f size = { (float) uf::renderer::settings::width, (float) uf::renderer::settings::height }; // (the items are in the screen's pixels)
 	uf::stl::vector<ImmediateVertex> vertices;
 	uf::stl::vector<uint32_t> indices;
 	vertices.reserve( items.size() * 4 ); indices.reserve( items.size() * 6 );

@@ -10,6 +10,7 @@
 #include <uf/utils/window/window.h>
 #include <uf/utils/renderer/renderer.h>
 #include <uf/utils/debug/draw.h>
+#include <uf/engine/gui/gui.h>
 #include <uf/utils/io/vfs.h>
 #include <uf/engine/graph/graph.h>
 #include "../ext/gui/behavior.h"
@@ -473,15 +474,18 @@ namespace {
 	}
 	uf::stl::string saveStatus;
 
-	const float BAR = 34.0f; // the bar's height
-	const float SIDE = 300.0f; // a panel's width to begin with
+	float BAR = 34.0f; // the bar's height, as it was last drawn
+	float side() { return 300.0f * uf::gui::scale(); } // a panel's width to begin with
+	// a panel is sized again when the Gui scale changes (until then it is as wide as it was dragged)
+	ImGuiCond sizing( float& at ) { const bool changed = at != uf::gui::scale(); at = uf::gui::scale(); return changed ? ImGuiCond_Always : ImGuiCond_FirstUseEver; }
 
 	// the scene's entities by parent, from the graph's snapshot (what is ticked and drawn)
 	void tree() {
 		auto& io = ImGui::GetIO();
 		ImGui::SetNextWindowPos( ImVec2( 0, BAR ), ImGuiCond_Always );
-		ImGui::SetNextWindowSize( ImVec2( SIDE, io.DisplaySize.y - BAR ), ImGuiCond_FirstUseEver );
-		ImGui::SetNextWindowSizeConstraints( ImVec2( 160, io.DisplaySize.y - BAR ), ImVec2( io.DisplaySize.x * 0.5f, io.DisplaySize.y - BAR ) );
+		static float sizedAt = 0.0f;
+		ImGui::SetNextWindowSize( ImVec2( ::side(), io.DisplaySize.y - BAR ), ::sizing( sizedAt ) );
+		ImGui::SetNextWindowSizeConstraints( ImVec2( 160 * uf::gui::scale(), io.DisplaySize.y - BAR ), ImVec2( io.DisplaySize.x * 0.5f, io.DisplaySize.y - BAR ) );
 		ImGui::Begin( "Scene", NULL, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings );
 		static uf::stl::string filter;
 		ImGui::SetNextItemWidth( -1 );
@@ -596,8 +600,9 @@ namespace {
 	void inspector() {
 		auto& io = ImGui::GetIO();
 		ImGui::SetNextWindowPos( ImVec2( io.DisplaySize.x, BAR ), ImGuiCond_Always, ImVec2( 1, 0 ) );
-		ImGui::SetNextWindowSize( ImVec2( SIDE + 40, io.DisplaySize.y - BAR ), ImGuiCond_FirstUseEver );
-		ImGui::SetNextWindowSizeConstraints( ImVec2( 200, io.DisplaySize.y - BAR ), ImVec2( io.DisplaySize.x * 0.5f, io.DisplaySize.y - BAR ) );
+		static float sizedAt = 0.0f;
+		ImGui::SetNextWindowSize( ImVec2( ::side() * 1.15f, io.DisplaySize.y - BAR ), ::sizing( sizedAt ) );
+		ImGui::SetNextWindowSizeConstraints( ImVec2( 200 * uf::gui::scale(), io.DisplaySize.y - BAR ), ImVec2( io.DisplaySize.x * 0.5f, io.DisplaySize.y - BAR ) );
 		ImGui::Begin( "Inspector", NULL, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings );
 		auto* chosen = ::selection();
 		if ( !chosen ) {
@@ -684,6 +689,7 @@ namespace {
 		const char* hint = "F1 leaves";
 		ImGui::SameLine( ImGui::GetWindowWidth() - ImGui::CalcTextSize( hint ).x - ImGui::GetStyle().WindowPadding.x );
 		ImGui::TextDisabled( "%s", hint );
+		::BAR = ImGui::GetWindowHeight();
 		ImGui::End();
 	}
 

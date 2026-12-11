@@ -105,7 +105,7 @@ void ext::PlayerCameraBehavior::tick( uf::Object& self ) {
 	if ( this->hasComponent<ext::PlayerInputBehavior::Metadata>() ) {
 		auto& input = this->getComponent<ext::PlayerInputBehavior::Metadata>();
 
-		if ( input.look.x != 0 && input.look.y != 0 ) {
+		if ( input.look.x != 0 || input.look.y != 0 ) { // (either: a look straight across moves no way up or down)
 			metadata.queued.x += input.look.x * metadata.mouse.sensitivity.x;
 			metadata.queued.y += input.look.y * metadata.mouse.sensitivity.y;
 

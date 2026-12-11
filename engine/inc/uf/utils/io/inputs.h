@@ -342,5 +342,7 @@ namespace uf {
 		void UF_API focus( const void* owner, bool mouse = true ); // the mouse too, or only the keyboard (a text field that is clicked out of)
 		void UF_API release( const void* owner );
 		const void* UF_API focused();
+		// a mouse look for one frame, as a grabbed window's mouse gives it (the console's `mouse look`, headless)
+		void UF_API look( const analog2_t& );
 	}
 }

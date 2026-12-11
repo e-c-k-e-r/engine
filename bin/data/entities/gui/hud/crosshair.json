@@ -18,6 +18,7 @@
 		"clickable": false,
 		"hoverable": false,
 		"color": [ 1, 1, 1, 0.9 ],
+		"with control": true, // (hidden while the cursor is out: a menu, the editor)
 		"scaling": "relative-x"
 	}
 }
