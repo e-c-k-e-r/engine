@@ -12,8 +12,11 @@ namespace uf {
 	public:
 		Scene();
 
+		// what the scene is looked from (the player, a render target's camera, the editor's while editing)
 		uf::Entity& getController();
 		const uf::Entity& getController() const;
+		// who plays (the scene when nobody does), whatever is looking
+		uf::Entity& getPlayer();
 
 		// immutable copy-on-write view of the entities, safe to iterate; reverse with std::views::reverse
 		class Graph {

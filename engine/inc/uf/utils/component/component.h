@@ -81,7 +81,7 @@ namespace uf {
 		template<typename T> bool hasComponent() const;
 		uint32_t componentRevision() const { return m_revision; }
 		void wake() { m_wake.wake(); }
-		// wake the entity at `seconds` of the engine's clock (uf::time::current), instead of staying awake to watch it
+		// wake the entity at `seconds` of the simulation's clock (uf::physics::time::current), instead of staying awake to watch it
 		// one wake is kept per entity
 		void wakeAt( double seconds );
 		static void UF_API wakeDue( double seconds );

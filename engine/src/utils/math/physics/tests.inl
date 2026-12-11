@@ -99,6 +99,25 @@ TEST(RaySphere_Hit, {
 	EXPECT_NEAR(hit.contact.penetration, 4.0f, EPS);
 })
 
+// a body at rest is still in a ray's way: the BVH marks it asleep (for pairs), which a ray is not to care about (the editor's pick went through settled crates)
+TEST(RaySphere_HitsABodyAtRest, {
+	pod::World world;
+	uf::Object obj;
+	auto& body = uf::physics::create(world, obj, pod::Sphere{1.0f}, 1.0f);
+	body.transform->position = {0,0,0};
+	body.bounds = impl::computeAABB( body );
+	body.activity.awake = false;
+
+	impl::buildBroadphaseBVH( world.dynamicBvh, world.bodies );
+	impl::refitBVH( world.dynamicBvh, world.bodies );
+
+	pod::Ray ray{ {0,0,-5}, uf::vector::normalize(pod::Vector3f{0,0,1}) };
+	pod::RayQuery hit = uf::physics::rayCast(ray, world, 100.0f);
+
+	EXPECT_TRUE(hit.hit);
+	EXPECT_NEAR(hit.contact.penetration, 4.0f, EPS);
+})
+
 TEST(SphereSphere_NoCollision, {
 	pod::World world;
 	uf::Object objA, objB;

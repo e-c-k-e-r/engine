@@ -13,6 +13,7 @@
 #include <uf/utils/math/quaternion.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/time/time.h>
+#include <uf/utils/math/physics.h>
 
 #include <algorithm>
 #include <cmath>
@@ -69,7 +70,7 @@ namespace {
 		return list;
 	}
 	void openDoors( uf::Object& self, ext::NavAgentBehavior::Metadata& metadata, const pod::Vector3f& at ) {
-		const double now = uf::time::current;
+		const double now = uf::physics::time::current;
 		if ( now - metadata.doorsLooked < 0.25 ) return;
 		metadata.doorsLooked = now;
 		for ( auto* door : doors( now ) ) {
@@ -88,7 +89,7 @@ namespace {
 	}
 	// speech as text over the head for as long as it takes to read, billboard, depth tested
 	void speak( uf::Object& self, ext::NavAgentBehavior::Metadata& metadata, const uf::stl::string& words ) {
-		metadata.said = words; metadata.saidUntil = uf::time::current + 3.0 + 0.06 * (double) words.size();
+		metadata.said = words; metadata.saidUntil = uf::physics::time::current + 3.0 + 0.06 * (double) words.size();
 		self.wake();
 		if ( metadata.settings.voice ) {
 			ext::json::Value payload;
@@ -218,7 +219,7 @@ namespace {
 		const auto character = brain.traits.describe();
 		uf::gui::text( { x + pad, y }, character.empty() ? uf::stl::string( "ordinary" ) : character, { .size = 14.0f, .color = dim } );
 		y += line;
-		const double resting = metadata.restUntil - uf::time::current;
+		const double resting = metadata.restUntil - uf::physics::time::current;
 		uf::gui::text( { x + pad, y }, FMT_FORMAT( "{}{}", !metadata.settled.empty() ? "resting in the " + metadata.settled : resting > 0.0 ? uf::stl::string( "resting" ) : metadata.status, metadata.request ? "  (thinking)" : "" ), small );
 		y += line;
 		// needs: 0 met, 1 urgent
@@ -306,7 +307,7 @@ namespace {
 					}
 					uf::stl::string error;
 					if ( !metadata.brain.actAs( uf::agent::standard(), arguments[2], given, context, error ) ) return "refused: " + error;
-					if ( arguments[2] == "rest" ) { metadata.restUntil = uf::time::current + 10.0; metadata.waiting = 10.0f; }
+					if ( arguments[2] == "rest" ) { metadata.restUntil = uf::physics::time::current + 10.0; metadata.waiting = 10.0f; }
 					agent.wake();
 					return "done";
 				}
@@ -356,9 +357,9 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 	const uint32_t token = this->wakeToken();
 	auto& metadata = this->getComponent<ext::NavAgentBehavior::Metadata>();
 	auto& transform = this->getComponent<pod::Transform<>>();
-	const float dt = std::min( (float) uf::time::delta, 0.1f );
+	const float dt = std::min( (float) uf::physics::time::delta, 0.1f );
 	if ( !metadata.said.empty() ) {
-		if ( uf::time::current < metadata.saidUntil ) { const auto head = worldOf( self ); { uf::text::World text; text.string = metadata.said; text.position = { head.x, head.y + 2.1f, head.z }; text.size = 0.22f; text.width = 5.0f; text.range = 30.0f; uf::text::drawWorld( text ); } this->stayAwake( uf::scene::SLEEP_NAV ); }
+		if ( uf::physics::time::current < metadata.saidUntil ) { const auto head = worldOf( self ); { uf::text::World text; text.string = metadata.said; text.position = { head.x, head.y + 2.1f, head.z }; text.size = 0.22f; text.width = 5.0f; text.range = 30.0f; uf::text::drawWorld( text ); } this->stayAwake( uf::scene::SLEEP_NAV ); }
 		else metadata.said.clear();
 	}
 
@@ -377,7 +378,7 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 	pod::Vector3f at = worldOf( self );
 	if ( !metadata.moving ) {
 		{
-			const double now = uf::time::current;
+			const double now = uf::physics::time::current;
 			if ( !metadata.settled.empty() && now >= metadata.restUntil ) unsettle( self, metadata );
 			if ( metadata.idleNow.empty() ) pickIdle( metadata );
 			const auto& rest = metadata.settings.rest, & gesture = metadata.settings.gesture;
@@ -407,7 +408,7 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 			const auto& registry = uf::agent::standard();
 			auto byCode = [&]() {
 				const auto choice = registry.choose( context, 0.1f, 0.08f );
-				if ( choice.action && metadata.brain.act( registry, choice, context ) && choice.action->name == "rest" ) { metadata.waiting = 10.0f; metadata.restUntil = uf::time::current + 10.0; } // a rest is a while
+				if ( choice.action && metadata.brain.act( registry, choice, context ) && choice.action->name == "rest" ) { metadata.waiting = 10.0f; metadata.restUntil = uf::physics::time::current + 10.0; } // a rest is a while
 			};
 			if ( metadata.settings.brain.model ) uf::agent::queue( true ); // the console's, when no other is set
 			auto* planner = uf::agent::planner();
@@ -416,13 +417,13 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 				if ( planner && planner->poll( metadata.request, reply ) ) {
 					metadata.request = 0;
 					uf::stl::string error = reply.error;
-					if ( reply.ok && metadata.brain.actAs( registry, reply.action, reply.arguments, context, error, "model" ) ) { if ( reply.action == "rest" ) { metadata.waiting = 10.0f; metadata.restUntil = uf::time::current + 10.0; } }
+					if ( reply.ok && metadata.brain.actAs( registry, reply.action, reply.arguments, context, error, "model" ) ) { if ( reply.action == "rest" ) { metadata.waiting = 10.0f; metadata.restUntil = uf::physics::time::current + 10.0; } }
 					else {
 						metadata.brain.note( { context.time, "model-rejected", reply.action, { { "error", error } }, 0.0f } );
 						byCode();
 						if ( !metadata.moving && metadata.waiting <= 0.0f ) metadata.waiting = 5.0f; // nothing it could do: don't ask again every tick
 					}
-				} else if ( !planner || uf::time::current - metadata.asked > metadata.settings.brain.timeout ) {
+				} else if ( !planner || uf::physics::time::current - metadata.asked > metadata.settings.brain.timeout ) {
 					if ( planner ) planner->cancel( metadata.request );
 					metadata.request = 0;
 					metadata.brain.note( { context.time, "model-timeout", "", {}, 0.0f } );
@@ -430,7 +431,7 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 				} else metadata.waiting = 0.5f; // not yet
 			} else if ( metadata.settings.brain.model && planner ) {
 				metadata.request = planner->submit( { context.name, metadata.brain.summary( context ), registry.tools( context ) } );
-				metadata.asked = uf::time::current;
+				metadata.asked = uf::physics::time::current;
 				metadata.waiting = 0.5f;
 			} else byCode();
 		} else if ( metadata.waiting <= 0.0f ) {
@@ -610,7 +611,7 @@ bool ext::NavAgentBehavior::goToPlace( uf::Object& agent, const uf::stl::string&
 }
 double ext::NavAgentBehavior::time() {
 	const double scale = uf::config["engine"]["ext"]["nav"]["day"]["scale"].as<double>( 60.0 ), start = uf::config["engine"]["ext"]["nav"]["day"]["start"].as<double>( 8.0 );
-	return start + dayOffset() + uf::time::current * scale / 3600.0;
+	return start + dayOffset() + uf::physics::time::current * scale / 3600.0;
 }
 float ext::NavAgentBehavior::hour() {
 	const double hours = ext::NavAgentBehavior::time();

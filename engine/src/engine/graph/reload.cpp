@@ -156,11 +156,11 @@ void uf::graph::reload( pod::Graph& graph ) {
 	static size_t outstanding = 0;
 	static double outstandingSince = 0.0;
 	if ( outstanding > 0 ) {
-		if ( uf::physics::time::current - outstandingSince < 15.0 ) return;
+		if ( uf::time::current - outstandingSince < 15.0 ) return;
 		UF_MSG_WARNING( "Graph: what a reload asked to be read has not arrived in 15 s: it is asked for again" );
 		outstanding = 0;
 	}
-	auto begin = [&]() { if ( outstanding++ == 0 ) outstandingSince = uf::physics::time::current; };
+	auto begin = [&]() { if ( outstanding++ == 0 ) outstandingSince = uf::time::current; };
 	auto arrived = []() { if ( outstanding > 0 ) --outstanding; };
 
 	struct PendingMeshWork {
@@ -260,7 +260,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 			work.queuedLODs = graph.settings.stream.draws;
 
 			auto drawCommandHash = uf::algo::fnv1a(work.queuedLODs);
-			graph.settings.stream.lastUpdate = uf::physics::time::current;
+			graph.settings.stream.lastUpdate = uf::time::current;
 
 			if ( drawCommandHash != oldHash ) {
 				work.needsSparseUpdate = true;

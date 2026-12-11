@@ -501,8 +501,8 @@ void uf::graph::solveRig( pod::Graph& graph, float delta ) {
 		rig.active = true;
 	}
 
-	// feet on the ground (the chains they are of, and the body)
-	if ( rig.ground.enabled && delta > 0.0f ) ::groundFeet( graph, delta );
+	// feet on the ground (the chains they are of, and the body); a paused simulation (no time) holds what they were, as the springs and groups below do
+	if ( rig.ground.enabled ) ::groundFeet( graph, delta );
 	else for ( auto& chain : rig.chains ) chain.grounded = false;
 
 	// the chains that have a target
@@ -544,7 +544,7 @@ void uf::graph::solveRig( pod::Graph& graph, float delta ) {
 	}
 
 	// the spring bones, on the pose the chains left
-	if ( !rig.springs.empty() && delta > 0.0f ) {
+	if ( !rig.springs.empty() ) {
 		const Vec down = { 0, -1, 0 };
 		const float tick = 1.0f / 90.0f;
 		for ( auto& spring : rig.springs ) {
@@ -567,7 +567,7 @@ void uf::graph::solveRig( pod::Graph& graph, float delta ) {
 				spring.stillFrames = 0;
 				spring.delta = { 0, 0, 0, 1 };
 				spring.offset = {};
-			} else if ( resting ) {
+			} else if ( resting || delta <= 0.0f ) {
 			} else {
 				const float frame = std::min( delta, 0.05f );
 				const int steps = std::clamp( (int) std::ceil( frame / tick ), 1, 6 );
@@ -603,7 +603,7 @@ void uf::graph::solveRig( pod::Graph& graph, float delta ) {
 	}
 
 	// the groups of spring bones of the VRM kind
-	if ( !rig.groups.empty() && delta > 0.0f ) ::stepGroups( graph, delta );
+	if ( !rig.groups.empty() ) ::stepGroups( graph, delta );
 
 	if ( rig.active ) {
 		auto& storage = uf::graph::getStorage( graph );

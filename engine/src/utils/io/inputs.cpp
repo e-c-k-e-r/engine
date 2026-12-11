@@ -468,6 +468,7 @@ namespace {
 	uf::stl::vector<uf::inputs::Event> pending, current;
 	uf::stl::unordered_map<uf::stl::string, bool> keysDown; // by name, from the events: a press of one that is down is a repeat
 	std::atomic<const void*> owner{ NULL };
+	std::atomic<bool> ownsMouse{ true };
 
 	// the backends name some keys their own way (X11's keysyms)
 	uf::stl::string normalize( const uf::stl::string& name ) {
@@ -543,14 +544,18 @@ void uf::inputs::frame() {
 	}
 	auto& keys = ::held();
 	::down.resize( keys.size(), false ); ::swallowed.resize( keys.size(), false ); ::hidden.assign( keys.size(), false );
-	const bool focused = ::owner.load() != NULL;
+	const bool owned = ::owner.load() != NULL;
+	const bool mouse = owned && ::ownsMouse.load();
+	using namespace uf::inputs::kbm::states;
 	for ( size_t i = 0; i < keys.size(); ++i ) {
+		const bool focused = owned && ( mouse || ( keys[i] != &Mouse1 && keys[i] != &Mouse2 && keys[i] != &Mouse3 ) );
 		if ( focused ) ::down[i] = *keys[i];
+		else if ( owned ) ::down[i] = false; // (not swallowed when it is given back)
 		// something has the keyboard, or the key was held when it was given back (the Escape that closed the console): not held for this frame
 		else if ( ::swallowed[i] && !*keys[i] ) ::swallowed[i] = false;
 		if ( ( focused || ::swallowed[i] ) && *keys[i] ) { ::hidden[i] = true; *keys[i] = false; ::masked = true; }
 	}
-	if ( focused ) {
+	if ( mouse ) {
 		uf::inputs::kbm::states::Mouse = {};
 		uf::inputs::kbm::states::MouseWheel = 0.0f;
 	}
@@ -562,6 +567,6 @@ void uf::inputs::endFrame() {
 	for ( size_t i = 0; i < keys.size() && i < ::hidden.size(); ++i ) if ( ::hidden[i] ) *keys[i] = true;
 }
 const uf::stl::vector<uf::inputs::Event>& uf::inputs::events() { return ::current; }
-void uf::inputs::focus( const void* owner ) { ::owner = owner; }
+void uf::inputs::focus( const void* owner, bool mouse ) { ::ownsMouse = mouse; ::owner = owner; }
 void uf::inputs::release( const void* owner ) { const void* expected = owner; if ( ::owner.compare_exchange_strong( expected, NULL ) ) ::swallowed = ::down; }
 const void* uf::inputs::focused() { return ::owner.load(); }

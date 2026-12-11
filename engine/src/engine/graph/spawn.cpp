@@ -41,7 +41,7 @@ size_t uf::graph::despawn( pod::Graph& graph, int32_t index ) {
 		std::unordered_set<uf::Entity*> owned;
 		for ( int32_t node : nodes ) if ( graph.nodes[node].entity ) owned.insert( graph.nodes[node].entity );
 		auto& scene = uf::scene::getCurrentScene();
-		uf::Entity* controller = scene.getController().getUid() != scene.getUid() ? &scene.getController() : NULL;
+		uf::Entity* controller = scene.getPlayer().getUid() != scene.getUid() ? &scene.getPlayer() : NULL;
 		uf::stl::vector<uf::Entity*> survivors;
 		for ( int32_t node : nodes ) {
 			auto* top = graph.nodes[node].entity;

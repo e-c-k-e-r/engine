@@ -97,7 +97,7 @@ namespace {
 
 		metadata.last.pending = plan.more;
 		metadata.last.controllerCell = grid.cellOf( viewpoint.position );
-		metadata.last.checkTime = uf::physics::time::current + ( plan.more ? 0.0f : metadata.settings.cooldown );
+		metadata.last.checkTime = uf::time::current + ( plan.more ? 0.0f : metadata.settings.cooldown );
 	}
 }
 
@@ -127,7 +127,7 @@ void ext::RegionBehavior::tick( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
 	
 	if ( !metadata.ready ) return;
-	if ( metadata.last.checkTime >= 0 && metadata.last.checkTime >= uf::physics::time::current ) return;
+	if ( metadata.last.checkTime >= 0 && metadata.last.checkTime >= uf::time::current ) return;
 
 	// controller moved cells, look again
 	const auto cell = gridOf( metadata ).cellOf( viewpointOf( self ).position );

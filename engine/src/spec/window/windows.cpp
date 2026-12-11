@@ -15,9 +15,7 @@
 #define UF_HOOK_USE_JSON 0
 
 #if UF_USE_IMGUI
-	#include <uf/ext/imgui/imgui.h>
-	#include <imgui/backends/imgui_impl_win32.h>
-	extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+	#include <uf/ext/imgui/imgui.h> // (imgui is fed the engine's input, not the window's messages)
 #endif
 
 namespace {
@@ -57,10 +55,6 @@ namespace {
 		}
 	}
 	LRESULT CALLBACK globalOnEvent(spec::win32::Window::handle_t handle, UINT message, WPARAM wParam, LPARAM lParam) {
-	#if UF_USE_IMGUI
-		if (ImGui_ImplWin32_WndProcHandler(handle, message, wParam, lParam))
-			return true;
-	#endif
 		if (message == WM_CREATE) {
 			LONG_PTR window = (LONG_PTR)reinterpret_cast<CREATESTRUCT*>(lParam)->lpCreateParams;
 			SetWindowLongPtrW(handle, GWLP_USERDATA, window);
@@ -706,9 +700,6 @@ void spec::win32::Window::requestFocus() {
 	}
 }
 bool spec::win32::Window::hasFocus() const {
-#if UF_USE_IMGUI
-	if ( ext::imgui::focused ) return false;
-#endif
 	return this->m_handle == GetForegroundWindow();
 }
 

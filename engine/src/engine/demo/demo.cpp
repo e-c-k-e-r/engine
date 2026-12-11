@@ -415,7 +415,7 @@ namespace {
 
 	uf::Entity* controller() {
 		if ( uf::scene::scenes.empty() ) return NULL;
-		auto& entity = uf::scene::getCurrentScene().getController();
+		auto& entity = uf::scene::getCurrentScene().getPlayer();
 		return entity.hasComponent<pod::Transform<>>() && entity.hasComponent<uf::Camera>() ? &entity : NULL;
 	}
 

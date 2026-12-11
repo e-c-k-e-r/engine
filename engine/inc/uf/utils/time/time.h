@@ -91,6 +91,15 @@ namespace uf {
 		extern UF_API float delta;
 		extern UF_API float clamp;
 
+		// the simulation's (physics, animation, gameplay timers; uf::physics::time): the frame's while it runs, still while paused, a fixed step per step asked for
+		namespace simulation {
+			extern UF_API double current;
+			extern UF_API double previous;
+			extern UF_API float delta;
+			extern UF_API bool paused;
+			extern UF_API uint32_t steps;
+		}
+
 		size_t UF_API time();
 	}
 }

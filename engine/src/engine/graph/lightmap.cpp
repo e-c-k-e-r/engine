@@ -103,7 +103,7 @@ size_t uf::graph::updateLightmaps( pod::Graph::Storage& storage, bool upload ) {
 	auto& lights = storage.lightLayers;
 	if ( lights.atlases.empty() ) return 0;
 	// the styles the engine runs itself
-	if ( lights.presetStyles ) for ( int32_t style = 1; style <= 12; ++style ) ::setLevel( lights, style, uf::lightmap::preset( style, uf::time::current ) );
+	if ( lights.presetStyles ) for ( int32_t style = 1; style <= 12; ++style ) ::setLevel( lights, style, uf::lightmap::preset( style, uf::time::simulation::current ) );
 	if ( lights.changed.empty() ) return 0;
 
 	UF_PROFILE_ZONE("graph tick: lightmaps");

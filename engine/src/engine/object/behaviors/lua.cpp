@@ -62,7 +62,7 @@ namespace {
 			const double asked = call( self, functions[i] );
 			if ( options && options->sleeps && asked >= 0.0 ) {
 				options->sleptAt = token;
-				if ( asked > 0.0 ) self.wakeAt( uf::time::current + asked );
+				if ( asked > 0.0 ) self.wakeAt( uf::physics::time::current + asked );
 			} else allAsleep = false;
 		}
 		// every one asleep: the scene doesn't call LuaBehavior::tick until the entity is woken (uf::scene::registerSleeper)

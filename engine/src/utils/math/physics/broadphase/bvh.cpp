@@ -1051,7 +1051,8 @@ void impl::queryFlatBVH( const pod::BVH& bvh, const pod::Ray& ray, uf::stl::vect
 		const auto& node = nodes[idx];
 		float tMin, tMax;
 
-		if ( !node.isAsleep() && !node.isUnloaded() ) {
+		// (a body at rest is still in the way: asleep only spares the pairs)
+		if ( !node.isUnloaded() ) {
 			pod::AABB bounds = impl::dequantizeAABB( bvh.qBounds[idx], bvh.rootBounds, scale );
 
 			if ( impl::rayAabbIntersect( ray, bounds, tMin, tMax ) && tMin <= maxDist ) {

@@ -200,7 +200,7 @@ void uf::graph::render( pod::Graph::Storage& storage ) {
 			else { slot.view = pod::Matrix4f{}; slot.projection = pod::Matrix4f{}; } // all zeros: the shader takes it for none
 		}
 	}
-	{ const float time[4] = { float( uf::time::current ), uf::time::delta, float( uf::time::frame & 0xFFFFFF ), 0.0f }; if ( storage.buffers.time.buffer ) storage.buffers.time.update( (const void*) time, sizeof(time) ); }
+	{ const float time[4] = { float( uf::physics::time::current ), uf::physics::time::delta, float( uf::time::frame & 0xFFFFFF ), 0.0f }; if ( storage.buffers.time.buffer ) storage.buffers.time.update( (const void*) time, sizeof(time) ); }
 	if ( renderMode->hasBuffer("camera") ) {
 		auto& buffer = renderMode->getBuffer("camera");
 		buffer.update( (const void*) &viewport, sizeof(pod::Camera::Viewports) );
@@ -237,8 +237,8 @@ void uf::graph::update( pod::Graph& graph, float delta ) {
 	}
 
 	// get last update time
-	if ( graph.settings.stream.enabled && graph.settings.stream.hash != 0 && uf::physics::time::current - graph.settings.stream.lastUpdate > graph.settings.stream.every ) {
-		graph.settings.stream.lastUpdate = uf::physics::time::current;
+	if ( graph.settings.stream.enabled && graph.settings.stream.hash != 0 && uf::time::current - graph.settings.stream.lastUpdate > graph.settings.stream.every ) {
+		graph.settings.stream.lastUpdate = uf::time::current;
 		uf::graph::reload( graph );
 	}
 

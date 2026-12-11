@@ -1,0 +1,41 @@
+#pragma once
+
+#include <uf/config.h>
+#include <uf/utils/memory/string.h>
+#include <uf/utils/math/transform.h>
+#include <uf/engine/entity/entity.h>
+#include <uf/utils/memory/vector.h>
+#include <uf/ext/json/json.h>
+
+namespace uf {
+	// the scene editor: the running game with panels over it (imgui), its own camera, the simulation paused (F1, or `editor`)
+	namespace editor {
+		extern UF_API bool enabled; // engine.editor.enabled: F1 opens it
+		bool UF_API editing();
+		// what the scene is looked from while editing (the scene's controller then), else NULL
+		uf::Object* UF_API camera();
+		void UF_API open( bool );
+
+		// its camera circles a pivot it looks at from `distance`, turned `yaw` about the world's up and `pitch` about its own right (radians)
+		struct UF_API Orbit {
+			pod::Vector3f pivot = {};
+			float yaw = 0;
+			float pitch = 0;
+			float distance = 5;
+		};
+		pod::Transform<> UF_API transformOf( const Orbit& );
+		Orbit UF_API orbitOf( const pod::Vector3f& eye, const pod::Vector3f& forward, float distance );
+		// pitch (about its right), yaw (about the world's up) and roll (about its forward) in radians, turned as the camera is: yaw, then pitch, then roll
+		pod::Vector3f UF_API eulerOf( const pod::Quaternion<>& );
+		pod::Quaternion<> UF_API orientationOf( const pod::Vector3f& euler );
+
+		// sets the value at `path` in a JSON file's text where it is written (its comments, layout and the rest kept), adding the keys that are missing; false when it is not an object on the way
+		bool UF_API patch( uf::stl::string& text, const uf::stl::vector<uf::stl::string>& path, const uf::stl::string& value );
+		// a value on one line as the scene files write it ({ "a": [ 1, 2 ] }), a float as the float it is
+		uf::stl::string UF_API dump( const ext::json::Value& );
+
+		void UF_API initialize();
+		void UF_API tick(); // after the physics join, before imgui's frame
+		void UF_API terminate();
+	}
+}

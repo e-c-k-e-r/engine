@@ -339,7 +339,7 @@ namespace uf {
 		// the end of the frame: the keys hidden from it are as they were (the next poll, or a headless `key`, is not overwritten)
 		void UF_API endFrame();
 		const uf::stl::vector<Event>& UF_API events();
-		void UF_API focus( const void* owner );
+		void UF_API focus( const void* owner, bool mouse = true ); // the mouse too, or only the keyboard (a text field that is clicked out of)
 		void UF_API release( const void* owner );
 		const void* UF_API focused();
 	}

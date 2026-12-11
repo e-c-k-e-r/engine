@@ -39,6 +39,7 @@
 #include "../raytrace/behavior.h"
 
 #include <uf/engine/ext.h>
+#include <uf/engine/editor/editor.h>
 
 //#include "../../ext.h"
 // #include "../../gui/gui.h"
@@ -385,7 +386,7 @@ namespace {
 			// change-driven, like the real window backends broadcast focus/resize:
 			// only announce when the desired visibility actually flips, not every frame
 			pod::payloads::windowMouseCursorVisibility payload;
-			payload.mouse.visible = this->globalFindByName("Gui: Menu");
+			payload.mouse.visible = this->globalFindByName("Gui: Menu") || uf::editor::editing();
 			if ( payload.mouse.visible != ::lastCursorVisible ) {
 				::lastCursorVisible = payload.mouse.visible;
 				if ( !payload.mouse.visible ) uf::hooks.call("window:Mouse.Lock");
@@ -849,7 +850,7 @@ namespace {
 				float exposure = 1.0;
 				uint32_t padding = 0;
 			} uniforms = {
-				.curTime = uf::time::current,
+				.curTime = uf::physics::time::current,
 				.gamma = metadata.light.gamma,
 				.exposure = metadata.light.exposure
 			};

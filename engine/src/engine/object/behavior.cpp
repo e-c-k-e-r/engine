@@ -46,7 +46,7 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 
 	this->addHook( "object:TransformReferenceController.%UID%", [&](ext::json::Value& json){
 		auto& transform = this->getComponent<pod::Transform<>>();
-		auto& controller = scene.getController();
+		auto& controller = scene.getPlayer();
 		if ( json["target"].as<uf::stl::string>() == "camera" ) {
 			auto& camera = controller.getComponent<uf::Camera>();
 			transform.reference = &camera.getTransform();
@@ -303,8 +303,8 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 
 	// listen for metadata file changes
 #if !UF_ENV_DREAMCAST
-	if ( metadata.system.hotReload.enabled && metadata.system.hotReload.nextCheck <= uf::time::current ) {
-		metadata.system.hotReload.nextCheck = uf::time::current + 0.5 + 0.01 * (double) ( this->getUid() & 15 );
+	if ( metadata.system.hotReload.enabled && metadata.system.hotReload.nextCheck <= uf::physics::time::current ) {
+		metadata.system.hotReload.nextCheck = uf::physics::time::current + 0.5 + 0.01 * (double) ( this->getUid() & 15 );
 		size_t mtime = uf::io::mtime( metadata.system.filename );
 		if ( metadata.system.hotReload.mtime < mtime ) {
 			metadata.system.hotReload.mtime = mtime;
@@ -329,7 +329,7 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 		executeQueue.reserve( metadata.hooks.queue.size() );
 
 		for ( auto& q : queue ) {
-			if ( q.timeout < uf::time::current ) executeQueue.emplace_back(q);
+			if ( q.timeout < uf::physics::time::current ) executeQueue.emplace_back(q);
 			else unprocessed.emplace_back(q);
 		}
 		size_t queuedBefore = queue.size(); // callbacks run below and queueHook appends to this same vector
@@ -359,7 +359,7 @@ void uf::ObjectBehavior::tick( uf::Object& self ) {
 	double wakeAt = 0;
 	if ( idle && metadata.system.hotReload.enabled ) wakeAt = metadata.system.hotReload.nextCheck;
 	if ( idle ) for ( auto& q : queue ) wakeAt = wakeAt > 0 ? MIN( wakeAt, q.timeout ) : q.timeout;
-	if ( idle && wakeAt > 0 && wakeAt <= uf::time::current ) idle = false; // due already: the next tick runs it
+	if ( idle && wakeAt > 0 && wakeAt <= uf::physics::time::current ) idle = false; // due already: the next tick runs it
 	// nothing to do, not called again until woken (uf::scene::registerSleeper)
 	if ( !idle ) this->stayAwake( uf::scene::SLEEP_OBJECT );
 	else if ( wakeAt > 0 ) this->sleepUntil( uf::scene::SLEEP_OBJECT, token, wakeAt );

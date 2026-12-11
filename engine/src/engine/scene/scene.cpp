@@ -13,6 +13,7 @@
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/io/vfs.h>
 #include <uf/engine/ext.h>
+#include <uf/engine/editor/editor.h>
 #include <uf/utils/memory/cow.h>
 #include <uf/utils/debug/profile.h>
 
@@ -89,23 +90,30 @@ uf::Entity& uf::Scene::getController() {
 #if !UF_SCENE_GLOBAL_GRAPH
 	auto& metadata = this->getComponent<uf::SceneBehavior::Metadata>();
 #endif
-	std::lock_guard<std::mutex> lock( controllerCacheMutex );
-	auto& cache = metadata.cache.controllers;
-
+	// a render target's camera looks from itself, even while editing
 	auto currentRenderMode = uf::renderer::getCurrentRenderMode();
-	if ( currentRenderMode ) {
+	if ( currentRenderMode && currentRenderMode->getName().rfind("RT:", 0) == 0 ) {
+		std::lock_guard<std::mutex> lock( controllerCacheMutex );
+		auto& cache = metadata.cache.controllers;
 		auto& name = currentRenderMode->getName();
 		if ( auto it = cache.find(name); it != cache.end() && uf::Entity::alive( it->second.first, it->second.second ) ) {
 			return *(it->second.first);
 		}
-		if ( name.rfind("RT:", 0) == 0 ) {
-			auto uid = std::stoi(name.substr(3));
-			if ( auto controller = this->findByUid(uid); controller && controller->isValid() ) {
-				cache[name] = { controller, controller->getUid() };
-				return *controller;
-			}
+		auto uid = std::stoi(name.substr(3));
+		if ( auto controller = this->findByUid(uid); controller && controller->isValid() ) {
+			cache[name] = { controller, controller->getUid() };
+			return *controller;
 		}
 	}
+	if ( auto* camera = uf::editor::camera() ) return *camera;
+	return this->getPlayer();
+}
+uf::Entity& uf::Scene::getPlayer() {
+#if !UF_SCENE_GLOBAL_GRAPH
+	auto& metadata = this->getComponent<uf::SceneBehavior::Metadata>();
+#endif
+	std::lock_guard<std::mutex> lock( controllerCacheMutex );
+	auto& cache = metadata.cache.controllers;
 	if ( auto it = cache.find(""); it != cache.end() && uf::Entity::alive( it->second.first, it->second.second ) ) {
 		return *(it->second.first);
 	}
@@ -146,7 +154,7 @@ uf::Camera& uf::Scene::getCamera( uf::Entity& controller ) {
 		lastFrame = uf::time::frame;
 
 		// handle sky_camera
-		if ( auto entity = this->findByName("sky_camera"); entity && controllerName == "Player" ) {
+		if ( auto entity = this->findByName("sky_camera"); entity && ( controllerName == "Player" || &controller == (uf::Entity*) uf::editor::camera() ) ) {
 			auto& metadatavalve = entity->getComponent<uf::Serializer>()["valve"];
 			float scale = metadatavalve["scale"].as<float>(16.0f);
 
@@ -346,7 +354,7 @@ void uf::scene::tick() {
 	// entities that may have a tick: sleepers are parked after their tick until wake()
 	{
 		UF_PROFILE_ZONE("scene awake");
-		uf::Component::wakeDue( uf::time::current );
+		uf::Component::wakeDue( uf::physics::time::current );
 		if ( awakeFor != cache->generation ) {
 			uf::stl::vector<const uf::Component::WakeToken*> tokens;
 			tokens.reserve( cache->entries.size() );

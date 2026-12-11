@@ -203,7 +203,7 @@ namespace {
 			// freeze the entity, not the body: the script sets velocity every tick
 			uf::object::freeze( controller.as<uf::Object>(), true );
 			metadata.holdUid = controller.getUid();
-			metadata.holdSince = uf::physics::time::current;
+			metadata.holdSince = uf::time::current;
 		} else if ( metadata.holdUid != 0 ) {
 			if ( auto* entity = uf::Entity::find( metadata.holdUid ) ) uf::object::freeze( entity->as<uf::Object>(), false );
 			metadata.holdUid = 0;
@@ -265,7 +265,7 @@ namespace {
 			if ( found == metadata.records.end() ) continue;
 			auto& waiting = metadata.waiting[node];
 			waiting.bytes = std::move( found->second );
-			waiting.since = uf::physics::time::current;
+			waiting.since = uf::time::current;
 			metadata.records.erase( found );
 		}
 		return true;
@@ -278,7 +278,7 @@ namespace {
 			if ( !entity ) { it = metadata.waiting.erase( it ); continue; } // taken out again before it was given
 			auto& object = entity->as<uf::Object>();
 			auto& waiting = it->second;
-			const bool late = uf::physics::time::current - waiting.since > 3.0;
+			const bool late = uf::time::current - waiting.since > 3.0;
 			if ( uf::record::ready( object ) || late ) {
 				if ( late && !uf::record::ready( object ) ) UF_MSG_WARNING( "Regions: the scripts of {} have not said what they hold in 3 s: its record is given as it is", graph.nodes[it->first].name );
 				uf::record::apply( object, waiting.bytes );
@@ -330,7 +330,7 @@ namespace {
 			if ( graph.nodes[entry.node].entity ) {
 				auto& waiting = metadata.waiting[entry.node];
 				waiting.bytes = entry.bytes;
-				waiting.since = uf::physics::time::current;
+				waiting.since = uf::time::current;
 				++toScene;
 			} else {
 				metadata.records[entry.node] = entry.bytes;
@@ -593,7 +593,7 @@ namespace {
 		bool held = worldMissing || entitiesComing;
 		if ( !held ) metadata.holdGaveUp = false; // what is wanted has come
 		else if ( metadata.holdGaveUp ) held = false;
-		else if ( metadata.holdUid != 0 && uf::physics::time::current - metadata.holdSince > 4.0 ) {
+		else if ( metadata.holdUid != 0 && uf::time::current - metadata.holdSince > 4.0 ) {
 			UF_MSG_WARNING( "Regions: what is around the viewer has not come in 4 s: it is let go" );
 			metadata.holdGaveUp = true;
 			held = false;
@@ -1092,7 +1092,7 @@ void ext::WorldRegionBehavior::tick( uf::Object& self ) {
 	auto& scene = uf::scene::getCurrentScene();
 	if ( scene.getController().getUid() == scene.getUid() ) return; // nobody to look from yet
 
-	const double now = uf::physics::time::current;
+	const double now = uf::time::current;
 	if ( metadata.built && ( metadata.settings.stream || metadata.settings.despawn ) && metadata.settings.world.arrival > 0.0f && uf::vector::norm( viewerOf( metadata ) - metadata.lastAt ) > metadata.settings.world.arrival ) metadata.checkTime = 0.0;
 	if ( metadata.checkTime > now ) {
 		if ( metadata.built && metadata.settings.debug.draw ) drawRegions( metadata );

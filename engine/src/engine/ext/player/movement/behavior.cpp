@@ -226,7 +226,7 @@ void ext::PlayerMovementBehavior::tick(uf::Object& self) {
 			} else {
 				// steps add gravity to the velocity set here every tick, so give half back to hold the mean (it slid at 0.08 m/s without)
 				const pod::Vector3f g = uf::physics::getGravity( physicsBody );
-				physicsBody.velocity = climb + pod::Vector3f{ 0, uf::vector::isValid( g ) ? -g.y * uf::time::delta * 0.5f : 0.0f, 0 } - metadata.ladder * 0.3f;
+				physicsBody.velocity = climb + pod::Vector3f{ 0, uf::vector::isValid( g ) ? -g.y * uf::physics::time::delta * 0.5f : 0.0f, 0 } - metadata.ladder * 0.3f;
 			}
 			if ( metadata.climbing || input.jump ) {
 				metadata.walking = false;

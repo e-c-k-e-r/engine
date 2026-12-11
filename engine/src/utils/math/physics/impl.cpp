@@ -9,6 +9,7 @@
 
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/ext.h>
+#include <uf/utils/time/time.h>
 #include <uf/engine/graph/graph.h>
 
 #include <future>
@@ -43,13 +44,18 @@ void uf::physics::tick() {
 	uf::physics::tick( uf::scene::getCurrentScene() );
 }
 void uf::physics::tick( uf::Object& scene ) {
-	uf::physics::time::previous = uf::physics::time::current;
-	uf::physics::time::current = uf::physics::time::timer.elapsed();
+	// the frame's clock, then the simulation's
+	uf::time::previous = uf::time::current;
+	uf::time::current = uf::time::timer.elapsed();
+	uf::time::delta = uf::time::current - uf::time::previous;
+	if ( uf::time::delta > uf::time::clamp ) uf::time::delta = uf::time::clamp;
 
-	uf::physics::time::delta = uf::physics::time::current - uf::physics::time::previous;
-	if ( uf::physics::time::delta > uf::physics::time::clamp ) {
-		uf::physics::time::delta = uf::physics::time::clamp;
-	}
+	auto& dt = uf::physics::time::delta;
+	if ( !uf::physics::time::paused ) dt = uf::time::delta;
+	else if ( uf::physics::time::steps > 0 ) { --uf::physics::time::steps; dt = uf::physics::settings.timestep > 0 ? uf::physics::settings.timestep : 1.0f / 60.0f; }
+	else dt = 0;
+	uf::physics::time::previous = uf::physics::time::current;
+	uf::physics::time::current += dt;
 
 	// async: the steps run later in the frame, see dispatch() / join()
 	if ( uf::physics::settings.async ) return;

@@ -6,18 +6,14 @@
 #include <uf/spec/renderer/universal.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/window/payloads.h>
+#include <uf/utils/window/window.h>
+#include <uf/utils/io/inputs.h>
 
 #if UF_USE_VULKAN
 	#include <imgui/backends/imgui_impl_vulkan.h>
 #endif
 #if UF_USE_OPENGL
 	#include <imgui/backends/imgui_impl_opengl2.h>
-#endif
-#if UF_ENV_WINDOWS
-	#include <imgui/backends/imgui_impl_win32.h>
-#endif
-#if UF_ENV_LINUX
-	// to-do: linux
 #endif
 
 bool ext::imgui::focused = false;
@@ -32,14 +28,38 @@ namespace {
 #endif
 	bool initialized = false;
 	bool drawn = false; // the last frame had a menu's panels in it
+	const char typing = 0; // what has the keyboard while a text field does
 
-	void initPlatform() {
-#if UF_ENV_WINDOWS
-		ImGui_ImplWin32_Init(uf::renderer::device.window->getHandle());
-#endif
-#if UF_ENV_LINUX
-		// to-do: linux
-#endif
+	ImGuiKey keyOf( const uf::stl::string& name ) {
+		static const uf::stl::unordered_map<uf::stl::string, ImGuiKey> keys = {
+			{ "Enter", ImGuiKey_Enter }, { "BackSpace", ImGuiKey_Backspace }, { "Tab", ImGuiKey_Tab }, { "Escape", ImGuiKey_Escape }, { "Delete", ImGuiKey_Delete }, { "Insert", ImGuiKey_Insert },
+			{ "Left", ImGuiKey_LeftArrow }, { "Right", ImGuiKey_RightArrow }, { "Up", ImGuiKey_UpArrow }, { "Down", ImGuiKey_DownArrow },
+			{ "Home", ImGuiKey_Home }, { "End", ImGuiKey_End }, { "PageUp", ImGuiKey_PageUp }, { "PageDown", ImGuiKey_PageDown }, { "Space", ImGuiKey_Space }, { "space", ImGuiKey_Space },
+		};
+		if ( auto it = keys.find( name ); it != keys.end() ) return it->second;
+		// letters for the shortcuts (X11 names them in lower case)
+		if ( name.size() == 1 && std::isalpha( (unsigned char) name[0] ) ) return (ImGuiKey) ( ImGuiKey_A + ( std::toupper( (unsigned char) name[0] ) - 'A' ) );
+		return ImGuiKey_None;
+	}
+	// the engine's input on every platform (the headless `mouse`, `key` and `type` too): the mouse polled, keys and text from the frame's events, unless something else has the keyboard (the console)
+	void feed( ImGuiIO& io ) {
+		if ( auto* window = uf::Window::get() ) { const auto at = window->getMousePosition(); io.AddMousePosEvent( (float) at.x, (float) at.y ); }
+		io.AddMouseButtonEvent( ImGuiMouseButton_Left, uf::inputs::kbm::states::Mouse1 );
+		io.AddMouseButtonEvent( ImGuiMouseButton_Right, uf::inputs::kbm::states::Mouse2 );
+		io.AddMouseButtonEvent( ImGuiMouseButton_Middle, uf::inputs::kbm::states::Mouse3 );
+		if ( uf::inputs::kbm::states::MouseWheel != 0 ) io.AddMouseWheelEvent( 0.0f, uf::inputs::kbm::states::MouseWheel / 120.0f ); // (a notch is 120)
+
+		const void* owner = uf::inputs::focused();
+		if ( owner && owner != &::typing ) return;
+		if ( !owner ) {
+			using namespace uf::inputs::kbm::states;
+			io.AddKeyEvent( ImGuiKey_ModCtrl, LControl || RControl ); io.AddKeyEvent( ImGuiKey_ModShift, LShift || RShift ); io.AddKeyEvent( ImGuiKey_ModAlt, LAlt || RAlt );
+		}
+		for ( const auto& event : uf::inputs::events() ) {
+			if ( event.type == uf::inputs::Event::TEXT ) { io.AddInputCharactersUTF8( event.text.c_str() ); continue; }
+			io.AddKeyEvent( ImGuiKey_ModCtrl, event.ctrl ); io.AddKeyEvent( ImGuiKey_ModShift, event.shift ); io.AddKeyEvent( ImGuiKey_ModAlt, event.alt );
+			if ( auto key = ::keyOf( event.text ); key != ImGuiKey_None ) io.AddKeyEvent( key, event.pressed );
+		}
 	}
 
 	void initRenderer() {
@@ -106,15 +126,6 @@ namespace {
 #endif
 	}
 
-	void newFramePlatform() {
-#if UF_ENV_WINDOWS
-		ImGui_ImplWin32_NewFrame();
-#endif
-#if UF_ENV_LINUX
-		// to-do: linux
-#endif
-	}
-
 	void newFrameRenderer() {
 #if UF_USE_VULKAN
 		auto& renderMode = uf::renderer::getRenderMode("Gui", true);
@@ -122,15 +133,6 @@ namespace {
 		ImGui_ImplVulkan_NewFrame();
 #elif UF_USE_OPENGL
 		ImGui_ImplOpenGL2_NewFrame();
-#endif
-	}
-
-	void shutdownPlatform() {
-#if UF_ENV_WINDOWS
-		ImGui_ImplWin32_Shutdown();
-#endif
-#if UF_ENV_LINUX
-		// to-do: linux
 #endif
 	}
 
@@ -161,8 +163,8 @@ void ext::imgui::initialize() {
 	io.DisplaySize = ImVec2((float) uf::renderer::settings::width, (float) uf::renderer::settings::height);
 	io.MouseDrawCursor = false;
 	io.IniFilename = nullptr;
+	io.BackendPlatformName = "uf"; // (fed by feed(), from the engine's input)
 
-	::initPlatform();
 	::initRenderer();
 
 	::initialized = true;
@@ -172,7 +174,7 @@ void ext::imgui::tick() {
 	// the console and the thread metrics are in a menu (the start menu, the pause menu) and nowhere else: with none open there is no frame, no GUI commands to re-record (which waits for the GPU, every frame) and
 	// imgui is not even started; the frame after the last one that had panels in it is one with none, which is what takes them off the screen
 	const bool open = ext::imgui::menus.load() > 0;
-	if ( !open && !::drawn ) { ext::imgui::focused = false; ext::imgui::capturingMouse = false; return; }
+	if ( !open && !::drawn ) { ext::imgui::focused = false; ext::imgui::capturingMouse = false; if ( uf::inputs::focused() == &::typing ) uf::inputs::release( &::typing ); return; }
 
 	if ( !::initialized ) ext::imgui::initialize();
 	if ( !::initialized ) return;
@@ -191,25 +193,27 @@ void ext::imgui::tick() {
 #endif
 
 	ImGuiIO& io = ImGui::GetIO();
-	io.DeltaTime = uf::physics::time::delta;
-	io.DisplaySize = ImVec2((float)uf::renderer::settings::width, (float)uf::renderer::settings::height);
-
-	ext::imgui::focused = io.WantCaptureKeyboard || io.WantCaptureMouse;
-	ext::imgui::capturingMouse = io.WantCaptureMouse;
-	// (a menu is open when imgui is drawing: the GUI's cursor is imgui's, which draws it into the frame)
-	io.MouseDrawCursor = open;
+	io.DeltaTime = uf::time::delta > 0 ? uf::time::delta : 1.0f / 60.0f;
+	// laid out in the window's pixels, where the mouse is, and scaled to the render target by the framebuffer scale (the Vulkan backend puts it in its viewport and clip rectangles) when the renderer is told another size
+	io.DisplaySize = ImVec2( (float) uf::renderer::settings::width, (float) uf::renderer::settings::height );
+	if ( auto* window = uf::Window::get() ) { const auto size = window->getSize(); if ( size.x > 0 && size.y > 0 ) io.DisplaySize = ImVec2( (float) size.x, (float) size.y ); }
+	io.DisplayFramebufferScale = ImVec2( (float) uf::renderer::settings::width / io.DisplaySize.x, (float) uf::renderer::settings::height / io.DisplaySize.y );
+	if ( open ) ::feed( io );
 
 	::newFrameRenderer();
-	::newFramePlatform();
-	// (the Windows backend has just sized imgui by the window's client area, and reads the mouse in it, which is not the size the GUI is drawn at when the renderer is told another: the layout stays in the window's pixels, where the
-	// mouse is, and what is drawn is scaled to the render target by the framebuffer scale, which the Vulkan backend puts in its viewport and clip rectangles. Where there is no platform backend, or the two are the same, it is 1)
-	if ( io.DisplaySize.x > 0.0f && io.DisplaySize.y > 0.0f ) io.DisplayFramebufferScale = ImVec2( (float) uf::renderer::settings::width / io.DisplaySize.x, (float) uf::renderer::settings::height / io.DisplaySize.y );
 	ImGui::NewFrame();
 
 	if ( open ) uf::hooks.call("gui:IMGUI.tick");
 
 	ImGui::Render();
 	::drawn = open;
+
+	ext::imgui::focused = open && ( io.WantCaptureKeyboard || io.WantCaptureMouse );
+	ext::imgui::capturingMouse = open && io.WantCaptureMouse;
+	// a text field has the keyboard (and not the mouse, which clicks out of it)
+	const void* owner = uf::inputs::focused();
+	if ( open && io.WantTextInput ) { if ( !owner ) uf::inputs::focus( &::typing, false ); }
+	else if ( owner == &::typing ) uf::inputs::release( &::typing );
 }
 
 void ext::imgui::render() {
@@ -228,7 +232,6 @@ void ext::imgui::terminate() {
 	if (!::initialized) return;
 
 	::shutdownRenderer();
-	::shutdownPlatform();
 	ImGui::DestroyContext();
 
 	::initialized = false;

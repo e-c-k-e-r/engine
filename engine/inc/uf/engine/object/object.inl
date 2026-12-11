@@ -29,7 +29,7 @@ template<typename K> inline void uf::Object::queueHook( const K& name, float d )
 	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
 	this->wake();
 	auto& queue = metadata.hooks.queue.emplace_back(uf::ObjectBehavior::Metadata::Queued{
-		.timeout = uf::time::current + d,
+		.timeout = uf::time::simulation::current + d,
 	});
 	if constexpr ( std::is_same_v<std::decay_t<K>, size_t> ) {
 		queue.hash = name;
@@ -43,7 +43,7 @@ void uf::Object::queueHook( const K& name, const V& p, float d ) {
 	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
 	this->wake();
 	auto& queue = metadata.hooks.queue.emplace_back(uf::ObjectBehavior::Metadata::Queued{
-		.timeout = uf::time::current + d,
+		.timeout = uf::time::simulation::current + d,
 	});
 	if constexpr ( std::is_same_v<std::decay_t<K>, size_t> ) {
 		queue.hash = name;

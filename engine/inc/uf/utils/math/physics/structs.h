@@ -633,8 +633,8 @@ namespace pod {
 namespace uf {
 	namespace physics {
 		typedef pod::Math::num_t num_t;
-		namespace time = uf::time; // to-do: have separate values from the physics system
-		
+		namespace time = uf::time::simulation;
+
 		//extern UF_API pod::World world;
 		extern UF_API pod::PhysicsSettings settings;
 	}

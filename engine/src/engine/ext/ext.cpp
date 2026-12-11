@@ -46,6 +46,7 @@
 #include <uf/ext/ultralight/ultralight.h>
 #include <uf/ext/ffx/fsr.h>
 #include <uf/ext/imgui/imgui.h>
+#include <uf/engine/editor/editor.h>
 #include <uf/ext/vall_e/vall_e.h>
 #include <uf/ext/volta/volta.h>
 #include <uf/engine/gui/gui.h>
@@ -263,7 +264,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 		}
 		/* Max delta time */{
 			size_t limit = configEngineLimitersJson["deltaTime"].as<size_t>();
-			uf::physics::time::clamp = limit != 0 ? 1.0 / limit : 0;
+			uf::time::clamp = limit != 0 ? 1.0 / limit : 0;
 		}
 	}
 
@@ -382,6 +383,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 #if UF_USE_IMGUI
 	{
 		::config.engine.ext.imgui.enabled = configEngineExtJson["imgui"]["enabled"].as(::config.engine.ext.imgui.enabled);
+		uf::editor::enabled = uf::config["engine"]["editor"]["enabled"].as(uf::editor::enabled);
 	}
 #endif
 #if UF_USE_VALL_E
@@ -757,6 +759,7 @@ void UF_API uf::initialize() {
 		uf::profile::nameThread( uf::thread::mainThreadName );
 		uf::gui::initialize();
 		uf::inputs::initialize();
+		uf::editor::initialize();
 	}
 
 	pod::Thread& threadMain = uf::thread::get(uf::thread::mainThreadName);
@@ -982,8 +985,9 @@ void UF_API uf::tick() {
 		ext::discord::tick();
 	}
 #endif
+	uf::editor::tick();
 #if UF_USE_IMGUI
-	if ( ::config.engine.ext.imgui.enabled ) {
+	if ( ::config.engine.ext.imgui.enabled || uf::editor::editing() ) {
 		ext::imgui::tick();
 	}
 #endif
@@ -1020,7 +1024,7 @@ void UF_API uf::tick() {
 		}
 	}
 
-	auto& controller = uf::scene::getCurrentScene().getController();
+	auto& controller = uf::scene::getCurrentScene().getPlayer();
 	if ( ::requestDedicatedRenderThread && controller.getName() == "Player" ) {
 		::requestDedicatedRenderThread = false;
 		uf::renderer::settings::experimental::dedicatedThread = true;
@@ -1091,10 +1095,9 @@ void UF_API uf::terminate() {
 #if UF_USE_VOLTA
 	ext::volta::terminate();
 #endif
+	uf::editor::terminate();
 #if UF_USE_IMGUI
-	if ( ::config.engine.ext.imgui.enabled ) {
-		ext::imgui::terminate();
-	}
+	ext::imgui::terminate(); // (made when first used)
 #endif
 #if UF_USE_ULTRALIGHT
 	/* Ultralight-UX */ if ( ::config.engine.ext.ultralight.enabled ) {

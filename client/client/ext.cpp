@@ -66,9 +66,6 @@ void client::initialize() {
 			// Miscellaneous
 			client::window->setVisible(client::config["window"]["visible"].as<bool>());
 			client::window->setCursorVisible(client::config["window"]["mouse"]["visible"].as<bool>());
-			if ( client::config["engine"]["ext"]["imgui"]["enabled"].as<bool>() ) {
-				client::window->setCursorVisible(false);
-			}
 			client::window->setKeyRepeatEnabled(client::config["window"]["keyboard"]["repeat"].as<bool>());
 		//	client::window->centerWindow();
 		//	client::window->setPosition({0, 0});
@@ -87,11 +84,7 @@ void client::initialize() {
 	
 	/* Initialize hooks */ {
 		uf::hooks.addHook( "window:Mouse.CursorVisibility", [&]( pod::payloads::windowMouseCursorVisibility& payload ){
-			if ( !client::config["engine"]["ext"]["imgui"]["enabled"].as<bool>() ) {
-				client::window->setCursorVisible(payload.mouse.visible);
-			} else {
-				client::window->setCursorVisible(false);
-			}
+			client::window->setCursorVisible(payload.mouse.visible);
 			client::window->setMouseGrabbed(!payload.mouse.visible);
 			client::config["mouse"]["visible"] = payload.mouse.visible;
 			client::config["window"]["mouse"]["center"] = !payload.mouse.visible;

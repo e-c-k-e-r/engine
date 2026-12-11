@@ -230,7 +230,7 @@ namespace binds {
 			return uf::scene::getCurrentScene().as<uf::Object>();
 		};
 		uf::Object& controller(){
-			return uf::scene::getCurrentScene().getController().as<uf::Object>();
+			return uf::scene::getCurrentScene().getPlayer().as<uf::Object>();
 		};
 		void destroy( uf::Object& object ) {
 			object.queueDeletion();

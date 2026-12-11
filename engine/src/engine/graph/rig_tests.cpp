@@ -396,6 +396,24 @@ TEST(GraphRig_AFootTheAnimationHasInTheAirIsLeftToIt, {
 	leg.graph.nodes[1].transform.orientation = { 0, 0, 0, 1 };
 })
 
+// a paused simulation (the editor's) gives the rig no time: what the feet and the springs were is held, not dropped back to the animation
+TEST(GraphRig_NoTimeHoldsTheFeetAndTheSprings, {
+	Leg leg;
+	leg.ground( 0.25f );
+	uf::graph::updateAnimation( leg.graph, 1.0f / 60.0f );
+	for ( int i = 0; i < 5; ++i ) uf::graph::updateAnimation( leg.graph, 0.0f );
+	EXPECT_NEAR( leg.place( 3 ).y, 0.25f, 5.0e-3f );
+	EXPECT_TRUE( leg.graph.rig.chains[0].grounded );
+
+	Limb limb;
+	jiggle( limb, 9.81f );
+	for ( int i = 0; i < 60 * 8; ++i ) uf::graph::updateAnimation( limb.graph, 1.0f / 60.0f );
+	const float sagged = limb.place( 3 ).y;
+	for ( int i = 0; i < 5; ++i ) uf::graph::updateAnimation( limb.graph, 0.0f );
+	EXPECT_NEAR( limb.place( 3 ).y, sagged, 1.0e-4f );
+	EXPECT_LT( sagged, -0.05f );
+})
+
 TEST(GraphRig_AFootFollowsTheGroundNotAllAtOnce, {
 	Leg leg;
 	leg.graph.metadata["rig"]["ground"]["rate"] = 6.0f; // a tenth of a second or so

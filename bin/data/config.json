@@ -77,6 +77,7 @@
 			"initial buffer elements": 128,
 			"storage mode": "scene"
 		},
+		"editor": { "enabled": false },
 		"ext": {
 			"vulkan": {
 				"version": 1.3,
