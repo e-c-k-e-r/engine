@@ -326,7 +326,7 @@ This system is responsible for binding behaviors to a named entity type, but use
 
 For the most part, this does handle allocation and garbage collection of entities.
 
-An entity taken out (`queueDeletion`) is released from its graph then, and freed by the GC at the end of the frame's tick: it must be taken out before the scene's tick (a script's, a console command's, a Gui's handler's), so the graph's buffers and the frame the renderer records leave it out. Taken out after it (the editor's keys are run at the start of the next frame for this: `uf::editor::early`), the GC frees buffers that frame still draws.
+An entity taken out (`queueDeletion`) is released from its graph and its parent then, asks the renderer for a rebuild, and is freed by the GC at the end of the next frame's tick (`collect` frees what was queued before the last one): the frame it was taken out in may have recorded and submitted draws of its buffers, wherever in the frame that was, and the next one waits for those and records without it. It can still be found by its uid until it is freed (`markedForDeletion` says it is going).
 
 ### `engine/engine/object/`
 

@@ -127,7 +127,6 @@ namespace {
 	void addMenu( uf::gui::Panel& owner, const pod::Vector4f& under );
 	uf::stl::string saveStatus; // what the last save (or add, duplicate, take out) said
 	uf::gui::Root* gui = NULL; // the editor's panels
-	uf::stl::vector<std::function<void()>> early; // done at the start of the next frame (uf::editor::early)
 	void commit();
 	void begin( uf::Object& entity, const State* was = NULL );
 	void touched( bool moved, const uf::stl::vector<uf::stl::string>* path );
@@ -170,17 +169,15 @@ namespace {
 		// a press on the selection's handles drags them, else a left click on the world picks what is under it (nothing: none); W, E and R move, turn and size
 		::handle( at, panel, ctrl );
 		if ( !uf::inputs::focused() ) {
-			// (what takes entities out is done at the start of the next frame, before the scene's tick, as a script's or a button's is: taken out after it, the GC frees what its graph's buffers and the frame recorded still draw)
-			const auto later = []( const std::function<void()>& what ) { ::early.emplace_back( what ); };
-			if ( ::pressed( Z ) && ctrl ) later( [shift]{ ::step( !shift ); } );
-			if ( ::pressed( Y ) && ctrl ) later( []{ ::step( false ); } );
+			if ( ::pressed( Z ) && ctrl ) ::step( !shift );
+			if ( ::pressed( Y ) && ctrl ) ::step( false );
 			if ( ::pressed( W ) ) ::gizmo.mode = uf::gizmo::Mode::MOVE;
 			if ( ::pressed( E ) ) ::gizmo.mode = uf::gizmo::Mode::TURN;
 			if ( ::pressed( R ) ) ::gizmo.mode = uf::gizmo::Mode::SIZE;
 			// Blender's Shift+A adds (a menu at the mouse), Ctrl+D duplicates, Delete takes out
 			if ( ::pressed( A ) && shift && ::gui && ::gui->panel ) { const auto mouse = uf::gui::mouse(); ::addMenu( *::gui->panel, { mouse.x, mouse.y, 0, 0 } ); }
-			if ( ::pressed( D ) && ctrl ) later( []{ if ( auto* chosen = ::selection() ) ::saveStatus = ::duplicate( *chosen ); } );
-			if ( ::pressed( Delete ) ) later( []{ if ( auto* chosen = ::selection() ) ::saveStatus = ::discard( *chosen ); } );
+			if ( ::pressed( D ) && ctrl ) if ( auto* chosen = ::selection() ) ::saveStatus = ::duplicate( *chosen );
+			if ( ::pressed( Delete ) ) if ( auto* chosen = ::selection() ) ::saveStatus = ::discard( *chosen );
 		}
 
 		if ( ::pressed( F ) ) ::frame();
@@ -1736,11 +1733,6 @@ void uf::editor::initialize() {
 		return ::status();
 	});
 }
-void uf::editor::early() {
-	auto now = std::move( ::early );
-	::early.clear();
-	for ( auto& what : now ) what();
-}
 void uf::editor::tick() {
 	if ( ::pressed( uf::inputs::kbm::states::F1 ) && uf::editor::enabled ) uf::editor::open( !uf::editor::editing() );
 	if ( !uf::editor::editing() ) return;
@@ -1770,7 +1762,6 @@ bool uf::editor::editing() { return false; }
 uf::Object* uf::editor::camera() { return NULL; }
 void uf::editor::open( bool ) {}
 void uf::editor::initialize() {}
-void uf::editor::early() {}
 void uf::editor::tick() {}
 void uf::editor::terminate() {}
 #endif

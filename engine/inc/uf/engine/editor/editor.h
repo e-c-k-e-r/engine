@@ -9,7 +9,7 @@
 #include <functional>
 
 namespace uf {
-	// the scene editor: the running game with panels over it (imgui), its own camera, the simulation paused (F1, or `editor`)
+	// the scene editor: the running game with panels over it (the Gui's), its own camera, the simulation paused (F1, or `editor`)
 	namespace editor {
 		extern UF_API bool enabled; // engine.editor.enabled: F1 opens it
 		bool UF_API editing();
@@ -39,7 +39,6 @@ namespace uf {
 		uf::stl::string UF_API dump( const ext::json::Value& );
 
 		void UF_API initialize();
-		void UF_API early(); // at the start of a frame, before the scene's tick: what its keys asked for that takes entities out
 		void UF_API tick(); // after the physics join
 		void UF_API terminate();
 	}

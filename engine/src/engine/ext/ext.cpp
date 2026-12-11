@@ -881,7 +881,6 @@ void UF_API uf::tick() {
 	ext::volta::ready(); // puts its planner in once the model is loaded
 #endif
 	uf::gui::tick();
-	uf::editor::early();
 
 #if 1
 	// skip the next tick to load the next scene to ensure nothing's happening
@@ -996,7 +995,7 @@ void UF_API uf::tick() {
 	// perform GC on entities
 	if ( ::config.engine.gc.enabled ) {
 		TIMER( ::config.engine.gc.every ) {
-			size_t collected = uf::instantiator::collect( ::config.engine.gc.mode );
+			size_t collected = uf::instantiator::collect();
 			if ( collected > 0 ) {
 				if ( ::config.engine.gc.announce ) UF_MSG_DEBUG_IN(Memory, "GC collected {} unused entities", (int) collected);
 			}
@@ -1130,7 +1129,7 @@ void UF_API uf::terminate() {
 		uf::scene::destroy();
 	}
 	/* Garbage collection */ if ( ::config.engine.gc.enabled ) {
-		size_t collected = uf::instantiator::collect( ::config.engine.gc.mode );
+		size_t collected = uf::instantiator::collect( true );
 		if ( collected > 0 ) {
 			if ( ::config.engine.gc.announce ) UF_MSG_DEBUG_IN(Memory, "GC collected {} unused entities", (int) collected);
 		}

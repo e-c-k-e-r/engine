@@ -2,16 +2,19 @@
 #include <uf/engine/object/object.h>
 #include <uf/engine/object/behavior.h>
 #include <uf/engine/scene/scene.h>
+#include <uf/utils/memory/unordered_set.h>
 #include <assert.h>
 
 namespace {
 	std::mutex queueMutex;
+	uf::stl::vector<uf::Entity*> queued; // taken out since the last collect
+	// taken out before it: the frame they were taken out in may have recorded and submitted draws of their buffers, the one after waited for those and recorded without them (queueDeletion asks for a rebuild)
+	uf::stl::vector<uf::Entity*> held;
 }
 
 pod::NamedTypes<pod::Instantiator>* uf::instantiator::objects = NULL;
 //pod::NamedTypes<pod::Behavior>* uf::instantiator::behaviors = NULL;
 uf::stl::unordered_map<uf::stl::string, pod::Behavior>* uf::instantiator::behaviors = NULL;
-uf::stl::vector<uf::Entity*> uf::instantiator::queue;
 
 uf::Entity* uf::instantiator::reuse( size_t size ) {
 	uf::Entity* laxed = NULL;
@@ -40,7 +43,7 @@ uf::Entity* uf::instantiator::reuse( size_t size ) {
 */
 	return laxed;
 }
-size_t uf::instantiator::collect( uint8_t level ) {
+size_t uf::instantiator::collect( bool everything ) {
 /*
 	uf::stl::vector<uf::Entity*> queued;
 	size_t collected = 0;
@@ -67,30 +70,26 @@ size_t uf::instantiator::collect( uint8_t level ) {
 		queued.emplace_back( (uf::Entity*) allocation.pointer );
 	}
 */
-	// mutex
-	::queueMutex.lock();
-	uf::stl::vector<uf::Entity*> queued = std::move( uf::instantiator::queue );
-	::queueMutex.unlock();
+	uf::stl::vector<uf::Entity*> freeing;
+	{
+		std::lock_guard<std::mutex> lock( ::queueMutex );
+		freeing = std::move( ::held );
+		::held = std::move( ::queued );
+		::queued.clear();
+		if ( everything ) { freeing.insert( freeing.end(), ::held.begin(), ::held.end() ); ::held.clear(); }
+	}
 	// an entity must not be freed twice, however it ended up in the queue twice
 	{
-		uf::stl::vector<uf::Entity*> seen;
-		seen.reserve( queued.size() );
-		for ( auto* p : queued ) if ( std::find( seen.begin(), seen.end(), p ) == seen.end() ) seen.emplace_back( p );
-		queued = std::move( seen );
+		uf::stl::unordered_set<uf::Entity*> seen;
+		seen.reserve( freeing.size() );
+		freeing.erase( std::remove_if( freeing.begin(), freeing.end(), [&]( uf::Entity* p ){ return !seen.insert( p ).second; } ), freeing.end() );
 	}
 
-	for ( auto& p : queued ) {
-		if ( p->hasComponent<uf::SceneBehavior::Metadata>() ) continue;
-		// UF_MSG_DEBUG("Destroying: {}", uf::string::toString(*p));
-		uf::instantiator::free( p );
-	}
-	for ( auto& p : queued ) {
-		if ( !p->hasComponent<uf::SceneBehavior::Metadata>() ) continue;
-		// UF_MSG_DEBUG("Destroying scene: {}", uf::string::toString(*p));
-		uf::instantiator::free( p );
-	}
+	// scenes last, told apart before any is freed (a second pass asked the freed ones)
+	std::stable_partition( freeing.begin(), freeing.end(), []( uf::Entity* p ){ return !p->hasComponent<uf::SceneBehavior::Metadata>(); } );
+	for ( auto* p : freeing ) uf::instantiator::free( p );
 
-	return queued.size();
+	return freeing.size();
 }
 
 uf::Entity* uf::instantiator::alloc( size_t size ) {
@@ -171,9 +170,8 @@ uf::Entity& uf::instantiator::instantiate( const uf::stl::string& name ) {
 }
 
 void UF_API uf::instantiator::queueDeletion( uf::Entity& entity ) {
-	::queueMutex.lock();
-	uf::instantiator::queue.emplace_back(&entity);
-	::queueMutex.unlock();
+	std::lock_guard<std::mutex> lock( ::queueMutex );
+	::queued.emplace_back( &entity );
 }
 
 void uf::instantiator::bind( const uf::stl::string& name, uf::Entity& entity ) {

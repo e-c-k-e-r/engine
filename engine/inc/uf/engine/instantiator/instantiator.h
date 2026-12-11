@@ -47,7 +47,6 @@ namespace uf {
 		extern UF_API pod::NamedTypes<pod::Instantiator>* objects;
 	//	extern UF_API pod::NamedTypes<pod::Behavior>* behaviors;
 		extern UF_API uf::stl::unordered_map<uf::stl::string, pod::Behavior>* behaviors;
-		extern UF_API uf::stl::vector<uf::Entity*> queue;
 
 		uf::Entity* UF_API alloc( size_t );
 		template<typename T> T* alloc();
@@ -55,7 +54,7 @@ namespace uf {
 		bool UF_API valid( uf::Entity* );
 
 		uf::Entity* UF_API reuse( size_t );
-		size_t UF_API collect( uint8_t = 0 );
+		size_t UF_API collect( bool everything = false ); // frees what was queued before the last collect (everything: all of it)
 
 		template<typename T> void registerObject( const uf::stl::string& name );
 	//	template<typename T> void registerBehavior( const uf::stl::string& name );

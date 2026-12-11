@@ -1,6 +1,7 @@
 // entity uids: the uid -> entity index and the check for a pointer that outlived its entity (`test Entity`)
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/object/object.h>
+#include <uf/engine/instantiator/instantiator.h>
 #include <uf/utils/tests/tests.h>
 
 TEST(Entity_UidIndexFindsLiveEntities, {
@@ -60,4 +61,27 @@ TEST(Entity_ResolveFollowsTheUidNotTheDanglingPointer, {
 	uf::Object b;
 	auto bare = b.resolvable<uf::Object>();
 	EXPECT_TRUE( &uf::Entity::resolve( bare ) == &b );
+})
+
+// freed by the collect after the next: the frame it was taken out in may have drawn it (a collect is a frame's)
+TEST(Entity_ATakenOutEntityIsFreedTheFrameAfter, {
+	auto& a = uf::instantiator::instantiate<uf::Object>();
+	a.setUid();
+	const auto uid = a.getUid();
+	a.queueDeletion();
+	uf::instantiator::collect();
+	EXPECT_TRUE( uf::Entity::find( uid ) == &a );
+	uf::instantiator::collect();
+	EXPECT_TRUE( uf::Entity::find( uid ) == NULL );
+	// everything (the engine's end): what is held and what was just taken out
+	auto& b = uf::instantiator::instantiate<uf::Object>();
+	auto& c = uf::instantiator::instantiate<uf::Object>();
+	b.setUid(); c.setUid();
+	const auto bUid = b.getUid(), cUid = c.getUid();
+	b.queueDeletion();
+	uf::instantiator::collect();
+	c.queueDeletion();
+	c.queueDeletion(); // twice is once
+	EXPECT_TRUE( uf::instantiator::collect( true ) >= 2 ); // (and whatever else the engine had taken out)
+	EXPECT_TRUE( uf::Entity::find( bUid ) == NULL && uf::Entity::find( cUid ) == NULL );
 })
