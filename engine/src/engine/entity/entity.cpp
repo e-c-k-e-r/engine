@@ -25,8 +25,6 @@ namespace {
 uf::Entity uf::Entity::null;
 std::size_t uf::Entity::uids = 0;
 uf::MemoryPool uf::Entity::memoryPool;
-bool uf::Entity::deleteChildrenOnDestroy = false;
-bool uf::Entity::deleteComponentsOnDestroy = false;
 /*
 UF_OBJECT_REGISTER_BEGIN(uf::Entity)
 	UF_OBJECT_REGISTER_BEHAVIOR(uf::EntityBehavior)
@@ -59,6 +57,13 @@ void uf::Entity::unsetUid() {
 	std::unique_lock lock( index.mutex );
 	index.map.erase( this->m_uid );
 	this->m_uid = 0;
+}
+void uf::Entity::hideUid() {
+	if ( !this->m_uid ) return;
+	auto& index = uidIndex();
+	std::unique_lock lock( index.mutex );
+	auto it = index.map.find( this->m_uid );
+	if ( it != index.map.end() && it->second == this ) index.map.erase( it );
 }
 uf::Entity* uf::Entity::find( size_t uid ) {
 	if ( !uid ) return NULL;
@@ -176,13 +181,6 @@ uf::Entity* uf::Entity::globalFindByUid( size_t uid ) {
 	return uf::Entity::find( uid );
 }
 uf::Entity* uf::Entity::globalFindByName( const uf::stl::string& name ) {
-/*
-	for ( auto& allocation : uf::Entity::memoryPool.allocations() ) {
-		uf::Entity* entity = (uf::Entity*) (allocation.pointer);
-		if ( !entity->isValid() ) continue;
-		if ( entity->getName() == name ) return entity;
-	}
-*/
 	{
 		auto& scene = uf::scene::getCurrentScene();
 		auto graph = scene.getGraph();

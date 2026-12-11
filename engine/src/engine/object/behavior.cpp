@@ -267,7 +267,6 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 
 	for ( uf::Entity* kv : this->getChildren() ) kv->destroy();
 	if ( this->hasParent() ) this->getParent().removeChild(*this);
-	this->unsetUid();
 }
 void uf::ObjectBehavior::tick( uf::Object& self ) {
 	const uint32_t token = this->wakeToken();

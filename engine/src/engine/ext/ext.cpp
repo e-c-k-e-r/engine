@@ -90,7 +90,6 @@ namespace {
 	struct {
 		struct {
 			struct {
-				size_t mode;
 				bool announce;
 				float every;
 				bool enabled;
@@ -203,7 +202,6 @@ void UF_API uf::load( ext::json::Value& json ) {
 	{
 		::config.engine.gc.enabled = configEngineDebugJson["garbage collection"]["enabled"].as(::config.engine.gc.enabled);
 		::config.engine.gc.every = configEngineDebugJson["garbage collection"]["every"].as(::config.engine.gc.every);
-		::config.engine.gc.mode = configEngineDebugJson["garbage collection"]["mode"].as(::config.engine.gc.mode);
 		::config.engine.gc.announce = configEngineDebugJson["garbage collection"]["announce"].as(::config.engine.gc.announce);
 
 		::config.engine.limiter.print = configEngineDebugJson["framerate"]["print"].as(::config.engine.limiter.print);
@@ -215,9 +213,6 @@ void UF_API uf::load( ext::json::Value& json ) {
 			uf::stl::string name = uf::io::categoryName( i );
 			uf::io::setCategory( name, configEngineDebugJson["log"][name].as( true ) );
 		}
-
-		uf::Entity::deleteChildrenOnDestroy = configEngineDebugJson["entity"]["delete children on destroy"].as( uf::Entity::deleteChildrenOnDestroy );
-		uf::Entity::deleteComponentsOnDestroy = configEngineDebugJson["entity"]["delete components on destroy"].as( uf::Entity::deleteComponentsOnDestroy );
 
 		// debug builds should signal a missing asset with a crash, release should just gracefully emit an error
 		if ( configEngineDebugJson["loader"]["assert"].as<uf::stl::string>() == "auto" ) {

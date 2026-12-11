@@ -121,6 +121,7 @@ void uf::Behaviors::destroy() {
 	uf::Object& self = *((uf::Object*) this);
 	if ( !self.isValid() ) return;
 	UF_BEHAVIOR_POLYFILL(destroy)
+	self.unsetUid(); // after all of them: the first (ObjectBehavior's) did it, and the rest saw uid 0
 	m_behaviors.clear();
 	m_graph.initialize.clear();
 	m_graph.tick.serial.clear();

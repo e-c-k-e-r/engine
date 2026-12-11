@@ -64,24 +64,50 @@ TEST(Entity_ResolveFollowsTheUidNotTheDanglingPointer, {
 })
 
 // freed by the collect after the next: the frame it was taken out in may have drawn it (a collect is a frame's)
+namespace {
+	struct CountsDestroys {};
+	size_t destroys = 0, destroyedUid = 0;
+	pod::Behavior counting() {
+		pod::Behavior b{ .type = TYPE(CountsDestroys), .traits = { .ticks = false, .renders = false } };
+		b.destroy = []( uf::Object& self ){ ++::destroys; ::destroyedUid = self.getUid(); };
+		return b;
+	}
+	uf::Object& made() {
+		auto& e = uf::instantiator::instantiate<uf::Object>();
+		e.setUid();
+		e.addBehavior( ::counting() ); // after ObjectBehavior's
+		return e;
+	}
+}
 TEST(Entity_ATakenOutEntityIsFreedTheFrameAfter, {
-	auto& a = uf::instantiator::instantiate<uf::Object>();
-	a.setUid();
-	const auto uid = a.getUid();
+	::destroys = 0;
+	auto& a = ::made();
 	a.queueDeletion();
 	uf::instantiator::collect();
-	EXPECT_TRUE( uf::Entity::find( uid ) == &a );
+	EXPECT_EQ( ::destroys, 0 );
 	uf::instantiator::collect();
-	EXPECT_TRUE( uf::Entity::find( uid ) == NULL );
+	EXPECT_EQ( ::destroys, 1 );
 	// everything (the engine's end): what is held and what was just taken out
-	auto& b = uf::instantiator::instantiate<uf::Object>();
-	auto& c = uf::instantiator::instantiate<uf::Object>();
-	b.setUid(); c.setUid();
-	const auto bUid = b.getUid(), cUid = c.getUid();
+	auto& b = ::made();
+	auto& c = ::made();
 	b.queueDeletion();
 	uf::instantiator::collect();
 	c.queueDeletion();
 	c.queueDeletion(); // twice is once
-	EXPECT_TRUE( uf::instantiator::collect( true ) >= 2 ); // (and whatever else the engine had taken out)
-	EXPECT_TRUE( uf::Entity::find( bUid ) == NULL && uf::Entity::find( cUid ) == NULL );
+	uf::instantiator::collect( true );
+	EXPECT_EQ( ::destroys, 3 );
+})
+
+// gone to a lookup when taken out, its uid kept for every behavior's destroy (the first one's used to unset it for the rest)
+TEST(Entity_ATakenOutEntityIsNotFoundButKeepsItsUid, {
+	auto& a = ::made();
+	const auto uid = a.getUid();
+	a.queueDeletion();
+	EXPECT_TRUE( uf::Entity::find( uid ) == NULL );
+	EXPECT_FALSE( uf::Entity::alive( &a, uid ) );
+	EXPECT_EQ( a.getUid(), uid );
+	::destroyedUid = 0;
+	uf::instantiator::collect();
+	uf::instantiator::collect();
+	EXPECT_EQ( ::destroyedUid, uid );
 })

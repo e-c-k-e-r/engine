@@ -457,13 +457,8 @@
 			},
 			"garbage collection": {
 				"enabled": true,
-				"mode": 1,
-				"rate": 1,
+				"every": 0,
 				"announce": true
-			},
-			"entity": {
-				"delete children on destroy": false,
-				"delete components on destroy": true
 			},
 			"userdata": {
 				"auto destruct": true,

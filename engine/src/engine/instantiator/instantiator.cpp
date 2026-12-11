@@ -16,60 +16,7 @@ pod::NamedTypes<pod::Instantiator>* uf::instantiator::objects = NULL;
 //pod::NamedTypes<pod::Behavior>* uf::instantiator::behaviors = NULL;
 uf::stl::unordered_map<uf::stl::string, pod::Behavior>* uf::instantiator::behaviors = NULL;
 
-uf::Entity* uf::instantiator::reuse( size_t size ) {
-	uf::Entity* laxed = NULL;
-/*
-	auto& allocations = uf::Entity::memoryPool.allocations();
-	for ( auto& allocation : allocations ) {
-		uf::Entity* e = (uf::Entity*) (allocation.pointer);
-		// no scenes
-		if ( std::find( uf::scene::scenes.begin(), uf::scene::scenes.end(), (uf::Scene*) e ) != uf::scene::scenes.end() ) continue;
-		if ( e->hasComponent<uf::ObjectBehavior::Metadata>() ) {
-			auto& metadata = e->getComponent<uf::ObjectBehavior::Metadata>();
-			if ( metadata.system.markedForDeletion ) {
-				if ( allocation.size == size ) return e;
-				if ( allocation.size > size ) laxed = e;
-				continue;
-			}
-		}
-		// only orphaned
-		if ( e->hasParent() ) continue;
-		// only destroyed entities 
-		if ( e->getName() == "Entity" || e->getUid() > 0 ) continue;
-
-		if ( allocation.size == size ) return e;
-		if ( allocation.size > size ) laxed = e;
-	}
-*/
-	return laxed;
-}
 size_t uf::instantiator::collect( bool everything ) {
-/*
-	uf::stl::vector<uf::Entity*> queued;
-	size_t collected = 0;
-	auto& allocations = uf::Entity::memoryPool.allocations();
-	auto& scene = uf::scene::getCurrentScene();
-
-	for ( auto& allocation : allocations ) {
-		uf::Entity* e = (uf::Entity*) (allocation.pointer);
-		// no scenes
-		// if ( std::find( uf::scene::scenes.begin(), uf::scene::scenes.end(), (uf::Scene*) e ) != uf::scene::scenes.end() ) continue;
-		// not current scene
-		if ( e->getUid() == scene.getUid() ) continue;
-
-		if ( e->hasComponent<uf::ObjectBehavior::Metadata>() ) {
-			auto& metadata = e->getComponent<uf::ObjectBehavior::Metadata>();
-			if ( metadata.system.markedForDeletion ) goto FREE;
-		}
-		// only orphaned
-		if ( e->hasParent() ) continue;
-		// uninitialized
-		if ( e->getName() == "Entity" && !e->isValid() ) continue;
-	FREE:
-		// UF_MSG_DEBUG("Freeing: {}", uf::string::toString(e->as<uf::Object>()));
-		queued.emplace_back( (uf::Entity*) allocation.pointer );
-	}
-*/
 	uf::stl::vector<uf::Entity*> freeing;
 	{
 		std::lock_guard<std::mutex> lock( ::queueMutex );
@@ -93,7 +40,6 @@ size_t uf::instantiator::collect( bool everything ) {
 }
 
 uf::Entity* uf::instantiator::alloc( size_t size ) {
-	// auto* reused = reuse( size ); if ( reused ) return reused;
 #if UF_MEMORYPOOL_INVALID_MALLOC
 	uf::MemoryPool& memoryPool = uf::Entity::memoryPool.size() > 0 ? uf::Entity::memoryPool : uf::memoryPool::global;
 	return (uf::Entity*) memoryPool.alloc( size );

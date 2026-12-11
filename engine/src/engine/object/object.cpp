@@ -10,6 +10,8 @@
 #include <uf/utils/camera/camera.h>
 #include <uf/utils/mesh/mesh.h>
 #include <uf/ext/gltf/gltf.h>
+#include <uf/utils/memory/unordered_set.h>
+#include <mutex>
 
 /*
 namespace {
@@ -55,6 +57,8 @@ void uf::Object::queueDeletion() {
 		if ( metadata.system.markedForDeletion ) return;
 		metadata.system.markedForDeletion = true;
 	}
+	// gone to whoever looks it up from now (a uid kept since a frame drew it), freed a frame later
+	this->hideUid();
 	uf::scene::invalidateGraphs();
 	uf::renderer::states::rebuild = true;
 
@@ -332,7 +336,16 @@ bool uf::Object::load( const uf::Serializer& _json ) {
 			target = json["behaviors"];
 		}
 		for ( size_t i = 0; i < target.size(); ++i ) {
-			uf::instantiator::bind( target[i].as<uf::stl::string>(), *this );
+			const auto name = target[i].as<uf::stl::string>();
+			// (a type is a name too and may bind nothing, a behavior listed that is not one is misspelt or not in this build: said once)
+			if ( !uf::instantiator::objects->has( name, false ) && uf::instantiator::behaviors->count( name ) == 0 ) {
+				static std::mutex mutex;
+				static uf::stl::unordered_set<uf::stl::string> told;
+				std::lock_guard<std::mutex> lock( mutex );
+				if ( told.insert( name ).second ) UF_MSG_WARNING( "no behavior named {} (for {})", name, this->getName() );
+				continue;
+			}
+			uf::instantiator::bind( name, *this );
 		}
 	}
 

@@ -53,7 +53,6 @@ namespace uf {
 		void UF_API free( uf::Entity* );
 		bool UF_API valid( uf::Entity* );
 
-		uf::Entity* UF_API reuse( size_t );
 		size_t UF_API collect( bool everything = false ); // frees what was queued before the last collect (everything: all of it)
 
 		template<typename T> void registerObject( const uf::stl::string& name );

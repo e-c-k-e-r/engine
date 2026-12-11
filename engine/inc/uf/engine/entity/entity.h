@@ -20,8 +20,6 @@ namespace uf {
 	public:
 		typedef uf::stl::vector<uf::Entity*> container_t;
 		static uf::Entity null;
-		static bool deleteChildrenOnDestroy;
-		static bool deleteComponentsOnDestroy;
 
 		static uf::Timer<long long> timer;
 		static bool assertionLoad;
@@ -62,6 +60,7 @@ namespace uf {
 
 		void setUid();
 		void unsetUid();
+		void hideUid(); // find() no longer gives it, its uid kept (taken out, not yet freed)
 
 		void setParent();
 		void setParent( uf::Entity& parent );
