@@ -66,7 +66,8 @@ namespace {
 		auto it = ::glyphs.faces.find( font );
 		if ( it != ::glyphs.faces.end() ) return it->second;
 		auto& made = ::glyphs.faces[font];
-		ext::truetype::initialize( made, uf::io::root + "/fonts/" + font );
+		const bool whole = !font.empty() && ( font[0] == '/' || ( font.size() > 1 && font[1] == ':' ) ); // (a path of its own: a game's font)
+		ext::truetype::initialize( made, whole ? font : uf::io::root + "/fonts/" + font );
 		return made;
 	}
 #endif

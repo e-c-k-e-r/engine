@@ -193,6 +193,15 @@ namespace {
 	}
 }
 
+namespace {
+	uf::stl::vector<uf::gui::Root*> buried;
+}
+void uf::gui::bury( Root* root ) {
+	if ( !root ) return;
+	uf::gui::detach( *root );
+	root->dismiss = {};
+	::buried.emplace_back( root );
+}
 void uf::gui::keyboard::take( Panel& panel ) {
 	if ( auto* was = holder(); was && was != &panel ) give( *was );
 	uf::inputs::focus( &panel, false );
@@ -260,7 +269,8 @@ void uf::gui::Panel::draw( const Skin& skin, const pod::Vector4f& b, float alpha
 	const bool skinned = ground.w < 0.0f;
 	const float radius = ( round >= 0.0f ? round : skinned ? skin.round : 0.0f ) * scale;
 	const auto g = skinned ? skin.ground : ground;
-	if ( g.w > 0.0f ) uf::gui::paint::fill( b, v::tinted( g, color, alpha ), radius );
+	const bool imaged = skinned && ( ( kind == "window" && uf::gui::paint::part( skin, "window", b, scale, color, alpha ) ) || uf::gui::paint::part( skin, "panel", b, scale, color, alpha ) );
+	if ( g.w > 0.0f && !imaged ) uf::gui::paint::fill( b, v::tinted( g, color, alpha ), radius );
 	if ( border.w < 0.0f && skin.bevel ) uf::gui::paint::bevel( skin, b, scale, false, color, alpha );
 	else if ( border.w != 0.0f ) uf::gui::paint::frame( b, v::tinted( border.w < 0.0f ? skin.accent : border, color, alpha ), skin.edge * scale, radius );
 }
@@ -269,7 +279,7 @@ void uf::gui::Panel::drawOver( const Skin& skin, const pod::Vector4f&, float alp
 	if ( bar.over <= 0.0f ) return;
 	uf::gui::paint::well( skin, toDrawn( bar.track ), scale, color, alpha * 0.6f, false );
 	const bool lit = ::grippedId == id || ( hovered && v::within( ::mouseAt, toDrawn( bar.grip ) ) );
-	uf::gui::paint::control( skin, toDrawn( bar.grip ), scale, lit, ::grippedId == id, true, color, alpha );
+	if ( !uf::gui::paint::part( skin, "grip", toDrawn( bar.grip ), scale, color, alpha ) ) uf::gui::paint::control( skin, toDrawn( bar.grip ), scale, lit, ::grippedId == id, true, color, alpha );
 }
 bool uf::gui::Panel::act( const Event& e ) {
 	const auto bar = ::barOf( *this );
@@ -435,7 +445,7 @@ bool uf::gui::Panel::fire( const Event& event ) {
 		handled = true;
 	}
 	// (what no one took goes to the parent: a click on a button's label is the button's; not what is of the panel alone)
-	static const uf::stl::string own[] = { "enter", "leave", "drag", "step", "close" };
+	static const uf::stl::string own[] = { "enter", "leave", "drag", "step", "move", "close" };
 	if ( !handled && parent && std::find( std::begin( own ), std::end( own ), event.type ) == std::end( own ) ) return parent->fire( event );
 	return handled;
 }
@@ -480,7 +490,9 @@ bool uf::gui::modal() {
 pod::Vector2f uf::gui::mouse() { return ::mouseAt; }
 namespace {
 	void describe( const uf::gui::Panel& p, int depth, uf::stl::string& out ) {
-		out += FMT_FORMAT( "\n{}{} {} [{:.0f} {:.0f} {:.0f} {:.0f}]{}{}{}{}{}", uf::stl::string( depth * 2, ' ' ), p.kind, p.name.empty() ? "-" : p.name, p.box.x, p.box.y, p.box.z, p.box.w, p.visible ? "" : " hidden", p.hovered ? " hovered" : "", p.selected ? " selected" : "", p.pressed ? " pressed" : "", uf::gui::keyboard::holder() == &p ? " typing" : "" );
+		const auto text = p.get( "text" );
+		const auto said = text.is_string() && !text.as<uf::stl::string>( "" ).empty() ? FMT_FORMAT( " \"{}\"", text.as<uf::stl::string>( "" ).substr( 0, 32 ) ) : uf::stl::string();
+		out += FMT_FORMAT( "\n{}{} {} [{:.0f} {:.0f} {:.0f} {:.0f}]{}{}{}{}{}{}", uf::stl::string( depth * 2, ' ' ), p.kind, p.name.empty() ? "-" : p.name, p.box.x, p.box.y, p.box.z, p.box.w, p.visible ? "" : " hidden", p.hovered ? " hovered" : "", p.selected ? " selected" : "", p.pressed ? " pressed" : "", uf::gui::keyboard::holder() == &p ? " typing" : "", said );
 		for ( const auto* c : p.children ) describe( *c, depth + 1, out );
 	}
 }
@@ -516,8 +528,10 @@ void uf::gui::panels() {
 		uf::hooks.addHook( "window:Mouse.CursorVisibility", []( pod::payloads::windowMouseCursorVisibility& payload ){ ::cursorShown = payload.mouse.visible; } );
 	}
 	++::frameNo;
+	for ( auto* root : ::buried ) { delete root->panel; delete root; }
+	::buried.clear();
 	::stepTweens( uf::time::delta );
-	const auto list = uf::gui::roots();
+	auto list = uf::gui::roots();
 	const auto screen = uf::gui::screen();
 
 	// the mouse, to the front-most panel under it (laid out the frame before)
@@ -544,12 +558,22 @@ void uf::gui::panels() {
 		if ( was ) { was->hovered = false; was->fire( Event{ "leave", mouse } ); }
 		if ( over ) { over->hovered = true; over->fire( Event{ "enter", mouse } ); }
 		over = uf::gui::find( ::hoveredId ); // (a handler may have taken it)
+		// what the mouse comes to is what the keys have (what it is in: a list's row is its list), until they choose another
+		for ( auto* p = over; p && overRoot; p = p->parent ) if ( p->focusable() ) { overRoot->selected = p->id; break; }
 	}
-	if ( over && overRoot && over->focusable() ) overRoot->selected = over->id;
 	const bool down = open && uf::inputs::kbm::states::Mouse1;
 	if ( down && !::wasDown ) {
-		// (a click elsewhere takes the keyboard from a field)
+		// (a click elsewhere takes the keyboard from a field, and closes a popup)
 		if ( auto* typing = uf::gui::keyboard::holder(); typing && typing != over ) uf::gui::keyboard::give( *typing );
+		bool dismissed = false;
+		for ( auto* root : list ) {
+			if ( !root->dismiss || root == overRoot ) continue;
+			bool owners = false; // (a press on what opened it is that one's: it closes it itself)
+			for ( auto* p = over; p && !owners; p = p->parent ) owners = p->id == root->owner;
+			if ( owners ) continue;
+			auto dismiss = root->dismiss; dismiss(); dismissed = true;
+		}
+		if ( dismissed ) list = uf::gui::roots();
 		if ( over && over->enabled ) { ::pressedId = over->id; over->pressed = true; over->fire( Event{ "press", mouse } ); }
 	}
 	if ( down && ::wasDown && ( moved.x != 0.0f || moved.y != 0.0f ) ) if ( auto* pressed = uf::gui::find( ::pressedId ) ) pressed->fire( Event{ "drag", mouse, 0.0f, moved } );
@@ -586,6 +610,7 @@ void uf::gui::panels() {
 		return false;
 	};
 	int step = 0, side = 0;
+	const bool tab = edge( "tab", kbm::states::Tab, true ), shifted = kbm::states::LShift || kbm::states::RShift;
 	if ( edge( "up", kbm::states::Up || controller::states::DPAD_UP || controller::states::L_DPAD_UP, true ) ) step = -1;
 	if ( edge( "down", kbm::states::Down || controller::states::DPAD_DOWN || controller::states::L_DPAD_DOWN, true ) ) step = 1;
 	if ( edge( "left", kbm::states::Left || controller::states::DPAD_LEFT || controller::states::L_DPAD_LEFT, true ) ) side = -1;
@@ -600,16 +625,24 @@ void uf::gui::panels() {
 		auto* chosen = uf::gui::find( modal->selected );
 		auto at = std::find( items.begin(), items.end(), chosen );
 		if ( at == items.end() ) chosen = NULL;
-		if ( step != 0 && !items.empty() ) {
+		// Up and Down go to what is chosen first (a list's rows); not taken (at its ends), to the next; Tab always does
+		const auto keyed = []( const char* type, float wheel = 0.0f ) { Event e{ type, {}, wheel }; e.keys = true; return e; };
+		int move = 0;
+		if ( step != 0 && !( chosen && chosen->enabled && chosen->fire( keyed( "move", (float) step ) ) ) ) move = step;
+		if ( tab ) move = shifted ? -1 : 1;
+		if ( move != 0 && !items.empty() ) {
+			chosen = uf::gui::find( modal->selected );
+			at = std::find( items.begin(), items.end(), chosen );
 			const int n = (int) items.size();
-			const int index = chosen ? (int) ( at - items.begin() ) : ( step > 0 ? -1 : n );
-			chosen = items[( ( index + step ) % n + n ) % n];
+			const int index = at != items.end() ? (int) ( at - items.begin() ) : ( move > 0 ? -1 : n );
+			chosen = items[( ( index + move ) % n + n ) % n];
 			modal->selected = chosen->id;
-			chosen->fire( Event{ "select" } );
+			chosen->fire( keyed( "select" ) );
 		}
-		if ( side != 0 && chosen && chosen->enabled ) chosen->fire( Event{ "step", {}, (float) side } );
-		if ( use && chosen && chosen->enabled ) chosen->fire( Event{ "click" } );
-		if ( back && modal->panel ) modal->panel->fire( Event{ "back" } );
+		chosen = uf::gui::find( modal->selected );
+		if ( side != 0 && chosen && chosen->enabled ) chosen->fire( keyed( "step", (float) side ) );
+		if ( use && chosen && chosen->enabled ) chosen->fire( keyed( "click" ) );
+		if ( back && modal->panel ) modal->panel->fire( keyed( "back" ) );
 	}
 
 	// what is typed, to the field that has the keyboard (not what came the frame it took it: the Enter that did)

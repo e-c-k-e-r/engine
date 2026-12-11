@@ -2,6 +2,7 @@
 {
 	"name": "source",
 	"style": "bevel",
+	"scheme": "Half-Life 2/hl2/resource/sourcescheme.res", // a Source game's (in the VFS, or a Steam library), read over what is below when it can be: its colours, its font; what is below is the skin without it
 	"font": [ "tahoma.ttf", "verdana.ttf", "Coolvetica.ttf" ], // (Tahoma is not shipped with the engine: the first of these in fonts/)
 	"size": 16,
 	"pad": 6,

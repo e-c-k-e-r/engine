@@ -66,6 +66,23 @@ namespace uf {
 			}
 			inline void clip( const pod::Vector4f& box ) { if ( box.z >= 0 ) uf::gui::clip( box ); else uf::gui::unclip(); }
 		}
+		// what the widgets' files share (widgets.cpp)
+		namespace widgets {
+			// how much bigger it is drawn than it is laid out
+			inline float scaleOf( const Panel& p ) { return p.box.z > 0.0f ? p.drawn.z / p.box.z : p.box.w > 0.0f ? p.drawn.w / p.box.w : 1.0f; }
+			// an event of its own, with a value
+			inline void tell( Panel& p, const uf::stl::string& type, const ext::json::Value& value, bool keys = false ) {
+				Event e{ type };
+				e.value = value; e.keys = keys;
+				p.fire( e );
+			}
+			// a line of text in a box: across by `align`, in its middle down
+			void words( const Skin& skin, const pod::Vector4f& box, const uf::stl::string& text, float align, float scale, const pod::Vector4f& colour, float pad = 0.0f, bool mono = false );
+			// a small triangle in a box, pointing down (or right)
+			void arrow( const pod::Vector4f& box, bool down, const pod::Vector4f& colour );
+		}
+		// a popup's root (a dropdown's list): detached now, deleted the next frame (what this frame holds of it stays whole)
+		void bury( Root* root );
 		// the keyboard, held by a field (panel.cpp): what is typed from the next frame on is its
 		namespace keyboard {
 			void take( Panel& panel );
@@ -84,6 +101,10 @@ namespace uf {
 			void well( const Skin& skin, const pod::Vector4f& box, float scale, const pod::Vector4f& tint, float alpha, bool edged = true );
 			void cross( const pod::Vector4f& box, float width, const pod::Vector4f& colour ); // an X in a box (a close box)
 			void check( const pod::Vector4f& box, float width, const pod::Vector4f& colour ); // a tick in a box
+			// a skin's image for a part, in a box (false: it has none, draw it by colours)
+			bool part( const Skin& skin, const uf::stl::string& name, const pod::Vector4f& box, float scale, const pod::Vector4f& tint, float alpha );
+			// a box cut in nine by its edges (its corners kept as they are), and the image's uvs cut by its own: left to right, top to bottom
+			void slices( const pod::Vector4f& box, const pod::Vector4f& edges, const pod::Vector4f& uv, const pod::Vector4f& edgesUv, pod::Vector4f boxes[9], pod::Vector4f uvs[9] );
 		}
 	}
 }

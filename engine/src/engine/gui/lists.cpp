@@ -1,0 +1,486 @@
+#include "common.h"
+#include <uf/utils/string/ext.h>
+
+#include <cstdlib>
+
+// what is chosen from: a list (its rows, its columns), a tree (its nodes), a dropdown (a list that opens over everything)
+namespace {
+	namespace v = uf::gui::values;
+	namespace paint = uf::gui::paint;
+	using uf::gui::widgets::scaleOf;
+	using uf::gui::widgets::tell;
+	using uf::gui::widgets::words;
+	ext::json::Value number( double n ) { ext::json::Value j; j = n; return j; }
+	ext::json::Value string( const uf::stl::string& s ) { ext::json::Value j; j = s; return j; }
+	// two cells: as numbers when both are, else as text whatever its case
+	int compare( const uf::stl::string& a, const uf::stl::string& b ) {
+		char* endA = NULL; char* endB = NULL;
+		const double x = std::strtod( a.c_str(), &endA ), y = std::strtod( b.c_str(), &endB );
+		if ( !a.empty() && !b.empty() && !*endA && !*endB ) return x < y ? -1 : x > y ? 1 : 0;
+		const auto la = uf::string::lowercase( a ), lb = uf::string::lowercase( b );
+		return la < lb ? -1 : la > lb ? 1 : 0;
+	}
+	// what a box is scrolled by to show a part of it (laid out), in its view
+	float revealed( const uf::gui::Panel& scroller, float top, float height ) {
+		const auto& view = scroller.view;
+		if ( top < view.y ) return scroller.scrolled - ( view.y - top );
+		if ( top + height > view.y + view.w ) return scroller.scrolled + ( top + height ) - ( view.y + view.w );
+		return scroller.scrolled;
+	}
+	// a list's item as a row: text, [ cells ], or { text | cells, value }
+	uf::gui::Row* rowOf( const ext::json::Value& item ) {
+		auto* row = new uf::gui::Row;
+		const auto cells = [&]( const ext::json::Value& list ) { for ( size_t i = 0; i < list.size(); ++i ) row->cells.emplace_back( list[i].is_string() ? list[i].as<uf::stl::string>() : ext::json::encode( list[i] ) ); };
+		if ( item.is_object() ) {
+			if ( item.contains( "cells" ) && item["cells"].is_array() ) cells( item["cells"] );
+			if ( item.contains( "text" ) ) row->text = item["text"].as<uf::stl::string>( "" );
+			if ( item.contains( "value" ) ) row->value = item["value"];
+		} else if ( item.is_array() ) { cells( item ); row->value = item; }
+		else { row->text = item.is_string() ? item.as<uf::stl::string>() : ext::json::encode( item ); row->value = item; }
+		if ( row->text.empty() && !row->cells.empty() ) row->text = row->cells[0];
+		return row;
+	}
+}
+
+// a list
+uf::stl::vector<uf::gui::Panel*> uf::gui::List::rows() const {
+	uf::stl::vector<Panel*> out;
+	for ( auto* c : children ) if ( c->kind == "row" ) out.emplace_back( c );
+	return out;
+}
+void uf::gui::List::choose( int index, bool told, bool keys ) {
+	index = index < 0 || index >= (int) rows().size() ? -1 : index;
+	if ( index == chosen ) return;
+	chosen = index;
+	if ( told ) tell( *this, "change", ::number( chosen ), keys );
+}
+void uf::gui::List::reveal( int index ) {
+	const auto rs = rows();
+	if ( index < 0 || index >= (int) rs.size() ) return;
+	scrolled = std::max( 0.0f, ::revealed( *this, rs[index]->box.y, rs[index]->box.w ) );
+}
+void uf::gui::List::sort( int column, bool down ) {
+	const auto rs = rows();
+	const Panel* was = chosen >= 0 && chosen < (int) rs.size() ? rs[chosen] : NULL;
+	sorted = column; descending = down;
+	const auto key = [column]( const Panel* p ) -> const uf::stl::string& { const auto* r = (const Row*) p; return column >= 0 && column < (int) r->cells.size() ? r->cells[column] : r->text; };
+	std::stable_sort( children.begin(), children.end(), [&]( const Panel* a, const Panel* b ) {
+		const bool ra = a->kind == "row", rb = b->kind == "row";
+		if ( ra != rb ) return !ra; // (what is not a row stays before them)
+		if ( !ra ) return false;
+		const int c = ::compare( key( a ), key( b ) );
+		return down ? c > 0 : c < 0;
+	} );
+	chosen = -1;
+	const auto now = rows();
+	for ( size_t i = 0; i < now.size(); ++i ) if ( now[i] == was ) chosen = (int) i;
+}
+float uf::gui::List::header( const Skin& skin ) const { return columns.empty() ? 0.0f : std::round( uf::gui::lineHeight( { .size = skin.size } ) + skin.pad * 0.5f ); }
+uf::stl::vector<pod::Vector2f> uf::gui::List::spans( float width ) const {
+	float fixed = 0.0f; int shared = 0;
+	for ( const auto& c : columns ) { if ( c.size > 0.0f ) fixed += c.size; else if ( c.part > 0.0f ) fixed += c.part * width; else ++shared; }
+	const float share = shared ? std::max( 0.0f, width - fixed ) / (float) shared : 0.0f;
+	uf::stl::vector<pod::Vector2f> out;
+	float x = 0.0f;
+	for ( const auto& c : columns ) {
+		const float w = c.size > 0.0f ? c.size : c.part > 0.0f ? c.part * width : share;
+		out.push_back( { x, w } );
+		x += w;
+	}
+	return out;
+}
+pod::Vector4f uf::gui::List::inner( const Skin& skin, const pod::Vector4f& b ) const {
+	const float h = header( skin );
+	return { b.x + padding.x, b.y + padding.y + h, std::max( 0.0f, b.z - padding.x - padding.z ), std::max( 0.0f, b.w - padding.y - padding.w - h ) };
+}
+void uf::gui::List::draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const {
+	if ( ground.w < 0.0f ) paint::well( skin, box, scale, color, alpha );
+	else Panel::draw( skin, box, alpha, scale );
+	if ( columns.empty() ) return;
+	// its header: a title a column, the one it is sorted by with an arrow
+	const float h = header( skin ) * scale;
+	const pod::Vector4f strip = { box.x + padding.x * scale, box.y + padding.y * scale, box.z - ( padding.x + padding.z ) * scale, h };
+	const auto sp = spans( view.z > 0.0f ? view.z : strip.z / scale );
+	const auto mouse = uf::gui::mouse();
+	for ( size_t i = 0; i < columns.size(); ++i ) {
+		const pod::Vector4f cell = { strip.x + sp[i].x * scale, strip.y, ( i + 1 == columns.size() ? strip.z - sp[i].x * scale : sp[i].y * scale ), h };
+		const bool over = hovered && v::within( mouse, cell );
+		paint::control( skin, cell, scale, over, false, enabled, color, alpha );
+		if ( !skin.bevel && i > 0 ) uf::gui::rect( { cell.x, cell.y + 3 * scale, std::max( 1.0f, scale ), cell.w - 6 * scale }, v::tinted( skin.hover, color, alpha ) );
+		const float a = std::round( skin.size * 0.4f * scale );
+		const bool marked = (int) i == sorted;
+		words( skin, { cell.x, cell.y, cell.z - ( marked ? a + skin.pad * scale : 0.0f ), cell.w }, columns[i].title, 0.0f, scale, v::tinted( (int) i == sorted ? skin.text : skin.dim, color, alpha ), skin.pad * 0.75f );
+		if ( marked ) {
+			const pod::Vector4f at = { cell.x + cell.z - a - skin.pad * 0.75f * scale, cell.y + ( h - a ) * 0.5f, a, a };
+			if ( descending ) uf::gui::widgets::arrow( at, true, v::tinted( skin.text, color, alpha ) );
+			else uf::gui::quad( { at.x + a * 0.5f, at.y + a * 0.25f }, { at.x + a, at.y + a * 0.75f }, { at.x, at.y + a * 0.75f }, { at.x, at.y + a * 0.75f }, v::tinted( skin.text, color, alpha ) );
+		}
+	}
+}
+bool uf::gui::List::focusable() const { return enabled && visible && !rows().empty(); }
+bool uf::gui::List::act( const Event& e ) {
+	if ( e.type == "move" && enabled ) {
+		const int n = (int) rows().size();
+		if ( !n ) return false;
+		const int next = chosen < 0 ? ( e.wheel > 0.0f ? 0 : n - 1 ) : chosen + ( e.wheel > 0.0f ? 1 : -1 );
+		if ( next < 0 || next >= n ) return false; // (at its ends, the keys go on to the next)
+		choose( next, true, e.keys );
+		reveal( next );
+		return true;
+	}
+	if ( e.type == "click" && e.keys ) { if ( chosen >= 0 ) tell( *this, "use", ::number( chosen ), true ); return true; }
+	if ( e.type == "press" && !columns.empty() ) {
+		// a column's title sorts by it (again: the other way)
+		const auto& skin = uf::gui::skinOf( *this );
+		const float s = scaleOf( *this );
+		const pod::Vector4f strip = { drawn.x + padding.x * s, drawn.y + padding.y * s, drawn.z - ( padding.x + padding.z ) * s, header( skin ) * s };
+		if ( v::within( e.mouse, strip ) ) {
+			const float x = ( e.mouse.x - strip.x ) / s;
+			const auto sp = spans( view.z > 0.0f ? view.z : strip.z / s );
+			int column = (int) sp.size() - 1;
+			for ( size_t i = 0; i < sp.size(); ++i ) if ( x < sp[i].x + sp[i].y ) { column = (int) i; break; }
+			sort( column, column == sorted ? !descending : false );
+			return true;
+		}
+	}
+	return Panel::act( e );
+}
+bool uf::gui::List::set( const uf::stl::string& key, const ext::json::Value& j ) {
+	if ( key == "items" ) {
+		clear(); // (what is chosen stays chosen: a definition may say it first)
+		if ( j.is_array() ) for ( size_t i = 0; i < j.size(); ++i ) add( ::rowOf( j[i] ) );
+		if ( sorted >= 0 ) sort( sorted, descending );
+	}
+	else if ( key == "columns" ) {
+		columns.clear();
+		if ( j.is_array() ) for ( size_t i = 0; i < j.size(); ++i ) {
+			Column c;
+			if ( j[i].is_object() ) { c.title = j[i].contains( "title" ) ? j[i]["title"].as<uf::stl::string>( "" ) : ""; if ( j[i].contains( "width" ) ) v::sized( j[i]["width"], c.size, c.part ); }
+			else c.title = j[i].as<uf::stl::string>( "" );
+			columns.emplace_back( c );
+		}
+	}
+	else if ( key == "sorted" ) { if ( j.is_number() ) sort( j.as<int>( -1 ), descending ); }
+	else if ( key == "descending" ) { descending = j.as<bool>( descending ); if ( sorted >= 0 ) sort( sorted, descending ); }
+	else if ( key == "chosen" ) chosen = j.as<int>( chosen );
+	else return Panel::set( key, j );
+	return true;
+}
+ext::json::Value uf::gui::List::get( const uf::stl::string& key ) const {
+	ext::json::Value j;
+	const auto rs = rows();
+	const Row* row = chosen >= 0 && chosen < (int) rs.size() ? (const Row*) rs[chosen] : NULL;
+	if ( key == "items" ) { for ( const auto* r : rs ) j.emplace_back( ( (const Row*) r )->text ); }
+	else if ( key == "columns" ) { for ( const auto& c : columns ) j.emplace_back( c.title ); }
+	else if ( key == "sorted" ) j = sorted;
+	else if ( key == "descending" ) j = descending;
+	else if ( key == "chosen" ) j = chosen;
+	else if ( key == "text" ) j = row ? row->text : uf::stl::string();
+	else if ( key == "value" ) { if ( row ) j = row->value; }
+	else return Panel::get( key );
+	return j;
+}
+
+// a row
+int uf::gui::Row::index() const {
+	if ( !parent ) return -1;
+	int at = 0;
+	for ( const auto* c : parent->children ) { if ( c == this ) return at; at += c->kind == "row"; }
+	return -1;
+}
+pod::Vector2f uf::gui::Row::measure( float width ) const {
+	const auto& skin = uf::gui::skinOf( *this );
+	const auto s = Label::measure( width > 0.0f ? std::max( 1.0f, width - skin.pad * 1.5f ) : 0.0f );
+	return { s.x + skin.pad * 1.5f, s.y + skin.pad * 0.5f };
+}
+void uf::gui::Row::draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const {
+	const List* list = parent && parent->kind == "list" ? (const List*) parent : NULL;
+	const bool chosen = list && list->chosen == index();
+	if ( chosen ) { if ( !paint::part( skin, "selection", box, scale, color, alpha ) ) uf::gui::rect( box, v::tinted( skin.selection, color, alpha ) ); }
+	else if ( hovered && enabled ) uf::gui::rect( box, v::tinted( skin.hover, color, alpha ) );
+	else Panel::draw( skin, box, alpha, scale );
+	const auto colour = !enabled ? skin.dim : chosen ? skin.chosen : style.color.w > 0.0f ? style.color : skin.text;
+	const float inset = skin.pad * 0.75f * scale;
+	if ( !list || list->columns.empty() ) { drawText( skin, { box.x + inset, box.y, std::max( 0.0f, box.z - inset * 2 ), box.w }, alpha, scale, colour ); return; }
+	// a cell a column, each cut to it
+	const auto sp = list->spans( box.z / scale );
+	const auto outer = uf::gui::clipping();
+	for ( size_t i = 0; i < sp.size(); ++i ) {
+		const auto& cell = i < cells.size() ? cells[i] : i == 0 ? text : uf::stl::string();
+		if ( cell.empty() ) continue;
+		const pod::Vector4f at = { box.x + sp[i].x * scale + inset, box.y, std::max( 0.0f, sp[i].y * scale - inset * 2 ), box.w };
+		v::clip( v::intersect( outer, at ) );
+		words( skin, at, cell, 0.0f, scale, v::tinted( colour, color, alpha ), 0.0f, style.mono );
+	}
+	v::clip( outer );
+}
+bool uf::gui::Row::act( const Event& e ) {
+	if ( !enabled || !parent || parent->kind != "list" ) return false;
+	auto* list = (List*) parent;
+	if ( e.type == "click" ) { list->choose( index(), true, e.keys ); return true; }
+	if ( e.type == "double" ) { tell( *list, "use", ::number( index() ) ); return true; }
+	return false;
+}
+bool uf::gui::Row::set( const uf::stl::string& key, const ext::json::Value& j ) {
+	if ( key == "value" ) value = j;
+	else if ( key == "cells" ) { cells.clear(); if ( j.is_array() ) for ( size_t i = 0; i < j.size(); ++i ) cells.emplace_back( j[i].is_string() ? j[i].as<uf::stl::string>() : ext::json::encode( j[i] ) ); if ( !cells.empty() ) text = cells[0]; }
+	else return Label::set( key, j );
+	return true;
+}
+ext::json::Value uf::gui::Row::get( const uf::stl::string& key ) const {
+	if ( key == "value" ) return value;
+	if ( key == "cells" ) { ext::json::Value j; for ( const auto& c : cells ) j.emplace_back( c ); return j; }
+	return Label::get( key );
+}
+
+// a tree
+namespace {
+	ext::json::Value valueOf( const uf::gui::Node* node ) { if ( !node ) return {}; return node->value.is_null() ? ::string( node->text ) : node->value; }
+	void shownIn( const uf::gui::Panel& p, uf::stl::vector<uf::gui::Node*>& out ) {
+		for ( auto* c : p.children ) if ( c->kind == "node" ) {
+			auto* n = (uf::gui::Node*) c;
+			out.emplace_back( n );
+			if ( n->open ) shownIn( *n, out );
+		}
+	}
+	// a tree's items as nodes: text, or { text, value, open, children }
+	void grow( uf::gui::Panel& into, const ext::json::Value& items ) {
+		if ( !items.is_array() ) return;
+		for ( size_t i = 0; i < items.size(); ++i ) {
+			const auto& item = items[i];
+			auto* n = new uf::gui::Node;
+			if ( item.is_object() ) {
+				if ( item.contains( "text" ) ) n->text = item["text"].as<uf::stl::string>( "" );
+				if ( item.contains( "value" ) ) n->value = item["value"];
+				if ( item.contains( "open" ) ) n->open = item["open"].as<bool>( false );
+				if ( item.contains( "children" ) ) grow( *n, item["children"] );
+			} else n->text = item.is_string() ? item.as<uf::stl::string>() : ext::json::encode( item );
+			n->arrange();
+			into.add( n );
+		}
+	}
+}
+uf::gui::Node* uf::gui::Tree::node() const { auto* p = uf::gui::find( chosen ); return p && p->kind == "node" ? (Node*) p : NULL; }
+uf::stl::vector<uf::gui::Node*> uf::gui::Tree::shown() const { uf::stl::vector<Node*> out; ::shownIn( *this, out ); return out; }
+void uf::gui::Tree::choose( Node* n, bool told, bool keys ) {
+	const uint32_t id = n ? n->id : 0;
+	if ( id == chosen ) return;
+	chosen = id;
+	if ( told ) tell( *this, "change", ::valueOf( n ), keys );
+}
+void uf::gui::Tree::reveal( Node* n ) {
+	if ( !n ) return;
+	scrolled = std::max( 0.0f, ::revealed( *this, n->box.y, n->line( uf::gui::skinOf( *n ) ) ) );
+}
+void uf::gui::Tree::draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const {
+	if ( ground.w < 0.0f ) paint::well( skin, box, scale, color, alpha );
+	else Panel::draw( skin, box, alpha, scale );
+}
+bool uf::gui::Tree::act( const Event& e ) {
+	auto* n = node();
+	if ( e.type == "move" && enabled ) {
+		const auto list = shown();
+		if ( list.empty() ) return false;
+		const auto at = std::find( list.begin(), list.end(), n );
+		const int index = at == list.end() ? ( e.wheel > 0.0f ? -1 : (int) list.size() ) : (int) ( at - list.begin() );
+		const int next = index + ( e.wheel > 0.0f ? 1 : -1 );
+		if ( next < 0 || next >= (int) list.size() ) return false;
+		choose( list[next], true, e.keys ); reveal( list[next] );
+		return true;
+	}
+	if ( e.type == "step" && enabled && n ) {
+		// Left closes it, or goes to what it is in; Right opens it, or goes into it
+		if ( e.wheel < 0.0f ) {
+			if ( n->open && n->branches() ) { n->open = false; n->arrange(); }
+			else if ( n->parent && n->parent->kind == "node" ) { choose( (Node*) n->parent, true, true ); reveal( (Node*) n->parent ); }
+		} else if ( n->branches() ) {
+			if ( !n->open ) { n->open = true; n->arrange(); }
+			else for ( auto* c : n->children ) if ( c->kind == "node" ) { choose( (Node*) c, true, true ); reveal( (Node*) c ); break; }
+		}
+		return true;
+	}
+	if ( e.type == "click" && e.keys ) {
+		if ( n ) { if ( n->branches() ) { n->open = !n->open; n->arrange(); } tell( *this, "use", ::valueOf( n ), true ); }
+		return true;
+	}
+	return Panel::act( e );
+}
+bool uf::gui::Tree::set( const uf::stl::string& key, const ext::json::Value& j ) {
+	if ( key == "items" ) { clear(); chosen = 0; ::grow( *this, j ); }
+	else return Panel::set( key, j );
+	return true;
+}
+ext::json::Value uf::gui::Tree::get( const uf::stl::string& key ) const {
+	ext::json::Value j;
+	auto* n = node();
+	if ( key == "text" ) j = n ? n->text : uf::stl::string();
+	else if ( key == "value" ) j = ::valueOf( n );
+	else if ( key == "path" ) {
+		// its texts from the tree's down
+		uf::stl::string path;
+		for ( const Panel* p = n; p && p->kind == "node"; p = p->parent ) path = ( (const Node*) p )->text + ( path.empty() ? "" : "/" ) + path;
+		j = path;
+	}
+	else return Panel::get( key );
+	return j;
+}
+
+// a node: its own row, then its nodes under it (when it is open), further in
+uf::gui::Tree* uf::gui::Node::tree() const { for ( auto* p = parent; p; p = p->parent ) if ( p->kind == "tree" ) return (Tree*) p; return NULL; }
+bool uf::gui::Node::branches() const { for ( const auto* c : children ) if ( c->kind == "node" ) return true; return false; }
+float uf::gui::Node::line( const Skin& skin ) const { return std::round( uf::gui::lineHeight( styled( skin ) ) + skin.pad * 0.5f ); }
+pod::Vector2f uf::gui::Node::measure( float width ) const {
+	const auto& skin = uf::gui::skinOf( *this );
+	const float indent = skin.size;
+	pod::Vector2f s = { indent + Label::measure( 0.0f ).x + skin.pad, line( skin ) };
+	if ( open ) {
+		const auto c = measureChildren( std::max( 0.0f, width - indent ) );
+		s = { std::max( s.x, indent + c.x ), s.y + c.y };
+	}
+	return s;
+}
+pod::Vector4f uf::gui::Node::inner( const Skin& skin, const pod::Vector4f& b ) const {
+	const float l = line( skin ), indent = skin.size;
+	return { b.x + indent, b.y + l, std::max( 0.0f, b.z - indent ), std::max( 0.0f, b.w - l ) };
+}
+void uf::gui::Node::arrange() { for ( auto* c : children ) c->visible = open; }
+void uf::gui::Node::draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const {
+	const float l = line( skin ) * scale, indent = skin.size * scale;
+	const pod::Vector4f own = { box.x, box.y, box.z, l };
+	const auto* t = tree();
+	const bool chosen = t && t->chosen == id, over = hovered && enabled && v::within( uf::gui::mouse(), own );
+	if ( chosen ) { if ( !paint::part( skin, "selection", own, scale, color, alpha ) ) uf::gui::rect( own, v::tinted( skin.selection, color, alpha ) ); }
+	else if ( over ) uf::gui::rect( own, v::tinted( skin.hover, color, alpha ) );
+	if ( branches() ) {
+		const float a = std::round( skin.size * 0.4f * scale );
+		uf::gui::widgets::arrow( { box.x + ( indent - a ) * 0.5f, box.y + ( l - a ) * 0.5f, a, a }, open, v::tinted( chosen ? skin.chosen : skin.dim, color, alpha ) );
+	}
+	drawText( skin, { box.x + indent, box.y, std::max( 0.0f, box.z - indent ), l }, alpha, scale, !enabled ? skin.dim : chosen ? skin.chosen : style.color.w > 0.0f ? style.color : skin.text );
+}
+bool uf::gui::Node::act( const Event& e ) {
+	if ( !enabled ) return false;
+	auto* t = tree();
+	const auto& skin = uf::gui::skinOf( *this );
+	const float s = scaleOf( *this );
+	const pod::Vector4f arrowBox = { drawn.x, drawn.y, skin.size * s, line( skin ) * s };
+	const bool onArrow = branches() && v::within( e.mouse, arrowBox );
+	if ( e.type == "press" && onArrow ) { open = !open; arrange(); return true; }
+	if ( e.type == "click" ) { if ( !onArrow && t ) t->choose( this, true, e.keys ); return true; }
+	if ( e.type == "double" ) {
+		if ( branches() ) { open = !open; arrange(); }
+		if ( t ) tell( *t, "use", ::valueOf( this ) );
+		return true;
+	}
+	return false;
+}
+bool uf::gui::Node::set( const uf::stl::string& key, const ext::json::Value& j ) {
+	if ( key == "value" ) value = j;
+	else if ( key == "open" ) { open = j.as<bool>( open ); arrange(); }
+	else return Label::set( key, j );
+	return true;
+}
+ext::json::Value uf::gui::Node::get( const uf::stl::string& key ) const {
+	if ( key == "value" ) return value;
+	if ( key == "open" ) { ext::json::Value j; j = open; return j; }
+	return Label::get( key );
+}
+
+// a dropdown: its list opens in a root of its own, over everything, and takes the keys while it is open
+uf::gui::Dropdown::~Dropdown() { close(); }
+uf::stl::string uf::gui::Dropdown::shown() const {
+	if ( !items.is_array() || chosen < 0 || chosen >= (int) items.size() ) return "";
+	const auto& item = items[chosen];
+	if ( item.is_object() ) return item.contains( "text" ) ? item["text"].as<uf::stl::string>( "" ) : "";
+	return item.is_string() ? item.as<uf::stl::string>() : ext::json::encode( item );
+}
+void uf::gui::Dropdown::choose( int index, bool told ) {
+	index = !items.is_array() || index < 0 || index >= (int) items.size() ? -1 : index;
+	if ( index == chosen ) return;
+	chosen = index;
+	if ( told ) tell( *this, "change", ::number( chosen ) );
+}
+void uf::gui::Dropdown::close() {
+	if ( !popup ) return;
+	uf::gui::bury( popup );
+	popup = NULL;
+}
+void uf::gui::Dropdown::open( bool keys ) {
+	if ( popup || !enabled || !items.is_array() || items.empty() ) return;
+	const auto& skin = uf::gui::skinOf( *this );
+	auto* list = new List;
+	list->skin = skin.name;
+	// (over what is under it: not seen through, an edge round it)
+	list->ground = { skin.ground.x, skin.ground.y, skin.ground.z, std::max( 0.97f, skin.ground.w ) };
+	list->border = { 0, 0, 0, -1 };
+	list->padding = { 1, 1, 1, 1 };
+	list->set( "items", items );
+	list->chosen = chosen;
+	// under it (over it, where the screen ends), as wide, eight rows at most
+	const float rowH = std::round( uf::gui::lineHeight( styled( skin ) ) + skin.pad * 0.5f );
+	const float h = std::min<float>( (float) items.size(), 8.0f ) * rowH + 2.0f;
+	const auto screen = uf::gui::screen();
+	const float y = drawn.y + drawn.w + h > screen.y && drawn.y - h >= 0.0f ? drawn.y - h : drawn.y + drawn.w;
+	list->position = { drawn.x, y };
+	list->size = { drawn.z, h };
+	list->scrolled = std::max( 0.0f, ( (float) chosen + 0.5f ) * rowH - h * 0.5f );
+	const uint32_t self = id;
+	const auto pick = [self]( Panel& p ) { if ( auto* d = (Dropdown*) uf::gui::find( self ) ) { d->choose( ( (List&) p ).chosen ); d->close(); } };
+	list->on( "change", [pick]( Panel& p, const Event& e ) { if ( !e.keys ) pick( p ); } ); // (a row clicked; the keys only move along it)
+	list->on( "use", [pick]( Panel& p, const Event& ) { pick( p ); } );
+	list->on( "back", [self]( Panel&, const Event& ) { if ( auto* d = (Dropdown*) uf::gui::find( self ) ) d->close(); } );
+	popup = new Root;
+	popup->panel = list;
+	popup->layer = 1 << 20;
+	popup->modal = true;
+	popup->selected = list->id;
+	popup->owner = id;
+	popup->dismiss = [self]{ if ( auto* d = (Dropdown*) uf::gui::find( self ) ) d->close(); };
+	uf::gui::attach( *popup );
+	(void) keys;
+}
+pod::Vector2f uf::gui::Dropdown::measure( float width ) const {
+	const auto& skin = uf::gui::skinOf( *this );
+	const auto st = styled( skin );
+	float widest = uf::gui::measure( hint, st ).x;
+	if ( items.is_array() ) for ( size_t i = 0; i < items.size(); ++i ) {
+		const auto& item = items[i];
+		widest = std::max( widest, uf::gui::measure( item.is_object() ? ( item.contains( "text" ) ? item["text"].as<uf::stl::string>( "" ) : uf::stl::string() ) : item.is_string() ? item.as<uf::stl::string>() : ext::json::encode( item ), st ).x );
+	}
+	const float h = uf::gui::lineHeight( st ) + skin.pad * 0.75f;
+	return { width > 0.0f ? width : widest + skin.pad * 2.0f + h, h };
+}
+void uf::gui::Dropdown::draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const {
+	const bool lit = enabled && ( hovered || selected || popup );
+	paint::control( skin, box, scale, lit, pressed || popup, enabled, color, alpha );
+	if ( lit && !skin.bevel ) uf::gui::rect( { box.x, box.y, skin.edge * scale, box.w }, v::tinted( skin.accent, color, alpha ) );
+	const float a = std::round( skin.size * 0.4f * scale ), p = skin.pad * scale;
+	const auto text = shown();
+	words( skin, { box.x, box.y, box.z - a - p, box.w }, text.empty() ? hint : text, 0.0f, scale, v::tinted( !enabled || text.empty() ? skin.dim : skin.text, color, alpha ), skin.pad * 0.75f, style.mono );
+	uf::gui::widgets::arrow( { box.x + box.z - a - p, box.y + ( box.w - a ) * 0.5f, a, a }, true, v::tinted( !enabled ? skin.dim : lit ? ( skin.bevel ? skin.lit : skin.accent ) : skin.text, color, alpha ) );
+}
+bool uf::gui::Dropdown::act( const Event& e ) {
+	if ( !enabled ) return false;
+	if ( e.type == "click" ) { if ( popup ) close(); else open( e.keys ); return true; }
+	if ( e.type == "step" ) { const int n = items.is_array() ? (int) items.size() : 0; if ( n ) choose( std::clamp( chosen + ( e.wheel > 0.0f ? 1 : -1 ), 0, n - 1 ) ); return true; }
+	return false;
+}
+bool uf::gui::Dropdown::set( const uf::stl::string& key, const ext::json::Value& j ) {
+	if ( key == "items" ) { items = j; close(); }
+	else if ( key == "chosen" ) chosen = j.as<int>( chosen );
+	else if ( key == "hint" ) hint = j.as<uf::stl::string>( hint );
+	else return Label::set( key, j );
+	return true;
+}
+ext::json::Value uf::gui::Dropdown::get( const uf::stl::string& key ) const {
+	ext::json::Value j;
+	if ( key == "items" ) j = items;
+	else if ( key == "chosen" ) j = chosen;
+	else if ( key == "hint" ) j = hint;
+	else if ( key == "text" ) j = shown();
+	else if ( key == "value" ) {
+		if ( items.is_array() && chosen >= 0 && chosen < (int) items.size() ) j = items[chosen].is_object() && items[chosen].contains( "value" ) ? items[chosen]["value"] : ::string( shown() );
+	}
+	else if ( key == "open" ) j = popup != NULL;
+	else return Label::get( key );
+	return j;
+}

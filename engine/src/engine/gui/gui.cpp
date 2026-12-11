@@ -131,7 +131,8 @@ namespace {
 int uf::gui::font( const uf::stl::string& file ) {
 	if ( file.empty() ) return -1;
 	for ( size_t i = 0; i < ::faces.size(); ++i ) if ( ::faces[i] == file ) return (int) i;
-	if ( !uf::io::exists( uf::io::root + "/fonts/" + file ) ) return -1;
+	const bool whole = file[0] == '/' || ( file.size() > 1 && file[1] == ':' ); // (a path of its own: a game's font)
+	if ( !uf::io::exists( whole ? file : uf::io::root + "/fonts/" + file ) ) return -1;
 	::faces.emplace_back( file );
 	return (int) ::faces.size() - 1;
 }
@@ -175,7 +176,7 @@ namespace {
 		int font = -1; // -1: a solid rect
 		uint16_t pixels = 0; // a glyph drawn at this size as it is (small text), 0: from the signed distances
 		uint64_t code = 0;
-		bool quad = false; // four corners of its own (a line, a turned box), not the box: not clipped
+		bool quad = false; // four corners of its own (a line, a turned box), not the box: cut to the clip as a polygon
 		pod::Vector2f corners[4] = {};
 		int image = -1; // an image's slot (from 1): its uvs, `uv` for a box, `uvs` for a quad's corners
 		pod::Vector4f uv = {};
@@ -282,6 +283,31 @@ namespace {
 		}
 		return { width, line * lines };
 	}
+	// cuts a quad's corners (and their uvs) to the clip, a half-plane at a time: what is left, 0 to 8 corners
+	struct Corner { pod::Vector2f p, uv; };
+	uf::stl::vector<Corner> cutQuad( const Corner corners[4], const pod::Vector4f& clip ) {
+		uf::stl::vector<Corner> poly( corners, corners + 4 ), next;
+		if ( clip.z < 0.0f ) return poly;
+		// (inside: x >= clip.x, x <= clip.x + w, y >= clip.y, y <= clip.y + h)
+		const auto side = [&]( const Corner& c, int edge ) {
+			switch ( edge ) { case 0: return c.p.x - clip.x; case 1: return clip.x + clip.z - c.p.x; case 2: return c.p.y - clip.y; default: return clip.y + clip.w - c.p.y; }
+		};
+		for ( int edge = 0; edge < 4 && !poly.empty(); ++edge ) {
+			next.clear();
+			for ( size_t i = 0; i < poly.size(); ++i ) {
+				const auto& a = poly[i];
+				const auto& b = poly[( i + 1 ) % poly.size()];
+				const float da = side( a, edge ), db = side( b, edge );
+				if ( da >= 0.0f ) next.emplace_back( a );
+				if ( ( da >= 0.0f ) != ( db >= 0.0f ) ) {
+					const float t = da / ( da - db );
+					next.emplace_back( Corner{ a.p + ( b.p - a.p ) * t, a.uv + ( b.uv - a.uv ) * t } );
+				}
+			}
+			poly.swap( next );
+		}
+		return poly;
+	}
 	// cuts a box (and its uvs) to the clip; false when nothing is left
 	bool cut( pod::Vector4f& box, pod::Vector4f& uv, const pod::Vector4f& clip ) {
 		if ( clip.z < 0.0f ) return true;
@@ -325,7 +351,7 @@ void uf::gui::quad( const pod::Vector2f& a, const pod::Vector2f& b, const pod::V
 	if ( color.w <= 0.0f ) return;
 	const float s = uf::gui::scale();
 	std::lock_guard<std::mutex> lock( ::mutex );
-	Item item; item.quad = true; item.color = color;
+	Item item; item.quad = true; item.color = color; item.clip = ::clipping;
 	item.corners[0] = a * s; item.corners[1] = b * s; item.corners[2] = c * s; item.corners[3] = d * s;
 	::frame.emplace_back( item );
 }
@@ -347,7 +373,7 @@ void uf::gui::image( const pod::Vector4f& box, const uf::stl::string& filename, 
 	}
 	Item item; item.color = color; item.clip = ::clipping; item.image = (int) ( it - ::framed.begin() ) + 1; item.uv = uv;
 	if ( turn == 0.0f ) { item.box = box * s; ::frame.emplace_back( item ); return; }
-	// turned about its pivot: a quad, not clipped
+	// turned about its pivot: a quad
 	const float r = turn * 3.14159265358979f / 180.0f, c = std::cos( r ), sn = std::sin( r );
 	const pod::Vector2f centre = { box.x + box.z * pivot.x, box.y + box.w * pivot.y };
 	const pod::Vector2f corners[4] = { { box.x, box.y }, { box.x + box.z, box.y }, { box.x + box.z, box.y + box.w }, { box.x, box.y + box.w } };
@@ -407,9 +433,13 @@ void uf::gui::flush() {
 	for ( const auto& item : items ) {
 		if ( item.quad ) {
 			auto ndc = [&]( const pod::Vector2f& p ) { return pod::Vector2f{ p.x / size.x * 2.0f - 1.0f, p.y / size.y * 2.0f - 1.0f }; };
+			Corner corners[4];
+			for ( int k = 0; k < 4; ++k ) corners[k] = { item.corners[k], item.image > 0 ? item.uvs[k] : pod::Vector2f{ -1, -1 } };
+			const auto poly = ::cutQuad( corners, item.clip );
+			if ( poly.size() < 3 ) continue;
 			const uint32_t i = (uint32_t) vertices.size();
-			for ( int k = 0; k < 4; ++k ) vertices.emplace_back( ImmediateVertex{ ndc( item.corners[k] ), item.image > 0 ? item.uvs[k] : pod::Vector2f{ -1, -1 }, item.color, item.image > 0 ? pod::Vector2f{ 4.0f, (float) item.image } : pod::Vector2f{ 0, 0 }, {} } );
-			indices.insert( indices.end(), { i, i + 1, i + 2, i, i + 2, i + 3 } );
+			for ( const auto& c : poly ) vertices.emplace_back( ImmediateVertex{ ndc( c.p ), c.uv, item.color, item.image > 0 ? pod::Vector2f{ 4.0f, (float) item.image } : pod::Vector2f{ 0, 0 }, {} } );
+			for ( uint32_t k = 1; k + 1 < (uint32_t) poly.size(); ++k ) indices.insert( indices.end(), { i, i + k, i + k + 1 } ); // (a fan: what is left of a convex quad is convex)
 			continue;
 		}
 		const bool round = item.round > 0.0f || item.ring > 0.0f;

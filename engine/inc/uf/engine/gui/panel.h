@@ -37,6 +37,15 @@ namespace uf {
 			float round = 0.0f; // a panel's corners (a window's)
 			float roundControl = 0.0f; // a control's (a button's, a field's)
 			float bar = 8.0f; // a scroll bar's width
+			// a part drawn from an image instead (its corners kept, its edges and middle stretched): panel, window, button (.hover, .press, .disabled), field, check, tab (.active), knob, grip, selection
+			struct Part {
+				uf::stl::string image;
+				pod::Vector4f uv = { 0, 0, 1, 1 }; // of the image (0 to 1), or its pixels when they are past 1
+				pod::Vector4f border = {}; // left, top, right, bottom: the image's pixels that are not stretched
+				float scale = 1.0f; // a pixel of it, in Gui pixels
+			};
+			uf::stl::unordered_map<uf::stl::string, Part> images;
+			const Part* image( const uf::stl::string& part ) const; // NULL: drawn by its colours
 		};
 		// the default (engine.gui.skin, `gui skin <name>`)
 		UF_API const Skin& skin();
@@ -51,12 +60,13 @@ namespace uf {
 		struct Panel;
 		struct UF_API Event {
 			// click, double, press, release, drag (while pressed), enter, leave, wheel, select, back (Escape on a root's panel), step (Left, Right on what is chosen),
-			// change (a value), submit (Enter in a field), close (a window's), use (a list's row, twice)
+			// move (Up, Down on what is chosen: a list's rows; not taken, the keys go to the next), change (a value), submit (Enter in a field), close (a window's), use (a list's row, twice)
 			uf::stl::string type;
 			pod::Vector2f mouse = {}; // Gui pixels
-			float wheel = 0.0f; // a wheel's, a step's
+			float wheel = 0.0f; // a wheel's, a step's, a move's
 			pod::Vector2f delta = {}; // a drag's, since the frame before
 			ext::json::Value value; // a change's: what it is now
+			bool keys = false; // from the keys, not the mouse
 		};
 		typedef std::function<void( Panel&, const Event& )> handler_t;
 
@@ -273,17 +283,30 @@ namespace uf {
 			ext::json::Value get( const uf::stl::string& key ) const override;
 		};
 
-		// rows to choose one of (`items`: texts, or { text, value }), scrolled
+		// rows to choose one of (`items`: texts, [ cells ], or { text | cells, value }), scrolled; with `columns`, a header that sorts them by one
 		struct UF_API List : public Panel {
+			struct Column { uf::stl::string title; float size = 0.0f, part = 0.0f; }; // its width: pixels, a part, or a share of what is left
 			int chosen = -1;
+			uf::stl::vector<Column> columns;
+			int sorted = -1; // the column, -1: as they came
+			bool descending = false;
 			List() { kind = "list"; scroll = true; ground = { 0, 0, 0, -1 }; }
-			void choose( int index, bool tell = true ); // a change, when told
+			uf::stl::vector<Panel*> rows() const;
+			void choose( int index, bool tell = true, bool keys = false ); // a change, when told
+			void reveal( int index ); // scrolled to show it
+			void sort( int column, bool descending ); // its rows, by a column's cells (numbers as numbers)
+			float header( const Skin& skin ) const; // its header's height (0: no columns)
+			uf::stl::vector<pod::Vector2f> spans( float width ) const; // each column's x and width, in a width
+			pod::Vector4f inner( const Skin& skin, const pod::Vector4f& box ) const override;
 			void draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const override;
+			bool focusable() const override;
+			bool act( const Event& event ) override;
 			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
 			ext::json::Value get( const uf::stl::string& key ) const override;
 		};
 		struct UF_API Row : public Label {
 			ext::json::Value value; // what it stands for
+			uf::stl::vector<uf::stl::string> cells; // a column's each (its text is the first)
 			Row() { kind = "row"; dock = Dock::TOP; }
 			int index() const; // in its list
 			pod::Vector2f measure( float width = 0.0f ) const override;
@@ -292,6 +315,59 @@ namespace uf {
 			bool act( const Event& event ) override;
 			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
 			ext::json::Value get( const uf::stl::string& key ) const override;
+		};
+
+		// nodes in nodes, opened and closed, one chosen (`items`: { text, value, open, children: [...] }), scrolled
+		struct UF_API Node;
+		struct UF_API Tree : public Panel {
+			uint32_t chosen = 0; // the node's id
+			Tree() { kind = "tree"; scroll = true; ground = { 0, 0, 0, -1 }; }
+			Node* node() const; // the chosen one
+			uf::stl::vector<Node*> shown() const; // its nodes as they are seen, top to bottom (those of an open one)
+			void choose( Node* node, bool tell = true, bool keys = false );
+			void reveal( Node* node );
+			void draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const override;
+			bool focusable() const override { return enabled && visible && !children.empty(); }
+			bool act( const Event& event ) override;
+			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
+			ext::json::Value get( const uf::stl::string& key ) const override;
+		};
+		struct UF_API Node : public Label {
+			ext::json::Value value;
+			bool open = false;
+			Node() { kind = "node"; dock = Dock::TOP; }
+			Tree* tree() const;
+			bool branches() const; // it has nodes
+			float line( const Skin& skin ) const; // its own row's height
+			pod::Vector2f measure( float width = 0.0f ) const override;
+			pod::Vector4f inner( const Skin& skin, const pod::Vector4f& box ) const override;
+			void arrange() override;
+			void draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const override;
+			bool takes() const override { return visible && mouse; }
+			bool act( const Event& event ) override;
+			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
+			ext::json::Value get( const uf::stl::string& key ) const override;
+		};
+
+		struct Root;
+		// one of its items (as a list's), chosen from a list that opens under it, over everything
+		struct UF_API Dropdown : public Label {
+			ext::json::Value items;
+			int chosen = -1;
+			uf::stl::string hint = ""; // shown when none is
+			Root* popup = NULL; // while it is open
+			Dropdown() { kind = "dropdown"; }
+			~Dropdown();
+			void open( bool keys = false );
+			void close();
+			void choose( int index, bool tell = true );
+			uf::stl::string shown() const; // the chosen item's text
+			pod::Vector2f measure( float width = 0.0f ) const override;
+			void draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const override;
+			bool act( const Event& event ) override;
+			bool set( const uf::stl::string& key, const ext::json::Value& value ) override;
+			ext::json::Value get( const uf::stl::string& key ) const override;
+			bool focusable() const override { return enabled && visible; }
 		};
 
 		// how far along something is (0 to 1), its text over it
@@ -323,6 +399,8 @@ namespace uf {
 			// a definition's event hook goes to this, with the panel and event
 			std::function<void( Panel&, const Event&, const ext::json::Value& )> hook;
 			uint32_t selected = 0; // the panel chosen with the keys
+			std::function<void()> dismiss; // a popup's: a press outside it closes it
+			uint32_t owner = 0; // a popup's: what opened it (a press on that is not outside)
 			~Root(); // (detached: what holds it deletes its panel)
 		};
 		UF_API void attach( Root& root );

@@ -21,7 +21,7 @@ namespace uf {
 			float outline = 0.0f; // a dark edge, 0 to 1
 			int font = -1; // a face (uf::gui::font), -1: the proportional or the monospace one
 		};
-		// a font in data/fonts by its file, a face to draw in (Style::font); -1: no such file
+		// a font in data/fonts by its file (or a whole path), a face to draw in (Style::font); -1: no such file
 		int UF_API font( const uf::stl::string& file );
 		// what a Gui pixel is of the screen's (1.33 lays a 1440 high screen out as a 1080 one, its text made at the size it is drawn): engine.gui.scale, a number or "auto" (the height over 1080), or `gui scale`
 		float UF_API scale();
@@ -30,7 +30,7 @@ namespace uf {
 		void UF_API rect( const pod::Vector4f& box, const pod::Vector4f& color ); // x, y, w, h
 		// with round corners (their radius), or its edge alone (`width` > 0)
 		void UF_API rounded( const pod::Vector4f& box, const pod::Vector4f& color, float radius, float width = 0.0f );
-		void UF_API quad( const pod::Vector2f& a, const pod::Vector2f& b, const pod::Vector2f& c, const pod::Vector2f& d, const pod::Vector4f& color ); // its corners in order, not clipped
+		void UF_API quad( const pod::Vector2f& a, const pod::Vector2f& b, const pod::Vector2f& c, const pod::Vector2f& d, const pod::Vector4f& color ); // its corners in order (a convex shape)
 		void UF_API line( const pod::Vector2f& a, const pod::Vector2f& b, float width, const pod::Vector4f& color );
 		// from its top-left; returns the size it took
 		pod::Vector2f UF_API text( const pod::Vector2f& at, const uf::stl::string& string, const Style& style = {} );

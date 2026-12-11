@@ -2,6 +2,9 @@
 #include <uf/utils/io/file.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/memory/unordered_set.h>
+#if UF_USE_VALVE
+	#include <uf/ext/valve/scheme.h>
+#endif
 
 namespace {
 	// the skins read, by name; "default" is these defaults until data/skins/default.json is read over them
@@ -35,7 +38,17 @@ namespace {
 			if ( !::skins.count( from ) ) ::load( from, depth + 1 );
 			if ( ::skins.count( from ) ) base = ::skins[from];
 		}
-		return uf::gui::parseSkin( json, base );
+		auto skin = uf::gui::parseSkin( json, base );
+	#if UF_USE_VALVE
+		// a Source game's scheme over what the file says (what it says is the skin without the game)
+		if ( json.contains( "scheme" ) && json["scheme"].is_string() ) {
+			const auto path = json["scheme"].as<uf::stl::string>();
+			const auto scheme = ext::valve::loadScheme( path );
+			if ( scheme.is_object() ) skin = uf::gui::parseSkin( scheme, skin );
+			else UF_MSG_DEBUG( "gui: no scheme at {}: the skin is its own", path );
+		}
+	#endif
+		return skin;
 	}
 	// data/skins/<name>.json, over the defaults (or its base)
 	bool load( const uf::stl::string& name, int depth ) {
@@ -74,6 +87,17 @@ uf::gui::Skin uf::gui::parseSkin( const ext::json::Value& json, const Skin& base
 			if ( !known ) UF_MSG_WARNING( "gui: a skin has no colour `{}`", key );
 		}
 	}
+	// parts drawn from images: their files beside the skin (./), anywhere by a scheme (data://entities/...), or in textures/ (/)
+	if ( json.contains( "images" ) && json["images"].is_object() ) for ( const auto& [ name, value ] : json["images"].items() ) {
+		const auto& j = (const ext::json::Value&) value;
+		if ( !j.is_object() || !j.contains( "image" ) ) continue;
+		Skin::Part part;
+		part.image = uf::io::resolveURI( j["image"].as<uf::stl::string>( "" ), "data://skins/" );
+		if ( j.contains( "uv" ) ) part.uv = uf::gui::values::edges( j["uv"], part.uv );
+		if ( j.contains( "border" ) ) part.border = uf::gui::values::edges( j["border"], part.border );
+		if ( j.contains( "scale" ) && j["scale"].is_number() ) part.scale = j["scale"].get<float>();
+		s.images[name] = part;
+	}
 	if ( json.contains( "font" ) ) ::font( json["font"], s.font, s.face );
 	if ( json.contains( "mono" ) ) ::font( json["mono"], s.mono, s.monoFace );
 	if ( s.face < 0 ) s.face = uf::gui::font( s.font );
@@ -88,6 +112,11 @@ uf::gui::Skin uf::gui::parseSkin( const ext::json::Value& json, const Skin& base
 	return s;
 }
 
+const uf::gui::Skin::Part* uf::gui::Skin::image( const uf::stl::string& part ) const {
+	if ( images.empty() ) return NULL;
+	auto it = images.find( part );
+	return it == images.end() || it->second.image.empty() ? NULL : &it->second;
+}
 const uf::gui::Skin& uf::gui::skin() { return uf::gui::skin( ::current ); }
 const uf::gui::Skin& uf::gui::skin( const uf::stl::string& name ) {
 	const auto& wanted = name.empty() ? ::current : name;
@@ -135,12 +164,41 @@ void uf::gui::paint::bevel( const Skin& skin, const pod::Vector4f& box, float sc
 	uf::gui::rect( { box.x, box.y + box.w - e, box.z, e }, bottom );
 	uf::gui::rect( { box.x + box.z - e, box.y, e, box.w - e }, bottom );
 }
+void uf::gui::paint::slices( const pod::Vector4f& b, const pod::Vector4f& e, const pod::Vector4f& uv, const pod::Vector4f& eu, pod::Vector4f boxes[9], pod::Vector4f uvs[9] ) {
+	// (edges wider than the box are made narrower, in their measure)
+	const float across = e.x + e.z > b.z && e.x + e.z > 0.0f ? b.z / ( e.x + e.z ) : 1.0f, down = e.y + e.w > b.w && e.y + e.w > 0.0f ? b.w / ( e.y + e.w ) : 1.0f;
+	const float xs[4] = { b.x, b.x + e.x * across, b.x + b.z - e.z * across, b.x + b.z };
+	const float ys[4] = { b.y, b.y + e.y * down, b.y + b.w - e.w * down, b.y + b.w };
+	const float us[4] = { uv.x, uv.x + eu.x, uv.z - eu.z, uv.z };
+	const float vs[4] = { uv.y, uv.y + eu.y, uv.w - eu.w, uv.w };
+	for ( int j = 0; j < 3; ++j ) for ( int i = 0; i < 3; ++i ) {
+		boxes[j * 3 + i] = { xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j] };
+		uvs[j * 3 + i] = { us[i], vs[j], us[i + 1], vs[j + 1] };
+	}
+}
+bool uf::gui::paint::part( const Skin& skin, const uf::stl::string& name, const pod::Vector4f& box, float scale, const pod::Vector4f& tint, float alpha ) {
+	const auto* p = skin.image( name );
+	if ( !p ) return false;
+	const auto size = uf::gui::imageSize( p->image );
+	if ( size.x <= 0.0f || size.y <= 0.0f ) return false;
+	pod::Vector4f uv = p->uv;
+	if ( uv.x > 1.0f || uv.y > 1.0f || uv.z > 1.0f || uv.w > 1.0f ) uv = { uv.x / size.x, uv.y / size.y, uv.z / size.x, uv.w / size.y }; // (its pixels)
+	const pod::Vector4f eu = { p->border.x / size.x, p->border.y / size.y, p->border.z / size.x, p->border.w / size.y };
+	pod::Vector4f boxes[9], uvs[9];
+	slices( box, p->border * ( p->scale * scale ), uv, eu, boxes, uvs );
+	const auto colour = uf::gui::values::tinted( { 1, 1, 1, 1 }, tint, alpha );
+	for ( int i = 0; i < 9; ++i ) if ( boxes[i].z > 0.0f && boxes[i].w > 0.0f ) uf::gui::image( boxes[i], p->image, uvs[i], colour );
+	return true;
+}
 void uf::gui::paint::control( const Skin& skin, const pod::Vector4f& box, float scale, bool hovered, bool pressed, bool enabled, const pod::Vector4f& tint, float alpha ) {
+	const char* state = !enabled ? "button.disabled" : pressed && hovered ? "button.press" : hovered ? "button.hover" : "button";
+	if ( part( skin, state, box, scale, tint, alpha ) || part( skin, "button", box, scale, tint, alpha ) ) return;
 	const auto& g = !enabled ? skin.button : pressed && hovered ? skin.press : hovered ? skin.hover : skin.button;
 	fill( box, uf::gui::values::tinted( g, tint, alpha ), skin.roundControl * scale );
 	if ( skin.bevel ) bevel( skin, box, scale, pressed && hovered, tint, alpha );
 }
 void uf::gui::paint::well( const Skin& skin, const pod::Vector4f& box, float scale, const pod::Vector4f& tint, float alpha, bool edged ) {
+	if ( part( skin, "field", box, scale, tint, alpha ) ) return;
 	fill( box, uf::gui::values::tinted( skin.field, tint, alpha ), skin.roundControl * scale );
 	if ( skin.bevel ) bevel( skin, box, scale, true, tint, alpha );
 	else if ( edged ) frame( box, uf::gui::values::tinted( skin.hover, tint, alpha ), std::max( 1.0f, scale ), skin.roundControl * scale );

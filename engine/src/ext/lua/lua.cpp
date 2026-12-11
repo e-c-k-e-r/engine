@@ -21,6 +21,7 @@ uf::stl::unordered_map<uf::stl::string, uf::stl::string> ext::lua::modules;
 #include <uf/utils/io/inputs.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/io/vfs.h>
+#include <algorithm>
 
 namespace {
 	struct vfs_reader {
@@ -297,6 +298,15 @@ namespace binds {
 		bool exists( const uf::stl::string& uri ) {
 			return uf::vfs::exists( uri );
 		};
+		// the files under a folder the file system knows (`valve://models/`: a mounted archive's), of an extension, in its folders too; each once, sorted
+		sol::table list( const uf::stl::string& uri, sol::optional<uf::stl::string> extension, sol::optional<bool> recursive ) {
+			auto files = uf::vfs::list( uri, extension.value_or( "" ), recursive.value_or( false ) );
+			std::sort( files.begin(), files.end() );
+			files.erase( std::unique( files.begin(), files.end() ), files.end() );
+			sol::table table = ext::lua::createTable();
+			for ( const auto& file : files ) table.add( file );
+			return table;
+		};
 	}
 	namespace math {
 		double clamp( double value, double min, double max ) {
@@ -429,6 +439,7 @@ void ext::lua::initialize() {
 		io.set("print", UF_LUA_C_FUN(::binds::io::print));
 		io.set("read", UF_LUA_C_FUN(::binds::io::read));
 		io.set("exists", UF_LUA_C_FUN(::binds::io::exists));
+		io.set("list", UF_LUA_C_FUN(::binds::io::list));
 	}
 	// `math` table
 	{

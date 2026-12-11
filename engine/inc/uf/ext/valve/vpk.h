@@ -36,5 +36,6 @@ namespace ext {
 		uf::vfs::Mount UF_API mountVpk( const uf::stl::string& uri, bool temp = false );
 		uf::vfs::Mount UF_API mountGame( const uf::stl::string& uri, bool temp = false );
 		pod::Mount UF_API createVpkMount( const uf::stl::string& uri, int priority = 0 ); // exposed here in the weird twisted event non-Steam VPK files are shipped
+		uf::stl::vector<uf::stl::string> UF_API steamLibraries(); // where Steam's games are (its steamapps/common folders)
 	}
 }

@@ -1,0 +1,159 @@
+#if UF_USE_VALVE
+#include <uf/ext/valve/scheme.h>
+#include <uf/ext/valve/vpk.h>
+#include <uf/utils/io/vfs.h>
+#include <uf/utils/io/file.h>
+#include <uf/utils/string/ext.h>
+#include <uf/utils/math/vector.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+	using ext::valve::KeyValues;
+	bool same( const uf::stl::string& a, const uf::stl::string& b ) { return uf::string::lowercase( a ) == uf::string::lowercase( b ); }
+	// a block of the scheme (Colors, BaseSettings, Fonts), under its Scheme block or at its root
+	const KeyValues* section( const KeyValues& root, const char* name ) {
+		if ( const auto* scheme = root.find( "Scheme" ) ) if ( const auto* s = scheme->find( name ) ) return s;
+		return root.find( name );
+	}
+	bool numbers( const uf::stl::string& text, pod::Vector4f& out ) {
+		float c[4] = { 0, 0, 0, 255 };
+		int n = 0;
+		const char* at = text.c_str();
+		while ( n < 4 ) {
+			char* end = NULL;
+			const float f = std::strtof( at, &end );
+			if ( end == at ) break;
+			c[n++] = f; at = end;
+		}
+		while ( *at == ' ' || *at == '\t' ) ++at;
+		if ( n < 3 || *at ) return false;
+		out = { c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, c[3] / 255.0f };
+		return true;
+	}
+	// a setting's colour: its numbers, a Colors name, or another setting's
+	bool colour( const KeyValues& root, const uf::stl::string& value, pod::Vector4f& out, int depth = 0 ) {
+		if ( numbers( value, out ) ) return true;
+		if ( depth > 8 ) return false;
+		for ( const char* from : { "Colors", "BaseSettings" } ) if ( const auto* s = section( root, from ) ) {
+			const auto named = s->get( value );
+			if ( !named.empty() && colour( root, named, out, depth + 1 ) ) return true;
+		}
+		return false;
+	}
+	// a later file's blocks into an earlier's (its pairs after: KeyValues::get takes the last)
+	void merge( KeyValues& into, const KeyValues& from ) {
+		for ( const auto& c : from.children ) {
+			KeyValues* found = NULL;
+			if ( c.block ) for ( auto& d : into.children ) if ( d.block && ::same( d.key, c.key ) ) { found = &d; break; }
+			if ( found ) ::merge( *found, c );
+			else into.children.emplace_back( c );
+		}
+	}
+	uf::stl::string directoryOf( const uf::stl::string& path ) { const auto at = path.find_last_of( '/' ); return at == uf::stl::string::npos ? uf::stl::string( "." ) : path.substr( 0, at ); }
+	bool whole( const uf::stl::string& path ) { return !path.empty() && ( path[0] == '/' || ( path.size() > 1 && path[1] == ':' ) ); }
+	// a file on the disk as written, or with its name in lower case (a game's files are found whatever their case)
+	uf::stl::string onDisk( const uf::stl::string& path ) {
+		if ( uf::io::exists( path ) ) return path;
+		const auto at = path.find_last_of( '/' );
+		const auto lower = at == uf::stl::string::npos ? uf::string::lowercase( path ) : path.substr( 0, at + 1 ) + uf::string::lowercase( path.substr( at + 1 ) );
+		return uf::io::exists( lower ) ? lower : uf::stl::string();
+	}
+	// a file's text: from the VFS, or under a Steam library's games; `where`: where it was
+	bool readText( const uf::stl::string& path, uf::stl::string& text, uf::stl::string& where ) {
+		if ( whole( path ) ) {
+			where = onDisk( path );
+			return !where.empty() && uf::io::readAsString( text, where );
+		}
+		uf::stl::vector<uint8_t> bytes;
+		if ( uf::vfs::exists( path ) && uf::vfs::read( path, bytes ) ) { text.assign( bytes.begin(), bytes.end() ); where = path; return true; }
+		for ( const auto& library : ext::valve::steamLibraries() ) {
+			// (its game's folder as written, what is in it in lower case)
+			const auto slash = path.find( '/' );
+			for ( const auto& tried : { path, slash == uf::stl::string::npos ? path : path.substr( 0, slash + 1 ) + uf::string::lowercase( path.substr( slash + 1 ) ) } ) {
+				where = onDisk( library + "/" + tried );
+				if ( !where.empty() && uf::io::readAsString( text, where ) ) return true;
+			}
+		}
+		return false;
+	}
+	// a scheme and the #base files it is over (theirs first), the folders its game searches (each file's folder's parent: hl2/, platform/)
+	bool gather( const uf::stl::string& path, uf::stl::vector<KeyValues>& files, uf::stl::vector<uf::stl::string>& searched, int depth ) {
+		uf::stl::string text, where;
+		if ( depth > 4 || !readText( path, text, where ) ) return false;
+		KeyValues root;
+		ext::valve::parseKeyValues( root, text );
+		const auto dir = directoryOf( where );
+		for ( const auto& c : root.children ) if ( !c.block && ::same( c.key, "#base" ) ) {
+			// beside it, or in the game's platform/resource (where Source keeps SourceSchemeBase.res)
+			bool found = false;
+			for ( const auto& tried : { dir + "/" + c.value, directoryOf( directoryOf( dir ) ) + "/platform/resource/" + c.value } ) {
+				if ( whole( tried ) || uf::io::exists( directoryOf( tried ) ) ) found = gather( tried, files, searched, depth + 1 );
+				if ( found ) break;
+			}
+			if ( !found ) UF_MSG_WARNING( "valve: the scheme {} is over {}, which is not there", where, c.value );
+		}
+		const auto parent = directoryOf( dir );
+		if ( std::find( searched.begin(), searched.end(), parent ) == searched.end() ) searched.emplace_back( parent );
+		files.emplace_back( std::move( root ) );
+		return true;
+	}
+}
+
+ext::json::Value ext::valve::schemeToSkin( const KeyValues& root, const uf::stl::vector<uf::stl::string>& fonts ) {
+	ext::json::Value skin;
+	skin["style"] = "bevel";
+	if ( const auto* settings = section( root, "BaseSettings" ) ) {
+		const std::pair<const char*, const char*> named[] = {
+			{ "ground", "Frame.BgColor" }, { "title", "FrameTitleBar.BgColor" }, { "accent", "ListPanel.SelectedBgColor" }, { "text", "Label.TextColor" },
+			{ "dim", "Label.DisabledFgColor1" }, { "lit", "Label.TextBrightColor" }, { "button", "Button.BgColor" }, { "hover", "Button.ArmedBgColor" },
+			{ "press", "Button.DepressedBgColor" }, { "field", "TextEntry.BgColor" }, { "selection", "ListPanel.SelectedBgColor" }, { "chosen", "ListPanel.SelectedTextColor" },
+			{ "light", "Border.Bright" }, { "shade", "Border.Dark" },
+		};
+		for ( const auto& [ key, setting ] : named ) {
+			pod::Vector4f c;
+			const auto value = settings->get( setting );
+			if ( value.empty() || !::colour( root, value, c ) ) continue;
+			// (Source shows a button that is hovered or pressed by its borders, its grounds Blank: the skin's own are kept)
+			if ( ( !std::strcmp( key, "hover" ) || !std::strcmp( key, "press" ) ) && c.w <= 0.0f ) continue;
+			ext::json::Value v;
+			for ( float f : { c.x, c.y, c.z, c.w } ) v.emplace_back( f );
+			skin["colors"][key] = v;
+		}
+	}
+	// its Default font: the first of its sizes, its name as a font file, then the game's own
+	const auto* typefaces = section( root, "Fonts" );
+	const auto* defaults = typefaces ? typefaces->find( "Default" ) : NULL;
+	const KeyValues* first = NULL;
+	if ( defaults ) for ( const auto& c : defaults->children ) if ( c.block ) { first = &c; break; }
+	ext::json::Value files;
+	if ( first && !first->get( "name" ).empty() ) files.emplace_back( uf::string::lowercase( first->get( "name" ) ) + ".ttf" );
+	for ( const auto& file : fonts ) files.emplace_back( file );
+	if ( !files.empty() ) skin["font"] = files;
+	if ( first && !first->get( "tall" ).empty() ) skin["size"] = (float) std::atof( first->get( "tall" ).c_str() );
+	return skin;
+}
+
+ext::json::Value ext::valve::loadScheme( const uf::stl::string& path ) {
+	uf::stl::vector<KeyValues> files;
+	uf::stl::vector<uf::stl::string> searched;
+	if ( !::gather( path, files, searched, 0 ) ) return {};
+	KeyValues scheme;
+	scheme.block = true;
+	for ( const auto& file : files ) ::merge( scheme, file );
+	// its custom fonts that are there: a text face (a sans that is not bold or slanted) stands in for its Default's
+	uf::stl::vector<uf::stl::string> fonts;
+	if ( const auto* custom = section( scheme, "CustomFontFiles" ) ) for ( const auto& c : custom->children ) {
+		const auto file = c.block ? c.get( "font" ) : c.value;
+		const auto name = uf::string::lowercase( file.substr( file.find_last_of( '/' ) + 1 ) );
+		if ( name.find( "sans" ) == uf::stl::string::npos || name.find( "bold" ) != uf::stl::string::npos || name.find( "oblique" ) != uf::stl::string::npos || name.find( "italic" ) != uf::stl::string::npos ) continue;
+		for ( const auto& folder : searched ) {
+			const auto found = ::whole( folder ) ? ::onDisk( folder + "/" + file ) : uf::stl::string();
+			if ( !found.empty() && std::find( fonts.begin(), fonts.end(), found ) == fonts.end() ) { fonts.emplace_back( found ); break; }
+		}
+	}
+	return ext::valve::schemeToSkin( scheme, fonts );
+}
+#endif

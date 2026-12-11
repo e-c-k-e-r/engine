@@ -1,0 +1,32 @@
+// the spawn menu, loaded with the player and shown while Q is held (scripts/spawn.lua): the games' models by folder (or found by their names), and entities, each spawned where the player looks by a click
+{
+	"name": "Gui: Spawn",
+	"type": "Panel",
+	"metadata": {
+		"modal": true,
+		"layer": 1,
+		"spawn": {
+			"models": "valve://models/", // where the props are found
+			"mass": 25, // a prop's, in a box as big as its model
+			"reach": 12, // how far away from the eye a spawn may be
+			"entities": [
+				{ "name": "Citizen", "file": "/citizen.json" },
+				{ "name": "Light", "file": "/light.json" }
+			]
+		},
+		"panel": { "name": "spawn", "visible": false, "size": [ "88%", "84%" ], "align": "center", "ground": true, "padding": 10, "children": [
+			{ "kind": "label", "name": "hint", "text": "Click to spawn it where you look. Hold Q to keep this open.", "dock": "bottom", "margin": [ 0, 8, 0, 0 ], "textColor": [ 0.55, 0.57, 0.62, 1 ] },
+			{ "kind": "tabs", "name": "tabs", "dock": "fill", "children": [
+				{ "name": "props", "title": "Props", "padding": 8, "children": [
+					{ "name": "browse", "dock": "left", "width": "26%", "margin": [ 0, 0, 8, 0 ], "children": [
+						{ "kind": "entry", "name": "search", "hint": "Search the models", "dock": "top", "margin": [ 0, 0, 0, 6 ] },
+						{ "kind": "tree", "name": "folders", "dock": "fill" }
+					] },
+					{ "name": "models", "dock": "fill", "flow": true, "spacing": 6, "scroll": true, "padding": 6, "ground": [ 0, 0, 0, 0.2 ] }
+				] },
+				{ "name": "entities", "title": "Entities", "padding": 8, "flow": true, "spacing": 6, "scroll": true }
+			] }
+		] }
+	},
+	"assets": [ "./scripts/spawn.lua" ]
+}

@@ -1,0 +1,113 @@
+-- the spawn menu: shown while Q is held (and once its search is typed into, until Q again or Escape), hidden otherwise; its props are the models under `spawn.models`, by folder, or found by their names
+local ent = ent
+local spec = ent:getComponent( "Metadata" ).spawn or {}
+local player = ent:getParent()
+local menu = ent:panel()
+local folders, models, search, list = ent:panel( "folders" ), ent:panel( "models" ), ent:panel( "search" ), ent:panel( "entities" )
+local reach = spec.reach or 12
+
+-- where the player looks: what the eye's ray hits first, or as far as it reaches; a little back toward the eye and up off it
+local function lookedAt()
+	local eye = player:getComponent( "Camera" ):getTransform():flatten()
+	local axes = eye:axes()
+	local _, depth = player:getComponent( "PhysicsBody" ):rayCast( eye.position, axes.forward * reach )
+	local distance = ( depth and depth >= 0 ) and depth or reach
+	local at = eye.position + axes.forward * math.max( 1, distance - 0.75 )
+	return { at.x, at.y + 0.5, at.z }
+end
+local function spawn( definition )
+	definition.transform = { position = lookedAt() }
+	entities.currentScene():loadChild( definition )
+end
+local function prop( path )
+	local name = string.match( path, "([^/]+)%.mdl$" ) or path
+	spawn( {
+		type = "Object", name = name, import = "/model.json",
+		assets = { "valve://" .. path },
+		metadata = {
+			holdable = true,
+			physics = { type = "bounding box", mass = spec.mass or 25 },
+			graph = { key = path, exporter = { enabled = false, unwrap = false, optimize = false }, baking = { enabled = false } }
+		}
+	} )
+end
+
+-- the models, by their folders
+local byFolder, all = {}, io.list( spec.models or "valve://models/", "mdl", true )
+for i = 1, #all do
+	local folder = string.match( all[i], "^(.*)/[^/]+$" ) or ""
+	byFolder[folder] = byFolder[folder] or {}
+	table.insert( byFolder[folder], all[i] )
+end
+-- as a tree: a node a folder, its count of models with it
+local function grow( prefix, depth )
+	local names, seen = {}, {}
+	for folder in pairs( byFolder ) do
+		if string.sub( folder, 1, #prefix ) == prefix then
+			local rest = string.sub( folder, #prefix + 1 )
+			local first = string.match( rest, "^([^/]+)" )
+			if first and not seen[first] then seen[first] = true; table.insert( names, first ) end
+		end
+	end
+	table.sort( names )
+	local nodes = {}
+	for _, name in ipairs( names ) do
+		local path = prefix .. name
+		local count = byFolder[path] and #byFolder[path] or 0
+		local node = { text = count > 0 and ( name .. "  (" .. count .. ")" ) or name, value = path }
+		local children = grow( path .. "/", depth + 1 )
+		if #children > 0 then node.children = children end
+		table.insert( nodes, node )
+	end
+	return nodes
+end
+local top = string.match( spec.models or "valve://models/", "://(.*)$" ) or "models/"
+folders:set( "items", grow( top, 0 ) )
+
+-- a button a model (at most `cap`), its name on it and its path when the mouse rests on it
+local function show( paths, cap )
+	for _, child in ipairs( models:children() ) do child:remove() end
+	models:set( "scrolled", 0 )
+	for i = 1, math.min( #paths, cap or 400 ) do
+		local path = paths[i]
+		local button = models:add( { kind = "button", text = string.match( path, "([^/]+)%.mdl$" ) or path, tooltip = path } )
+		button:on( "click", function() prop( path ) end )
+	end
+end
+folders:on( "change", function( self, e ) if e.value then show( byFolder[e.value] or {} ) end end )
+search:on( "change", function( self, e )
+	local wanted = string.lower( e.value or "" )
+	if #wanted < 2 then return end
+	local found = {}
+	for i = 1, #all do if string.find( string.lower( all[i] ), wanted, 1, true ) then table.insert( found, all[i] ) end end
+	show( found, 200 )
+end )
+
+-- the entities: a button each
+for _, entity in ipairs( spec.entities or {} ) do
+	local button = list:add( { kind = "button", text = entity.name, tooltip = entity.file } )
+	button:on( "click", function() spawn( { import = entity.file } ) end )
+end
+
+-- shown while Q is held, when the player has control (not over another menu); once its search is typed into it stays, until Q is pressed again or Escape
+local shown, locked, was, quiet = false, false, false, 0
+local function open( on )
+	if on == shown then return end
+	shown, locked = on, false
+	menu:set( "visible", on )
+	if on then menu:set( "alpha", 0 ); menu:animate( { alpha = 1 }, 0.12 ) end
+end
+menu:on( "back", function() open( false ) end )
+ent:bind( "tick", function()
+	-- (while the search has the keyboard Q reads as up, and for a frame after: a Q held through it is not a press)
+	if shown and search:get( "typing" ) then locked, quiet = true, 3; return end
+	local held = inputs.key( "Q" )
+	local pressed = held and not was and quiet == 0
+	was = held
+	if quiet > 0 then quiet = quiet - 1 end
+	if not shown then
+		local state = player:getComponent( "PlayerInputBehavior::Metadata" )
+		if held and state and state.control then open( true ) end
+	elseif locked then if pressed then open( false ) end
+	elseif not held then open( false ) end
+end )

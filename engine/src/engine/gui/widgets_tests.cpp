@@ -1,4 +1,5 @@
 #include <uf/engine/gui/panel.h>
+#include "common.h"
 #include <uf/utils/tests/tests.h>
 
 namespace {
@@ -168,4 +169,97 @@ TEST(GuiWidgets_TabsShowOnePageAndAWindowCloses, {
 	window->fire( uf::gui::Event{ "back" } );
 	EXPECT_TRUE( window->visible );
 	delete window;
+})
+
+// Up and Down move along a list's rows, and at its ends are not taken (the keys go on to the next); Enter uses the row
+TEST(GuiWidgets_AListIsMovedAlongByTheKeys, {
+	auto* list = (uf::gui::List*) uf::gui::make( ::parsed( R"({ "kind": "list", "items": [ "a", "b", "c" ] })" ) );
+	uf::gui::Event down{ "move", {}, 1.0f }, up{ "move", {}, -1.0f };
+	down.keys = up.keys = true;
+	EXPECT_TRUE( list->fire( down ) );
+	EXPECT_EQ( list->chosen, 0 );
+	list->fire( down ); list->fire( down );
+	EXPECT_EQ( list->chosen, 2 );
+	EXPECT_FALSE( list->fire( down ) );
+	EXPECT_EQ( list->chosen, 2 );
+	int used = -1;
+	list->on( "use", [&]( uf::gui::Panel&, const uf::gui::Event& e ) { used = e.value.as<int>( -1 ); } );
+	uf::gui::Event enter{ "click" }; enter.keys = true;
+	list->fire( enter );
+	EXPECT_EQ( used, 2 );
+	list->fire( up );
+	EXPECT_EQ( list->chosen, 1 );
+	delete list;
+})
+
+// a list's columns share what is left of its width; sorted by one, its rows are in that order (numbers as numbers), the chosen one still chosen
+TEST(GuiWidgets_AListsColumnsSortItsRows, {
+	auto* list = (uf::gui::List*) uf::gui::make( ::parsed( R"({ "kind": "list", "columns": [ { "title": "Name", "width": 100 }, "Mass", { "title": "Note", "width": "25%" } ], "items": [ [ "crate", "10" ], [ "ball", "9" ], { "cells": [ "anvil", "100" ], "value": 7 } ], "chosen": 2 })" ) );
+	const auto sp = list->spans( 400 );
+	EXPECT_EQ( sp.size(), (size_t) 3 );
+	EXPECT_NEAR( sp[1].x, 100.0f, 1e-3f ); EXPECT_NEAR( sp[1].y, 200.0f, 1e-3f ); EXPECT_NEAR( sp[2].y, 100.0f, 1e-3f );
+	list->sort( 1, false );
+	const auto rows = list->rows();
+	EXPECT_EQ( ( (uf::gui::Row*) rows[0] )->text, uf::stl::string( "ball" ) );
+	EXPECT_EQ( ( (uf::gui::Row*) rows[2] )->text, uf::stl::string( "anvil" ) );
+	EXPECT_EQ( list->chosen, 2 );
+	EXPECT_EQ( list->get( "value" ).as<int>( 0 ), 7 );
+	list->sort( 0, true );
+	EXPECT_EQ( ( (uf::gui::Row*) list->rows()[0] )->text, uf::stl::string( "crate" ) );
+	EXPECT_EQ( list->get( "text" ).as<uf::stl::string>( "" ), uf::stl::string( "anvil" ) );
+	delete list;
+})
+
+// a tree shows the nodes of those that are open; the keys go down what is shown, Right opens a node, Left goes back to what it is in
+TEST(GuiWidgets_ATreeIsWalkedByTheKeys, {
+	auto* tree = (uf::gui::Tree*) uf::gui::make( ::parsed( R"({ "kind": "tree", "items": [ { "text": "world", "open": true, "children": [ "crate", { "text": "room", "children": [ "lamp" ] } ] }, "sky" ] })" ) );
+	EXPECT_EQ( tree->shown().size(), (size_t) 4 ); // world, crate, room, sky
+	uf::gui::Event down{ "move", {}, 1.0f }, right{ "step", {}, 1.0f }, left{ "step", {}, -1.0f };
+	down.keys = right.keys = left.keys = true;
+	for ( int i = 0; i < 3; ++i ) tree->fire( down );
+	EXPECT_EQ( tree->get( "path" ).as<uf::stl::string>( "" ), uf::stl::string( "world/room" ) );
+	tree->fire( right );
+	EXPECT_EQ( tree->shown().size(), (size_t) 5 );
+	tree->fire( right );
+	EXPECT_EQ( tree->get( "path" ).as<uf::stl::string>( "" ), uf::stl::string( "world/room/lamp" ) );
+	tree->fire( left );
+	EXPECT_EQ( tree->get( "text" ).as<uf::stl::string>( "" ), uf::stl::string( "room" ) );
+	tree->fire( left );
+	EXPECT_EQ( tree->shown().size(), (size_t) 4 );
+	delete tree;
+})
+
+// a dropdown's list opens over everything; a row clicked in it is chosen and closes it, the keys only move along it
+TEST(GuiWidgets_ADropdownChoosesFromItsPopup, {
+	auto* dropdown = (uf::gui::Dropdown*) uf::gui::make( ::parsed( R"({ "kind": "dropdown", "items": [ "low", "medium", { "text": "high", "value": 3 } ] })" ) );
+	int told = -1;
+	dropdown->on( "change", [&]( uf::gui::Panel&, const uf::gui::Event& e ) { told = e.value.as<int>( -1 ); } );
+	dropdown->fire( uf::gui::Event{ "click" } );
+	EXPECT_TRUE( dropdown->popup != NULL );
+	auto* list = (uf::gui::List*) dropdown->popup->panel;
+	uf::gui::Event down{ "move", {}, 1.0f }; down.keys = true;
+	list->fire( down );
+	EXPECT_TRUE( dropdown->popup != NULL && dropdown->chosen == -1 );
+	list->rows()[2]->fire( uf::gui::Event{ "click" } );
+	EXPECT_TRUE( dropdown->popup == NULL );
+	EXPECT_EQ( told, 2 );
+	EXPECT_EQ( dropdown->get( "value" ).as<int>( 0 ), 3 );
+	EXPECT_EQ( dropdown->get( "text" ).as<uf::stl::string>( "" ), uf::stl::string( "high" ) );
+	delete dropdown;
+})
+
+// a skin's part from an image is cut in nine: its corners as they are, its edges and middle stretched (edges wider than the box made narrower)
+TEST(GuiSkin_AnImagePartIsCutInNine, {
+	const auto s = uf::gui::parseSkin( ::parsed( R"({ "images": { "button": { "image": "/textures/icon.png", "uv": [ 0, 0, 64, 32 ], "border": 8, "scale": 2 } } })" ) );
+	const auto* part = s.image( "button" );
+	EXPECT_TRUE( part != NULL && s.image( "window" ) == NULL );
+	EXPECT_TRUE( near( part->border, { 8, 8, 8, 8 } ) );
+	pod::Vector4f boxes[9], uvs[9];
+	uf::gui::paint::slices( { 0, 0, 100, 40 }, { 16, 16, 16, 16 }, { 0, 0, 1, 0.5f }, { 0.125f, 0.25f, 0.125f, 0.25f }, boxes, uvs );
+	EXPECT_TRUE( near( boxes[0], { 0, 0, 16, 16 } ) );
+	EXPECT_TRUE( near( boxes[4], { 16, 16, 68, 8 } ) );
+	EXPECT_TRUE( near( boxes[8], { 84, 24, 16, 16 } ) );
+	EXPECT_TRUE( near( uvs[4], { 0.125f, 0.25f, 0.875f, 0.25f } ) );
+	uf::gui::paint::slices( { 0, 0, 20, 40 }, { 16, 16, 16, 16 }, { 0, 0, 1, 1 }, { 0.25f, 0.25f, 0.25f, 0.25f }, boxes, uvs );
+	EXPECT_TRUE( near( boxes[0], { 0, 0, 10, 16 } ) ); // (16 + 16 across a box of 20: 10 each)
 })

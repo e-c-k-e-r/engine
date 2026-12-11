@@ -413,6 +413,7 @@ bool ext::valve::readVpk( const pod::VpkArchive& vpk, const uf::stl::string& pat
 uf::vfs::Mount ext::valve::mountVpk( const uf::stl::string& uri, bool temp ) {
 	return uf::vfs::mount( ext::valve::createVpkMount( FMT_FORMAT( "valve://{}", uri ), 10 ), temp );
 }
+uf::stl::vector<uf::stl::string> ext::valve::steamLibraries() { return impl::getSteamLibraries(); }
 uf::vfs::Mount ext::valve::mountGame( const uf::stl::string& uri, bool temp ) {
 	uf::stl::string path = "";
 	auto libraries = impl::getSteamLibraries();

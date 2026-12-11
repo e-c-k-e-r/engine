@@ -115,8 +115,13 @@ namespace binds {
 		self.removeChild( child );
 		return self;
 	}
-	uf::Object& loadChild( uf::Object& self, sol::optional<uf::stl::string> filename, sol::optional<bool> init ) {
-		auto* pointer = self.loadChildPointer( filename.value_or(""), init.value_or(true) );
+	// from its file, or a definition (a table as an entity's JSON)
+	uf::Object& loadChild( uf::Object& self, sol::object from, sol::optional<bool> init ) {
+		uf::Entity* pointer = NULL;
+		if ( from.get_type() == sol::type::table ) {
+			auto encoded = ext::lua::encode( from.as<sol::table>() );
+			if ( encoded ) pointer = self.loadChildPointer( uf::Serializer( encoded.value() ), init.value_or(true) );
+		} else pointer = self.loadChildPointer( from.is<uf::stl::string>() ? from.as<uf::stl::string>() : uf::stl::string(), init.value_or(true) );
 		if ( pointer ) return pointer->as<uf::Object>();
 		static uf::Object null;
 		return null;
