@@ -155,6 +155,34 @@ namespace {
 	};
 
 	void updateSkin( pod::Graph& graph, pod::Node& node, WorldMatrices& worlds );
+
+	bool same( const pod::Transform<>& a, const pod::Transform<>& b ) {
+		for ( int i = 0; i < 3; ++i ) if ( a.position[i] != b.position[i] || a.scale[i] != b.scale[i] ) return false;
+		for ( int i = 0; i < 4; ++i ) if ( a.orientation[i] != b.orientation[i] ) return false;
+		return true;
+	}
+	// a skin's joints' entities are given where the bones are (what is parented to one goes with it, the editor shows it), and a joint's entity that someone else moved since holds its bone there; a ragdoll's are its bodies'
+	void bridge( pod::Graph& graph ) {
+		if ( uf::graph::flags( graph ).ragdolled ) return;
+		auto& storage = uf::graph::getStorage( graph );
+		bool holding = false;
+		for ( auto& name : graph.skins ) for ( auto index : storage.skins[name].joints ) {
+			if ( !::validNode( graph, index ) ) continue;
+			auto& node = graph.nodes[index];
+			if ( !node.entity || node.entity->hasComponent<pod::PhysicsBody>() ) continue;
+			auto& transform = node.entity->getComponent<pod::Transform<>>();
+			if ( node.giving && !::same( transform, node.given ) ) { node.holding = true; node.held = transform; }
+			if ( node.holding ) { node.transform.position = node.held.position; node.transform.orientation = node.held.orientation; node.transform.scale = node.held.scale; holding = true; }
+			transform.position = node.transform.position; transform.orientation = node.transform.orientation; transform.scale = node.transform.scale;
+			node.given = transform;
+			node.giving = true;
+		}
+		// a held pose is drawn even where nothing else would pose the skin
+		if ( holding ) {
+			graph.rig.active = true;
+			for ( auto& name : graph.skins ) storage.skins[name].settled = false;
+		}
+	}
 }
 
 namespace {
@@ -204,6 +232,21 @@ pod::Node* uf::graph::find( pod::Graph& graph, int32_t index ) {
 pod::Node* uf::graph::find( pod::Graph& graph, const uf::stl::string& name ) {
 	for ( auto& node : graph.nodes ) if ( node.name == name ) return &node;
 	return NULL;
+}
+pod::Node* uf::graph::nodeOf( uf::Object& entity, pod::Graph** out ) {
+	for ( uf::Entity* at = entity.hasParent() ? &entity.getParent() : NULL; at; at = at->hasParent() ? &at->getParent() : NULL ) {
+		if ( !at->hasComponent<pod::Graph>() ) continue;
+		auto& graph = at->getComponent<pod::Graph>();
+		for ( auto& node : graph.nodes ) if ( node.entity == &entity ) { if ( out ) *out = &graph; return &node; }
+	}
+	return NULL;
+}
+bool uf::graph::letGo( uf::Object& entity ) {
+	auto* node = uf::graph::nodeOf( entity );
+	if ( !node || !node->holding ) return false;
+	node->holding = false;
+	node->giving = false; // (what the entity is now is not a hold: the next update gives it the bone's)
+	return true;
 }
 
 void uf::graph::override( pod::Graph& graph ) {
@@ -347,6 +390,9 @@ UPDATE:
 	}
 	{ UF_PROFILE_ZONE("graph: rig");
 		uf::graph::solveRig( graph, delta );
+	}
+	{ UF_PROFILE_ZONE("graph: joint entities");
+		::bridge( graph );
 	}
 	{ UF_PROFILE_ZONE("graph: joints");
 		WorldMatrices worlds( graph );

@@ -260,6 +260,7 @@ void ext::imgui::render() {
 void ext::imgui::terminate() {
 	if (!::initialized) return;
 
+	uf::renderer::synchronize(); // (as when it is made again: what it destroys is in command buffers that may be executing)
 	::shutdownRenderer();
 	ImGui::DestroyContext();
 

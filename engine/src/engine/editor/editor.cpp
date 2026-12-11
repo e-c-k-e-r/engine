@@ -11,6 +11,9 @@
 #include <uf/utils/renderer/renderer.h>
 #include <uf/utils/debug/draw.h>
 #include <uf/engine/gui/gui.h>
+#include <uf/engine/gizmo/gizmo.h>
+#include <uf/utils/math/physics/common.h>
+#include <uf/utils/math/physics/draw.h>
 #include <uf/utils/io/vfs.h>
 #include <uf/engine/graph/graph.h>
 #include "../ext/gui/behavior.h"
@@ -67,6 +70,7 @@ namespace {
 	float reach() { return ::lens.clip.y > 0.0f ? ::lens.clip.y : 4096.0f; } // as far as a pick or a zoom goes
 
 	enum class Drag { NONE, ORBIT, PAN, ZOOM } drag = Drag::NONE;
+	uf::gizmo::Gizmo gizmo;
 	pod::Vector2i mouseAt = {};
 	bool mouseSeen = false;
 	uf::stl::unordered_map<const void*, bool> held; // keys as they were, for a press
@@ -108,6 +112,15 @@ namespace {
 	uf::Object* pick( const pod::Vector2i& at );
 	void choose( uf::Object* entity );
 	void frame();
+	uf::Object* selection();
+	pod::Vector3f placeOf( uf::Object& entity );
+	uf::gizmo::View view();
+	void handle( const pod::Vector2i& at, bool panel, bool snapping );
+	struct State;
+	void step( bool back );
+	void commit();
+	void begin( uf::Object& entity, const State* was = NULL );
+	void touched( bool moved, const uf::stl::vector<uf::stl::string>* path );
 
 	// Blender's: the middle button turns about the pivot, with Shift pans, with Ctrl zooms, as the wheel does; the numpad's 1, 3 and 7 look from the front, the right and the top (with Ctrl the other side), 2 4 6 8 turn by 15 degrees
 	void control() {
@@ -142,8 +155,15 @@ namespace {
 		if ( MouseWheel != 0 && !panel ) ::orbit.distance *= std::pow( 0.85f, MouseWheel / 120.0f );
 		::orbit.distance = std::clamp( ::orbit.distance, 0.05f, ::reach() * 0.5f );
 
-		// a left click on the world picks what is under it (nothing: none)
-		if ( ::pressed( Mouse1 ) && !panel ) ::choose( ::pick( at ) );
+		// a press on the selection's handles drags them, else a left click on the world picks what is under it (nothing: none); W, E and R move, turn and size
+		::handle( at, panel, ctrl );
+		if ( !uf::inputs::focused() ) {
+			if ( ::pressed( Z ) && ctrl ) ::step( !shift );
+			if ( ::pressed( Y ) && ctrl ) ::step( false );
+			if ( ::pressed( W ) ) ::gizmo.mode = uf::gizmo::Mode::MOVE;
+			if ( ::pressed( E ) ) ::gizmo.mode = uf::gizmo::Mode::TURN;
+			if ( ::pressed( R ) ) ::gizmo.mode = uf::gizmo::Mode::SIZE;
+		}
 
 		if ( ::pressed( F ) ) ::frame();
 		if ( ::pressed( Numpad1 ) ) ::view( ctrl ? "back" : "front" );
@@ -197,33 +217,36 @@ namespace {
 		return { (float) std::max( 1, size.x ), (float) std::max( 1, size.y ) };
 	}
 	float aspect() { return uf::renderer::settings::height > 0 ? (float) uf::renderer::settings::width / (float) uf::renderer::settings::height : 16.0f / 9.0f; }
-	// the ray through a pixel of the window
-	pod::Ray rayAt( const pod::Vector2i& at ) {
-		const auto transform = uf::editor::transformOf( ::orbit );
-		const auto axes = uf::transform::axes( transform );
-		const auto size = ::viewport();
-		const float tanY = std::tan( ::lens.fov * 0.5f ), tanX = tanY * ::aspect();
-		const float x = ( 2.0f * ( at.x + 0.5f ) / size.x - 1.0f ) * tanX, y = ( 1.0f - 2.0f * ( at.y + 0.5f ) / size.y ) * tanY;
-		return pod::Ray{ transform.position, uf::vector::normalize( axes.forward + axes.right * x + axes.up * y ) };
+	// the camera as the handles see it, in the window's pixels
+	uf::gizmo::View view() {
+		uf::gizmo::View view;
+		view.eye = uf::editor::transformOf( ::orbit );
+		view.fov = ::lens.fov;
+		view.aspect = ::aspect();
+		view.size = ::viewport();
+		return view;
 	}
-	// where a point is in the window, and how far in front (<= 0 behind)
-	pod::Vector3f onScreen( const pod::Vector3f& point ) {
-		const auto transform = uf::editor::transformOf( ::orbit );
-		const auto axes = uf::transform::axes( transform );
-		const auto size = ::viewport();
-		const auto v = point - transform.position;
-		const float depth = uf::vector::dot( v, axes.forward );
-		if ( depth <= 0.0f ) return { 0, 0, depth };
-		const float tanY = std::tan( ::lens.fov * 0.5f ), tanX = tanY * ::aspect();
-		const float x = uf::vector::dot( v, axes.right ) / ( depth * tanX ), y = uf::vector::dot( v, axes.up ) / ( depth * tanY );
-		return { ( x + 1.0f ) * 0.5f * size.x, ( 1.0f - y ) * 0.5f * size.y, depth };
-	}
+	pod::Ray rayAt( const pod::Vector2i& at ) { return ::view().ray( { at.x + 0.5f, at.y + 0.5f } ); }
+	pod::Vector3f onScreen( const pod::Vector3f& point ) { return ::view().project( point ); }
 	// what can be picked by where it is, having no body to hit: what the scene has that is not the Gui, the camera or the scene
+	// the joints of the scene's skeletons (shown as bones when one is selected, not as marks), as of this frame
+	uf::stl::unordered_set<const uf::Entity*> joints;
+	void findJoints() {
+		::joints.clear();
+		auto& scene = uf::scene::getCurrentScene();
+		for ( auto* entity : scene.getGraph() ) {
+			if ( !entity->hasComponent<pod::Graph>() ) continue;
+			auto& graph = entity->getComponent<pod::Graph>();
+			if ( graph.skins.empty() ) continue;
+			auto& storage = uf::graph::getStorage( graph );
+			for ( auto& name : graph.skins ) for ( auto index : storage.skins[name].joints ) if ( 0 <= index && index < (int32_t) graph.nodes.size() && graph.nodes[index].entity ) ::joints.insert( graph.nodes[index].entity );
+		}
+	}
 	template<typename F> void bodiless( F each ) {
 		auto& scene = uf::scene::getCurrentScene();
 		for ( auto* entity : scene.getGraph() ) {
 			auto* object = (uf::Object*) entity;
-			if ( object == &scene || object == ::entity || object->hasComponent<pod::PhysicsBody>() || !object->hasComponent<pod::Transform<>>() || object->hasComponent<ext::GuiBehavior::Metadata>() ) continue;
+			if ( object == &scene || object == ::entity || object->hasComponent<pod::PhysicsBody>() || !object->hasComponent<pod::Transform<>>() || object->hasComponent<ext::GuiBehavior::Metadata>() || ::joints.count( object ) ) continue;
 			each( *object, uf::transform::flatten( object->getComponent<pod::Transform<>>() ).position );
 		}
 	}
@@ -245,14 +268,142 @@ namespace {
 			const float away = uf::vector::norm( position - ray.origin );
 			if ( off < closest && away < nearest ) { closest = off; picked = &object; nearest = away; }
 		});
+		// a skinned model by its bones: it has no body to hit, its skin is where its joints put it
+		float boned = 10.0f * uf::gui::scale();
+		const auto view = ::view();
+		const pod::Vector2f mouse = { at.x + 0.5f, at.y + 0.5f };
+		for ( auto* owner : scene.getGraph() ) {
+			if ( !owner->hasComponent<pod::Graph>() ) continue;
+			auto& graph = owner->getComponent<pod::Graph>();
+			if ( graph.skins.empty() ) continue;
+			auto& storage = uf::graph::getStorage( graph );
+			for ( auto& name : graph.skins ) for ( auto index : storage.skins[name].joints ) {
+				if ( index < 0 || index >= (int32_t) graph.nodes.size() ) continue;
+				const auto& node = graph.nodes[index];
+				if ( !node.entity || node.parent < 0 || node.parent >= (int32_t) graph.nodes.size() || !graph.nodes[node.parent].entity ) continue;
+				const auto head = ::placeOf( *graph.nodes[node.parent].entity ), tail = ::placeOf( *node.entity );
+				const auto a = view.project( head ), b = view.project( tail );
+				if ( a.z <= 0.0f || b.z <= 0.0f ) continue;
+				const pod::Vector2f ab = { b.x - a.x, b.y - a.y };
+				const float span = ab.x * ab.x + ab.y * ab.y;
+				const float t = span > 1.0e-6f ? std::clamp( ( ( mouse.x - a.x ) * ab.x + ( mouse.y - a.y ) * ab.y ) / span, 0.0f, 1.0f ) : 0.0f;
+				const float off = std::hypot( a.x + ab.x * t - mouse.x, a.y + ab.y * t - mouse.y );
+				const float away = uf::vector::norm( head + ( tail - head ) * t - ray.origin );
+				if ( off < boned && away < nearest ) { boned = off; picked = (uf::Object*) owner; nearest = away; }
+			}
+		}
 		return picked;
 	}
+	// the skeleton of what is selected (a skinned model, one of its meshes or bones): each joint with the joint it hangs from
+	struct Bone { uf::Object* joint = NULL; uf::Object* parent = NULL; };
+	uf::stl::vector<Bone> skeleton;
+	uf::Object* hoveredJoint = NULL;
+	void findSkeleton() {
+		::skeleton.clear();
+		auto* chosen = ::selection();
+		if ( !chosen ) return;
+		pod::Graph* graph = NULL;
+		if ( chosen->hasComponent<pod::Graph>() ) graph = &chosen->getComponent<pod::Graph>(); else uf::graph::nodeOf( *chosen, &graph );
+		if ( !graph || graph->skins.empty() ) return;
+		auto& storage = uf::graph::getStorage( *graph );
+		uf::stl::unordered_set<int32_t> in;
+		for ( auto& name : graph->skins ) for ( auto index : storage.skins[name].joints ) in.insert( index );
+		for ( auto index : in ) {
+			if ( index < 0 || index >= (int32_t) graph->nodes.size() || !graph->nodes[index].entity ) continue;
+			const auto& node = graph->nodes[index];
+			Bone bone; bone.joint = node.entity;
+			if ( in.count( node.parent ) && graph->nodes[node.parent].entity ) bone.parent = graph->nodes[node.parent].entity;
+			::skeleton.emplace_back( bone );
+		}
+	}
+	pod::Vector3f placeOf( uf::Object& entity ) { return uf::transform::flatten( entity.getComponent<pod::Transform<>>() ).position; }
+	// the joint whose dot the mouse is on
+	uf::Object* jointAt( const pod::Vector2f& at ) {
+		const auto view = ::view();
+		uf::Object* nearest = NULL;
+		float best = 8.0f * uf::gui::scale();
+		for ( auto& bone : ::skeleton ) {
+			const auto p = view.project( ::placeOf( *bone.joint ) );
+			if ( p.z <= 0.0f ) continue;
+			const float d = std::hypot( p.x - at.x, p.y - at.y );
+			if ( d < best ) { best = d; nearest = bone.joint; }
+		}
+		return nearest;
+	}
+	// over everything (a bone inside a body is seen): a diamond from a joint to each it holds, a dot at each joint; the selected one's orange, the hovered yellow
+	void drawSkeleton() {
+		if ( ::skeleton.empty() ) return;
+		const auto view = ::view();
+		const float toGui = (float) uf::renderer::settings::width / ::viewport().x / uf::gui::scale();
+		auto* chosen = ::selection();
+		const pod::Vector4f plain = { 0.6f, 0.7f, 0.9f, 0.85f }, picked = { 1.0f, 0.55f, 0.1f, 1.0f }, lit = { 1.0f, 0.85f, 0.2f, 1.0f };
+		auto colourOf = [&]( const uf::Object* joint ) { return joint == chosen ? picked : joint == ::hoveredJoint ? lit : plain; };
+		for ( auto& bone : ::skeleton ) {
+			if ( !bone.parent ) continue;
+			const auto a = view.project( ::placeOf( *bone.parent ) ), b = view.project( ::placeOf( *bone.joint ) );
+			if ( a.z <= 0.0f || b.z <= 0.0f ) continue;
+			const pod::Vector2f head = { a.x * toGui, a.y * toGui }, tail = { b.x * toGui, b.y * toGui };
+			const pod::Vector2f along = tail - head;
+			const float length = std::sqrt( along.x * along.x + along.y * along.y );
+			if ( length < 1.0f ) continue;
+			const pod::Vector2f side = pod::Vector2f{ -along.y, along.x } * ( std::clamp( length * 0.12f, 1.5f, 7.0f ) / length );
+			const pod::Vector2f waist = head + along * 0.15f;
+			auto colour = colourOf( bone.parent ); // (a bone is its head joint's)
+			auto fill = colour; fill.w = 0.25f;
+			uf::gui::quad( head, waist + side, tail, waist - side, fill );
+			uf::gui::line( head, waist + side, 1.5f, colour ); uf::gui::line( waist + side, tail, 1.5f, colour );
+			uf::gui::line( tail, waist - side, 1.5f, colour ); uf::gui::line( waist - side, head, 1.5f, colour );
+		}
+		for ( auto& bone : ::skeleton ) {
+			const auto p = view.project( ::placeOf( *bone.joint ) );
+			if ( p.z <= 0.0f ) continue;
+			const float r = bone.joint == chosen || bone.joint == ::hoveredJoint ? 4.0f : 3.0f;
+			uf::gui::rect( { p.x * toGui - r, p.y * toGui - r, r * 2.0f, r * 2.0f }, colourOf( bone.joint ) );
+		}
+	}
+
+	// the selection's transform in the world, and back to its own (under its parent)
+	pod::Transform<> worldOf( uf::Object& entity ) { return uf::transform::flatten( entity.getComponent<pod::Transform<>>() ); }
+	void put( uf::Object& entity, const pod::Transform<>& world ) {
+		auto& local = entity.getComponent<pod::Transform<>>();
+		if ( !local.reference ) { local.position = world.position; local.orientation = world.orientation; local.scale = world.scale; return; }
+		const auto parent = uf::transform::flatten( *local.reference );
+		const auto inverse = uf::quaternion::inverse( parent.orientation );
+		local.position = uf::quaternion::rotate( inverse, world.position - parent.position ) / parent.scale;
+		local.orientation = uf::quaternion::normalize( uf::quaternion::multiply( inverse, world.orientation ) );
+		local.scale = world.scale / parent.scale;
+	}
+	struct Edits;
+	Edits& edited( uf::Object& entity );
+	void moved( uf::Object& entity, const pod::Transform<>& before );
+	void handle( const pod::Vector2i& mouse, bool panel, bool snapping ) {
+		using namespace uf::inputs::kbm::states;
+		auto* chosen = ::selection();
+		const bool movable = chosen && chosen->hasComponent<pod::Transform<>>();
+		const auto view = ::view();
+		const pod::Vector2f at = { mouse.x + 0.5f, mouse.y + 0.5f };
+		const bool press = ::pressed( Mouse1 );
+		if ( ::gizmo.active != uf::gizmo::NONE ) {
+			if ( !Mouse1 || !movable ) { uf::gizmo::end( ::gizmo ); ::commit(); return; }
+			const auto before = chosen->getComponent<pod::Transform<>>();
+			::put( *chosen, uf::gizmo::drag( ::gizmo, view, at, snapping ) );
+			::moved( *chosen, before );
+			return;
+		}
+		if ( movable && !panel ) uf::gizmo::hover( ::gizmo, view, ::worldOf( *chosen ), at ); else ::gizmo.hovered = uf::gizmo::NONE;
+		::hoveredJoint = panel || ::gizmo.hovered != uf::gizmo::NONE ? NULL : ::jointAt( at );
+		if ( !press || panel ) return;
+		if ( movable && uf::gizmo::begin( ::gizmo, view, ::worldOf( *chosen ), at ) ) { ::begin( *chosen ); ::touched( true, NULL ); return; }
+		if ( ::hoveredJoint ) { ::choose( ::hoveredJoint ); return; }
+		::choose( ::pick( mouse ) );
+	}
+
 	// the selection in the middle of the view, near enough to fill some of it
 	void frame() {
 		auto* chosen = ::selection();
 		if ( !chosen ) return;
 		if ( chosen->hasComponent<pod::PhysicsBody>() ) {
-			const auto& bounds = chosen->getComponent<pod::PhysicsBody>().bounds;
+			const auto bounds = impl::computeAABB( chosen->getComponent<pod::PhysicsBody>() );
 			::orbit.pivot = ( bounds.min + bounds.max ) * 0.5f;
 			::orbit.distance = std::clamp( uf::vector::norm( bounds.max - bounds.min ) * 1.5f, 1.0f, ::reach() * 0.25f );
 		} else if ( chosen->hasComponent<pod::Transform<>>() ) {
@@ -274,6 +425,103 @@ namespace {
 		uf::debug::drawLine( at - pod::Vector3f{ 0, size, 0 }, at + pod::Vector3f{ 0, size, 0 }, colour );
 		uf::debug::drawLine( at - pod::Vector3f{ 0, 0, size }, at + pod::Vector3f{ 0, 0, size }, colour );
 	}
+	// a box in a transform's space: its corners turned, scaled and put where it is
+	void turnedBox( const pod::AABB& local, const pod::Transform<>& t, const pod::Vector4f& colour ) {
+		pod::Vector3f c[8];
+		for ( int i = 0; i < 8; ++i ) {
+			const pod::Vector3f corner = { i & 1 ? local.max.x : local.min.x, i & 2 ? local.max.y : local.min.y, i & 4 ? local.max.z : local.min.z };
+			c[i] = t.position + uf::quaternion::rotate( t.orientation, corner * t.scale );
+		}
+		const int edges[12][2] = { { 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 }, { 0, 2 }, { 1, 3 }, { 4, 6 }, { 5, 7 }, { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 } };
+		for ( auto& e : edges ) uf::debug::drawLine( c[e[0]], c[e[1]], colour );
+	}
+	void circle( const pod::Vector3f& centre, const pod::Vector3f& u, const pod::Vector3f& v, float radius, const pod::Vector4f& colour ) {
+		const int count = 32;
+		for ( int k = 0; k < count; ++k ) {
+			const float a = 2.0f * PI * k / count, b = 2.0f * PI * ( k + 1 ) / count;
+			uf::debug::drawLine( centre + ( u * std::cos( a ) + v * std::sin( a ) ) * radius, centre + ( u * std::cos( b ) + v * std::sin( b ) ) * radius, colour );
+		}
+	}
+	// a little out from what it is drawn about, or its surfaces hide it (lines on a face fight it for depth)
+	pod::AABB grown( const pod::AABB& box ) {
+		const pod::Vector3f out = uf::vector::max( ( box.max - box.min ) * 0.02f, pod::Vector3f{ 0.005f, 0.005f, 0.005f } );
+		return { box.min - out, box.max + out };
+	}
+	float grown( float radius ) { return radius * 1.02f + 0.005f; }
+	// a body as the physics has it: its shape turned as it is (a mesh's or a hull's by the box of it: its triangles could be a whole map)
+	void shape( const pod::PhysicsBody& body, const pod::Vector4f& colour ) {
+		for ( const pod::PhysicsBody* part = &body; part; part = part->next ) {
+			const auto t = impl::getTransform( *part );
+			const auto& collider = part->collider;
+			const auto x = uf::quaternion::rotate( t.orientation, pod::Vector3f{ 1, 0, 0 } ), y = uf::quaternion::rotate( t.orientation, pod::Vector3f{ 0, 1, 0 } ), z = uf::quaternion::rotate( t.orientation, pod::Vector3f{ 0, 0, 1 } );
+			switch ( collider.type ) {
+				case pod::ShapeType::OBB: ::turnedBox( ::grown( pod::AABB{ collider.obb.center - collider.obb.extent, collider.obb.center + collider.obb.extent } ), t, colour ); break;
+				case pod::ShapeType::SPHERE: {
+					const float r = ::grown( collider.sphere.radius );
+					::circle( t.position, x, y, r, colour ); ::circle( t.position, x, z, r, colour ); ::circle( t.position, y, z, r, colour );
+				} break;
+				case pod::ShapeType::CAPSULE: {
+					const auto up = uf::quaternion::rotate( t.orientation, collider.capsule.up );
+					const float length = uf::vector::norm( up ), r = ::grown( collider.capsule.radius );
+					const auto along = length > 1.0e-6f ? up * ( 1.0f / length ) : y;
+					const auto across = std::fabs( uf::vector::dot( along, x ) ) < 0.9f ? uf::vector::normalize( uf::vector::cross( along, x ) ) : uf::vector::normalize( uf::vector::cross( along, z ) );
+					const auto other = uf::vector::cross( along, across );
+					for ( float end : { 1.0f, -1.0f } ) { ::circle( t.position + up * end, across, other, r, colour ); ::circle( t.position + up * end, along, across, r, colour ); ::circle( t.position + up * end, along, other, r, colour ); }
+					for ( const auto& side : { across, other } ) for ( float s : { 1.0f, -1.0f } ) uf::debug::drawLine( t.position + up + side * ( r * s ), t.position - up + side * ( r * s ), colour );
+				} break;
+				case pod::ShapeType::MESH:
+				case pod::ShapeType::CONVEX_HULL:
+					if ( collider.mesh.bvh ) { ::turnedBox( ::grown( collider.mesh.bvh->rootBounds ), t, colour ); break; }
+					[[fallthrough]];
+				default: ::box( ::grown( impl::computeAABB( *part ) ), colour ); break;
+			}
+		}
+	}
+	// a node's mesh by its own box (the primitives', in its space), turned as its entity is
+	bool meshBox( pod::Graph& graph, const pod::Node& node, const pod::Vector4f& colour ) {
+		if ( node.mesh < 0 || node.mesh >= (int32_t) graph.primitives.size() || !node.entity ) return false;
+		auto& storage = uf::graph::getStorage( graph );
+		auto it = storage.primitives.map.find( graph.primitives[node.mesh] );
+		if ( it == storage.primitives.map.end() || it->second.empty() ) return false;
+		pod::AABB bounds = { it->second.front().instance.bounds.min, it->second.front().instance.bounds.max };
+		for ( const auto& primitive : it->second ) { bounds.min = uf::vector::min( bounds.min, primitive.instance.bounds.min ); bounds.max = uf::vector::max( bounds.max, primitive.instance.bounds.max ); }
+		::turnedBox( ::grown( bounds ), uf::transform::flatten( node.entity->getComponent<pod::Transform<>>() ), colour );
+		return true;
+	}
+	// what is selected, as it is: its body's shape, or its mesh's box (a model's: each of its meshes'), or a mark where it is
+	void volume( uf::Object& entity, const pod::Vector4f& colour ) {
+		if ( entity.hasComponent<pod::PhysicsBody>() ) { ::shape( entity.getComponent<pod::PhysicsBody>(), colour ); return; }
+		// a skinned model (or a mesh of one) by its skeleton as it is posed: its meshes' boxes are of the pose they were bound in
+		if ( !::skeleton.empty() && !::joints.count( &entity ) ) {
+			pod::AABB around = { ::placeOf( *::skeleton.front().joint ), ::placeOf( *::skeleton.front().joint ) };
+			for ( auto& bone : ::skeleton ) { const auto p = ::placeOf( *bone.joint ); around.min = uf::vector::min( around.min, p ); around.max = uf::vector::max( around.max, p ); }
+			const float pad = uf::vector::norm( around.max - around.min ) * 0.15f; // (the top joint is the neck, the head is past it)
+			::box( { around.min - pod::Vector3f{ pad, pad, pad }, around.max + pod::Vector3f{ pad, pad, pad } }, colour );
+			return;
+		}
+		pod::Graph* graph = NULL;
+		if ( auto* node = uf::graph::nodeOf( entity, &graph ); node && graph && ::meshBox( *graph, *node, colour ) ) return;
+		if ( entity.hasComponent<pod::Graph>() ) {
+			auto& own = entity.getComponent<pod::Graph>();
+			bool any = false;
+			for ( auto& node : own.nodes ) any = ::meshBox( own, node, colour ) || any;
+			if ( any ) return;
+		}
+		if ( entity.hasComponent<pod::Transform<>>() ) ::cross( uf::transform::flatten( entity.getComponent<pod::Transform<>>() ).position, 10.0f, colour );
+	}
+	// the joints of what is selected (as the physics draws them) and the bodies at their other ends
+	void constraintsOf( uf::Object& entity ) {
+		if ( !entity.hasComponent<pod::PhysicsBody>() ) return;
+		const auto& body = entity.getComponent<pod::PhysicsBody>();
+		if ( !body.world ) return;
+		for ( const auto* constraint : body.world->constraints ) {
+			if ( constraint->a != &body && constraint->b != &body ) continue;
+			impl::drawConstraint( *constraint, true );
+			const auto* other = constraint->a == &body ? constraint->b : constraint->a;
+			if ( other ) ::shape( *other, { 1.0f, 0.55f, 0.1f, 0.4f } );
+		}
+	}
+
 	// the bodiless things' marks, and what is selected: its body's bounds, or a bigger mark
 	void marks() {
 		const pod::Vector4f orange = { 1.0f, 0.55f, 0.1f, 1 };
@@ -282,8 +530,8 @@ namespace {
 			if ( &object != chosen ) ::cross( position, 5.0f, { 0.6f, 0.6f, 0.65f, 1 } );
 		});
 		if ( !chosen ) return;
-		if ( chosen->hasComponent<pod::PhysicsBody>() ) ::box( chosen->getComponent<pod::PhysicsBody>().bounds, orange );
-		else if ( chosen->hasComponent<pod::Transform<>>() ) ::cross( uf::transform::flatten( chosen->getComponent<pod::Transform<>>() ).position, 10.0f, orange );
+		::volume( *chosen, orange );
+		::constraintsOf( *chosen );
 	}
 
 	// what was changed, by entity: as it was before (to revert to), and where (to save)
@@ -302,6 +550,14 @@ namespace {
 		if ( entity.hasComponent<uf::Serializer>() ) made.metadata = entity.getComponent<uf::Serializer>();
 		return made;
 	}
+	void moved( uf::Object& entity, const pod::Transform<>& before ) {
+		const auto& now = entity.getComponent<pod::Transform<>>();
+		if ( now.position == before.position && now.orientation == before.orientation && now.scale == before.scale ) return;
+		const bool first = !::edits.count( entity.getUid() );
+		auto& made = ::edited( entity );
+		if ( first ) made.transform = before;
+		made.moved = true;
+	}
 	void revert( uf::Object& entity ) {
 		auto it = ::edits.find( entity.getUid() );
 		if ( it == ::edits.end() ) return;
@@ -315,7 +571,98 @@ namespace {
 			(ext::json::Value&) entity.getComponent<uf::Serializer>() = it->second.metadata;
 			entity.callHook( "object:Deserialize.%UID%" );
 		}
+		uf::graph::letGo( entity ); // (a bone that was put somewhere goes back to its animation)
 		::edits.erase( it );
+	}
+
+	// the history (Ctrl+Z, Ctrl+Y): a change is an entity as it was before and after one thing done to it (a drag of a handle, a field from its first edit until none is being edited, a console set, a revert)
+	struct State {
+		pod::Transform<> transform;
+		ext::json::Value metadata;
+		bool held = false; // a bone held where it was put
+	};
+	struct Change {
+		size_t uid = 0;
+		State before, after;
+		bool moved = false;
+		uf::stl::vector<uf::stl::vector<uf::stl::string>> paths; // (what a save would write, should it be done again)
+	};
+	uf::stl::vector<Change> undos, redos;
+	Change pending;
+	bool open = false;
+	State stateOf( uf::Object& entity ) {
+		State state;
+		if ( entity.hasComponent<pod::Transform<>>() ) state.transform = entity.getComponent<pod::Transform<>>();
+		if ( entity.hasComponent<uf::Serializer>() ) state.metadata = entity.getComponent<uf::Serializer>();
+		const auto* node = uf::graph::nodeOf( entity );
+		state.held = node && node->holding;
+		return state;
+	}
+	bool same( const State& a, const State& b ) {
+		return a.transform.position == b.transform.position && a.transform.orientation == b.transform.orientation && a.transform.scale == b.transform.scale && a.metadata == b.metadata && a.held == b.held;
+	}
+	void restore( uf::Object& entity, const State& state ) {
+		if ( entity.hasComponent<pod::Transform<>>() ) {
+			auto& transform = entity.getComponent<pod::Transform<>>();
+			transform.position = state.transform.position; transform.orientation = state.transform.orientation; transform.scale = state.transform.scale;
+		}
+		if ( entity.hasComponent<uf::Serializer>() ) {
+			(ext::json::Value&) entity.getComponent<uf::Serializer>() = state.metadata;
+			entity.callHook( "object:Deserialize.%UID%" );
+		}
+		if ( !state.held ) uf::graph::letGo( entity );
+	}
+	void commit() {
+		if ( !::open ) return;
+		::open = false;
+		auto* entity = (uf::Object*) uf::scene::getCurrentScene().findByUid( ::pending.uid );
+		if ( !entity ) return;
+		::pending.after = ::stateOf( *entity );
+		if ( ::same( ::pending.before, ::pending.after ) ) return;
+		::undos.emplace_back( std::move( ::pending ) );
+		if ( ::undos.size() > 256 ) ::undos.erase( ::undos.begin() );
+		::redos.clear();
+	}
+	// what the entity is (or was, given) as something is begun to be done to it
+	void begin( uf::Object& entity, const State* was ) {
+		if ( ::open && ::pending.uid == entity.getUid() ) return;
+		::commit();
+		::pending = {};
+		::pending.uid = entity.getUid();
+		::pending.before = was ? *was : ::stateOf( entity );
+		::open = true;
+	}
+	void touched( bool moved, const uf::stl::vector<uf::stl::string>* path ) {
+		::pending.moved = ::pending.moved || moved;
+		if ( path && std::find( ::pending.paths.begin(), ::pending.paths.end(), *path ) == ::pending.paths.end() ) ::pending.paths.emplace_back( *path );
+	}
+	// back a change, or on again; what is changed then is unsaved, unless it is back to what was loaded
+	void step( bool back ) {
+		::commit();
+		auto& from = back ? ::undos : ::redos;
+		auto& to = back ? ::redos : ::undos;
+		if ( from.empty() ) return;
+		auto change = std::move( from.back() );
+		from.pop_back();
+		auto* entity = (uf::Object*) uf::scene::getCurrentScene().findByUid( change.uid );
+		if ( !entity ) return; // (gone)
+		auto& made = ::edited( *entity );
+		made.moved = made.moved || change.moved;
+		for ( const auto& path : change.paths ) if ( std::find( made.paths.begin(), made.paths.end(), path ) == made.paths.end() ) made.paths.emplace_back( path );
+		::restore( *entity, back ? change.before : change.after );
+		const auto now = ::stateOf( *entity );
+		if ( now.transform.position == made.transform.position && now.transform.orientation == made.transform.orientation && now.transform.scale == made.transform.scale && now.metadata == made.metadata && !now.held ) ::edits.erase( entity->getUid() );
+		to.emplace_back( std::move( change ) );
+	}
+	// a revert is a change too
+	void reverted( uf::Object& entity ) {
+		auto it = ::edits.find( entity.getUid() );
+		if ( it == ::edits.end() ) return;
+		::begin( entity );
+		::pending.moved = it->second.moved;
+		::pending.paths = it->second.paths;
+		::revert( entity );
+		::commit();
 	}
 
 	// a value by its path as a file writes it (transform/position, metadata/light/power): what the console's `editor get` and `editor set` take
@@ -350,7 +697,15 @@ namespace {
 		auto* at = ::metadataAt( entity, path, false );
 		return at ? *at : ext::json::null();
 	}
+	bool assign( uf::Object& entity, const uf::stl::vector<uf::stl::string>& path, const ext::json::Value& value );
 	bool set( uf::Object& entity, const uf::stl::vector<uf::stl::string>& path, const ext::json::Value& value ) {
+		::begin( entity );
+		const bool done = ::assign( entity, path, value );
+		if ( done ) { const uf::stl::vector<uf::stl::string> where( path.begin() + 1, path.end() ); ::touched( path[0] == "transform", path[0] == "metadata" ? &where : NULL ); }
+		::commit();
+		return done;
+	}
+	bool assign( uf::Object& entity, const uf::stl::vector<uf::stl::string>& path, const ext::json::Value& value ) {
 		if ( path.size() == 2 && path[0] == "transform" && entity.hasComponent<pod::Transform<>>() ) {
 			auto& transform = entity.getComponent<pod::Transform<>>();
 			const bool first = !::edits.count( entity.getUid() );
@@ -524,8 +879,10 @@ namespace {
 				if ( &entity == chosen ) flags |= ImGuiTreeNodeFlags_Selected;
 				if ( path.count( &entity ) ) ImGui::SetNextItemOpen( true );
 				const bool open = ImGui::TreeNodeEx( label( entity ).c_str(), flags );
-				if ( ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen() ) ::choose( &entity );
-				if ( &entity == chosen && revealed != entity.getUid() ) { ImGui::SetScrollHereY(); revealed = entity.getUid(); }
+				// its name in sight across, when it is clicked or picked in the world
+				auto across = [](){ ImGui::SetScrollX( std::max( 0.0f, ImGui::GetScrollX() + ImGui::GetItemRectMin().x - ImGui::GetWindowPos().x - 24.0f * uf::gui::scale() ) ); };
+				if ( ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen() ) { ::choose( &entity ); across(); }
+				if ( &entity == chosen && revealed != entity.getUid() ) { ImGui::SetScrollHereY(); across(); revealed = entity.getUid(); }
 				if ( leaf || !open ) return;
 				for ( auto* child : it->second ) node( *child );
 				ImGui::TreePop();
@@ -572,7 +929,7 @@ namespace {
 		return false;
 	}
 	// the metadata's tree, objects and arrays opened as nodes; `path` where it is, `changed` called with the path of what was changed
-	void members( ext::json::Value& value, uf::stl::vector<uf::stl::string>& path, const std::function<void( const uf::stl::vector<uf::stl::string>& )>& changed ) {
+	void members( ext::json::Value& value, uf::stl::vector<uf::stl::string>& path, const std::function<void( const uf::stl::vector<uf::stl::string>&, const ext::json::Value& )>& changed ) {
 		auto one = [&]( const uf::stl::string& key, ext::json::Value& member ) {
 			path.emplace_back( key );
 			ImGui::PushID( key.c_str() );
@@ -583,7 +940,7 @@ namespace {
 					ImGui::TreePop();
 				}
 			} else if ( ext::json::isNull( member ) ) {} // (what a behavior wrote nothing to)
-			else if ( ::field( key, member ) ) changed( path );
+			else { const ext::json::Value old = member; if ( ::field( key, member ) ) changed( path, old ); }
 			ImGui::PopID();
 			path.pop_back();
 		};
@@ -622,7 +979,7 @@ namespace {
 		ImGui::TextDisabled( "%s", file.empty() ? "(no file of its own)" : file.c_str() );
 		auto it = ::edits.find( entity.getUid() );
 		ImGui::BeginDisabled( it == ::edits.end() );
-		if ( ImGui::Button( "Revert" ) ) ::revert( entity );
+		if ( ImGui::Button( "Revert" ) ) ::reverted( entity );
 		ImGui::EndDisabled();
 		ImGui::Separator();
 
@@ -639,6 +996,8 @@ namespace {
 			ImGui::DragFloat3( "scale", &transform.scale.x, 0.01f, 0, 0, "%.3f" );
 			// (a body follows what is written to its entity, see uf::physics::sync)
 			if ( before.position != transform.position || before.scale != transform.scale || before.orientation != transform.orientation ) {
+				if ( !::open || ::pending.uid != entity.getUid() ) { auto was = ::stateOf( entity ); was.transform = before; ::begin( entity, &was ); }
+				::touched( true, NULL );
 				const bool first = !::edits.count( entity.getUid() );
 				auto& made = ::edited( entity );
 				if ( first ) made.transform = before;
@@ -648,16 +1007,26 @@ namespace {
 		if ( entity.hasComponent<uf::Serializer>() && ImGui::CollapsingHeader( "Metadata", ImGuiTreeNodeFlags_DefaultOpen ) ) {
 			auto& metadata = (ext::json::Value&) entity.getComponent<uf::Serializer>();
 			uf::stl::vector<uf::stl::string> path;
-			// (what it was is kept before the first change: a copy, since the widget has already changed it)
-			ext::json::Value was = ::edits.count( entity.getUid() ) ? ext::json::Value() : metadata;
-			::members( metadata, path, [&]( const uf::stl::vector<uf::stl::string>& where ) {
+			::members( metadata, path, [&]( const uf::stl::vector<uf::stl::string>& where, const ext::json::Value& old ) {
 				const bool first = !::edits.count( entity.getUid() );
+				const bool starting = !::open || ::pending.uid != entity.getUid();
+				if ( first || starting ) {
+					// as it was: as it is, with the old value put back where the widget changed it
+					auto was = ::stateOf( entity );
+					ext::json::Value* at = &was.metadata;
+					for ( const auto& key : where ) at = ext::json::isArray( *at ) ? &(*at)[std::strtoul( key.c_str(), NULL, 10 )] : &(*at)[key];
+					*at = old;
+					if ( starting ) ::begin( entity, &was );
+					if ( first ) ::edited( entity ).metadata = was.metadata;
+				}
+				::touched( false, &where );
 				auto& made = ::edited( entity );
-				if ( first ) made.metadata = was;
 				if ( std::find( made.paths.begin(), made.paths.end(), where ) == made.paths.end() ) made.paths.emplace_back( where );
 				entity.callHook( "object:Deserialize.%UID%" );
 			});
 		}
+		// a field let go is the end of what was done
+		if ( ::open && !ImGui::IsAnyItemActive() && ::gizmo.active == uf::gizmo::NONE ) ::commit();
 		ImGui::End();
 	}
 
@@ -686,6 +1055,25 @@ namespace {
 			ImGui::TextDisabled( "%s%s", first.c_str(), first.size() < ::saveStatus.size() ? " (...)" : "" );
 			if ( ImGui::IsItemHovered() ) ImGui::SetTooltip( "%s", ::saveStatus.c_str() );
 		}
+		ImGui::SameLine( 0, 24 );
+		ImGui::BeginDisabled( ::undos.empty() && !::open );
+		if ( ImGui::Button( "Undo" ) ) ::step( true );
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		ImGui::BeginDisabled( ::redos.empty() );
+		if ( ImGui::Button( "Redo" ) ) ::step( false );
+		ImGui::EndDisabled();
+		// the handles: what they do (W, E, R) and on whose axes
+		ImGui::SameLine( 0, 24 );
+		const std::pair<const char*, uf::gizmo::Mode> modes[] = { { "Move", uf::gizmo::Mode::MOVE }, { "Rotate", uf::gizmo::Mode::TURN }, { "Scale", uf::gizmo::Mode::SIZE } };
+		for ( const auto& [ name, mode ] : modes ) {
+			const bool on = ::gizmo.mode == mode;
+			if ( on ) ImGui::PushStyleColor( ImGuiCol_Button, ImGui::GetStyle().Colors[ImGuiCol_ButtonActive] );
+			if ( ImGui::Button( name ) ) ::gizmo.mode = mode;
+			if ( on ) ImGui::PopStyleColor();
+			ImGui::SameLine();
+		}
+		if ( ImGui::Button( ::gizmo.space == uf::gizmo::Space::WORLD ? "World" : "Local" ) ) ::gizmo.space = ::gizmo.space == uf::gizmo::Space::WORLD ? uf::gizmo::Space::LOCAL : uf::gizmo::Space::WORLD;
 		const char* hint = "F1 leaves";
 		ImGui::SameLine( ImGui::GetWindowWidth() - ImGui::CalcTextSize( hint ).x - ImGui::GetStyle().WindowPadding.x );
 		ImGui::TextDisabled( "%s", hint );
@@ -696,8 +1084,8 @@ namespace {
 	uf::stl::string status() {
 		const auto eye = uf::editor::transformOf( ::orbit ).position;
 		auto* chosen = ::selection();
-		return FMT_FORMAT( "editing={} paused={} steps={} sim={:.3f} eye={:.2f},{:.2f},{:.2f} pivot={:.2f},{:.2f},{:.2f} yaw={:.1f} pitch={:.1f} distance={:.2f} unsaved={} selected={}:{}", uf::editor::editing(), uf::physics::time::paused, uf::physics::time::steps, uf::physics::time::current,
-			eye.x, eye.y, eye.z, ::orbit.pivot.x, ::orbit.pivot.y, ::orbit.pivot.z, ::orbit.yaw * 180.0f / PI, ::orbit.pitch * 180.0f / PI, ::orbit.distance, ::edits.size(), chosen ? chosen->getUid() : 0, chosen ? chosen->getName() : uf::stl::string( "" ) );
+		return FMT_FORMAT( "editing={} paused={} steps={} sim={:.3f} eye={:.2f},{:.2f},{:.2f} pivot={:.2f},{:.2f},{:.2f} yaw={:.1f} pitch={:.1f} distance={:.2f} unsaved={} undo={} redo={} gizmo={}{} hovered={} held={} selected={}:{}", uf::editor::editing(), uf::physics::time::paused, uf::physics::time::steps, uf::physics::time::current,
+			eye.x, eye.y, eye.z, ::orbit.pivot.x, ::orbit.pivot.y, ::orbit.pivot.z, ::orbit.yaw * 180.0f / PI, ::orbit.pitch * 180.0f / PI, ::orbit.distance, ::edits.size(), ::undos.size(), ::redos.size(), ::gizmo.mode == uf::gizmo::Mode::MOVE ? "move" : ::gizmo.mode == uf::gizmo::Mode::TURN ? "rotate" : "scale", ::gizmo.space == uf::gizmo::Space::WORLD ? "" : ",local", ::gizmo.hovered, chosen && uf::graph::nodeOf( *chosen ) && uf::graph::nodeOf( *chosen )->holding, chosen ? chosen->getUid() : 0, chosen ? chosen->getName() : uf::stl::string( "" ) );
 	}
 }
 
@@ -754,7 +1142,7 @@ void uf::editor::initialize() {
 		::tree();
 		::inspector();
 	});
-	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | undo | redo (Ctrl+Z, Ctrl+Y) | gizmo move|rotate|scale|world|local (the handles: W, E, R)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const uf::stl::string verb = arguments.empty() ? "" : arguments[0];
 		if ( verb == "on" || verb == "off" || verb == "toggle" ) uf::editor::open( verb == "toggle" ? !uf::editor::editing() : verb == "on" );
 		else if ( !verb.empty() && !uf::editor::editing() ) return "error: not editing (editor on)";
@@ -769,11 +1157,42 @@ void uf::editor::initialize() {
 			::choose( entity ? (uf::Object*) entity : NULL );
 		}
 		else if ( verb == "frame" ) ::frame();
+		// where the selection's handles are in the window (to drag them): an arm's point at 0.6 of it and its tip, a ring's points at 45 and 90 degrees
+		else if ( verb == "handles" ) {
+			auto* chosen = ::selection();
+			if ( !chosen || !chosen->hasComponent<pod::Transform<>>() ) return "error: nothing to handle";
+			const auto view = ::view();
+			const auto world = ::worldOf( *chosen );
+			const float arm = ::gizmo.length * view.pixel( world.position );
+			const bool own = ::gizmo.mode == uf::gizmo::Mode::SIZE || ::gizmo.space == uf::gizmo::Space::LOCAL;
+			auto axis = [&]( int i ) { const pod::Vector3f e[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }; return own ? uf::quaternion::rotate( world.orientation, e[i] ) : e[i]; };
+			uf::stl::string out;
+			const char* names[3] = { "x", "y", "z" };
+			for ( int i = 0; i < 3; ++i ) {
+				pod::Vector3f a, b;
+				if ( ::gizmo.mode == uf::gizmo::Mode::TURN ) {
+					const auto u = axis( ( i + 1 ) % 3 ), v = axis( ( i + 2 ) % 3 );
+					a = world.position + ( u + v ) * ( arm * 0.70710678f ); b = world.position + v * arm;
+				} else { a = world.position + axis( i ) * ( arm * 0.6f ); b = world.position + axis( i ) * arm; }
+				const auto pa = view.project( a ), pb = view.project( b );
+				out += FMT_FORMAT( "{}{} {} {} {} {}", out.empty() ? "" : " ", names[i], (int) pa.x, (int) pa.y, (int) pb.x, (int) pb.y );
+			}
+			return out;
+		}
+		else if ( verb == "gizmo" && arguments.size() >= 2 ) {
+			const auto& what = arguments[1];
+			if ( what == "move" ) ::gizmo.mode = uf::gizmo::Mode::MOVE;
+			else if ( what == "rotate" ) ::gizmo.mode = uf::gizmo::Mode::TURN;
+			else if ( what == "scale" ) ::gizmo.mode = uf::gizmo::Mode::SIZE;
+			else if ( what == "world" || what == "local" ) ::gizmo.space = what == "world" ? uf::gizmo::Space::WORLD : uf::gizmo::Space::LOCAL;
+			else return "invalid invocation: editor gizmo move|rotate|scale|world|local";
+		}
 		else if ( verb == "save" ) return ( ::saveStatus = ::save() );
+		else if ( verb == "undo" || verb == "redo" ) ::step( verb == "undo" );
 		else if ( verb == "get" || verb == "set" || verb == "revert" ) {
 			auto* chosen = ::selection();
 			if ( !chosen ) return "error: nothing selected";
-			if ( verb == "revert" ) { ::revert( *chosen ); return "reverted"; }
+			if ( verb == "revert" ) { ::reverted( *chosen ); return "reverted"; }
 			if ( arguments.size() < 2 ) return "invalid invocation: editor get <path> | editor set <path> <json> (path: transform/position, metadata/light/power, ...)";
 			const auto path = ::pathOf( arguments[1] );
 			if ( verb == "get" ) return uf::editor::dump( ::get( *chosen, path ) );
@@ -792,13 +1211,13 @@ void uf::editor::initialize() {
 			auto* entity = uf::scene::getCurrentScene().findByUid( std::atoi( arguments[1].c_str() ) );
 			if ( !entity || !entity->hasComponent<pod::Transform<>>() ) return "error: no such entity";
 			auto position = uf::transform::flatten( entity->getComponent<pod::Transform<>>() ).position;
-			if ( entity->hasComponent<pod::PhysicsBody>() ) { const auto& bounds = entity->getComponent<pod::PhysicsBody>().bounds; position = ( bounds.min + bounds.max ) * 0.5f; }
+			if ( entity->hasComponent<pod::PhysicsBody>() ) { const auto bounds = impl::computeAABB( entity->getComponent<pod::PhysicsBody>() ); position = ( bounds.min + bounds.max ) * 0.5f; }
 			auto& camera = ::entity->getComponent<uf::Camera>();
 			const auto clip = uf::matrix::multiply( uf::matrix::multiply( camera.getProjection(), camera.getView() ), pod::Vector4f{ position.x, position.y, position.z, 1.0f }, true );
 			const auto size = ::viewport();
 			return FMT_FORMAT( "at {} {} ndc {:.3f} {:.3f} depth {:.4f}", (int) ( ( clip.x + 1.0f ) * 0.5f * size.x ), (int) ( ( clip.y + 1.0f ) * 0.5f * size.y ), clip.x, clip.y, clip.z );
 		}
-		else if ( !verb.empty() ) return "invalid invocation: editor [on|off|toggle] | play | pause | step [n] | view <side> | orbit <yaw> <pitch> | zoom <factor> | select <uid> | pick <x> <y> | project <uid> | frame | pivot <x> <y> <z> | get <path> | set <path> <json> | revert | save";
+		else if ( !verb.empty() ) return "invalid invocation: editor [on|off|toggle] | play | pause | step [n] | view <side> | orbit <yaw> <pitch> | zoom <factor> | select <uid> | pick <x> <y> | project <uid> | frame | pivot <x> <y> <z> | get <path> | set <path> <json> | revert | save | undo | redo | gizmo move|rotate|scale|world|local";
 		if ( uf::editor::editing() ) ::place();
 		return ::status();
 	});
@@ -807,10 +1226,18 @@ void uf::editor::tick() {
 	if ( ::pressed( uf::inputs::kbm::states::F1 ) && uf::editor::enabled ) uf::editor::open( !uf::editor::editing() );
 	if ( !uf::editor::editing() ) return;
 	if ( uf::scene::scenes.empty() ) return;
+	::findJoints();
+	::findSkeleton();
 	::control();
 	::place();
 	::grid();
 	::marks();
+	::drawSkeleton();
+	// the handles over the selection, in the Gui's pixels
+	if ( auto* chosen = ::selection(); chosen && chosen->hasComponent<pod::Transform<>>() ) {
+		const auto size = ::viewport();
+		uf::gizmo::draw( ::gizmo, ::view(), ::worldOf( *chosen ), (float) uf::renderer::settings::width / size.x / uf::gui::scale() );
+	}
 }
 void uf::editor::terminate() {
 	uf::editor::open( false );

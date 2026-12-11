@@ -1070,6 +1070,11 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			transform.orientation = uf::quaternion::multiply( parsed.orientation, transform.orientation );
 		} else {
 			transform = uf::transform::decode( tag["transform"], transform );
+			// a bone put somewhere (the editor saves a moved one so) is held there over its animation, as one moved while running is (see the joints' entities in animation.cpp)
+			// (what it says, not that it is there: reading `offset` above made `transform` in every tag)
+			const auto& placed = tag["transform"];
+			auto says = [&]( const char* key ) { return placed.contains( key ) && !ext::json::isNull( placed[key] ); };
+			if ( ext::json::isObject( placed ) && ( says( "position" ) || says( "orientation" ) || says( "rotation" ) || says( "scale" ) ) && !says( "parent" ) ) { node.held = transform; node.holding = true; }
 			if ( tag["transform"]["parent"].is<uf::stl::string>() ) {
 				auto* parentPointer = uf::graph::find( graph, tag["transform"]["parent"].as<uf::stl::string>() );
 				if ( parentPointer ) {

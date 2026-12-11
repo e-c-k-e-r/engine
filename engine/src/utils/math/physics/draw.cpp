@@ -87,10 +87,12 @@ void impl::drawBody( const pod::PhysicsBody& body ) {
 		uf::debug::drawText( uf::string::join(strings, ""), position );
 	}
 }
-void impl::drawConstraint( const pod::Constraint& constraint ) {
-	if ( !uf::physics::settings.debugDraw.constraints ) return;
-	if ( !(constraint.a->collider.category & uf::physics::settings.debugDraw.mask) ) return;
-	if ( !(constraint.b->collider.category & uf::physics::settings.debugDraw.mask) ) return;
+void impl::drawConstraint( const pod::Constraint& constraint, bool always ) {
+	if ( !always ) {
+		if ( !uf::physics::settings.debugDraw.constraints ) return;
+		if ( !(constraint.a->collider.category & uf::physics::settings.debugDraw.mask) ) return;
+		if ( !(constraint.b->collider.category & uf::physics::settings.debugDraw.mask) ) return;
+	}
 
 	switch( constraint.type ) {
 		case pod::ConstraintType::BALL_AND_SOCKET:

@@ -148,6 +148,8 @@ namespace {
 		int font = -1; // -1: a solid rect
 		uint16_t pixels = 0; // a glyph drawn at this size as it is (small text), 0: from the signed distances
 		uint64_t code = 0;
+		bool quad = false; // four corners of its own (a line, a turned box), not the box: solid and not clipped
+		pod::Vector2f corners[4] = {};
 	};
 	std::mutex mutex;
 	uf::stl::vector<Item> frame;
@@ -242,6 +244,21 @@ void uf::gui::rect( const pod::Vector4f& box, const pod::Vector4f& color ) {
 	Item item; item.box = box * s; item.color = color; item.clip = ::clipping;
 	::frame.emplace_back( item );
 }
+void uf::gui::quad( const pod::Vector2f& a, const pod::Vector2f& b, const pod::Vector2f& c, const pod::Vector2f& d, const pod::Vector4f& color ) {
+	if ( color.w <= 0.0f ) return;
+	const float s = uf::gui::scale();
+	std::lock_guard<std::mutex> lock( ::mutex );
+	Item item; item.quad = true; item.color = color;
+	item.corners[0] = a * s; item.corners[1] = b * s; item.corners[2] = c * s; item.corners[3] = d * s;
+	::frame.emplace_back( item );
+}
+void uf::gui::line( const pod::Vector2f& a, const pod::Vector2f& b, float width, const pod::Vector4f& color ) {
+	const pod::Vector2f along = b - a;
+	const float length = std::sqrt( along.x * along.x + along.y * along.y );
+	if ( length <= 1.0e-4f ) return;
+	const pod::Vector2f side = pod::Vector2f{ -along.y, along.x } * ( width * 0.5f / length );
+	uf::gui::quad( a + side, b + side, b - side, a - side, color );
+}
 pod::Vector2f uf::gui::text( const pod::Vector2f& at, const uf::stl::string& string, const Style& style ) {
 	const float s = uf::gui::scale();
 	std::lock_guard<std::mutex> lock( ::mutex );
@@ -280,6 +297,13 @@ void uf::gui::flush() {
 	uf::stl::vector<uint32_t> indices;
 	vertices.reserve( items.size() * 4 ); indices.reserve( items.size() * 6 );
 	for ( const auto& item : items ) {
+		if ( item.quad ) {
+			auto ndc = [&]( const pod::Vector2f& p ) { return pod::Vector2f{ p.x / size.x * 2.0f - 1.0f, p.y / size.y * 2.0f - 1.0f }; };
+			const uint32_t i = (uint32_t) vertices.size();
+			for ( const auto& corner : item.corners ) vertices.emplace_back( ImmediateVertex{ ndc( corner ), { -1, -1 }, item.color, { 0, 0 } } );
+			indices.insert( indices.end(), { i, i + 1, i + 2, i, i + 2, i + 3 } );
+			continue;
+		}
 		pod::Vector4f box = item.box, uv = { -1, -1, -1, -1 };
 		if ( item.font >= 0 ) {
 			const auto hash = FMT_FORMAT( "{}", uf::glyph::hashSettings( item.code, settingsOf( item.font, item.pixels ) ) );
@@ -340,6 +364,8 @@ void uf::gui::flush() {
 }
 #else
 void uf::gui::rect( const pod::Vector4f&, const pod::Vector4f& ) {}
+void uf::gui::quad( const pod::Vector2f&, const pod::Vector2f&, const pod::Vector2f&, const pod::Vector2f&, const pod::Vector4f& ) {}
+void uf::gui::line( const pod::Vector2f&, const pod::Vector2f&, float, const pod::Vector4f& ) {}
 pod::Vector2f uf::gui::text( const pod::Vector2f&, const uf::stl::string&, const Style& ) { return {}; }
 pod::Vector2f uf::gui::measure( const uf::stl::string&, const Style& ) { return {}; }
 float uf::gui::lineHeight( const Style& style ) { return style.size * 1.25f; }

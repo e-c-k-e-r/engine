@@ -396,6 +396,26 @@ TEST(GraphRig_AFootTheAnimationHasInTheAirIsLeftToIt, {
 	leg.graph.nodes[1].transform.orientation = { 0, 0, 0, 1 };
 })
 
+// a joint's entity is given where its bone is, and one moved by someone else (the editor, a script) holds the bone there, the skin with it
+TEST(GraphRig_AJointsEntityShowsItsBoneAndMovingItHoldsTheBone, {
+	Limb limb;
+	uf::Object elbow;
+	limb.graph.nodes[2].entity = &elbow;
+	elbow.getComponent<pod::Transform<>>().position = { 9, 9, 9 }; // (as it was made: what the bone is now is given over it)
+	uf::graph::updateAnimation( limb.graph, 1.0f / 60.0f );
+	EXPECT_NEAR( limb.distance( elbow.getComponent<pod::Transform<>>().position, { 1, 0, 0 } ), 0.0f, 1.0e-6f );
+
+	const Quat turn = uf::quaternion::axisAngle( Vec{ 0, 0, 1 }, 0.5f );
+	elbow.getComponent<pod::Transform<>>().orientation = turn;
+	for ( int i = 0; i < 2; ++i ) uf::graph::updateAnimation( limb.graph, 1.0f / 60.0f );
+	EXPECT_TRUE( limb.graph.nodes[2].holding );
+	const Vec wrist = uf::quaternion::rotate( turn, Vec{ 1, 0, 0 } ) + Vec{ 1, 0, 0 };
+	EXPECT_NEAR( limb.distance( limb.place( 3 ), wrist ), 0.0f, 1.0e-4f );
+	EXPECT_NEAR( limb.distance( limb.through( 2, { 2, 0, 0 } ), wrist ), 0.0f, 1.0e-4f ); // and the skin goes with it
+	EXPECT_NEAR( std::fabs( elbow.getComponent<pod::Transform<>>().orientation.w - turn.w ), 0.0f, 1.0e-6f );
+	limb.graph.nodes[2].entity = NULL;
+})
+
 // a paused simulation (the editor's) gives the rig no time: what the feet and the springs were is held, not dropped back to the animation
 TEST(GraphRig_NoTimeHoldsTheFeetAndTheSprings, {
 	Leg leg;

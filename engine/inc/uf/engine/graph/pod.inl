@@ -133,6 +133,12 @@ namespace pod {
 		uf::Object* entity = NULL;
 		pod::Transform<> transform;
 		uf::Serializer metadata;
+
+		// a skin's joint and its entity agree: the entity is given where the bone is each update, and one moved by someone else since (the editor, a script) holds the bone there, over the animation and the rig, until let go
+		pod::Transform<> given;
+		pod::Transform<> held;
+		bool giving = false;
+		bool holding = false;
 	};
 
 	struct UF_API ImageTexture {

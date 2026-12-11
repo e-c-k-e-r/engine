@@ -6,6 +6,6 @@
 namespace impl {
 	void drawManifold( const pod::Manifold& manifold );
 	void drawBody( const pod::PhysicsBody& body );
-	void drawConstraint( const pod::Constraint& constraint );
+	void drawConstraint( const pod::Constraint& constraint, bool always = false ); // always: whatever the debug draw settings say (an editor's selection)
 	void draw( const pod::World& world, float dt = 0 );
 }

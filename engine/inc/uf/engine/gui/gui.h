@@ -25,6 +25,8 @@ namespace uf {
 		void UF_API scale( float ); // 0: auto
 		pod::Vector2f UF_API screen(); // in Gui pixels
 		void UF_API rect( const pod::Vector4f& box, const pod::Vector4f& color ); // x, y, w, h
+		void UF_API quad( const pod::Vector2f& a, const pod::Vector2f& b, const pod::Vector2f& c, const pod::Vector2f& d, const pod::Vector4f& color ); // its corners in order, not clipped
+		void UF_API line( const pod::Vector2f& a, const pod::Vector2f& b, float width, const pod::Vector4f& color );
 		// from its top-left; returns the size it took
 		pod::Vector2f UF_API text( const pod::Vector2f& at, const uf::stl::string& string, const Style& style = {} );
 		pod::Vector2f UF_API measure( const uf::stl::string& string, const Style& style = {} );

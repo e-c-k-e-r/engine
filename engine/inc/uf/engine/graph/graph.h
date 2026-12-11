@@ -286,6 +286,10 @@ namespace uf {
 		bool UF_API changedWithin( pod::Graph::Storage& storage, const pod::Vector4f& sphere );
 		pod::Node* UF_API find( pod::Graph& graph, int32_t index );
 		pod::Node* UF_API find( pod::Graph& graph, const uf::stl::string& name );
+		// the node an entity is of (in the graph of the nearest of its parents that has one), and that graph
+		pod::Node* UF_API nodeOf( uf::Object& entity, pod::Graph** graph = NULL );
+		// a joint held where its entity was put goes back to the animation
+		bool UF_API letGo( uf::Object& entity );
 
 		inline void metadataChanged( pod::Graph& graph ) { ++graph.metadataRevision; }
 		const pod::Graph::Flags& UF_API flags( pod::Graph& );

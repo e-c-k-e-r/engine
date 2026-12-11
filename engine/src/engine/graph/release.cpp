@@ -214,7 +214,7 @@ bool uf::graph::release( uf::Object& entity ) {
 	bool gone = false;
 	if ( entity.hasComponent<pod::Graph>() ) gone = uf::graph::release( entity.getComponent<pod::Graph>() );
 	pod::Graph* graph = NULL; pod::Node* node = NULL;
-	if ( nodeOf( &entity, graph, node ) ) gone = uf::graph::release( *graph, *node ) || gone;
+	if ( ::nodeOf( &entity, graph, node ) ) gone = uf::graph::release( *graph, *node ) || gone;
 	return gone;
 }
 
@@ -237,7 +237,7 @@ namespace graphdetail {
 				if ( rows == storage.instances.map.end() || rows->second.empty() ) continue;
 				auto entity = storage.entities.map.find( keyedID( rows->second.front().objectID ) );
 				if ( entity == storage.entities.map.end() || !entity->second || markedForDeletion( entity->second ) ) continue;
-				if ( !nodeOf( static_cast<uf::Object*>( entity->second ), other, node ) || other->home != &storage ) { other = NULL; node = NULL; }
+				if ( !::nodeOf( static_cast<uf::Object*>( entity->second ), other, node ) || other->home != &storage ) { other = NULL; node = NULL; }
 			}
 			if ( !other ) {
 				UF_MSG_DEBUG_IN( Graph, "The draw of {} has no entity of a graph to be made from, after what drew it went", name );
