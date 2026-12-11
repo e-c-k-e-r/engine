@@ -1,0 +1,27 @@
+// the Gui's own: flat and dark, an orange accent (the console's, the test card's); a skin says only what differs from these, or from its `base`
+{
+	"name": "default",
+	"style": "flat", // flat: what is lit has an accent's edge; bevel: controls are raised and sunken by a light and a shaded edge
+	"font": "Coolvetica.ttf", "mono": "consola.ttf", // in fonts/ (or a list: the first that is there)
+	"size": 18, // text, Gui pixels
+	"pad": 8, // inside a control
+	"edge": 2, // an accent's width, a bevel's
+	"bar": 8, // a scroll bar's width
+	"round": { "panel": 0, "control": 0 }, // corners (one number: both)
+	"colors": { // 0 to 1, or 0 to 255
+		"ground": [ 0.05, 0.06, 0.09, 0.85 ], // a panel's, a window's
+		"title": [ 1, 1, 1, 0.04 ], // a window's title bar
+		"accent": [ 0.9, 0.6, 0.2, 1 ], // an edge, a check, a slider's fill, the caret
+		"text": [ 0.86, 0.87, 0.9, 1 ],
+		"dim": [ 0.55, 0.57, 0.62, 1 ], // what can't be used, a hint
+		"lit": [ 0.9, 0.6, 0.2, 1 ], // the text of what is lit
+		"button": [ 1, 1, 1, 0.06 ],
+		"hover": [ 1, 1, 1, 0.12 ],
+		"press": [ 0.9, 0.6, 0.2, 0.35 ],
+		"field": [ 0, 0, 0, 0.35 ], // what is typed into, checked, slid along
+		"selection": [ 0.9, 0.6, 0.2, 0.35 ], // a chosen row's
+		"chosen": [ 1, 1, 1, 1 ], // its text
+		"light": [ 1, 1, 1, 0.25 ], // a bevel's lit edge
+		"shade": [ 0, 0, 0, 0.5 ] // and its shaded one
+	}
+}

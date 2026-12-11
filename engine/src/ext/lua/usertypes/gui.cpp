@@ -1,0 +1,94 @@
+#include <uf/ext/lua/lua.h>
+#if UF_USE_LUA
+#include <uf/engine/gui/panel.h>
+#include <uf/ext/lua/component.h>
+
+// a panel to a script: `ent:panel("quit")`, then get / set its properties (a definition's), on( event, function ), find, add, remove, animate
+namespace binds {
+	using Handle = uf::gui::PanelHandle;
+	uf::gui::Panel* of( const Handle& h ) { return uf::gui::find( h.id ); }
+	sol::object wrap( uf::gui::Panel* panel ) {
+		if ( !panel ) return sol::make_object( ext::lua::state, sol::lua_nil );
+		return sol::make_object( ext::lua::state, Handle{ panel->id } );
+	}
+	sol::object toLua( const ext::json::Value& v ) {
+		if ( v.is_boolean() ) return sol::make_object( ext::lua::state, v.get<bool>() );
+		if ( v.is_number() ) return sol::make_object( ext::lua::state, v.get<double>() );
+		if ( v.is_string() ) return sol::make_object( ext::lua::state, v.as<uf::stl::string>() );
+		if ( v.is_array() || v.is_object() ) { auto table = ext::lua::decode( v ); if ( table ) return sol::make_object( ext::lua::state, table.value() ); }
+		return sol::make_object( ext::lua::state, sol::lua_nil );
+	}
+	ext::json::Value fromLua( const sol::object& o ) {
+		ext::json::Value v;
+		switch ( o.get_type() ) {
+			case sol::type::boolean: v = o.as<bool>(); break;
+			case sol::type::number: v = o.as<double>(); break;
+			case sol::type::string: v = o.as<uf::stl::string>(); break;
+			case sol::type::table: { auto encoded = ext::lua::encode( o.as<sol::table>() ); if ( encoded ) v = encoded.value(); } break;
+			default: break;
+		}
+		return v;
+	}
+
+	bool valid( const Handle& h ) { return of( h ) != NULL; }
+	uf::stl::string name( const Handle& h ) { auto* p = of( h ); return p ? p->name : ""; }
+	uf::stl::string kind( const Handle& h ) { auto* p = of( h ); return p ? p->kind : ""; }
+	sol::object get( const Handle& h, const uf::stl::string& key ) { auto* p = of( h ); return p ? toLua( p->get( key ) ) : sol::make_object( ext::lua::state, sol::lua_nil ); }
+	bool set( const Handle& h, const uf::stl::string& key, sol::object value ) { auto* p = of( h ); return p && p->set( key, fromLua( value ) ); }
+	sol::object find( const Handle& h, const uf::stl::string& name ) { auto* p = of( h ); return wrap( p ? p->find( name ) : NULL ); }
+	sol::object parent( const Handle& h ) { auto* p = of( h ); return wrap( p ? p->parent : NULL ); }
+	sol::table children( const Handle& h ) {
+		sol::table table = ext::lua::createTable();
+		if ( auto* p = of( h ) ) for ( auto* c : p->children ) table.add( Handle{ c->id } );
+		return table;
+	}
+	// a child from a definition (a table as the JSON's)
+	sol::object add( const Handle& h, sol::table definition ) {
+		auto* p = of( h );
+		if ( !p ) return sol::make_object( ext::lua::state, sol::lua_nil );
+		return wrap( p->add( uf::gui::make( fromLua( definition ) ) ) );
+	}
+	void remove( const Handle& h ) { auto* p = of( h ); if ( p && p->parent ) p->parent->remove( p ); }
+	void on( const Handle& h, const uf::stl::string& type, LUA_FUN fun ) {
+		auto* p = of( h );
+		if ( !p ) return;
+		p->on( type, [fun]( uf::gui::Panel& panel, const uf::gui::Event& event ) {
+			sol::table e = ext::lua::createTable();
+			e["type"] = event.type; e["x"] = event.mouse.x; e["y"] = event.mouse.y; e["wheel"] = event.wheel; e["dx"] = event.delta.x; e["dy"] = event.delta.y;
+			if ( !event.value.is_null() ) e["value"] = toLua( event.value );
+			auto result = fun( Handle{ panel.id }, e );
+		#if UF_LUA_PCALLS
+			if ( !result.valid() ) { sol::error err = result; UF_MSG_ERROR( "gui: {} handler: {}", event.type, err.what() ); }
+		#endif
+		});
+	}
+	void animate( const Handle& h, sol::table to, sol::optional<float> seconds, sol::optional<uf::stl::string> ease, sol::optional<LUA_FUN> done ) {
+		auto* p = of( h );
+		if ( !p ) return;
+		std::function<void()> finished;
+		if ( done ) { LUA_FUN fun = done.value(); finished = [fun]{ auto result = fun();
+		#if UF_LUA_PCALLS
+			if ( !result.valid() ) { sol::error err = result; UF_MSG_ERROR( "gui: animation's end: {}", err.what() ); }
+		#endif
+		}; }
+		uf::gui::animate( *p, fromLua( to ), seconds.value_or( 0.25f ), ease.value_or( "smooth" ), finished );
+	}
+	uf::stl::string toString( const Handle& h ) { auto* p = of( h ); return p ? FMT_FORMAT( "{} {} ({})", p->kind, p->name, p->id ) : uf::stl::string( "a panel that is gone" ); }
+}
+
+UF_LUA_REGISTER_USERTYPE(uf::gui::PanelHandle,
+	UF_LUA_REGISTER_USERTYPE_DEFINE( valid, UF_LUA_C_FUN(::binds::valid) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( name, UF_LUA_C_FUN(::binds::name) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( kind, UF_LUA_C_FUN(::binds::kind) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( get, UF_LUA_C_FUN(::binds::get) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( set, UF_LUA_C_FUN(::binds::set) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( find, UF_LUA_C_FUN(::binds::find) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( parent, UF_LUA_C_FUN(::binds::parent) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( children, UF_LUA_C_FUN(::binds::children) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( add, UF_LUA_C_FUN(::binds::add) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( remove, UF_LUA_C_FUN(::binds::remove) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( on, UF_LUA_C_FUN(::binds::on) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( animate, UF_LUA_C_FUN(::binds::animate) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( __tostring, UF_LUA_C_FUN(::binds::toString) )
+)
+#endif

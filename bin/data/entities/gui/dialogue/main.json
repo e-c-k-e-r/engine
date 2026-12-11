@@ -1,20 +1,21 @@
 {
-	"name": "Gui: Menu",
-	"type": "Gui",
-	"behaviors": [
-		"GuiBehavior"
-	],
-	"ignore": false,
-	"transform": {
-		"position": [ 0, 0, 0 ],
-		"rotation": {
-			"axis": [ 0, 0, 1 ],
-			"angle": 0
-		},
-		"scale": [ 1, 1, 1 ]
+	"name": "Gui: Dialogue",
+	"type": "Panel",
+	"metadata": {
+		"modal": true,
+		"layer": 1,
+		"panel": {
+			"name": "dialogue",
+			"children": [
+				{ "kind": "image", "name": "box", "image": "./textures/text_box.png", "anchor": [ 0.5, 0.797 ], "pivot": "center", "size": [ "50%", "35.65%" ], "padding": [ 64, 34, 64, 30 ], "children": [
+					{ "kind": "label", "name": "hint", "text": "E", "dock": "bottom", "textAlign": "right", "textSize": 16, "outline": 1, "visible": false },
+					{ "kind": "label", "name": "text", "dock": "fill", "wrap": true, "textSize": 28, "outline": 1, "reveal": 0 }
+				] },
+				{ "kind": "image", "name": "tag", "image": "./textures/name_box.png", "anchor": [ 0.3625, 0.64 ], "pivot": "center", "size": [ "20.6%", "9.2%" ], "color": [ 0.7, 0.7, 1, 1 ], "padding": [ 24, 0, 24, 0 ], "children": [
+					{ "kind": "label", "name": "name", "dock": "fill", "textAlign": "center", "textSize": 26, "outline": 1 }
+				] }
+			]
+		}
 	},
-	"metadata": {},
-	"assets": [
-		"./scripts/main.lua"
-	]
+	"assets": [ "./scripts/main.lua" ]
 }

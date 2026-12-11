@@ -1,6 +1,9 @@
 #include <uf/engine/gui/gui.h>
+#include <uf/engine/gui/panel.h>
+#include <uf/engine/scene/scene.h>
 #include <uf/utils/time/time.h>
 #include <uf/utils/io/console.h>
+#include <uf/utils/io/file.h>
 #include <uf/engine/ext.h>
 
 #include <algorithm>
@@ -9,7 +12,6 @@
 
 namespace {
 	uf::renderer::RenderTargetRenderMode* gui = NULL;
-	std::function<uf::stl::string( const uf::stl::vector<uf::stl::string>& )> widgets;
 	uf::stl::vector<std::pair<uf::stl::string, std::function<void()>>> overlays;
 	double cardUntil = 0.0;
 	float fixedScale = 0.0f; // 0: auto
@@ -49,6 +51,7 @@ void uf::gui::initialize() {
 	renderMode.metadata.json["vr"] = true;
 	uf::renderer::addRenderMode( &renderMode, "Gui" );
 	if ( uf::config["engine"]["gui"]["scale"].is<float>() ) uf::gui::scale( uf::config["engine"]["gui"]["scale"].as<float>() );
+	if ( uf::config["engine"]["gui"]["skin"].is<uf::stl::string>() ) uf::gui::useSkin( uf::config["engine"]["gui"]["skin"].as<uf::stl::string>() );
 
 	uf::console::registerCommand( "perf", "The frame's and the threads' cost on screen (F3): `perf [off|on|timeline]`", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const auto& what = arguments.empty() ? uf::stl::string() : arguments[0];
@@ -56,7 +59,7 @@ void uf::gui::initialize() {
 		const char* names[] = { "off", "on", "timeline" };
 		return FMT_FORMAT( "perf {}", names[uf::gui::perf::shown()] );
 	});
-	uf::console::registerCommand( "gui", "The Gui: `gui scale [n|auto]`, `gui card [seconds]` (a test card), `gui console [open|close|toggle]`, `gui` (the widgets that take the mouse), `gui move|click <x> <y>` (pixels, as the window would)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "gui", "The Gui: `gui scale [n|auto]`, `gui card [seconds]` (a test card), `gui console [open|close|toggle]`, `gui [panels]` (the panels' Guis: each panel's box), `gui open <file>` (a Gui entity into the scene), `gui skin [name]` (the panels' default look: skins/<name>.json, read again)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		if ( !arguments.empty() && arguments[0] == "console" ) {
 			const auto& how = arguments.size() > 1 ? arguments[1] : uf::stl::string();
 			if ( how == "open" || how == "close" ) uf::gui::console::show( how == "open" );
@@ -67,14 +70,25 @@ void uf::gui::initialize() {
 			if ( arguments.size() > 1 ) uf::gui::scale( arguments[1] == "auto" ? 0.0f : (float) std::atof( arguments[1].c_str() ) );
 			return FMT_FORMAT( "scale {:.2f}{}", uf::gui::scale(), ::fixedScale > 0.0f ? "" : " (auto)" );
 		}
+		if ( arguments.empty() || arguments[0].empty() || arguments[0] == "panels" ) return uf::gui::describe();
+		if ( arguments[0] == "skin" ) {
+			if ( arguments.size() > 1 && !uf::gui::useSkin( arguments[1] ) ) return "error: no skin at skins/" + arguments[1] + ".json";
+			uf::stl::string read;
+			for ( const auto& name : uf::gui::skins() ) read += ( read.empty() ? "" : ", " ) + name;
+			return FMT_FORMAT( "skin {} (read: {})", uf::gui::skin().name, read );
+		}
+		if ( arguments.size() > 1 && arguments[0] == "open" ) {
+			if ( uf::scene::scenes.empty() ) return "error: no scene";
+			auto* opened = uf::scene::getCurrentScene().loadChildPointer( arguments[1], true );
+			return opened ? FMT_FORMAT( "opened {} ({})", opened->getName(), opened->getUid() ) : "error: could not open " + arguments[1];
+		}
 		if ( !arguments.empty() && arguments[0] == "card" ) {
 			::cardUntil = uf::time::current + ( arguments.size() > 1 ? std::atof( arguments[1].c_str() ) : 10.0 );
 			return "drawing the test card";
 		}
-		return ::widgets ? ::widgets( arguments ) : uf::stl::string( "no widgets take the mouse" );
+		return "error: no `gui " + arguments[0] + "`";
 	});
 }
-void uf::gui::setConsole( const std::function<uf::stl::string( const uf::stl::vector<uf::stl::string>& )>& handler ) { ::widgets = handler; }
 void uf::gui::overlay( const uf::stl::string& name, const std::function<void()>& draw ) {
 	auto it = std::find_if( ::overlays.begin(), ::overlays.end(), [&]( const auto& o ) { return o.first == name; } );
 	if ( !draw ) { if ( it != ::overlays.end() ) ::overlays.erase( it ); return; }
@@ -83,6 +97,7 @@ void uf::gui::overlay( const uf::stl::string& name, const std::function<void()>&
 }
 void uf::gui::tick() {
 	if ( !::gui ) return;
+	uf::gui::panels();
 	for ( auto& [ _, draw ] : ::overlays ) draw();
 	if ( uf::time::current < ::cardUntil ) ::card();
 	uf::gui::perf::tick();
@@ -110,12 +125,25 @@ float uf::gui::scale() { return ::fixedScale > 0.0f ? ::fixedScale : std::max( 1
 void uf::gui::scale( float scale ) { ::fixedScale = std::max( 0.0f, scale ); }
 pod::Vector2f uf::gui::screen() { const float s = uf::gui::scale(); return { (float) uf::renderer::settings::width / s, (float) uf::renderer::settings::height / s }; }
 
+namespace {
+	uf::stl::vector<uf::stl::string> faces = { "Coolvetica.ttf", "consola.ttf" }; // the proportional, the monospace, then what skins name
+}
+int uf::gui::font( const uf::stl::string& file ) {
+	if ( file.empty() ) return -1;
+	for ( size_t i = 0; i < ::faces.size(); ++i ) if ( ::faces[i] == file ) return (int) i;
+	if ( !uf::io::exists( uf::io::root + "/fonts/" + file ) ) return -1;
+	::faces.emplace_back( file );
+	return (int) ::faces.size() - 1;
+}
+
 #if UF_USE_VULKAN && UF_USE_TRUETYPE
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/text/glyph.h>
 #include <uf/utils/text/graphic.h>
 #include <uf/utils/mesh/mesh.h>
 #include <uf/utils/image/atlas.h>
+#include <uf/utils/image/image.h>
+#include <uf/utils/io/file.h>
 
 namespace {
 	struct ImmediateVertex {
@@ -123,6 +151,7 @@ namespace {
 		pod::Vector2f uv;
 		pod::Vector4f color;
 		pod::Vector2f style;
+		pod::Vector4f shape; // a round box's half size, radius and edge
 		static uf::stl::vector<uf::renderer::AttributeDescriptor> descriptor;
 	};
 }
@@ -131,14 +160,12 @@ UF_VERTEX_DESCRIPTOR(ImmediateVertex,
 	UF_VERTEX_DESCRIPTION(ImmediateVertex, R32G32_SFLOAT, uv)
 	UF_VERTEX_DESCRIPTION(ImmediateVertex, R32G32B32A32_SFLOAT, color)
 	UF_VERTEX_DESCRIPTION(ImmediateVertex, R32G32_SFLOAT, style)
+	UF_VERTEX_DESCRIPTION(ImmediateVertex, R32G32B32A32_SFLOAT, shape)
 )
 
 namespace {
-	const pod::GlyphSettings FONTS[2] = {
-		{ .alignment = "", .font = "Coolvetica.ttf", .size = 64, .spread = 6, .padding = { 6, 6 } },
-		{ .alignment = "", .font = "consola.ttf", .size = 64, .spread = 6, .padding = { 6, 6 } },
-	};
-	uf::renderer::Graphic* immediate = NULL; // the render mode's, not a scene's: drawn over every Gui entity (a menu)
+	pod::GlyphSettings faceOf( int font ) { return { .alignment = "", .font = ::faces[font], .size = 64, .spread = 6, .padding = { 6, 6 } }; }
+	uf::renderer::Graphic* immediate = NULL; // the render mode's, not a scene's
 
 	struct Item {
 		pod::Vector4f box; // pixels
@@ -148,41 +175,77 @@ namespace {
 		int font = -1; // -1: a solid rect
 		uint16_t pixels = 0; // a glyph drawn at this size as it is (small text), 0: from the signed distances
 		uint64_t code = 0;
-		bool quad = false; // four corners of its own (a line, a turned box), not the box: solid and not clipped
+		bool quad = false; // four corners of its own (a line, a turned box), not the box: not clipped
 		pod::Vector2f corners[4] = {};
+		int image = -1; // an image's slot (from 1): its uvs, `uv` for a box, `uvs` for a quad's corners
+		pod::Vector4f uv = {};
+		pod::Vector2f uvs[4] = {};
+		float round = 0.0f, ring = 0.0f; // corners' radius, an edge's width (0: filled): a round box
 	};
 	std::mutex mutex;
 	uf::stl::vector<Item> frame;
 	pod::Vector4f clipping = { 0, 0, -1, -1 };
 
-	uf::Atlas atlas; // both fonts' glyphs
-	bool seeded = false; // the printable ones of both are in it
+	uf::Atlas atlas; // the fonts' glyphs
+	uf::renderer::Texture2D glyphs; // its texture, the graphic's first
+
+	// images as they are: a texture each, made the first time one is drawn; those of a frame are the graphic's after the glyphs, a slot each (the shader's IMAGES)
+	constexpr size_t IMAGE_SLOTS = 16;
+	struct Picture { uf::renderer::Texture2D texture; pod::Vector2f size = {}; bool tried = false; };
+	uf::stl::unordered_map<uf::stl::string, Picture> pictures;
+	uf::stl::vector<uf::stl::string> framed; // this frame's, slot = index + 1
+	uf::stl::vector<uf::stl::string> bound; // the graphic's
+	Picture* picture( const uf::stl::string& filename ) {
+		if ( filename.empty() ) return NULL;
+		auto& p = ::pictures[filename];
+		if ( !p.tried ) {
+			p.tried = true;
+			uf::Image image;
+			if ( image.open( uf::io::resolveURI( filename ), false ) ) {
+				p.texture.loadFromImage( image );
+				const auto d = image.getDimensions();
+				p.size = { (float) d.x, (float) d.y };
+			} else UF_MSG_ERROR( "gui: no image at {}", filename );
+		}
+		return p.size.x > 0.0f ? &p : NULL;
+	}
+	// the graphic's textures: the glyphs (made again when the atlas was), then the frame's images
+	void bindTextures( uf::renderer::Graphic& graphic, bool remade, const uf::stl::vector<uf::stl::string>& images ) {
+		if ( remade ) { ::glyphs.destroy( true ); ::glyphs.loadFromImage( ::atlas.getAtlas() ); }
+		graphic.material.textures.clear();
+		graphic.material.textures.emplace_back().aliasTexture( ::glyphs );
+		for ( const auto& name : images ) graphic.material.textures.emplace_back().aliasTexture( ::pictures[name].texture );
+		::bound = images;
+	}
+	size_t seeded = 0; // the faces whose printable ones are in it
 	uf::Mesh mesh;
-	struct Metrics { float cap = 0.0f, space = 0.0f; bool made = false; } fonts[2];
+	struct Metrics { float cap = 0.0f, space = 0.0f; bool made = false; };
+	uf::stl::vector<Metrics> fonts;
 
 	// small text without an outline is drawn from glyphs made at its size (signed distances blur and thin out there)
 	const float BITMAP_BELOW = 20.5f;
 	pod::GlyphSettings settingsOf( int font, uint16_t pixels ) {
-		if ( !pixels ) return FONTS[font];
-		pod::GlyphSettings settings = FONTS[font];
-		settings.size = pixels; settings.spread = 0; settings.padding = { 1, 1 };
+		pod::GlyphSettings settings = ::faceOf( font );
+		if ( pixels ) { settings.size = pixels; settings.spread = 0; settings.padding = { 1, 1 }; }
 		return settings;
 	}
 	const Metrics& metricsOf( int font ) {
-		auto& m = fonts[font];
+		if ( ::fonts.size() < ::faces.size() ) ::fonts.resize( ::faces.size() );
+		auto& m = ::fonts[font];
 		if ( m.made ) return m;
 		m.made = true;
-		if ( const auto* h = uf::glyph::metrics( 'H', FONTS[font] ) ) m.cap = (float) h->bearing.y;
-		if ( const auto* s = uf::glyph::metrics( ' ', FONTS[font] ) ) m.space = (float) s->advance.x;
-		if ( m.cap <= 0.0f ) m.cap = FONTS[font].size * 0.7f;
-		if ( m.space <= 0.0f ) m.space = FONTS[font].size * 0.3f;
+		const auto face = ::faceOf( font );
+		if ( const auto* h = uf::glyph::metrics( 'H', face ) ) m.cap = (float) h->bearing.y;
+		if ( const auto* s = uf::glyph::metrics( ' ', face ) ) m.space = (float) s->advance.x;
+		if ( m.cap <= 0.0f ) m.cap = face.size * 0.7f;
+		if ( m.space <= 0.0f ) m.space = face.size * 0.3f;
 		return m;
 	}
 	// lays out a string from `at`; with `out` the glyphs are added to it. Returns its size
 	pod::Vector2f layout( const pod::Vector2f& at, const uf::stl::string& string, const uf::gui::Style& style, uf::stl::vector<Item>* out ) {
-		const int font = style.mono ? 1 : 0;
+		const int font = style.font >= 0 && style.font < (int) ::faces.size() ? style.font : style.mono ? 1 : 0;
 		const auto& m = metricsOf( font );
-		const float scale = style.size / (float) FONTS[font].size;
+		const float scale = style.size / (float) ::faceOf( font ).size;
 		const float line = std::ceil( style.size * 1.25f );
 		const float cap = m.cap * scale;
 		const uint16_t pixels = style.outline <= 0.0f && style.size < BITMAP_BELOW ? (uint16_t) std::max( 6l, std::lround( style.size ) ) : 0;
@@ -230,7 +293,12 @@ namespace {
 		box = { x0, y0, x1 - x0, y1 - y0 }; uv = { u0, v0, u1, v1 };
 		return true;
 	}
-	void releaseImmediate() { delete ::immediate; ::immediate = NULL; }
+	void releaseImmediate() {
+		delete ::immediate; ::immediate = NULL;
+		::glyphs.destroy( false );
+		for ( auto& [ _, p ] : ::pictures ) p.texture.destroy( false );
+		::pictures.clear(); ::framed.clear(); ::bound.clear();
+	}
 }
 
 // asked in Gui pixels, kept in the screen's (a glyph is made at the size it is drawn at)
@@ -242,6 +310,15 @@ void uf::gui::rect( const pod::Vector4f& box, const pod::Vector4f& color ) {
 	const float s = uf::gui::scale();
 	std::lock_guard<std::mutex> lock( ::mutex );
 	Item item; item.box = box * s; item.color = color; item.clip = ::clipping;
+	::frame.emplace_back( item );
+}
+void uf::gui::rounded( const pod::Vector4f& box, const pod::Vector4f& color, float radius, float width ) {
+	if ( radius <= 0.0f && width <= 0.0f ) return uf::gui::rect( box, color );
+	if ( box.z <= 0.0f || box.w <= 0.0f || color.w <= 0.0f ) return;
+	const float s = uf::gui::scale();
+	std::lock_guard<std::mutex> lock( ::mutex );
+	Item item; item.box = box * s; item.color = color; item.clip = ::clipping;
+	item.round = std::min( std::max( 0.0f, radius ) * s, std::min( item.box.z, item.box.w ) * 0.5f ); item.ring = std::max( 0.0f, width ) * s;
 	::frame.emplace_back( item );
 }
 void uf::gui::quad( const pod::Vector2f& a, const pod::Vector2f& b, const pod::Vector2f& c, const pod::Vector2f& d, const pod::Vector4f& color ) {
@@ -259,6 +336,34 @@ void uf::gui::line( const pod::Vector2f& a, const pod::Vector2f& b, float width,
 	const pod::Vector2f side = pod::Vector2f{ -along.y, along.x } * ( width * 0.5f / length );
 	uf::gui::quad( a + side, b + side, b - side, a - side, color );
 }
+void uf::gui::image( const pod::Vector4f& box, const uf::stl::string& filename, const pod::Vector4f& uv, const pod::Vector4f& color, float turn, const pod::Vector2f& pivot ) {
+	if ( box.z <= 0.0f || box.w <= 0.0f || color.w <= 0.0f || !::picture( filename ) ) return;
+	const float s = uf::gui::scale();
+	std::lock_guard<std::mutex> lock( ::mutex );
+	auto it = std::find( ::framed.begin(), ::framed.end(), filename );
+	if ( it == ::framed.end() ) {
+		if ( ::framed.size() + 1 >= ::IMAGE_SLOTS ) { static bool told = false; if ( !told ) { told = true; UF_MSG_WARNING( "gui: more than {} images in a frame, the rest are not drawn", ::IMAGE_SLOTS - 1 ); } return; }
+		it = ::framed.insert( ::framed.end(), filename );
+	}
+	Item item; item.color = color; item.clip = ::clipping; item.image = (int) ( it - ::framed.begin() ) + 1; item.uv = uv;
+	if ( turn == 0.0f ) { item.box = box * s; ::frame.emplace_back( item ); return; }
+	// turned about its pivot: a quad, not clipped
+	const float r = turn * 3.14159265358979f / 180.0f, c = std::cos( r ), sn = std::sin( r );
+	const pod::Vector2f centre = { box.x + box.z * pivot.x, box.y + box.w * pivot.y };
+	const pod::Vector2f corners[4] = { { box.x, box.y }, { box.x + box.z, box.y }, { box.x + box.z, box.y + box.w }, { box.x, box.y + box.w } };
+	const pod::Vector2f uvs[4] = { { uv.x, uv.y }, { uv.z, uv.y }, { uv.z, uv.w }, { uv.x, uv.w } };
+	item.quad = true;
+	for ( int i = 0; i < 4; ++i ) {
+		const pod::Vector2f d = corners[i] - centre;
+		item.corners[i] = pod::Vector2f{ centre.x + d.x * c - d.y * sn, centre.y + d.x * sn + d.y * c } * s;
+		item.uvs[i] = uvs[i];
+	}
+	::frame.emplace_back( item );
+}
+pod::Vector2f uf::gui::imageSize( const uf::stl::string& filename ) {
+	const auto* p = ::picture( filename );
+	return p ? p->size : pod::Vector2f{};
+}
 pod::Vector2f uf::gui::text( const pod::Vector2f& at, const uf::stl::string& string, const Style& style ) {
 	const float s = uf::gui::scale();
 	std::lock_guard<std::mutex> lock( ::mutex );
@@ -272,13 +377,16 @@ pod::Vector2f uf::gui::measure( const uf::stl::string& string, const Style& styl
 float uf::gui::lineHeight( const Style& style ) { const float s = uf::gui::scale(); return std::ceil( style.size * s * 1.25f ) / s; }
 void uf::gui::clip( const pod::Vector4f& box ) { const float s = uf::gui::scale(); std::lock_guard<std::mutex> lock( ::mutex ); ::clipping = box * s; }
 void uf::gui::unclip() { std::lock_guard<std::mutex> lock( ::mutex ); ::clipping = { 0, 0, -1, -1 }; }
+pod::Vector4f uf::gui::clipping() { const float s = uf::gui::scale(); std::lock_guard<std::mutex> lock( ::mutex ); return ::clipping.z < 0.0f ? ::clipping : ::clipping / s; }
 
 void uf::gui::flush() {
 	uf::stl::vector<Item> items;
+	uf::stl::vector<uf::stl::string> images;
 	{
 		std::lock_guard<std::mutex> lock( ::mutex );
 		items.swap( ::frame );
 		::clipping = { 0, 0, -1, -1 };
+		images.swap( ::framed );
 	}
 	if ( !::gui ) return;
 	const bool made = ::immediate && ::immediate->initialized;
@@ -287,10 +395,10 @@ void uf::gui::flush() {
 	// every glyph asked for in the atlas (the printable ones up front, so it is rarely made again)
 	bool dirty = false;
 	uf::stl::map<std::pair<int, uint16_t>, uf::stl::vector<pod::GlyphBox>> wanted; // by font and size
-	if ( !::seeded ) for ( int font = 0; font < 2; ++font ) for ( uint64_t c = 33; c < 127; ++c ) { pod::GlyphBox g; g.code = c; wanted[{ font, 0 }].emplace_back( g ); uf::glyph::metrics( c, FONTS[font] ); }
+	for ( int font = (int) ::seeded; font < (int) ::faces.size(); ++font ) for ( uint64_t c = 33; c < 127; ++c ) { pod::GlyphBox g; g.code = c; wanted[{ font, 0 }].emplace_back( g ); uf::glyph::metrics( c, ::faceOf( font ) ); }
 	for ( const auto& item : items ) if ( item.font >= 0 ) { pod::GlyphBox g; g.code = item.code; wanted[{ item.font, item.pixels }].emplace_back( g ); }
 	for ( const auto& [ key, boxes ] : wanted ) dirty = uf::glyph::generateAtlas( boxes, settingsOf( key.first, key.second ), ::atlas ) || dirty;
-	::seeded = true;
+	::seeded = ::faces.size();
 
 	const pod::Vector2f size = { (float) uf::renderer::settings::width, (float) uf::renderer::settings::height }; // (the items are in the screen's pixels)
 	uf::stl::vector<ImmediateVertex> vertices;
@@ -300,24 +408,27 @@ void uf::gui::flush() {
 		if ( item.quad ) {
 			auto ndc = [&]( const pod::Vector2f& p ) { return pod::Vector2f{ p.x / size.x * 2.0f - 1.0f, p.y / size.y * 2.0f - 1.0f }; };
 			const uint32_t i = (uint32_t) vertices.size();
-			for ( const auto& corner : item.corners ) vertices.emplace_back( ImmediateVertex{ ndc( corner ), { -1, -1 }, item.color, { 0, 0 } } );
+			for ( int k = 0; k < 4; ++k ) vertices.emplace_back( ImmediateVertex{ ndc( item.corners[k] ), item.image > 0 ? item.uvs[k] : pod::Vector2f{ -1, -1 }, item.color, item.image > 0 ? pod::Vector2f{ 4.0f, (float) item.image } : pod::Vector2f{ 0, 0 }, {} } );
 			indices.insert( indices.end(), { i, i + 1, i + 2, i, i + 2, i + 3 } );
 			continue;
 		}
-		pod::Vector4f box = item.box, uv = { -1, -1, -1, -1 };
+		const bool round = item.round > 0.0f || item.ring > 0.0f;
+		pod::Vector4f box = item.box, uv = item.image > 0 ? item.uv : pod::Vector4f{ -1, -1, -1, -1 };
+		if ( round ) uv = { -box.z * 0.5f, -box.w * 0.5f, box.z * 0.5f, box.w * 0.5f }; // (from its middle, in pixels: cut with it)
+		const pod::Vector4f shape = round ? pod::Vector4f{ box.z * 0.5f, box.w * 0.5f, item.round, item.ring } : pod::Vector4f{};
 		if ( item.font >= 0 ) {
 			const auto hash = FMT_FORMAT( "{}", uf::glyph::hashSettings( item.code, settingsOf( item.font, item.pixels ) ) );
 			const auto a = ::atlas.mapUv( pod::Vector2f{ 0, 0 }, hash ), b = ::atlas.mapUv( pod::Vector2f{ 1, 1 }, hash );
 			uv = { a.x, a.y, b.x, b.y };
 		}
 		if ( !::cut( box, uv, item.clip ) ) continue;
-		const pod::Vector2f style = { item.font < 0 ? 0.0f : item.pixels ? 3.0f : item.outline > 0.0f ? 2.0f : 1.0f, item.outline };
+		const pod::Vector2f style = round ? pod::Vector2f{ 5.0f, 0.0f } : item.image > 0 ? pod::Vector2f{ 4.0f, (float) item.image } : pod::Vector2f{ item.font < 0 ? 0.0f : item.pixels ? 3.0f : item.outline > 0.0f ? 2.0f : 1.0f, item.outline };
 		auto ndc = [&]( float x, float y ) { return pod::Vector2f{ x / size.x * 2.0f - 1.0f, y / size.y * 2.0f - 1.0f }; };
 		const uint32_t i = (uint32_t) vertices.size();
-		vertices.emplace_back( ImmediateVertex{ ndc( box.x, box.y ), { uv.x, uv.y }, item.color, style } );
-		vertices.emplace_back( ImmediateVertex{ ndc( box.x + box.z, box.y ), { uv.z, uv.y }, item.color, style } );
-		vertices.emplace_back( ImmediateVertex{ ndc( box.x + box.z, box.y + box.w ), { uv.z, uv.w }, item.color, style } );
-		vertices.emplace_back( ImmediateVertex{ ndc( box.x, box.y + box.w ), { uv.x, uv.w }, item.color, style } );
+		vertices.emplace_back( ImmediateVertex{ ndc( box.x, box.y ), { uv.x, uv.y }, item.color, style, shape } );
+		vertices.emplace_back( ImmediateVertex{ ndc( box.x + box.z, box.y ), { uv.z, uv.y }, item.color, style, shape } );
+		vertices.emplace_back( ImmediateVertex{ ndc( box.x + box.z, box.y + box.w ), { uv.z, uv.w }, item.color, style, shape } );
+		vertices.emplace_back( ImmediateVertex{ ndc( box.x, box.y + box.w ), { uv.x, uv.w }, item.color, style, shape } );
 		indices.insert( indices.end(), { i, i + 1, i + 2, i, i + 2, i + 3 } );
 	}
 	// (a frame with nothing is a quad of no size: a draw with no buffers bound is not one to record)
@@ -345,25 +456,23 @@ void uf::gui::flush() {
 		graphic.material.attachShader( uf::io::resolveURI( uf::io::root + "/shaders/gui/immediate/vert.spv" ), uf::renderer::enums::Shader::VERTEX );
 		graphic.material.attachShader( uf::io::resolveURI( uf::io::root + "/shaders/gui/immediate/frag.spv" ), uf::renderer::enums::Shader::FRAGMENT );
 		graphic.material.metadata.autoInitializeUniformBuffers = true;
-		auto& texture = graphic.material.textures.emplace_back();
-		texture.loadFromImage( ::atlas.getAtlas() );
+		::bindTextures( graphic, true, images );
 		graphic.initialize( "Gui" );
 		graphic.initializeMesh( ::mesh );
 		graphic.update(); // its pipeline (the renderer's tick makes a scene's)
 		::gui->overlays.emplace_back( &graphic );
 		uf::renderer::states::rebuild = true;
 	} else {
-		if ( dirty ) {
-			graphic.material.textures.clear();
-			auto& texture = graphic.material.textures.emplace_back();
-			texture.loadFromImage( ::atlas.getAtlas() );
-			graphic.updateAllDescriptorSets(); // the sets hold the old image's view, not the texture
+		if ( dirty || images != ::bound ) {
+			::bindTextures( graphic, dirty, images );
+			graphic.updateAllDescriptorSets(); // the sets hold the old images' views, not the textures
 		}
 		if ( graphic.updateMesh( ::mesh ) ) uf::renderer::states::rebuild = true;
 	}
 }
 #else
 void uf::gui::rect( const pod::Vector4f&, const pod::Vector4f& ) {}
+void uf::gui::rounded( const pod::Vector4f&, const pod::Vector4f&, float, float ) {}
 void uf::gui::quad( const pod::Vector2f&, const pod::Vector2f&, const pod::Vector2f&, const pod::Vector2f&, const pod::Vector4f& ) {}
 void uf::gui::line( const pod::Vector2f&, const pod::Vector2f&, float, const pod::Vector4f& ) {}
 pod::Vector2f uf::gui::text( const pod::Vector2f&, const uf::stl::string&, const Style& ) { return {}; }
@@ -371,6 +480,9 @@ pod::Vector2f uf::gui::measure( const uf::stl::string&, const Style& ) { return 
 float uf::gui::lineHeight( const Style& style ) { return style.size * 1.25f; }
 void uf::gui::clip( const pod::Vector4f& ) {}
 void uf::gui::unclip() {}
+pod::Vector4f uf::gui::clipping() { return { 0, 0, -1, -1 }; }
 void uf::gui::flush() {}
+void uf::gui::image( const pod::Vector4f&, const uf::stl::string&, const pod::Vector4f&, const pod::Vector4f&, float, const pod::Vector2f& ) {}
+pod::Vector2f uf::gui::imageSize( const uf::stl::string& ) { return {}; }
 namespace { void releaseImmediate() {} }
 #endif

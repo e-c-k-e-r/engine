@@ -1,24 +1,23 @@
 {
-	"name": "Gui: Menu",
-	"type": "Gui",
-	"behaviors": [
-		"GuiBehavior"
-	],
-	"ignore": false,
-	"transform": {
-		"position": [ 0, 0, 0 ],
-		"rotation": {
-			"axis": [ 0, 0, 1 ],
-			"angle": 0
-		},
-		"scale": [ 1, 1, 1 ]
-	},
+	"name": "Gui: Pause",
+	"type": "Panel",
 	"metadata": {
-		"color": [ 0.1, 0.05, 0.1, 0.5 ],
-		"mode": 1
+		"modal": true,
+		"layer": 1,
+		"panel": {
+			"name": "pause",
+			"ground": [ 0.1, 0.05, 0.1, 0.5 ],
+			"children": [
+				{ "kind": "image", "name": "circle-out", "image": "./textures/circle-out.png", "anchor": [ 0.07, 0.93 ], "pivot": "center", "height": "114%", "aspect": 1, "color": [ 1, 1, 1, 0.8 ], "mouse": false },
+				{ "kind": "image", "name": "circle-in", "image": "./textures/circle-in.png", "anchor": [ 0.07, 0.93 ], "pivot": "center", "height": "114%", "aspect": 1, "color": [ 1, 1, 1, 0.8 ], "mouse": false },
+				{ "kind": "panel", "name": "bar", "size": [ "6.7%", "100%" ], "ground": [ 1, 0.749, 0.368, 1 ] },
+				{ "kind": "label", "name": "title", "text": "Menu", "textSize": 56, "textColor": [ 1, 0.749, 0.368, 1 ], "anchor": [ 0.086, 0.15 ] },
+				{ "kind": "panel", "name": "options", "anchor": [ 0.172, 0.33 ], "fit": true, "children": [
+					{ "kind": "button", "name": "close", "text": "Close", "plain": true, "outline": 0.5, "textSize": 44, "textAlign": "left", "dock": "top", "margin": [ 0, 0, 0, 20 ] },
+					{ "kind": "button", "name": "quit", "text": "Quit", "plain": true, "outline": 0.5, "textSize": 44, "textAlign": "left", "dock": "top" }
+				] }
+			]
+		}
 	},
-	"assets": [
-	//	"./textures/menu.png",
-		"./scripts/menu.lua"
-	]
+	"assets": [ "./scripts/menu.lua" ]
 }

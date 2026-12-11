@@ -1,0 +1,47 @@
+// the Gui's widgets in a window, to see a skin by: `gui open /entities/test/widgets.json`, then `gui skin source` (or `skin` on a panel of it); Escape or its close box closes it
+{
+	"name": "Gui: Widgets",
+	"type": "Panel",
+	"metadata": {
+		"layer": 2,
+		"modal": true,
+		"panel": { "kind": "window", "name": "window", "title": "Widgets", "size": [ 600, 480 ], "align": "center", "sizable": true, "padding": 8, "on": { "close": "gui:Close.%UID%" }, "children": [
+			{ "kind": "tabs", "name": "tabs", "dock": "fill", "children": [
+				{ "kind": "panel", "name": "controls", "title": "Controls", "padding": 12, "scroll": true, "children": [
+					{ "kind": "panel", "name": "buttons", "dock": "top", "fit": true, "flow": true, "spacing": 8, "margin": [ 0, 0, 0, 14 ], "children": [
+						{ "kind": "button", "name": "ok", "text": "OK", "tooltip": "A button" },
+						{ "kind": "button", "name": "iconed", "text": "With an icon", "icon": "/textures/icon.png" },
+						{ "kind": "button", "name": "disabled", "text": "Disabled", "enabled": false }
+					] },
+					{ "kind": "checkbox", "name": "check", "text": "A box to check", "checked": true, "dock": "top", "margin": [ 0, 0, 0, 8 ] },
+					{ "kind": "checkbox", "name": "unchecked", "text": "One that can't be", "enabled": false, "dock": "top", "margin": [ 0, 0, 0, 14 ] },
+					{ "kind": "slider", "name": "volume", "text": "Volume", "value": 0.7, "dock": "top", "margin": [ 0, 0, 0, 8 ] },
+					{ "kind": "slider", "name": "fov", "text": "Field of view", "min": 60, "max": 120, "value": 90, "decimals": 0, "dock": "top", "margin": [ 0, 0, 0, 14 ] },
+					{ "kind": "entry", "name": "entry", "hint": "Something to type", "dock": "top", "margin": [ 0, 0, 0, 14 ] },
+					{ "kind": "progress", "name": "progress", "value": 0.4, "text": "40%", "dock": "top" }
+				] },
+				{ "kind": "list", "name": "list", "title": "List", "chosen": 1, "items": [ "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel", "India", "Juliett", "Kilo", "Lima", "Mike", "November", "Oscar", "Papa", "Quebec", "Romeo", "Sierra", "Tango", "Uniform", "Victor", "Whiskey", "X-ray", "Yankee", "Zulu" ] },
+				{ "kind": "panel", "name": "icons", "title": "Icons", "padding": 12, "flow": true, "spacing": 8, "scroll": true, "children": [
+						{ "kind": "button", "name": "icon-1", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 1" },
+						{ "kind": "button", "name": "icon-2", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 2" },
+						{ "kind": "button", "name": "icon-3", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 3" },
+						{ "kind": "button", "name": "icon-4", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 4" },
+						{ "kind": "button", "name": "icon-5", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 5" },
+						{ "kind": "button", "name": "icon-6", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 6" },
+						{ "kind": "button", "name": "icon-7", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 7" },
+						{ "kind": "button", "name": "icon-8", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 8" },
+						{ "kind": "button", "name": "icon-9", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 9" },
+						{ "kind": "button", "name": "icon-10", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 10" },
+						{ "kind": "button", "name": "icon-11", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 11" },
+						{ "kind": "button", "name": "icon-12", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 12" },
+						{ "kind": "button", "name": "icon-13", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 13" },
+						{ "kind": "button", "name": "icon-14", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 14" },
+						{ "kind": "button", "name": "icon-15", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 15" },
+						{ "kind": "button", "name": "icon-16", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 16" },
+						{ "kind": "button", "name": "icon-17", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 17" },
+						{ "kind": "button", "name": "icon-18", "icon": "/textures/icon.png", "size": 72, "tooltip": "Icon 18" }
+				] }
+			] }
+		] }
+	}
+}

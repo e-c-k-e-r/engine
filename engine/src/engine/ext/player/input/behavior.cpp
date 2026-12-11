@@ -14,6 +14,7 @@
 #include <uf/spec/controller/controller.h>
 #include <uf/utils/io/inputs.h>
 #include <uf/engine/demo/demo.h>
+#include <uf/engine/gui/panel.h>
 
 #define ONE_OVER_SIXTY 0.016666f
 
@@ -75,6 +76,11 @@ void ext::PlayerInputBehavior::tick(uf::Object& self) {
 		return;
 	}
 
+	// the menu's key, pressed: seen out of control too (one still held as a menu closes is not one that opens the pause menu)
+	const bool menuDown = uf::Window::focused && ( uf::inputs::kbm::states::Escape || ( spec::controller::connected() && uf::inputs::controller::states::START ) );
+	const bool menuPressed = menuDown && !state.menuHeld;
+	state.menuHeld = menuDown;
+
 	// not in control
 	if ( !state.control ) { uf::demo::recordInput( ::demoInput( state ) ); return; }
 
@@ -88,7 +94,7 @@ void ext::PlayerInputBehavior::tick(uf::Object& self) {
 		state.walk = uf::inputs::kbm::states::LAlt;
 		state.jump = uf::inputs::kbm::states::Space;
 		state.crouch = uf::inputs::kbm::states::LControl;
-		state.menuToggle = uf::inputs::kbm::states::Escape;
+		state.menuToggle = menuPressed;
 		state.noclipToggle = uf::inputs::kbm::states::V;
 		state.use = uf::inputs::kbm::states::E;
 	}
@@ -107,7 +113,7 @@ void ext::PlayerInputBehavior::tick(uf::Object& self) {
 		if ( uf::inputs::controller::states::B ) state.noclipToggle = true;
 		if ( uf::inputs::controller::states::X ) { state.crouch = true; state.walk = true; }
 		if ( uf::inputs::controller::states::Y ) state.use = true;
-		if ( uf::inputs::controller::states::START ) state.menuToggle = true;
+		if ( menuPressed ) state.menuToggle = true;
 	}
 
 	if ( state.movement.x != 0 && state.movement.y != 0 && state.magnitude == 1.0f ) {
@@ -115,9 +121,7 @@ void ext::PlayerInputBehavior::tick(uf::Object& self) {
 	}
 
 	{
-		auto& scene = uf::scene::getCurrentScene();
-		auto* menu = scene.globalFindByName("Gui: Menu");
-		if ( !menu ) state.menu = "";
+		if ( !uf::gui::modal() ) state.menu = "";
 		if ( state.menu == "" && state.menuToggle ) {
 			state.menu = "paused";
 			state.control = false;

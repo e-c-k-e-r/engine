@@ -1,20 +1,23 @@
 {
-	"name": "Gui: Menu",
-	"type": "Gui",
-	"ignore": false,
-	"assets": [
-		"./textures/menu.png",
-		"./scripts/menu.lua"
-	],
-	"transform": {
-		"position": [ 0, 0, 0 ],
-		"rotation": {
-			"axis": [ 0, 0, 1 ],
-			"angle": 0
-		},
-		"scale": [ 1, 1, 1 ]
-	},
+	"name": "Gui: Start",
+	"type": "Panel",
 	"metadata": {
-		"scaling": "none"
-	}
+		"modal": true,
+		"panel": {
+			"name": "menu",
+			"children": [
+				{ "kind": "image", "name": "background", "image": "./textures/menu.png", "align": "center", "size": "100%", "fill": "cover" },
+				{ "kind": "image", "name": "circle-out", "image": "./textures/circle-out.png", "anchor": [ 0.93, 0.93 ], "pivot": "center", "height": "114%", "aspect": 1, "color": [ 1, 1, 1, 0.8 ] },
+				{ "kind": "image", "name": "circle-in", "image": "./textures/circle-in.png", "anchor": [ 0.93, 0.93 ], "pivot": "center", "height": "114%", "aspect": 1, "color": [ 1, 1, 1, 0.8 ], "mouse": false },
+				{ "kind": "label", "name": "title", "text": "Menu", "textSize": 96, "anchor": [ 0.039, 0.06 ] },
+				{ "kind": "panel", "name": "options", "anchor": [ 0.12, 0.7 ], "fit": true, "children": [
+					{ "kind": "button", "name": "start", "text": "Start", "plain": true, "textSize": 44, "textAlign": "left", "dock": "top", "margin": [ 0, 0, 0, 20 ],
+						"on": { "click": { "name": "game:Scene.Load", "payload": { "scene": "SourceEngine" }, "delay": 0.125 } } },
+					{ "kind": "button", "name": "quit", "text": "Quit", "plain": true, "textSize": 44, "textAlign": "left", "dock": "top",
+						"on": { "click": { "name": "system:Quit", "delay": 0.125 } } }
+				] }
+			]
+		}
+	},
+	"assets": [ "./scripts/menu.lua" ]
 }

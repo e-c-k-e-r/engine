@@ -8,6 +8,7 @@
 #include <uf/engine/asset/asset.h>
 #include <uf/utils/math/physics.h>
 #include <uf/engine/object/behaviors/lua.h>
+#include <uf/engine/gui/panel.h>
 
 uf::stl::unordered_map<uf::stl::string, ext::lua::GetComponent> ext::lua::componentGetters;
 
@@ -174,6 +175,13 @@ namespace binds {
 		return uf::string::toString( self );
 	}
 
+	// its Gui's panel of a name, or its Gui (a Panel entity's)
+	sol::object panel( uf::Object& self, sol::optional<uf::stl::string> name ) {
+		uf::gui::Panel* found = NULL;
+		if ( self.hasComponent<uf::gui::Root>() ) if ( auto* top = self.getComponent<uf::gui::Root>().panel ) found = name ? top->find( name.value() ) : top;
+		if ( !found ) return sol::make_object( ext::lua::state, sol::lua_nil );
+		return sol::make_object( ext::lua::state, uf::gui::PanelHandle{ found->id } );
+	}
 	size_t getUid( const uf::Object& o ) { return o.getUid(); }
 	uf::stl::string getName( const uf::Object& o ) { return o.getName(); }
 }
@@ -201,6 +209,7 @@ UF_LUA_REGISTER_USERTYPE(uf::Object,
 	//UF_LUA_REGISTER_USERTYPE_DEFINE( getComponent, UF_LUA_C_FUN(::binds::getComponentFromString) ),
 	//UF_LUA_REGISTER_USERTYPE_DEFINE( setComponent, UF_LUA_C_FUN(::binds::setComponent) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( getComponent, UF_LUA_C_FUN(::binds::getComponent) ),
+	UF_LUA_REGISTER_USERTYPE_DEFINE( panel, UF_LUA_C_FUN(::binds::panel) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( bind, UF_LUA_C_FUN(::binds::bind) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( wake, UF_LUA_C_FUN(::binds::wake) ),
 	UF_LUA_REGISTER_USERTYPE_DEFINE( findByUid, UF_LUA_C_FUN(::binds::findByUid) ),

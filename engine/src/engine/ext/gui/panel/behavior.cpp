@@ -1,0 +1,75 @@
+#include "behavior.h"
+
+#include <uf/engine/gui/panel.h>
+#include <uf/engine/object/behavior.h>
+#include <uf/utils/serialize/serializer.h>
+#include <uf/utils/io/file.h>
+
+UF_OBJECT_REGISTER_BEGIN(ext::Panel)
+	UF_OBJECT_REGISTER_BEHAVIOR(uf::ObjectBehavior)
+	UF_OBJECT_REGISTER_BEHAVIOR(ext::PanelBehavior)
+UF_OBJECT_REGISTER_END()
+
+UF_BEHAVIOR_REGISTER_CPP(ext::PanelBehavior)
+UF_BEHAVIOR_TRAITS_CPP(ext::PanelBehavior, ticks = false, renders = false, thread = "")
+#define this (&self)
+
+namespace {
+	// a definition's images (a button's icon) are where its entity's file says
+	void resolve( ext::json::Value& definition, const uf::stl::string& root ) {
+		if ( !definition.is_object() ) return;
+		for ( const char* key : { "image", "icon" } ) if ( definition.contains( key ) && definition[key].is_string() ) definition[key] = uf::io::resolveURI( definition[key].as<uf::stl::string>(), root );
+		if ( definition.contains( "children" ) && definition["children"].is_array() ) for ( size_t i = 0; i < definition["children"].size(); ++i ) resolve( definition["children"][i], root );
+	}
+}
+
+void ext::PanelBehavior::initialize( uf::Object& self ) {
+	auto& metadata = this->getComponent<ext::PanelBehavior::Metadata>();
+	auto& metadataJson = this->getComponent<uf::Serializer>();
+	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+
+	auto& root = this->getComponent<uf::gui::Root>();
+	ext::json::Value definition = metadataJson.contains( "panel" ) ? (ext::json::Value) metadataJson["panel"] : ext::json::Value();
+	::resolve( definition, this->getComponent<uf::ObjectBehavior::Metadata>().system.root );
+	root.panel = definition.is_object() ? uf::gui::make( definition ) : NULL;
+	if ( !root.panel ) root.panel = uf::gui::make( "panel" );
+	root.layer = metadata.layer;
+	root.modal = metadata.modal;
+	// a definition closes its Gui with this (a window's `close`)
+	this->addHook( "gui:Close.%UID%", [&]( ext::json::Value& ){ self.queueDeletion(); } );
+	// what a definition says to do: a hook's name, or { name, payload, delay }, called on this (its %UID%), with the panel's name, the event and its value in an object payload
+	root.hook = [&self]( uf::gui::Panel& panel, const uf::gui::Event& event, const ext::json::Value& spec ) {
+		const bool full = spec.is_object();
+		const auto name = full ? ( spec.contains( "name" ) ? spec["name"].as<uf::stl::string>( "" ) : uf::stl::string() ) : spec.as<uf::stl::string>( "" );
+		if ( name.empty() ) return;
+		ext::json::Value payload = full && spec.contains( "payload" ) ? (ext::json::Value) spec["payload"] : ext::json::Value();
+		if ( payload.is_null() || payload.is_object() ) { payload["panel"] = panel.name; payload["event"] = event.type; if ( !event.value.is_null() ) payload["value"] = event.value; }
+		if ( full && spec.contains( "delay" ) && spec["delay"].is_number() ) self.queueHook( name, payload, spec["delay"].as<float>() );
+		else self.callHook( name, payload );
+	};
+	uf::gui::attach( root );
+}
+void ext::PanelBehavior::tick( uf::Object& self ) {}
+void ext::PanelBehavior::render( uf::Object& self ) {}
+void ext::PanelBehavior::destroy( uf::Object& self ) {
+	if ( !this->hasComponent<uf::gui::Root>() ) return;
+	auto& root = this->getComponent<uf::gui::Root>();
+	uf::gui::detach( root );
+	delete root.panel;
+	root.panel = NULL;
+	root.hook = {};
+}
+void ext::PanelBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
+	serializer["layer"] = /*this->*/layer;
+	serializer["modal"] = /*this->*/modal;
+}
+void ext::PanelBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
+	/*this->*/layer = serializer["layer"].as( /*this->*/layer );
+	/*this->*/modal = serializer["modal"].as( /*this->*/modal );
+	if ( self.hasComponent<uf::gui::Root>() ) {
+		auto& root = self.getComponent<uf::gui::Root>();
+		root.layer = layer;
+		root.modal = modal;
+	}
+}
+#undef this

@@ -12,12 +12,12 @@
 #include <uf/utils/debug/draw.h>
 #include <uf/engine/gui/gui.h>
 #include <uf/engine/gizmo/gizmo.h>
+#include <uf/engine/gui/panel.h>
 #include <uf/utils/math/physics/common.h>
 #include <uf/utils/math/physics/draw.h>
 #include <uf/utils/io/vfs.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/ext.h>
-#include "../ext/gui/behavior.h"
 #include <uf/ext/imgui/imgui.h>
 #if UF_USE_VULKAN
 	#include <uf/ext/vulkan/rendermodes/deferred.h>
@@ -137,7 +137,7 @@ namespace {
 
 		using namespace uf::inputs::kbm::states;
 		const bool shift = LShift || RShift, ctrl = LControl || RControl;
-		const bool panel = ext::imgui::capturingMouse; // (a drag that started on the world goes on over a panel)
+		const bool panel = ext::imgui::capturingMouse || uf::gui::hovering(); // (a drag that started on the world goes on over a panel)
 		if ( !Mouse3 ) ::drag = Drag::NONE;
 		else if ( ::drag != Drag::NONE || !panel ) ::drag = shift ? Drag::PAN : ctrl ? Drag::ZOOM : Drag::ORBIT; // (what is held now: Shift pressed during a turn pans)
 
@@ -250,7 +250,7 @@ namespace {
 		auto& scene = uf::scene::getCurrentScene();
 		for ( auto* entity : scene.getGraph() ) {
 			auto* object = (uf::Object*) entity;
-			if ( object == &scene || object == ::entity || object->hasComponent<pod::PhysicsBody>() || !object->hasComponent<pod::Transform<>>() || object->hasComponent<ext::GuiBehavior::Metadata>() || ::joints.count( object ) ) continue;
+			if ( object == &scene || object == ::entity || object->hasComponent<pod::PhysicsBody>() || !object->hasComponent<pod::Transform<>>() || object->hasComponent<uf::gui::Root>() || ::joints.count( object ) ) continue;
 			each( *object, uf::transform::flatten( object->getComponent<pod::Transform<>>() ).position );
 		}
 	}

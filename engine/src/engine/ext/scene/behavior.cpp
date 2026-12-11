@@ -40,6 +40,7 @@
 
 #include <uf/engine/ext.h>
 #include <uf/engine/editor/editor.h>
+#include <uf/engine/gui/panel.h>
 
 //#include "../../ext.h"
 // #include "../../gui/gui.h"
@@ -390,7 +391,7 @@ namespace {
 			// change-driven, like the real window backends broadcast focus/resize:
 			// only announce when the desired visibility actually flips, not every frame
 			pod::payloads::windowMouseCursorVisibility payload;
-			payload.mouse.visible = this->globalFindByName("Gui: Menu") || uf::editor::editing();
+			payload.mouse.visible = uf::gui::modal() || uf::editor::editing();
 			if ( payload.mouse.visible != ::lastCursorVisible ) {
 				::lastCursorVisible = payload.mouse.visible;
 				if ( !payload.mouse.visible ) uf::hooks.call("window:Mouse.Lock");

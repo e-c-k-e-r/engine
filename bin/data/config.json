@@ -78,7 +78,7 @@
 			"storage mode": "scene"
 		},
 		"editor": { "enabled": false, "selection": "outline" }, // selection: how what is selected is shown, "shape" (its body, its meshes' boxes), "outline" (the `outline` post pass), "both"
-		"gui": { "scale": "auto" }, // how big the Gui is: a number, or "auto" (the height over 1080); `gui scale`
+		"gui": { "scale": "auto", "skin": "default" }, // how big the Gui is: a number, or "auto" (the height over 1080), `gui scale`; how its panels look: skins/<name>.json, `gui skin`
 		"ext": {
 			"vulkan": {
 				"version": 1.3,

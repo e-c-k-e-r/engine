@@ -1,0 +1,27 @@
+// after the Source engine's VGUI: grey see-through frames with round corners, square controls raised and sunken by a light and a shaded edge, orange for what is chosen
+{
+	"name": "source",
+	"style": "bevel",
+	"font": [ "tahoma.ttf", "verdana.ttf", "Coolvetica.ttf" ], // (Tahoma is not shipped with the engine: the first of these in fonts/)
+	"size": 16,
+	"pad": 6,
+	"edge": 1,
+	"bar": 14,
+	"round": { "panel": 6, "control": 0 },
+	"colors": {
+		"ground": [ 76, 76, 76, 210 ],
+		"title": [ 0, 0, 0, 0 ],
+		"accent": [ 255, 155, 0, 255 ],
+		"text": [ 216, 216, 216, 255 ],
+		"dim": [ 117, 117, 117, 255 ],
+		"lit": [ 255, 255, 255, 255 ],
+		"button": [ 0, 0, 0, 0 ],
+		"hover": [ 255, 255, 255, 18 ],
+		"press": [ 0, 0, 0, 48 ],
+		"field": [ 0, 0, 0, 128 ],
+		"selection": [ 255, 155, 0, 255 ],
+		"chosen": [ 0, 0, 0, 255 ],
+		"light": [ 200, 200, 200, 196 ],
+		"shade": [ 40, 40, 40, 196 ]
+	}
+}

@@ -38,29 +38,21 @@ In reality it's barebones due to most of an entity's data being handled through 
 
 Additional player logic is defined through `/data/entity/scripts/craeture.lua`
 
-#### `ext/behaviors/gui/`
+#### `ext/behaviors/gui/panel/`
 
-The `ext::GuiBehavior` behavior governs everything for handling GUI elements, from loading, to rendering, to handling mouse events.
+A Gui is one entity of the type `Panel`: its `metadata.panel` defines a tree of panels (`uf::gui`, `engine/gui/`), which are not entities. Each is laid out in Gui pixels inside its parent every frame (an anchor, a pivot and a position; a size in pixels or `"N%"` of its parent; `fit` to what it holds; docked to an edge or `fill`; one after another in a `flow`), drawn over it, and given the mouse when it is the front-most under it. A definition's `on` calls hooks on the entity for an event (`click`, `double`, `press`, `release`, `drag`, `enter`, `leave`, `wheel`, `select`, `back`, `step`, `change`, `submit`, `close`, `use`; the payload has the panel's name, the event and its value), and a script reaches the panels through the entity (`ent:panel( "name" )`: `get`, `set`, `on`, `find`, `add`, `remove`, `animate`). A `modal` Gui takes the keys while it is shown (Up, Down, Left, Right, Enter, Escape, and a pad's). `gui` in the console lists every panel's box; `gui open <file>` opens a Gui.
 
-This GUI system is still a bit of a mess as its a relic from prior iterations of this engine having messy configuration settings.
+The kinds of panel: `panel`, `label`, `image`, `button` (`plain`: its text alone; an `icon`), `checkbox`, `slider` (`min`, `max`, `decimals`), `entry` (a line typed into: it has the keyboard until Enter, Escape or a click elsewhere), `window` (moved by its title bar, `closable`, `sizable`; a `close` nothing takes hides it, and `gui:Close.%UID%` closes its Gui), `tabs` (its children are pages, named by their `title`), `list` (`items` to choose from, `use` on a row clicked twice) and `progress`. Any panel can `scroll` its children (a bar beside them when they are taller) and have a `tooltip`. `entities/test/widgets.json` has each of them.
 
-Menus can be implemented through Lua scripts, or additional behaviors.
+How the panels look is a skin, `skins/<name>.json`: colours, fonts (a list: the first in `fonts/`), corners, and flat (what is lit has an accent's edge: the console's look, `default`) or bevelled (raised and sunken edges: `source`). A skin says only what differs from the defaults or its `base`. `engine.gui.skin` (or `gui skin <name>`, which reads it again) is the default, and a panel's `skin` is its own and its children's.
 
-##### `ext/behaviors/gui/glyph/`
+Menus opened with `menu:Open` load under the scene. While a `modal` Gui is shown, the player has no control and the cursor is out.
 
-The `ext::GuiGlyphBehavior` behavior extends the `ext::GuiBehavior` by handling text through glyphs.
+##### The `Gui` rendermode
 
-Currently, this behavior loads glyphs through `TrueType`, and handles the gorey bits of generating an SDF (if requested), combining the glyphs into an atlas, configuring the metadata to utilize the glyph shader, and updating the GUI when the text updates.
+The `Gui` rendermode layer, which the panels (and imgui) render to, is owned by `uf::gui` (`engine/gui/`) for as long as the renderer lives, so a scene needs no manager entity for its GUI to draw.
 
-Like the overall GUI system, most of this is still a bit of a mess from its past iterations.
-
-##### The `Gui` rendermode and the mouse
-
-The `Gui` rendermode layer, which all GUI elements (and imgui) render to, is owned by `uf::gui` (`engine/gui/`) for as long as the renderer lives, so a scene needs no manager entity for its GUI to draw. Menus opened with `menu:Open` load under the scene.
-
-Clickable / hoverable GUI elements don't each listen to the window: one handler gives a click or a hover to the front-most element under the mouse (the nearest `depth`, then the one made last). The console's `gui` lists them, and `gui move|click <x> <y>` sends the window's events.
-
-Besides GUI entities, `uf::gui` draws immediately: `rect`, `text` (a proportional or a monospace SDF font, an outline), `measure` and `clip`, asked for each frame and drawn in that order into the `Gui` rendermode (`gui card` shows a test card). Code that has something to show every frame registers it with `uf::gui::overlay( name, draw )`. The drop-down console (the backquote key) and the frame's cost (F3, or `perf [on|timeline|off]`: frame times, each thread's load, the GPU's time, and the last frame's profiler zones a thread) are drawn this way; while the console is open it has the keyboard (`uf::inputs::focus`), and gameplay reads every key as released.
+`uf::gui` draws immediately: `rect`, `text` (a proportional or a monospace SDF font, an outline), `measure` and `clip`, asked for each frame and drawn in that order into the `Gui` rendermode (`gui card` shows a test card). Code that has something to show every frame registers it with `uf::gui::overlay( name, draw )`. The drop-down console (the backquote key) and the frame's cost (F3, or `perf [on|timeline|off]`: frame times, each thread's load, the GPU's time, and the last frame's profiler zones a thread) are drawn this way; while the console is open it has the keyboard (`uf::inputs::focus`), and gameplay reads every key as released.
 
 #### `ext/behavior/light/`
 

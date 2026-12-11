@@ -7,7 +7,7 @@
 
 namespace uf {
 	namespace gui {
-		// the "Gui" render mode lives as long as the renderer: every scene draws its Gui entities, imgui and overlays into it
+		// the "Gui" render mode lives as long as the renderer: the panels, imgui and overlays are drawn into it
 		void UF_API initialize();
 		void UF_API tick();
 		void UF_API terminate();
@@ -19,12 +19,17 @@ namespace uf {
 			pod::Vector4f color = { 1, 1, 1, 1 };
 			bool mono = false; // the monospace font
 			float outline = 0.0f; // a dark edge, 0 to 1
+			int font = -1; // a face (uf::gui::font), -1: the proportional or the monospace one
 		};
+		// a font in data/fonts by its file, a face to draw in (Style::font); -1: no such file
+		int UF_API font( const uf::stl::string& file );
 		// what a Gui pixel is of the screen's (1.33 lays a 1440 high screen out as a 1080 one, its text made at the size it is drawn): engine.gui.scale, a number or "auto" (the height over 1080), or `gui scale`
 		float UF_API scale();
 		void UF_API scale( float ); // 0: auto
 		pod::Vector2f UF_API screen(); // in Gui pixels
 		void UF_API rect( const pod::Vector4f& box, const pod::Vector4f& color ); // x, y, w, h
+		// with round corners (their radius), or its edge alone (`width` > 0)
+		void UF_API rounded( const pod::Vector4f& box, const pod::Vector4f& color, float radius, float width = 0.0f );
 		void UF_API quad( const pod::Vector2f& a, const pod::Vector2f& b, const pod::Vector2f& c, const pod::Vector2f& d, const pod::Vector4f& color ); // its corners in order, not clipped
 		void UF_API line( const pod::Vector2f& a, const pod::Vector2f& b, float width, const pod::Vector4f& color );
 		// from its top-left; returns the size it took
@@ -34,13 +39,11 @@ namespace uf {
 		// what is drawn after is cut to the box, until unclip
 		void UF_API clip( const pod::Vector4f& box );
 		void UF_API unclip();
+		pod::Vector4f UF_API clipping(); // what is cut to now (w < 0: nothing)
 		// the frame's draws into the Gui pass (the end of the scene's tick)
 		void UF_API flush();
 		// a function that draws each frame (under the perf overlay and the console), by name; an empty one takes it away
 		void UF_API overlay( const uf::stl::string& name, const std::function<void()>& draw );
-
-		// the console's `gui`: `gui card [seconds]` draws a test card; the rest goes to this (the widgets: ext/gui)
-		void UF_API setConsole( const std::function<uf::stl::string( const uf::stl::vector<uf::stl::string>& )>& handler );
 
 		// the drop-down console (the backquote key): it has the keyboard while it is open
 		namespace console {

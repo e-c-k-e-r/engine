@@ -24,7 +24,8 @@ namespace ext {
 			bool walk = false;
 			bool use = false;
 			bool noclipToggle = false;
-			bool menuToggle = false;
+			bool menuToggle = false; // its key pressed this frame
+			bool menuHeld = false; // its key down (seen out of control too)
 
 			float magnitude = 1.0f;
 		);
