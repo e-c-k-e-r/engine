@@ -94,6 +94,8 @@ namespace ext {
 		uf::stl::vector<RenderMode*> UF_API getRenderModes( const uf::stl::string&, bool = true );
 		uf::stl::vector<RenderMode*> UF_API getRenderModes( const uf::stl::vector<uf::stl::string>&, bool = true );
 		void UF_API removeRenderMode( RenderMode*, bool = true );
+		// out of what is drawn and found by name, not destroyed: one freed later (an unloaded scene's: the GC frees it a frame on, after the next scene's is made)
+		void UF_API unregisterRenderMode( RenderMode* );
 		RenderMode* UF_API getCurrentRenderMode();
 		RenderMode* UF_API getCurrentRenderMode( uf::thread::id_t );
 		void UF_API setCurrentRenderMode( RenderMode* renderMode );

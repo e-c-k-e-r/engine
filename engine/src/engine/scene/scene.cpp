@@ -283,6 +283,8 @@ uf::Scene& uf::scene::loadScene( const uf::stl::string& name, const uf::Serializ
 void uf::scene::unloadScene() {
 	uf::Scene* current = uf::scene::scenes.back();
 	current->queueDeletion();
+	// its render mode is not drawn from now (it is destroyed when the scene is freed, a frame on): the next scene makes its own, and finds none
+	if ( current->hasComponent<uf::renderer::DeferredRenderMode>() ) uf::renderer::unregisterRenderMode( &current->getComponent<uf::renderer::DeferredRenderMode>() );
 
 	{
 		auto& metadataScene = current->getComponent<uf::SceneBehavior::Metadata>();

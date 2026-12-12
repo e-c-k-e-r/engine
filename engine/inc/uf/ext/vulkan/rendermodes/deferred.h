@@ -7,6 +7,14 @@ namespace ext {
 	namespace vulkan {
 		struct UF_API DeferredRenderMode : public ext::vulkan::RenderMode {
 			RenderTarget forwardRenderTarget;
+			// its post passes' own (two modes are alive while a scene's waits to be freed and the next scene's is made): the depth pyramid's counter, the bloom's and the DOF's mip views, the DOF's focus
+			struct Postprocess {
+				ext::vulkan::Buffer atomicCounter;
+				uf::stl::vector<VkImageView> views;
+				uf::stl::vector<VkImageView> viewsUp;
+				ext::vulkan::Buffer focus; // the DOF's: the distance that is in focus
+			};
+			struct { Postprocess depthPyramid, bloom, dof; } postprocesses;
 			
 			virtual const uf::stl::string getType() const;
 

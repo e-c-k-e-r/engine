@@ -35,12 +35,6 @@
 
 namespace {
 	namespace postprocesses {
-		struct {
-			ext::vulkan::Buffer atomicCounter;
-			uf::stl::vector<VkImageView> views;
-			uf::stl::vector<VkImageView> viewsUp;
-			ext::vulkan::Buffer focus; // the DOF's: the distance that is in focus
-		} depthPyramid, bloom, dof;
 		// levels the bloom and dof upsamples go through, the coarsest isn't stepped
 		constexpr uint32_t BLOOM_LEVELS = 16, DOF_LEVELS = 8, UP_FINAL = 255, UP_DOWN = 128;
 	}
@@ -564,8 +558,8 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			// focus distance: a float made by the pass before the downsample, read by the downsample and upsample
 			{
 				const float zeros[4] = {};
-				::postprocesses::dof.focus.initialize( (const void*) zeros, sizeof(zeros), uf::renderer::enums::Buffer::STORAGE );
-				shader.aliasBuffer("dofFocus", ::postprocesses::dof.focus);
+				this->postprocesses.dof.focus.initialize( (const void*) zeros, sizeof(zeros), uf::renderer::enums::Buffer::STORAGE );
+				shader.aliasBuffer("dofFocus", this->postprocesses.dof.focus);
 			}
 		}
 
@@ -586,7 +580,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 				auto& ubo = shaderDown.getUniformBuffer("UBO");
 
 				shader.aliasBuffer("ubo", ubo);
-				shader.aliasBuffer("dofFocus", ::postprocesses::dof.focus);
+				shader.aliasBuffer("dofFocus", this->postprocesses.dof.focus);
 			}
 		}
 
@@ -605,7 +599,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 				auto& ubo = shaderDown.getUniformBuffer("UBO");
 
 				shader.aliasBuffer("ubo", ubo);
-				shader.aliasBuffer("dofFocus", ::postprocesses::dof.focus);
+				shader.aliasBuffer("dofFocus", this->postprocesses.dof.focus);
 			}
 		}
 
@@ -618,8 +612,8 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
 
 			// atomic counter buffer
-			::postprocesses::depthPyramid.atomicCounter.initialize( (const void*) nullptr, sizeof(::AtomicCounter) * 1, uf::renderer::enums::Buffer::STORAGE | VK_BUFFER_USAGE_TRANSFER_DST_BIT  );
-			shader.aliasBuffer("atomicCounterDepth", ::postprocesses::depthPyramid.atomicCounter);
+			this->postprocesses.depthPyramid.atomicCounter.initialize( (const void*) nullptr, sizeof(::AtomicCounter) * 1, uf::renderer::enums::Buffer::STORAGE | VK_BUFFER_USAGE_TRANSFER_DST_BIT  );
+			shader.aliasBuffer("atomicCounterDepth", this->postprocesses.depthPyramid.atomicCounter);
 		}
 
 		// the post passes: the renderer's, then the scene's
@@ -734,7 +728,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 						
 			ext::vulkan::Texture2D source;
 			source.aliasAttachment( this->getAttachment("scratch") );
-			::buildMippedViews( shader, source, ::postprocesses::bloom.views, mips );
+			::buildMippedViews( shader, source, this->postprocesses.bloom.views, mips );
 		}
 
 		if ( settings::pipelines::bloom ) {
@@ -748,7 +742,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 
 			ext::vulkan::Texture2D source;
 			source.aliasAttachment( this->getAttachment("scratch") );
-			::buildMippedViews( shader, source, ::postprocesses::bloom.viewsUp, mips );
+			::buildMippedViews( shader, source, this->postprocesses.bloom.viewsUp, mips );
 		}
 
 		if ( settings::pipelines::dof ) {
@@ -762,7 +756,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 						
 			ext::vulkan::Texture2D source;
 			source.aliasAttachment( this->getAttachment("scratch") );
-			::buildMippedViews( shader, source, ::postprocesses::dof.views, mips );
+			::buildMippedViews( shader, source, this->postprocesses.dof.views, mips );
 		}
 
 		if ( settings::pipelines::dof ) {
@@ -776,7 +770,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 
 			ext::vulkan::Texture2D source;
 			source.aliasAttachment( this->getAttachment("scratch") );
-			::buildMippedViews( shader, source, ::postprocesses::dof.viewsUp, mips );
+			::buildMippedViews( shader, source, this->postprocesses.dof.viewsUp, mips );
 		}
 
 		if ( settings::pipelines::occlusion ) {
@@ -796,7 +790,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 			ext::vulkan::Texture2D& source = storage.buffers.depthPyramid;
 			source.sampler.descriptor.reduction.enabled = true;
 			source.sampler.descriptor.reduction.mode = VK_SAMPLER_REDUCTION_MODE_MIN;
-			::buildMippedViews( shader, source, ::postprocesses::depthPyramid.views, mips );
+			::buildMippedViews( shader, source, this->postprocesses.depthPyramid.views, mips );
 		}
 	}
 
@@ -1099,10 +1093,10 @@ void ext::vulkan::DeferredRenderMode::destroy() {
 	forwardRenderTarget.destroy();
 
 	// cleanup
-	::postprocesses::depthPyramid.atomicCounter.destroy(false);
-	::postprocesses::dof.focus.destroy(false);
+	this->postprocesses.depthPyramid.atomicCounter.destroy(false);
+	this->postprocesses.dof.focus.destroy(false);
 
-	for ( auto* views : { &::postprocesses::bloom.viewsUp, &::postprocesses::dof.viewsUp } ) {
+	for ( auto* views : { &this->postprocesses.bloom.viewsUp, &this->postprocesses.dof.viewsUp } ) {
 		for ( auto& view : *views ) {
 			vkDestroyImageView(device->logicalDevice, view, nullptr);
 			VK_UNREGISTER_HANDLE(view);
@@ -1110,26 +1104,26 @@ void ext::vulkan::DeferredRenderMode::destroy() {
 		views->clear();
 	}
 
-	for ( auto& view : ::postprocesses::bloom.views ) {
+	for ( auto& view : this->postprocesses.bloom.views ) {
 
 		vkDestroyImageView(device->logicalDevice, view, nullptr);
 		VK_UNREGISTER_HANDLE(view);
 	}
-	::postprocesses::bloom.views.clear();
+	this->postprocesses.bloom.views.clear();
 
-	for ( auto& view : ::postprocesses::dof.views ) {
-
-		vkDestroyImageView(device->logicalDevice, view, nullptr);
-		VK_UNREGISTER_HANDLE(view);
-	}
-	::postprocesses::dof.views.clear();
-
-	for ( auto& view : ::postprocesses::depthPyramid.views ) {
+	for ( auto& view : this->postprocesses.dof.views ) {
 
 		vkDestroyImageView(device->logicalDevice, view, nullptr);
 		VK_UNREGISTER_HANDLE(view);
 	}
-	::postprocesses::depthPyramid.views.clear();
+	this->postprocesses.dof.views.clear();
+
+	for ( auto& view : this->postprocesses.depthPyramid.views ) {
+
+		vkDestroyImageView(device->logicalDevice, view, nullptr);
+		VK_UNREGISTER_HANDLE(view);
+	}
+	this->postprocesses.depthPyramid.views.clear();
 	
 	ext::vulkan::RenderMode::destroy();
 }
@@ -1539,7 +1533,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				descriptor.subpass = 0;
 
 				// reset counter buffer
-				vkCmdFillBuffer(commandBuffer, ::postprocesses::depthPyramid.atomicCounter.buffer, 0, 4, 0);
+				vkCmdFillBuffer(commandBuffer, this->postprocesses.depthPyramid.atomicCounter.buffer, 0, 4, 0);
 				VkMemoryBarrier counterBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
 				counterBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
 				counterBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;

@@ -381,14 +381,18 @@ uf::stl::vector<ext::vulkan::RenderMode*> ext::vulkan::getRenderModes( const uf:
 #endif
 	return targets;
 }
+void ext::vulkan::unregisterRenderMode( ext::vulkan::RenderMode* mode ) {
+	if ( !mode ) return;
+	renderModes.erase( std::remove( renderModes.begin(), renderModes.end(), mode ), renderModes.end() );
+	auto named = renderModesMap.find( mode->getName() );
+	if ( named != renderModesMap.end() && named->second == mode ) renderModesMap.erase( named ); // (the name may be another's by now)
+	ext::vulkan::states::rebuild = true;
+}
 void ext::vulkan::removeRenderMode( ext::vulkan::RenderMode* mode, bool free ) {
 	if ( !mode ) return;
-	uf::stl::string name = mode->getName();
-	renderModes.erase( std::remove( renderModes.begin(), renderModes.end(), mode ), renderModes.end() );
-	renderModesMap.erase( name );
+	unregisterRenderMode( mode );
 	mode->destroy();
 	if ( free ) delete mode;
-	ext::vulkan::states::rebuild = true;
 }
 ext::vulkan::RenderMode* ext::vulkan::getCurrentRenderMode() {
 	return getCurrentRenderMode( uf::thread::current_id() );
