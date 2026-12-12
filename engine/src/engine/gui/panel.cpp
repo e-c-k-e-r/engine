@@ -13,6 +13,18 @@ namespace {
 	uf::stl::unordered_map<uint32_t, uf::gui::Panel*> byId;
 	std::mutex rootsMutex;
 	uf::stl::vector<uf::gui::Root*> attached;
+	uint64_t frameNo = 0, typingSince = 0;
+
+	// its measure at a width, once a layout (what it holds and says does not change while it is laid out; outside one, measured each time)
+	uint64_t pass = 0; // the layout's, 0: none
+	uint64_t passes = 0;
+	pod::Vector2f measured( const uf::gui::Panel& p, float width ) {
+		if ( !::pass ) return p.measure( width );
+		for ( auto& m : p.measuredNow ) if ( m.frame == ::pass && m.width == width ) return m.out;
+		auto& m = p.measuredNow[0].frame != ::pass ? p.measuredNow[0] : p.measuredNow[1].frame != ::pass ? p.measuredNow[1] : p.measuredNow[0];
+		m.out = p.measure( width ); m.frame = ::pass; m.width = width;
+		return m.out;
+	}
 
 	// the size a panel takes in a box it is put in where it says nothing: what it holds needs (`fit`), or all of it
 	pod::Vector2f sizeIn( const uf::gui::Panel& p, const pod::Vector2f& inside ) {
@@ -20,20 +32,20 @@ namespace {
 		pod::Vector2f s = { p.size.x + p.part.x * inside.x, p.size.y + p.part.y * inside.y };
 		const float padW = p.padding.x + p.padding.z, padH = p.padding.y + p.padding.w;
 		if ( p.aspect > 0.0f && saysW != saysH ) return saysW ? pod::Vector2f{ s.x, s.x / p.aspect } : pod::Vector2f{ s.y * p.aspect, s.y };
-		if ( !saysW ) s.x = p.fit ? p.measure( 0.0f ).x + padW : inside.x;
-		if ( !saysH ) s.y = p.fit ? p.measure( std::max( 0.0f, s.x - padW ) ).y + padH : inside.y;
+		if ( !saysW ) s.x = p.fit ? ::measured( p, 0.0f ).x + padW : inside.x;
+		if ( !saysH ) s.y = p.fit ? ::measured( p, std::max( 0.0f, s.x - padW ) ).y + padH : inside.y;
 		return s;
 	}
 	// along an edge, the size across it is given: the other is the panel's, or what it holds needs
 	float heightAt( const uf::gui::Panel& p, float width, float insideH ) {
 		if ( p.size.y != 0.0f || p.part.y != 0.0f ) return p.size.y + p.part.y * insideH;
 		if ( p.aspect > 0.0f ) return width / p.aspect;
-		return p.measure( std::max( 0.0f, width - p.padding.x - p.padding.z ) ).y + p.padding.y + p.padding.w;
+		return ::measured( p, std::max( 0.0f, width - p.padding.x - p.padding.z ) ).y + p.padding.y + p.padding.w;
 	}
 	float widthAt( const uf::gui::Panel& p, float insideW, float height = 0.0f ) {
 		if ( p.size.x != 0.0f || p.part.x != 0.0f ) return p.size.x + p.part.x * insideW;
 		if ( p.aspect > 0.0f && height > 0.0f ) return height * p.aspect;
-		return p.measure( 0.0f ).x + p.padding.x + p.padding.z;
+		return ::measured( p, 0.0f ).x + p.padding.x + p.padding.z;
 	}
 	void place( uf::gui::Panel& p, const pod::Vector4f& box ) {
 		p.box = box;
@@ -79,7 +91,9 @@ namespace {
 				case uf::gui::Dock::BOTTOM: {
 					const float w = std::max( 0.0f, rest.z - mw ), h = heightAt( *c, w, inside.w );
 					const float at = c->dock == uf::gui::Dock::TOP ? rest.y + m.y : rest.y + rest.w - m.w - h;
-					place( *c, { rest.x + m.x, at, w, h } );
+					// (scrolled out of its view: where it is, not what is in it; it is not drawn or found by the mouse, a tree of thousands of rows)
+					if ( p.scroll && ( at + h < p.view.y - h || at > p.view.y + p.view.w + h ) ) c->box = { rest.x + m.x, at, w, h };
+					else place( *c, { rest.x + m.x, at, w, h } );
 					if ( c->dock == uf::gui::Dock::TOP ) rest.y += h + mh;
 					rest.w = std::max( 0.0f, rest.w - h - mh );
 				} break;
@@ -190,7 +204,6 @@ namespace {
 	bool hoveringNow = false;
 	// the keyboard's field
 	uint32_t typingId = 0;
-	uint64_t frameNo = 0, typingSince = 0;
 	uf::gui::Root* rootOf( uf::gui::Panel* panel ) {
 		while ( panel && panel->parent ) panel = panel->parent;
 		for ( auto* root : ::attached ) if ( root->panel == panel ) return root;
@@ -539,6 +552,9 @@ uf::gui::Panel* uf::gui::find( uint32_t id ) {
 }
 
 void uf::gui::layout( Panel& panel, const pod::Vector4f& inside ) {
+	const uint64_t outer = ::pass; // (one laid out from within another's: its own pass)
+	::pass = ++::passes;
+	struct Done { uint64_t was; ~Done() { ::pass = was; } } done{ outer };
 	const auto s = ::sizeIn( panel, { inside.z, inside.w } );
 	::place( panel, { inside.x + panel.anchor.x * inside.z + panel.position.x - panel.pivot.x * s.x, inside.y + panel.anchor.y * inside.w + panel.position.y - panel.pivot.y * s.y, s.x, s.y } );
 }

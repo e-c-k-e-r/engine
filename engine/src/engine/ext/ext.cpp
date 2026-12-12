@@ -971,7 +971,7 @@ void UF_API uf::tick() {
 		ext::discord::tick();
 	}
 #endif
-	uf::editor::tick();
+	{ UF_PROFILE_ZONE("editor tick"); uf::editor::tick(); }
 	
 	// what was taken out is freed (always: without it nothing is, and freeing at once frees what a frame still draws)
 	TIMER( ::config.engine.gc.every ) {

@@ -436,12 +436,15 @@ namespace {
 		for ( auto& e : edges ) uf::debug::drawLine( c[e[0]], c[e[1]], colour );
 	}
 	// a cross the same size on screen wherever it is
-	void cross( const pod::Vector3f& at, float pixels, const pod::Vector4f& colour ) {
-		const auto eye = uf::editor::transformOf( ::orbit ).position;
-		const float size = pixels * 2.0f * std::tan( ::lens.fov * 0.5f ) * uf::vector::norm( at - eye ) / ::viewport().y;
+	// a cross `size` long in the world
+	void crossOf( const pod::Vector3f& at, float size, const pod::Vector4f& colour ) {
 		uf::debug::drawLine( at - pod::Vector3f{ size, 0, 0 }, at + pod::Vector3f{ size, 0, 0 }, colour );
 		uf::debug::drawLine( at - pod::Vector3f{ 0, size, 0 }, at + pod::Vector3f{ 0, size, 0 }, colour );
 		uf::debug::drawLine( at - pod::Vector3f{ 0, 0, size }, at + pod::Vector3f{ 0, 0, size }, colour );
+	}
+	void cross( const pod::Vector3f& at, float pixels, const pod::Vector4f& colour ) {
+		const auto eye = uf::editor::transformOf( ::orbit ).position;
+		::crossOf( at, pixels * 2.0f * std::tan( ::lens.fov * 0.5f ) * uf::vector::norm( at - eye ) / ::viewport().y, colour );
 	}
 	// a box in a transform's space: its corners turned, scaled and put where it is
 	void turnedBox( const pod::AABB& local, const pod::Transform<>& t, const pod::Vector4f& colour ) {
@@ -593,8 +596,13 @@ namespace {
 	void marks() {
 		const pod::Vector4f orange = { 1.0f, 0.55f, 0.1f, 1 };
 		auto* chosen = ::selection();
+		// (the eye's once, not a mark's; one off the screen or behind it is not drawn: a scene of thousands)
+		const auto view = ::view();
 		::bodiless( [&]( uf::Object& object, const pod::Vector3f& position ) {
-			if ( &object != chosen ) ::cross( position, 5.0f, { 0.6f, 0.6f, 0.65f, 1 } );
+			if ( &object == chosen ) return;
+			const auto at = view.project( position );
+			if ( at.z <= 0.0f || at.x < -8.0f || at.y < -8.0f || at.x > view.size.x + 8.0f || at.y > view.size.y + 8.0f ) return;
+			::crossOf( position, 5.0f * view.pixel( position ), { 0.6f, 0.6f, 0.65f, 1 } );
 		});
 		::outlined = ::outline( chosen );
 		if ( !chosen ) return;

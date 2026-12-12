@@ -129,6 +129,8 @@ namespace uf {
 			bool pressed = false;
 			bool selected = false; // by the keys
 			pod::Vector4f drawn = {}; // where it was drawn (scaled), what the mouse is tested against
+			// what it measured to in this layout, at a width: laying out asks it more than once (a tree of thousands of nodes)
+			mutable struct { uint64_t frame = 0; float width = -1.0f; pod::Vector2f out = {}; } measuredNow[2]; // (`frame`: the layout's; two widths: a scroll's passes ask at its own and at none)
 
 			uf::stl::unordered_map<uf::stl::string, uf::stl::vector<handler_t>> handlers;
 			ext::json::Value events; // a definition's, by event: hooks to call on its root's entity
