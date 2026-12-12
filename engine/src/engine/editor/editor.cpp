@@ -1732,7 +1732,10 @@ void uf::editor::initialize() {
 			auto position = uf::transform::flatten( entity->getComponent<pod::Transform<>>() ).position;
 			if ( entity->hasComponent<pod::PhysicsBody>() ) { const auto bounds = impl::computeAABB( entity->getComponent<pod::PhysicsBody>() ); position = ( bounds.min + bounds.max ) * 0.5f; }
 			auto& camera = ::entity->getComponent<uf::Camera>();
-			const auto clip = uf::matrix::multiply( uf::matrix::multiply( camera.getProjection(), camera.getView() ), pod::Vector4f{ position.x, position.y, position.z, 1.0f }, true );
+			auto clip = uf::matrix::multiply( uf::matrix::multiply( camera.getProjection(), camera.getView() ), pod::Vector4f{ position.x, position.y, position.z, 1.0f }, true );
+		#if !UF_USE_VULKAN
+			clip.y = -clip.y; // (clip space's y is down on Vulkan, up on GL: uf::matrix::perspective)
+		#endif
 			const auto size = ::viewport();
 			return FMT_FORMAT( "at {} {} ndc {:.3f} {:.3f} depth {:.4f}", (int) ( ( clip.x + 1.0f ) * 0.5f * size.x ), (int) ( ( clip.y + 1.0f ) * 0.5f * size.y ), clip.x, clip.y, clip.z );
 		}

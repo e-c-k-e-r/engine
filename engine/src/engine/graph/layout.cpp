@@ -309,7 +309,6 @@ bool graphdetail::sendLayout( pod::Graph::Storage& storage, Layout& layout ) {
 }
 
 void graphdetail::sendIndirect( pod::Graph::Storage& storage, Layout& layout ) {
-#if UF_USE_VULKAN
 	for ( const uint32_t place : layout.sendIndirect ) {
 		if ( place >= storage.primitives.keys.size() ) continue;
 		const auto& key = storage.primitives.keys[place];
@@ -328,11 +327,16 @@ void graphdetail::sendIndirect( pod::Graph::Storage& storage, Layout& layout ) {
 			if ( !entity.hasComponent<uf::renderer::Graphic>() ) continue;
 			if ( !done.insert( &entity ).second ) continue;
 			auto& graphic = entity.getComponent<uf::renderer::Graphic>();
+		#if UF_USE_VULKAN
 			graphic.updateBuffer( (const void*) attribute.pointer, attribute.length, graphic.metadata.buffers["indirect[" + attribute.descriptor.name + "]"] );
+		#else
+			// GL draws from the mesh's own arrays (which may have moved) and makes its draws of them when it records: pointed at them, recorded again
+			graphic.updateMesh( mesh );
+			uf::renderer::states::rebuild = true;
+		#endif
 		}
 	}
 	uf::profile::count( "graph indirect sent", int64_t( layout.sendIndirect.size() ) );
-#endif
 	layout.sendIndirect.clear();
 }
 

@@ -351,6 +351,8 @@ void ext::opengl::CommandBuffer::submit() {
 	mutex->lock();
 
 	//::shadowState.invalidate();
+	// a texture made or deleted since (by its own binds, then 0) leaves GL's binding not what was last bound here: not known, bound again by the next draw
+	::shadowState.boundTexture0 = ::shadowState.boundTexture1 = ~(GLuint) 0;
 	::patch_commands( infos );
 
 	for ( auto& info : infos ) {
@@ -452,42 +454,35 @@ void ext::opengl::CommandBuffer::drawIndexed( const ext::opengl::CommandBuffer::
 		::shadowState.projectionDirty = false;
 	}
 
-	bool needsBlend = drawInfo.blend.modeAlpha > 0;
-	// this might not be necessary
+	// as the shaders do: a mask (2) is cut at its cutoff and drawn opaque, a blend (1) is blended and only what is clear is cut, emissive (3) is opaque
+	const int32_t alphaMode = drawInfo.blend.modeAlpha;
+	const bool needsBlend = alphaMode == 1;
+	const bool needsTest = alphaMode == 1 || alphaMode == 2;
+	const float alphaCutoff = alphaMode == 2 ? std::abs( drawInfo.blend.alphaCutoff ) : 0.0001f;
+
+	if ( needsTest ) {
+		if ( !::shadowState.alphaTestEnabled ) {
+			GL_ERROR_CHECK(glEnable(GL_ALPHA_TEST));
+			::shadowState.alphaTestEnabled = true;
+		}
+		if ( ::shadowState.alphaCutoff != alphaCutoff ) {
+			GL_ERROR_CHECK(glAlphaFunc(GL_GREATER, alphaCutoff));
+			::shadowState.alphaCutoff = alphaCutoff;
+		}
+	} else if ( ::shadowState.alphaTestEnabled ) {
+		GL_ERROR_CHECK(glDisable(GL_ALPHA_TEST));
+		::shadowState.alphaTestEnabled = false;
+	}
 
 	if ( needsBlend ) {
-		if ( drawInfo.blend.modeAlpha > 0 ) {
-			if ( !::shadowState.alphaTestEnabled ) {
-				GL_ERROR_CHECK(glEnable(GL_ALPHA_TEST));
-				::shadowState.alphaTestEnabled = true;
-			}
-			if ( ::shadowState.alphaCutoff != drawInfo.blend.alphaCutoff ) {
-				GL_ERROR_CHECK(glAlphaFunc(GL_GREATER, drawInfo.blend.alphaCutoff));
-				::shadowState.alphaCutoff = drawInfo.blend.alphaCutoff;
-			}
-		} else {
-			if ( ::shadowState.alphaTestEnabled ) {
-				GL_ERROR_CHECK(glDisable(GL_ALPHA_TEST));
-				::shadowState.alphaTestEnabled = false;
-			}
-		}
-
 		if ( !::shadowState.blendEnabled ) {
 			GL_ERROR_CHECK(glEnable(GL_BLEND));
 			::shadowState.blendEnabled = true;
 		}
-
 		GL_ERROR_CHECK(glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
-
-	} else {
-		if ( ::shadowState.alphaTestEnabled ) {
-			GL_ERROR_CHECK(glDisable(GL_ALPHA_TEST));
-			::shadowState.alphaTestEnabled = false;
-		}
-		if ( ::shadowState.blendEnabled ) {
-			GL_ERROR_CHECK(glDisable(GL_BLEND));
-			::shadowState.blendEnabled = false;
-		}
+	} else if ( ::shadowState.blendEnabled ) {
+		GL_ERROR_CHECK(glDisable(GL_BLEND));
+		::shadowState.blendEnabled = false;
 	}
 
 	if ( drawInfo.descriptor.cullMode != GL_NONE ) {

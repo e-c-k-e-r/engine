@@ -272,10 +272,20 @@ bool ext::opengl::Graphic::updateMesh( uf::Mesh& mesh ) {
 	// ensure our descriptors are proper
 	mesh.updateDescriptor();
 
+	// its draws are made of the mesh's own arrays when it is recorded (pointers and counts): moved or of another count, recorded again
+	auto instance = mesh.instance;
+	if ( instance.count == 0 && instance.attributes.empty() ) instance.count = 1;
+	const auto same = []( const uf::Mesh::Input& a, const uf::Mesh::Input& b ) {
+		if ( a.count != b.count || a.first != b.first || a.attributes.size() != b.attributes.size() ) return false;
+		for ( size_t i = 0; i < a.attributes.size(); ++i ) if ( a.attributes[i].pointer != b.attributes[i].pointer || a.attributes[i].length != b.attributes[i].length ) return false;
+		return true;
+	};
+	const bool moved = !same( descriptor.inputs.vertex, mesh.vertex ) || !same( descriptor.inputs.index, mesh.index ) || !same( descriptor.inputs.instance, instance ) || !same( descriptor.inputs.indirect, mesh.indirect );
+
 	// copy descriptors
 	descriptor.inputs.vertex = mesh.vertex;
 	descriptor.inputs.index = mesh.index;
-	descriptor.inputs.instance = mesh.instance;
+	descriptor.inputs.instance = instance;
 	descriptor.inputs.indirect = mesh.indirect;
 
 	// create buffer if not set and requested
@@ -310,10 +320,7 @@ bool ext::opengl::Graphic::updateMesh( uf::Mesh& mesh ) {
 	PARSE_INPUT_UPDATE(indirect, uf::renderer::enums::Buffer::INDIRECT)
 	*/
 
-	if ( mesh.instance.count == 0 && mesh.instance.attributes.empty() ) {
-		descriptor.inputs.instance.count = 1;
-	}
-	return rebuild;
+	return rebuild || moved;
 }
 bool ext::opengl::Graphic::hasPipeline( const GraphicDescriptor& descriptor ) const {
 	return pipelines.count( descriptor.hash() ) > 0;

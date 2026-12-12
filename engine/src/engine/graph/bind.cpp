@@ -493,7 +493,6 @@ namespace graphdetail {
 		#endif
 	}
 
-#if UF_USE_VULKAN
 	static uf::renderer::Buffer* storageBufferNamed( pod::Graph::Storage& storage, const uf::stl::string& name ) {
 		auto& b = storage.buffers;
 		if ( name == "camera" ) return &b.camera;
@@ -509,9 +508,8 @@ namespace graphdetail {
 		if ( name == "jointPrevious" ) return &b.jointPrevious;
 		return NULL;
 	}
-#endif
+	// a buffer of the storage made again (bigger): what its graphics alias is the new one (Vulkan writes their sets again, GL records them again)
 	bool rebindBuffers( pod::Graph::Storage& storage ) {
-	#if UF_USE_VULKAN
 		auto& layout = layoutOf( storage );
 		auto& b = storage.buffers;
 		const uf::renderer::Buffer* tracked[] = { &b.camera, &b.time, &b.drawCommands, &b.instance, &b.addresses, &b.object, &b.material, &b.texture, &b.light, &b.joint, &b.jointPrevious };
@@ -534,14 +532,13 @@ namespace graphdetail {
 			}
 			if ( !changed ) continue;
 			++graphics;
+		#if UF_USE_VULKAN
 			written += graphic.updateAllDescriptorSets();
+		#endif
 		}
 		uf::profile::count( "graph graphics bound to buffers made again", int64_t( graphics ) );
 		uf::profile::count( "graph descriptor sets written", int64_t( written ) );
 		return !first;
-	#else
-		return false;
-	#endif
 	}
 	void bindAddresses( pod::Graph& graph, uf::renderer::Graphic& graphic, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives ) {
 	#if UF_USE_VULKAN

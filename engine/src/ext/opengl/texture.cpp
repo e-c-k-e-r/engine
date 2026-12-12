@@ -228,6 +228,14 @@ void ext::opengl::Texture::fromBuffers(
 	device.activateContext();
 	GL_MUTEX_LOCK();
 	GL_ERROR_CHECK(glGenTextures(1, &image));
+#if UF_USE_OPENGL_FIXED_FUNCTION
+	// fixed function has 2D textures only (the other view types are no GL targets): a cube (an envmap) is named, so it reads as made, and never filled
+	if ( viewType != enums::Image::VIEW_TYPE_2D ) {
+		GL_MUTEX_UNLOCK();
+		this->updateDescriptors();
+		return;
+	}
+#endif
 	GL_ERROR_CHECK(glBindTexture(viewType, image));
 	GL_ERROR_CHECK(glTexParameteri(viewType, GL_TEXTURE_MIN_FILTER, sampler.descriptor.filter.min));
 	GL_ERROR_CHECK(glTexParameteri(viewType, GL_TEXTURE_MAG_FILTER, sampler.descriptor.filter.mag));
@@ -268,6 +276,9 @@ void ext::opengl::Texture::update( uf::Image& image, uint32_t layer ) {
 	return this->update( (void*) image.getPixelsPtr(), image.getPixels().size(), layer );
 }
 void ext::opengl::Texture::update( void* data, size_t bufferSize, uint32_t layer ) {
+#if UF_USE_OPENGL_FIXED_FUNCTION
+	if ( viewType != enums::Image::VIEW_TYPE_2D ) return;
+#endif
 #if UF_ENV_DREAMCAST || UF_USE_OPENGL_GLDC
 	if ( internalFormat > 0 ) {
 		bool compressed = false;
