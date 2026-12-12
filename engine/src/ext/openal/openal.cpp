@@ -14,10 +14,15 @@ namespace {
 void ext::al::initialize() {
 #if UF_USE_ALUT
 	::device = alcOpenDevice(alcGetString(NULL, ALC_DEFAULT_DEVICE_SPECIFIER));
-	assert(::device);
-
-	::context = alcCreateContext(::device, NULL);
-	assert(::context);
+	if ( ::device ) ::context = alcCreateContext(::device, NULL);
+	// no device to play on (no sound server, no card): the game goes on muted
+	if ( !::context ) {
+		if ( ::device ) alcCloseDevice(::device);
+		::device = NULL;
+		uf::audio::muted = true;
+		UF_MSG_WARNING("AL: no audio device, muted");
+		return;
+	}
 	alcMakeContextCurrent(::context);
 
 	if ( alutInit(NULL, NULL) != AL_TRUE ) {
@@ -27,7 +32,9 @@ void ext::al::initialize() {
 #else
 	::device = alcOpenDevice(NULL);
 	if ( !::device ) {
-		UF_EXCEPTION("{}", ext::al::getError());
+		uf::audio::muted = true;
+		UF_MSG_WARNING("AL: no audio device, muted");
+		return;
 	}
 
 	ALboolean enumeration = alcIsExtensionPresent(NULL, "ALC_ENUMERATION_EXT");

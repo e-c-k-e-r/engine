@@ -90,10 +90,9 @@ void spec::x11::Context::terminate() {
 		XDestroyWindow(m_display, m_window);
 	}
 
-	if (m_display) {
-		XCloseDisplay(m_display);
-		m_display = nullptr;
-	}
+	// a window's context borrows the window's display: only the hidden window's own is closed
+	if (m_display && m_ownsWindow) XCloseDisplay(m_display);
+	m_display = nullptr;
 }
 
 bool spec::x11::Context::makeCurrent() {

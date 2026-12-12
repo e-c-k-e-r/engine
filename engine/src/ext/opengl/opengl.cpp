@@ -85,6 +85,8 @@ uint32_t ext::opengl::states::frameAccumulate = 0;
 bool ext::opengl::states::frameAccumulateReset = false;
 
 namespace {
+	uf::Image* capture = NULL; // screenshot(): the frame being drawn, read before it is swapped in
+
 	uf::stl::vector<ext::opengl::RenderMode*> fetchRenderModes( bool initGraphics = false ) {
 		auto& scene = uf::scene::getCurrentScene(); 
 		auto graph = scene.getGraph();
@@ -373,6 +375,21 @@ void ext::opengl::render(){
 
 	if ( ext::opengl::settings::invariant::waitOnRenderEnd ) synchronize();
 
+#if !UF_USE_OPENGL_GLDC
+	if ( ::capture && device.window ) {
+		auto size = device.window->getSize();
+		if ( size.x > 0 && size.y > 0 ) {
+			pod::Image::container_t pixels( (size_t) size.x * size.y * 4 );
+			glPixelStorei( GL_PACK_ALIGNMENT, 1 );
+			glReadBuffer( GL_BACK );
+			glReadPixels( 0, 0, size.x, size.y, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data() );
+			for ( size_t i = 3; i < pixels.size(); i += 4 ) pixels[i] = 255; // cleared to 0 alpha
+			::capture->loadFromBuffer( pixels, { (uint32_t) size.x, (uint32_t) size.y }, 8, 4, true );
+		}
+		::capture = NULL;
+	}
+#endif
+
 	{
 	#if UF_ENV_DREAMCAST
 		#if UF_USE_OPENGL_GLDC
@@ -435,6 +452,17 @@ void ext::opengl::synchronize( uint8_t flag ) {
 }
 uf::stl::string ext::opengl::allocatorStats(){
 	return "";
+}
+uf::Image ext::opengl::screenshot() {
+	uf::Image image;
+#if !UF_USE_OPENGL_GLDC
+	if ( !device.window ) return image;
+	// a frame drawn now and read before its swap: a window's front buffer is not readable everywhere (Mesa)
+	::capture = &image;
+	ext::opengl::render();
+	::capture = NULL;
+#endif
+	return image;
 }
 ext::opengl::enums::Format::type_t ext::opengl::formatFromString( const uf::stl::string& string ) {
 	uf::stl::unordered_map<uf::stl::string,ext::opengl::enums::Format::type_t> table = {

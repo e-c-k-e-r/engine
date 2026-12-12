@@ -679,9 +679,11 @@ namespace {
 			return FMT_FORMAT( "cleared {} watch(es)", had );
 		});
 
-	#if UF_USE_VULKAN
+	#if UF_USE_VULKAN || ( UF_USE_OPENGL && !UF_USE_OPENGL_GLDC )
 		uf::console::registerCommand( "screenshot", "Saves a screenshot to [path] (default: {io root}/screenshots/{timestamp}.png); `screenshot gui [path]` is the GUI's own layer (the menus, imgui), which the scene's is not", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+		#if UF_USE_VULKAN
 			if ( !uf::renderer::states::initialized ) return "error: renderer not initialized";
+		#endif
 			uf::stl::string filename = trimmed( arguments );
 			const bool guiLayer = filename == "gui" || filename.rfind( "gui ", 0 ) == 0;
 			if ( guiLayer ) filename = trimmed( filename.substr( 3 ) );
@@ -689,6 +691,7 @@ namespace {
 				std::time_t t = std::time( nullptr );
 				filename = FMT_FORMAT( "{}/screenshots/{:%Y-%m-%d_%H-%M-%S}.png", uf::io::root, ::fmt::localtime( t ) );
 			}
+		#if UF_USE_VULKAN
 			// the scene render mode composites out of `output`; with no scene up, the GUI's `color` is what is on screen
 			auto* renderMode = &uf::renderer::getRenderMode( "Deferred", false ); // by type, not name: the scene mode is unnamed
 			size_t attachment = guiLayer ? SIZE_MAX : renderMode->getAttachmentIndex( "output" );
@@ -699,6 +702,11 @@ namespace {
 			}
 			if ( attachment == SIZE_MAX ) return "error: nothing capturable is being rendered";
 			auto image = renderMode->screenshot( attachment );
+		#else
+			// one framebuffer: the GUI's layer is not apart from the scene's
+			auto image = uf::renderer::screenshot();
+			if ( image.getPixels().empty() ) return "error: nothing capturable is being rendered";
+		#endif
 			if ( !image.save( filename ) ) return "error: failed to save screenshot: " + filename;
 			return "screenshot saved: " + filename;
 		});
