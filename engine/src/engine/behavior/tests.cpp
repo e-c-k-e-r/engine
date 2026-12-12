@@ -67,3 +67,18 @@ TEST(Instantiator_UnbindOfAnUnknownNameInsertsNothing, {
 	EXPECT_EQ( uf::instantiator::behaviors->size(), before );
 	EXPECT_EQ( uf::instantiator::behaviors->count( "test:Behaviors.NobodyRegisteredThis" ), 0 );
 })
+
+// a name's type is looked up, not walked to; a type named again is no longer found by its old name
+TEST(Instantiator_NamedTypesAreFoundByName, {
+	pod::NamedTypes<int> types;
+	types.add<BehaviorA>( "a", 1 );
+	types.add<BehaviorB>( "b", 2 );
+	EXPECT_TRUE( types.has( "a" ) && types.has( "b" ) );
+	EXPECT_FALSE( types.has( "c" ) );
+	EXPECT_TRUE( types.getType( "b" ) == TYPE(BehaviorB) );
+	EXPECT_EQ( types.get( "a" ), 1 );
+	types.add<BehaviorA>( "renamed", 3 );
+	EXPECT_TRUE( types.has( "renamed" ) );
+	EXPECT_FALSE( types.has( "a" ) );
+	EXPECT_TRUE( types.getType( "renamed" ) == TYPE(BehaviorA) );
+})

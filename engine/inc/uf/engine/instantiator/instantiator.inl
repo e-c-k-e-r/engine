@@ -2,8 +2,8 @@
 
 template<typename C>
 typename pod::NamedTypes<C>::type_t pod::NamedTypes<C>::getType( const uf::stl::string& name ) {
-	for ( auto pair : names ) if ( pair.second == name ) return pair.first;
-	return getType<void>();
+	auto it = types.find( name );
+	return it != types.end() ? it->second : getType<void>();
 }
 template<typename C>
 template<typename T> typename pod::NamedTypes<C>::type_t pod::NamedTypes<C>::getType() {
@@ -22,7 +22,9 @@ template<typename T> bool pod::NamedTypes<C>::has( bool useNames ) {
 }
 template<typename C>
 template<typename T> void pod::NamedTypes<C>::add( const uf::stl::string& name, const C& c ) {
+	if ( auto was = names.find( getType<T>() ); was != names.end() ) types.erase( was->second ); // (a type named again: its old name is no longer it)
 	names[getType<T>()] = name;
+	types[name] = getType<T>();
 	map[name] = c;
 }
 template<typename C>

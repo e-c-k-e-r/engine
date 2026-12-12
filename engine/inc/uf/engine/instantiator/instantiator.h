@@ -24,6 +24,7 @@ namespace pod {
 		typedef uf::stl::unordered_map<type_t, uf::stl::string> container_t;
 		typedef uf::stl::unordered_map<uf::stl::string, C> map_t;
 		container_t names;
+		uf::stl::unordered_map<uf::stl::string, type_t> types; // names' types (looked up by name was a walk of every type)
 		map_t map;
 
 		type_t getType( const uf::stl::string& name );
