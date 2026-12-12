@@ -52,7 +52,7 @@ The spawn menu (`entities/gui/spawn`) is loaded with the player and shown while 
 
 ##### The `Gui` rendermode
 
-The `Gui` rendermode layer, which the panels (and imgui) render to, is owned by `uf::gui` (`engine/gui/`) for as long as the renderer lives, so a scene needs no manager entity for its GUI to draw.
+The `Gui` rendermode layer, which the panels (an `imgui` one's too) render to, is owned by `uf::gui` (`engine/gui/`) for as long as the renderer lives, so a scene needs no manager entity for its GUI to draw.
 
 `uf::gui` draws immediately: `rect`, `text` (a proportional or a monospace SDF font, an outline), `measure` and `clip`, asked for each frame and drawn in that order into the `Gui` rendermode (`gui card` shows a test card). Code that has something to show every frame registers it with `uf::gui::overlay( name, draw )`. The drop-down console (the backquote key) and the frame's cost (F3, or `perf [on|timeline|off]`: frame times, each thread's load, the GPU's time, and the last frame's profiler zones a thread) are drawn this way; while the console is open it has the keyboard (`uf::inputs::focus`), and gameplay reads every key as released.
 

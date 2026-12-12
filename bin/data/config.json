@@ -341,9 +341,6 @@
 			"vall_e": {
 				"enabled": true
 			},
-			"imgui": {
-				"enabled": false
-			},
 			"fsr": {
 				"enabled": false,
 				"upscale": true,

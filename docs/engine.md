@@ -403,9 +403,9 @@ For the most part, this handles loading a `.gltf` (or `.glb`) and processes it t
 
 Enabled through the `gltf` compile feature flag, and flagged through `UF_USE_GLTF`.
 
-### `engine/ext/imgui/`
+### `Dear ImGui`
 
-This abstracts around the `Dear ImGui` library for a more-in-depth GUI system.
+The library alone, for what only it has: it has no renderer or input of its own here.
 
 The editor's panels, the console and the frame's cost are `uf::gui`'s (its panels and its immediate layer). What only imgui has goes in a `uf::gui::Imgui` panel (`engine/gui/imgui.cpp`): imgui lays it out and the Gui draws it (`uf::gui::triangles`, its font atlas an image made from pixels), so it needs no renderer of its own.
 

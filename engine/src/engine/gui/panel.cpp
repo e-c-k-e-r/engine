@@ -4,7 +4,6 @@
 #include <uf/utils/window/window.h>
 #include <uf/utils/window/payloads.h>
 #include <uf/utils/hook/hook.h>
-#include <uf/ext/imgui/imgui.h>
 
 #include <mutex>
 
@@ -633,9 +632,6 @@ void uf::gui::panels() {
 	// the mouse, to the front-most panel under it (laid out the frame before)
 	pod::Vector2f mouse = {};
 	bool open = ::cursorShown;
-#if UF_USE_IMGUI
-	open = open && !ext::imgui::capturingMouse;
-#endif
 	if ( auto* window = uf::Window::get() ) {
 		const auto at = window->getMousePosition();
 		const auto size = window->getSize();

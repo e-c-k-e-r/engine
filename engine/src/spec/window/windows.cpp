@@ -14,10 +14,6 @@
 #define UF_HOOK_USE_USERDATA 1
 #define UF_HOOK_USE_JSON 0
 
-#if UF_USE_IMGUI
-	#include <uf/ext/imgui/imgui.h> // (imgui is fed the engine's input, not the window's messages)
-#endif
-
 namespace {
 	int windowCount 		= 0;
 	std::wstring className 	= L"uf::Window::Class";
@@ -1210,10 +1206,6 @@ void spec::win32::Window::processEvent(UINT message, WPARAM wParam, LPARAM lPara
 				case WM_XBUTTONDOWN: 	state = -1; break;
 				default: 				state =  0; break; 
 			}
-		#if UF_USE_IMGUI
-			// a press on one of imgui's windows is imgui's, and does not go on to the GUI that is under it
-			if ( state == -1 && ext::imgui::capturingMouse ) break;
-		#endif
 			pod::payloads::windowMouseClick event{
 				{
 					"window:Mouse.Click",

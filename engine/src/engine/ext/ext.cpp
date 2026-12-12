@@ -45,7 +45,6 @@
 #include <uf/ext/lua/lua.h>
 #include <uf/ext/ultralight/ultralight.h>
 #include <uf/ext/ffx/fsr.h>
-#include <uf/ext/imgui/imgui.h>
 #include <uf/engine/editor/editor.h>
 #include <uf/ext/vall_e/vall_e.h>
 #include <uf/ext/volta/volta.h>
@@ -98,7 +97,7 @@ namespace {
 			struct {
 				struct {
 					bool enabled;
-				} ultralight, discord, imgui;
+				} ultralight, discord;
 				struct {
 					bool enabled;
 					std::string model_path = "";
@@ -377,7 +376,6 @@ void UF_API uf::load( ext::json::Value& json ) {
 #endif
 #if UF_USE_IMGUI
 	{
-		::config.engine.ext.imgui.enabled = configEngineExtJson["imgui"]["enabled"].as(::config.engine.ext.imgui.enabled);
 		uf::editor::enabled = uf::config["engine"]["editor"]["enabled"].as(uf::editor::enabled);
 	}
 #endif
@@ -773,11 +771,6 @@ void UF_API uf::initialize() {
 		ext::ultralight::initialize();
 	}
 #endif
-#if UF_USE_IMGUI
-	if ( ::config.engine.ext.imgui.enabled ) {
-	//	ext::imgui::initialize();
-	}
-#endif
 #if UF_USE_VOLTA
 	// after the renderer, so the arena takes what is left
 	if ( ::config.engine.ext.volta.enabled ) {
@@ -981,11 +974,6 @@ void UF_API uf::tick() {
 	}
 #endif
 	uf::editor::tick();
-#if UF_USE_IMGUI
-	if ( ::config.engine.ext.imgui.enabled || uf::editor::editing() ) {
-		ext::imgui::tick();
-	}
-#endif
 	
 	// perform GC on entities
 	if ( ::config.engine.gc.enabled ) {
@@ -1091,9 +1079,6 @@ void UF_API uf::terminate() {
 	ext::volta::terminate();
 #endif
 	uf::editor::terminate();
-#if UF_USE_IMGUI
-	ext::imgui::terminate(); // (made when first used)
-#endif
 #if UF_USE_ULTRALIGHT
 	/* Ultralight-UX */ if ( ::config.engine.ext.ultralight.enabled ) {
 		ext::ultralight::terminate();

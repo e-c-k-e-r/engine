@@ -13,9 +13,6 @@
 #include <fstream>
 #include <atomic>
 
-#if UF_USE_IMGUI
-	#include <uf/ext/imgui/imgui.h>
-#endif
 
 uint32_t ext::opengl::settings::width = 640;
 uint32_t ext::opengl::settings::height = 480;
@@ -370,12 +367,6 @@ void ext::opengl::render(){
 		//uf::graph::render();
 		uf::scene::render();
 		renderMode->render();
-
-		if ( renderMode->getName() == "Gui" ) {
-		#if UF_USE_IMGUI
-			ext::imgui::render();
-		#endif
-		}
 
 		ext::opengl::setCurrentRenderMode(NULL);
 	}
