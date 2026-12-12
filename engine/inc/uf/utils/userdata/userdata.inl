@@ -55,10 +55,7 @@ template<typename T> void uf::userdata::destruct( void* p ) {
 	static_cast<T*>(p)->~T();
 }
 template<typename T> const pod::UserdataTraits& uf::userdata::registerTrait() {
-	auto& trait = uf::userdata::traits[UF_USERDATA_CTTI(T)];
-	trait.name = TYPE_NAME(T);
-	trait.constructor = &uf::userdata::construct<T>;
-	trait.destructor = &uf::userdata::destruct<T>;
+	static const pod::UserdataTraits& trait = uf::userdata::addTrait( UF_USERDATA_CTTI(T), TYPE_NAME(T), &uf::userdata::construct<T>, &uf::userdata::destruct<T> );
 	return trait;
 }
 

@@ -82,7 +82,9 @@ void uf::LuaBehavior::initialize( uf::Object& self ) {
 		if ( !uf::asset::isExpected( payload, uf::asset::Type::LUA ) ) return;
 		if ( !uf::asset::has( payload ) ) uf::asset::load( payload );
 
-		auto script = uf::asset::get<pod::LuaScript>( payload.filename );
+		auto& loaded = uf::asset::get<pod::LuaScript>( payload.filename );
+		if ( !loaded.env.valid() ) ext::lua::script( loaded.file, loaded );
+		auto script = loaded;
 		++this->getComponent<uf::LuaBehavior::Metadata>().scripts;
 		script.env["ent"] = &this->as<uf::Object>();
 		ext::lua::run( script );

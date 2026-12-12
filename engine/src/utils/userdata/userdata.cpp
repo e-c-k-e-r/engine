@@ -3,12 +3,17 @@
 #include <cstdlib> 							// malloc, free
 #include <cstring> 							// memcpy
 #include <uf/utils/memory/memcpy.h>
+#include <mutex>
 
 uf::MemoryPool uf::userdata::memoryPool;
 bool uf::userdata::autoDestruct = true;
 bool uf::userdata::autoValidate = true;
 
 uf::stl::unordered_map<UF_USERDATA_CTTI_TYPE, pod::UserdataTraits> uf::userdata::traits;
+namespace {
+	std::mutex traitsMutex;
+	const pod::UserdataTraits none;
+}
 
 // Constructs a pod::Userdata struct
 pod::Userdata* uf::userdata::create( std::size_t len, const void* data, UF_USERDATA_CTTI_TYPE type ) {
@@ -75,7 +80,19 @@ pod::Userdata* uf::userdata::copy( uf::MemoryPool& requestedMemoryPool, const po
 }
 
 const pod::UserdataTraits& uf::userdata::getTrait( UF_USERDATA_CTTI_TYPE type ) {
-	return uf::userdata::traits[type];
+	std::lock_guard<std::mutex> lock( ::traitsMutex );
+	auto it = uf::userdata::traits.find( type );
+	return it != uf::userdata::traits.end() ? it->second : ::none; // (an element's place outlives the map growing)
+}
+const pod::UserdataTraits& uf::userdata::addTrait( UF_USERDATA_CTTI_TYPE type, const uf::stl::string& name, void (*constructor)(void*, const void*), void (*destructor)(void*) ) {
+	std::lock_guard<std::mutex> lock( ::traitsMutex );
+	auto& trait = uf::userdata::traits[type];
+	if ( !trait.destructor ) {
+		trait.name = name;
+		trait.constructor = constructor;
+		trait.destructor = destructor;
+	}
+	return trait;
 }
 
 uf::stl::string uf::userdata::toBase64( pod::Userdata* userdata ) {

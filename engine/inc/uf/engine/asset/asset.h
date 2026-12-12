@@ -7,6 +7,7 @@
 #include <uf/utils/hook/hook.h>
 #include <uf/utils/memory/unordered_map.h>
 #include <functional>
+#include <mutex>
 
 #include "payload.h"
 
@@ -45,6 +46,7 @@ namespace uf {
 		extern UF_API bool deferQueues;
 		
 		extern UF_API uf::stl::unordered_map<uf::stl::string, uf::asset::userdata_t> map;
+		extern UF_API std::recursive_mutex mutex; // the map's: the async thread loads into it while the main thread reads it
 
 		extern UF_API uf::Serializer metadata;
 	
@@ -82,6 +84,7 @@ namespace uf {
 
 		template<typename T>
 		T& get( const uf::stl::string& url ) {
+			std::lock_guard<std::recursive_mutex> lock( uf::asset::mutex );
 			if ( !uf::asset::has( url ) ) {
 				uf::asset::map[url] = uf::pointeredUserdata::create<T>();
 			}
@@ -95,11 +98,13 @@ namespace uf {
 
 		template<typename T>
 		T& add( const uf::stl::string& url ) {
+			std::lock_guard<std::recursive_mutex> lock( uf::asset::mutex );
 			uf::asset::map[url] = uf::pointeredUserdata::create<T>();
 			return uf::asset::get<T>( url );
 		}
 		template<typename T>
 		T& add( const uf::stl::string& url, const T& copy ) {
+			std::lock_guard<std::recursive_mutex> lock( uf::asset::mutex );
 			uf::asset::map[url] = uf::pointeredUserdata::create<T>( copy );
 			return uf::asset::get<T>( url );
 		}

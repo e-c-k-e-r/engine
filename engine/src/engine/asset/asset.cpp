@@ -62,6 +62,7 @@ bool uf::asset::assertionLoad = true;
 bool uf::asset::asyncQueue = true;
 bool uf::asset::deferQueues = false;
 uf::stl::unordered_map<uf::stl::string, uf::asset::userdata_t> uf::asset::map;
+std::recursive_mutex uf::asset::mutex;
 uf::Serializer uf::asset::metadata;
 
 void uf::asset::processQueue() {
@@ -75,16 +76,11 @@ void uf::asset::processQueue() {
 	
 	if ( jobs.empty() && finishedJobs.empty() ) return;
 
+	// the callbacks are the asking objects' hooks (they queue hooks of theirs): here, on the main thread in the scene's tick, never the async thread
+	for ( auto& job : finishedJobs ) uf::hooks.call( job.callback, job.payload );
+
 	// to-do: check if const char* overload works again
 	auto tasks = uf::thread::schedule( uf::stl::string( uf::asset::asyncQueue ? uf::thread::asyncThreadName : uf::thread::mainThreadName ), false );
-
-	if ( !finishedJobs.empty() ) {
-		tasks.queue([jobs = std::move(finishedJobs)]() {
-			for ( auto& job : jobs ) {
-				uf::hooks.call( job.callback, job.payload );
-			}
-		});
-	}
 	for ( auto& job : jobs ) tasks.queue([=]{
 		auto callback = job.callback;
 		auto type = job.type;
@@ -419,7 +415,8 @@ uf::stl::string uf::asset::load( uf::asset::Payload& payload ) {
 	#if UF_USE_LUA
 		case uf::asset::Type::LUA: {
 			UF_ASSET_REGISTER(pod::LuaScript)
-			asset = ext::lua::script( filename );
+			// its environment is made where it is run (the Lua state is the main thread's, and this may be the async thread)
+			asset.file = filename;
 		} break;
 	#endif
 		case uf::asset::Type::GRAPH: {
@@ -449,6 +446,7 @@ uf::stl::string uf::asset::load( uf::asset::Payload& payload ) {
 	return payload.filename = filename;
 }
 bool uf::asset::has( const uf::stl::string& url ) {
+	std::lock_guard<std::recursive_mutex> lock( uf::asset::mutex );
 	return uf::asset::map.count( url ) > 0;
 }
 bool uf::asset::has( const uf::asset::Payload& payload ) {
@@ -456,15 +454,18 @@ bool uf::asset::has( const uf::asset::Payload& payload ) {
 	return uf::asset::has( payload.filename );
 }
 void uf::asset::remove( const uf::stl::string& url ) {
+	std::lock_guard<std::recursive_mutex> lock( uf::asset::mutex );
 	if ( !uf::asset::has( url ) ) return;
 	auto userdata = std::move(uf::asset::map[url]);
 	if ( userdata.data ) uf::pointeredUserdata::destroy( userdata );
 	uf::asset::map.erase( url );
 }
 uf::asset::userdata_t& uf::asset::get( const uf::stl::string& url ) {
+	std::lock_guard<std::recursive_mutex> lock( uf::asset::mutex );
 	return uf::asset::map[url];
 }
 uf::asset::userdata_t uf::asset::release( const uf::stl::string& url ) {
+	std::lock_guard<std::recursive_mutex> lock( uf::asset::mutex );
 	auto userdata = std::move(uf::asset::get( url ));
 	uf::asset::map.erase( url );
 	return userdata;

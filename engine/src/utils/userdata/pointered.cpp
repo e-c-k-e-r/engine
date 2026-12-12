@@ -74,7 +74,7 @@ pod::PointeredUserdata uf::pointeredUserdata::copy( uf::MemoryPool& requestedMem
 }
 
 const pod::UserdataTraits& uf::pointeredUserdata::getTrait( UF_USERDATA_CTTI_TYPE type ) {
-	return uf::userdata::traits[type];
+	return uf::userdata::getTrait( type );
 }
 
 uf::stl::string uf::pointeredUserdata::toBase64( pod::PointeredUserdata& userdata ) {

@@ -134,13 +134,7 @@ bool uf::pointeredUserdata::is( const pod::PointeredUserdata& userdata ) {
 	return userdata.len == sizeof(T);
 }
 template<typename T> const pod::UserdataTraits& uf::pointeredUserdata::registerTrait() {
-	auto& trait = uf::userdata::traits[UF_USERDATA_CTTI(T)];
-#if UF_DEBUG
-	trait.name = TYPE_NAME(T); // this sometimes causes a crash but this is only needed for debugging anywys
-#endif
-	trait.constructor = &uf::userdata::construct<T>;
-	trait.destructor = &uf::userdata::destruct<T>;
-	return trait;
+	return uf::userdata::registerTrait<T>();
 }
 // No need to cast data to a pointer AND get the data's size!
 template<typename T>

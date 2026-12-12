@@ -65,7 +65,9 @@ namespace uf {
 		template<typename T> void construct( void* dst, const void* src );
 		template<typename T> void destruct( void* p );
 
+		// the traits are read by any thread (the asset thread makes userdata too): a type's are registered once, its first create, under a lock
 		const pod::UserdataTraits& UF_API getTrait( UF_USERDATA_CTTI_TYPE type );
+		const pod::UserdataTraits& UF_API addTrait( UF_USERDATA_CTTI_TYPE type, const uf::stl::string& name, void (*constructor)(void*, const void*), void (*destructor)(void*) );
 		template<typename T> const pod::UserdataTraits& registerTrait();
 	}
 }

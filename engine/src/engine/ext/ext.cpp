@@ -225,10 +225,8 @@ void UF_API uf::load( ext::json::Value& json ) {
 			uf::asset::assertionLoad = configEngineDebugJson["loader"]["assert"].as( uf::asset::assertionLoad );
 		}
 		if ( configEngineDebugJson["loader"]["async"].as<uf::stl::string>() == "auto" ) {
-			uf::asset::asyncQueue = false; // to-do: find out why vulkan really does not like this
-		#if UF_USE_OPENGL && !UF_ENV_DREAMCAST
-			uf::asset::asyncQueue = true;
-		#endif
+			// a graph is processed into the scene's storage as it is drawn from: not off the main thread until it is processed apart and merged on it
+			uf::asset::asyncQueue = false;
 		} else {
 			uf::asset::asyncQueue = configEngineDebugJson["loader"]["async"].as( uf::asset::asyncQueue );
 		}
