@@ -344,5 +344,7 @@ namespace uf {
 		const void* UF_API focused();
 		// a mouse look for one frame, as a grabbed window's mouse gives it (the console's `mouse look`, headless)
 		void UF_API look( const analog2_t& );
+		// the wheel turned for one frame, in notches (`mouse wheel`, headless)
+		void UF_API wheel( float notches );
 	}
 }

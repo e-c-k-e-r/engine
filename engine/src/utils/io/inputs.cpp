@@ -564,8 +564,11 @@ namespace {
 	bool looked = false;
 }
 void uf::inputs::look( const analog2_t& delta ) { uf::inputs::kbm::states::Mouse = delta; ::looked = true; }
+namespace { bool wheeled = false; }
+void uf::inputs::wheel( float notches ) { uf::inputs::kbm::states::MouseWheel = notches * 120.0f; ::wheeled = true; } // (a notch is 120)
 void uf::inputs::endFrame() {
 	if ( ::looked ) { uf::inputs::kbm::states::Mouse = {}; ::looked = false; }
+	if ( ::wheeled ) { uf::inputs::kbm::states::MouseWheel = 0.0f; ::wheeled = false; }
 	if ( !::masked ) return;
 	::masked = false;
 	auto& keys = ::held();

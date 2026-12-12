@@ -491,7 +491,7 @@ namespace {
 		});
 
 		// mouse injection
-		uf::console::registerCommand( "mouse", "Injects mouse input: 'mouse button <left|right|middle> down|up' sets a button state (persists until set again, like key), 'mouse move <x> <y>' warps the window's mouse position", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+		uf::console::registerCommand( "mouse", "Injects mouse input: 'mouse button <left|right|middle> down|up' sets a button state (persists until set again, like key), 'mouse move <x> <y>' warps the window's mouse position, 'mouse look <dx> <dy>' and 'mouse wheel <notches>' for a frame", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
 			uf::stl::string arg = trimmed( arguments );
 			size_t space = arg.find( ' ' );
 			if ( space == uf::stl::string::npos ) return "invalid invocation: mouse button <left|right|middle> down|up | mouse move <x> <y>";
@@ -550,7 +550,12 @@ namespace {
 				return "looked";
 			}
 
-			return "invalid invocation: mouse button <left|right|middle> down|up | mouse move <x> <y> | mouse look <dx> <dy>";
+			// the wheel turned, for a frame: notches, + away from you
+			if ( mode == "wheel" ) {
+				uf::inputs::wheel( (float) std::atof( rest.c_str() ) );
+				return "wheeled";
+			}
+			return "invalid invocation: mouse button <left|right|middle> down|up | mouse move <x> <y> | mouse look <dx> <dy> | mouse wheel <notches>";
 		});
 
 	#if UF_USE_LUA
