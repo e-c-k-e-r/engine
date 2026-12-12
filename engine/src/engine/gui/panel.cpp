@@ -586,7 +586,7 @@ namespace {
 	void describe( const uf::gui::Panel& p, int depth, uf::stl::string& out ) {
 		const auto text = p.get( "text" );
 		const auto says = text.is_string() && !text.as<uf::stl::string>( "" ).empty() ? text.as<uf::stl::string>( "" ) : p.title; // (its text, or its title: a section's, a page's)
-		const auto said = !says.empty() ? FMT_FORMAT( " \"{}\"", says.substr( 0, 32 ) ) : uf::stl::string();
+		const auto said = !says.empty() ? FMT_FORMAT( " \"{}\"", says.substr( 0, 32 ) ) : !p.tooltip.empty() ? FMT_FORMAT( " tip \"{}\"", p.tooltip.substr( 0, 64 ) ) : uf::stl::string(); // (or its tooltip: an icon's)
 		out += FMT_FORMAT( "\n{}{} {} [{:.0f} {:.0f} {:.0f} {:.0f}]{}{}{}{}{}{}", uf::stl::string( depth * 2, ' ' ), p.kind, p.name.empty() ? "-" : p.name, p.box.x, p.box.y, p.box.z, p.box.w, p.visible ? "" : " hidden", p.hovered ? " hovered" : "", p.selected ? " selected" : "", p.pressed ? " pressed" : "", uf::gui::keyboard::holder() == &p ? " typing" : "", said );
 		for ( const auto* c : p.children ) describe( *c, depth + 1, out );
 	}

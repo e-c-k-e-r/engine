@@ -712,7 +712,7 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 
 	// migrate
 	UF_DEBUG_TIMER_MULTITRACE("Migrating storage");
-	if ( graph.storage && uf::graph::storageMode != pod::Graph::Storage::GRAPH ) {
+	if ( graph.storage && uf::graph::storageMode != pod::Graph::Storage::GRAPH && !graph.metadata["storage"]["own"].as<bool>( false ) ) {
 		auto* pointer = graph.storage;
 		graph.storage = NULL;
 		auto& storage = *pointer;

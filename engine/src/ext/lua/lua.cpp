@@ -13,6 +13,7 @@ uf::stl::unordered_map<uf::stl::string, uf::stl::string> ext::lua::modules;
 #include <uf/engine/asset/asset.h>
 #include <uf/engine/object/object.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/graph/icon.h>
 #include <uf/engine/object/behaviors/lua.h>
 #include <uf/utils/string/io.h>
 #include <uf/utils/string/ext.h>
@@ -299,6 +300,12 @@ namespace binds {
 			return uf::vfs::exists( uri );
 		};
 		// the files under a folder the file system knows (`valve://models/`: a mounted archive's), of an extension, in its folders too; each once, sorted
+		// a model's icon in the cache, made on the async thread when asked for (two at a time: ask again): its file, "" until then; and whether it could not be made
+		std::tuple<uf::stl::string, bool> icon( const uf::stl::string& model, sol::optional<uint32_t> size ) {
+			bool failed = false;
+			auto file = uf::graph::icon( model, size.value_or( 128 ), &failed );
+			return { file, failed };
+		};
 		sol::table list( const uf::stl::string& uri, sol::optional<uf::stl::string> extension, sol::optional<bool> recursive ) {
 			auto files = uf::vfs::list( uri, extension.value_or( "" ), recursive.value_or( false ) );
 			std::sort( files.begin(), files.end() );
@@ -440,6 +447,7 @@ void ext::lua::initialize() {
 		io.set("read", UF_LUA_C_FUN(::binds::io::read));
 		io.set("exists", UF_LUA_C_FUN(::binds::io::exists));
 		io.set("list", UF_LUA_C_FUN(::binds::io::list));
+		io.set("icon", UF_LUA_C_FUN(::binds::io::icon));
 	}
 	// `math` table
 	{

@@ -1,5 +1,5 @@
 // the glyphs, then the images drawn this frame (gui.cpp IMAGE_SLOTS)
-#define IMAGES 16
+#define IMAGES 256
 [[vk::binding(0, 0)]] Sampler2D samplerTextures[IMAGES];
 #define samplerTexture samplerTextures[0]
 

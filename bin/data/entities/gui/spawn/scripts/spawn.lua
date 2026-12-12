@@ -64,14 +64,31 @@ end
 local top = string.match( spec.models or "valve://models/", "://(.*)$" ) or "models/"
 folders:set( "items", grow( top, 0 ) )
 
--- a button a model (at most `cap`), its name on it and its path when the mouse rests on it
+-- a tile a model (at most `cap`), its path when the mouse rests on it: its icon once it is drawn (io.icon: on the async thread, two at a time,
+-- cached in data/cache/icons), its name until then
+local tile, waiting = spec.icon or 96, {}
 local function show( paths, cap )
 	for _, child in ipairs( models:children() ) do child:remove() end
 	models:set( "scrolled", 0 )
+	waiting = {}
 	for i = 1, math.min( #paths, cap or 400 ) do
 		local path = paths[i]
-		local button = models:add( { kind = "button", text = string.match( path, "([^/]+)%.mdl$" ) or path, tooltip = path } )
+		local button = models:add( { kind = "button", text = string.match( path, "([^/]+)%.mdl$" ) or path, tooltip = path, size = { tile, tile } } )
 		button:on( "click", function() prop( path ) end )
+		table.insert( waiting, { button = button, model = "valve://" .. path } )
+	end
+end
+-- a few of those waiting asked each frame, in order (what is at the top first)
+local function icons()
+	local asked = 0
+	local i = 1
+	while i <= #waiting and asked < 6 do
+		local w = waiting[i]
+		local file, failed = io.icon( w.model, 128 )
+		asked = asked + 1
+		if file ~= "" then w.button:set( "icon", file ); w.button:set( "text", "" ); table.remove( waiting, i )
+		elseif failed then table.remove( waiting, i )
+		else i = i + 1 end
 	end
 end
 folders:on( "change", function( self, e ) if e.value then show( byFolder[e.value] or {} ) end end )
@@ -99,6 +116,7 @@ local function open( on )
 end
 menu:on( "back", function() open( false ) end )
 ent:bind( "tick", function()
+	if shown and #waiting > 0 then icons() end
 	-- (while the search has the keyboard Q reads as up, and for a frame after: a Q held through it is not a press)
 	if shown and search:get( "typing" ) then locked, quiet = true, 3; return end
 	local held = inputs.key( "Q" )

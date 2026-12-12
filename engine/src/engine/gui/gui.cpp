@@ -199,7 +199,7 @@ namespace {
 	uf::renderer::Texture2D glyphs; // its texture, the graphic's first
 
 	// images as they are: a texture each, made the first time one is drawn; those of a frame are the graphic's after the glyphs, a slot each (the shader's IMAGES)
-	constexpr size_t IMAGE_SLOTS = 16;
+	constexpr size_t IMAGE_SLOTS = 256; // (a spawn menu's icons: the array is partially bound, as every pipeline's)
 	struct Picture { uf::renderer::Texture2D texture; pod::Vector2f size = {}; bool tried = false; };
 	uf::stl::unordered_map<uf::stl::string, Picture> pictures;
 	uf::stl::vector<uf::renderer::Texture2D> retired; // made again under their name: a frame may still draw them

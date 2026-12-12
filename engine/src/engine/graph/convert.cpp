@@ -404,8 +404,8 @@ void uf::graph::postprocess( pod::Graph& graph ) {
 		graph.settings.stream.every = 0;
 	}
 
-	// migrate
-	if ( graph.storage && uf::graph::storageMode != pod::Graph::Storage::GRAPH ) {
+	// migrate (unless it keeps a storage of its own: `storage.own`, an icon's)
+	if ( graph.storage && uf::graph::storageMode != pod::Graph::Storage::GRAPH && !graph.metadata["storage"]["own"].as<bool>( false ) ) {
 		auto* pointer = graph.storage;
 		graph.storage = NULL;
 		auto& storage = *pointer;
