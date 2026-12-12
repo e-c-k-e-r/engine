@@ -43,6 +43,7 @@ namespace uf {
 		#endif
 		}
 		void UF_API allow( TYPE_HASH_T type );
+		void UF_API disallow( TYPE_HASH_T type ); // (what allowed it undone: a test's)
 		bool UF_API allowed( TYPE_HASH_T type );
 		// What a section of a behavior is called by (the hash of its metadata's type, in 32 bits)
 		uint32_t UF_API sectionOf( TYPE_HASH_T type );

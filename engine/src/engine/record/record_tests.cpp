@@ -174,6 +174,7 @@ TEST(Record_AnEntityThatRunsABehaviorNotSaidToHoldNothingIsComplexUntilItIs, {
 	uf::record::allow( TYPE_HASH( NoStateKnown ) );
 	EXPECT_TRUE( uf::record::allowed( TYPE_HASH( NoStateKnown ) ) );
 	EXPECT_TRUE( uf::record::capture( entity, entity.getComponent<pod::Transform<>>() ).kind == uf::record::Kind::PRISTINE );
+	uf::record::disallow( TYPE_HASH( NoStateKnown ) ); // (the set is the process's: run again, it would start allowed)
 })
 
 #if UF_USE_LUA

@@ -76,6 +76,13 @@ void uf::Object::queueDeletion() {
 	this->callHook("entity:Destroy.%UID%");
 }
 
+void uf::Object::unhook() {
+	if ( !this->hasComponent<uf::ObjectBehavior::Metadata>() ) return;
+	auto& bound = this->getComponent<uf::ObjectBehavior::Metadata>().hooks.bound;
+	for ( auto& [ name, ids ] : bound ) for ( auto id : ids ) uf::hooks.removeHook( name, id );
+	bound.clear();
+}
+
 bool uf::Object::load( const uf::stl::string& f, bool inheritRoot ) {
 	uf::Serializer json;
 	uf::stl::string root = "";

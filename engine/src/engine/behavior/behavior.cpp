@@ -119,6 +119,8 @@ void uf::Behaviors::render() {
 }
 void uf::Behaviors::destroy() {
 	uf::Object& self = *((uf::Object*) this);
+	// its hooks first (where ObjectBehavior's destroy took them), uid or not: one never initialized may have bound some, and its handlers outlived it
+	self.unhook();
 	if ( !self.isValid() ) return;
 	UF_BEHAVIOR_POLYFILL(destroy)
 	self.unsetUid(); // after all of them: the first (ObjectBehavior's) did it, and the rest saw uid 0

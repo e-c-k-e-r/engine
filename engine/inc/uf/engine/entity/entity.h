@@ -142,6 +142,7 @@ namespace uf {
 		uf::asset::Payload resolveToPayload( const uf::stl::string& filename, const uf::stl::string& mime = "" );
 
 		void queueDeletion();
+		void unhook(); // the hooks it bound (addHook) taken away
 	};
 
 	typedef uf::Entity Object;

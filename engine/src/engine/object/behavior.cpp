@@ -211,13 +211,7 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
 }
 void uf::ObjectBehavior::destroy( uf::Object& self ) {
-	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
-	for ( auto pair : metadata.hooks.bound ) {
-		for ( auto id : pair.second ) {
-			uf::hooks.removeHook(pair.first, id);
-		}
-	}
-
+	// (its hooks are gone already: Behaviors::destroy, uid or not)
 	if ( this->hasComponent<pod::AudioSource>() ) {
 		auto& audio = this->getComponent<pod::AudioSource>();
 		uf::audio::destroy( audio );
