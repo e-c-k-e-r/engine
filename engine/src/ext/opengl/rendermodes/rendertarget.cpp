@@ -74,6 +74,7 @@ void ext::opengl::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 			if ( descriptor.invalidated ) continue;
 			graphic->record( commands, descriptor, currentPass, currentDraw++ );
 		}
+		for ( auto& overlay : overlays ) commands.record( overlay );
 	} commands.end();
 }
 

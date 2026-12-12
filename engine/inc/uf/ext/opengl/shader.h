@@ -33,7 +33,8 @@ namespace ext {
 		#if !UF_USE_OPENGL_FIXED_FUNCTION
 			GLuint module = GL_NULL_HANDLE;
 		#else
-			typedef std::function<void(const Shader&, const Graphic&, void*)> module_t;
+			// a shader of the CPU's (fixed function has none): run once a frame for each graphic it is attached to (ext::opengl::tick), keyed by its file
+			typedef std::function<void(const Shader&, Graphic&, void*)> module_t;
 			module_t module;
 		#endif
 			struct Descriptor {
@@ -147,9 +148,12 @@ namespace ext {
 			ext::opengl::userdata_t getStorageUserdata( const uf::stl::string& name, const ext::json::Value& payload );
 
 		#if UF_USE_OPENGL_FIXED_FUNCTION
-			static void bind( const uf::stl::string& name, const module_t& module );
-			void execute( const Graphic& graphic, void* = NULL ) const;
+			static void bind( const uf::stl::string& name, const module_t& module ); // (a file whose path ends with `name` gets it)
+			void execute( Graphic& graphic, void* = NULL ) const;
 		#endif
 		};
+	#if UF_USE_OPENGL_FIXED_FUNCTION
+		void UF_API bindModules(); // the engine's (modules.cpp)
+	#endif
 	}
 }

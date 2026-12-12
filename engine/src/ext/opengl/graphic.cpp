@@ -513,6 +513,19 @@ void ext::opengl::Graphic::record( CommandBuffer& commandBuffer, const GraphicDe
 
 				drawCommandInfo.matrices.model = &object.model;
 
+				if ( instance.jointID >= 0 ) {
+					auto skin = this->skinned.find( instanceID );
+					if ( skin != this->skinned.end() && skin->second.size() >= (size_t) drawCommand.vertexID + drawCommand.vertices ) {
+						auto& position = drawCommandInfo.attributes.position;
+						position.pointer = (uint8_t*) skin->second.data();
+						position.stride = sizeof( pod::Vector3f );
+						position.length = skin->second.size() * sizeof( pod::Vector3f );
+						position.descriptor.type = uf::renderer::enums::Type::FLOAT;
+						position.descriptor.components = 3;
+						position.descriptor.size = sizeof( pod::Vector3f );
+					}
+				}
+
 				drawCommandInfo.blend.modeAlpha = material.modeAlpha;
 				drawCommandInfo.blend.alphaCutoff = material.factorAlphaCutoff;
 

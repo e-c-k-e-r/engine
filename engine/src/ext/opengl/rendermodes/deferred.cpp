@@ -66,6 +66,7 @@ void ext::opengl::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 		size_t currentSubpass = 0;
 		size_t currentPass = 0;
 		size_t currentDraw = 0;
+		for ( auto& underlay : underlays ) commands.record( underlay );
 		// draw skybox'd geometry
 		for ( auto graphic : graphics ) {
 			if ( graphic->descriptor.renderMode != this->getName() ) continue;

@@ -51,6 +51,19 @@ UF_BEHAVIOR_TRAITS_CPP(ext::ExtSceneBehavior, ticks = true, renders = false, thr
 
 namespace {
 	uf::stl::vector<pod::Component::userdata_t> detachedAudios;
+#if UF_USE_OPENGL
+	// GL samples no cube map: the sky box's faces are six quads round the eye, drawn first (the scene's render mode's underlay) with the camera's turn and no depth
+	struct Sky {
+		struct Vertex { pod::Vector3f position; pod::Vector2f uv; pod::Vector4f color; };
+		uf::renderer::Texture2D faces[6];
+		uf::stl::vector<Vertex> vertices;
+		uf::stl::vector<uint32_t> indices;
+		uf::renderer::CommandBuffer commands;
+		pod::Matrix4f view = uf::matrix::identity(), projection = uf::matrix::identity(); // the frame's, which its draws point at
+		bool made = false;
+		const uf::renderer::RenderMode* drawnBy = NULL;
+	};
+#endif
 	// last cursor-visibility we broadcast; hooks are state-change signals, not per-frame pulses
 	bool lastCursorVisible = false;
 }
@@ -283,6 +296,66 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 	//	texture.mips = 0;
 		if ( size.x > 0 && size.y > 0 ) {
 			texture.fromBuffers( (void*) pixels.data(), pixels.size(), uf::renderer::enums::Format::R8G8B8A8_UNORM, size.x, size.y, 1, filenames.size() );
+		}
+	}
+	#elif UF_USE_OPENGL
+	{
+		// the cube map's faces in its order (+x -x +y -y +z -z), each a quad where the deferred shader's ray would sample it: the face's middle along its axis, its s and t along
+		// the cube map's (as the spec has them), its image flipped as the Vulkan path's
+		const char* names[6] = { "front", "back", "up", "down", "right", "left" };
+		const pod::Vector3f axes[6][3] = {
+			{ { 1, 0, 0 }, { 0, 0, -1 }, { 0, -1, 0 } }, { { -1, 0, 0 }, { 0, 0, 1 }, { 0, -1, 0 } },
+			{ { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, 1 } }, { { 0, -1, 0 }, { 1, 0, 0 }, { 0, 0, -1 } },
+			{ { 0, 0, 1 }, { 1, 0, 0 }, { 0, -1, 0 } }, { { 0, 0, -1 }, { -1, 0, 0 }, { 0, -1, 0 } },
+		};
+		auto& sky = this->getComponent<::Sky>();
+		for ( uint32_t i = 0; i < 6; ++i ) {
+			uf::Image image;
+			if ( !image.open( uf::string::replace( this->resolveURI( metadata.sky.box.filename ), "%d", names[i] ) ) ) continue;
+			image.flip();
+			sky.faces[i].loadFromImage( image );
+			const uint32_t at = (uint32_t) sky.vertices.size();
+			for ( const pod::Vector2f st : { pod::Vector2f{ 0, 0 }, pod::Vector2f{ 1, 0 }, pod::Vector2f{ 1, 1 }, pod::Vector2f{ 0, 1 } } ) {
+				sky.vertices.emplace_back( ::Sky::Vertex{ axes[i][0] + axes[i][1] * ( st.x * 2 - 1 ) + axes[i][2] * ( st.y * 2 - 1 ), st, { 1, 1, 1, 1 } } );
+			}
+			sky.indices.insert( sky.indices.end(), { at, at + 1, at + 2, at, at + 2, at + 3 } );
+		}
+		if ( !sky.vertices.empty() ) {
+			// recorded once: it is the same each frame but for the camera, whose matrices it points at
+			sky.commands.initialize( uf::renderer::device );
+			sky.commands.start();
+			uf::renderer::CommandBuffer::InfoDraw base = {};
+			base.type = uf::renderer::enums::Command::DRAW;
+			base.descriptor.depth.test = false;
+			base.descriptor.depth.write = false;
+			base.descriptor.cullMode = uf::renderer::enums::CullMode::NONE;
+			base.descriptor.inputs.vertex.count = sky.vertices.size();
+			const auto attribute = [&]( const char* name, size_t components, size_t offset ) {
+				uf::Mesh::Attribute a;
+				a.descriptor.name = name; a.descriptor.components = components; a.descriptor.type = uf::renderer::enums::Type::FLOAT;
+				a.descriptor.size = components * sizeof( float ); a.descriptor.offset = offset;
+				a.stride = sizeof( ::Sky::Vertex ); a.length = sky.vertices.size() * sizeof( ::Sky::Vertex );
+				a.pointer = (uint8_t*) sky.vertices.data() + offset;
+				return a;
+			};
+			base.attributes.position = attribute( "position", 3, offsetof( ::Sky::Vertex, position ) );
+			base.attributes.uv = attribute( "uv", 2, offsetof( ::Sky::Vertex, uv ) );
+			base.attributes.color = attribute( "color", 4, offsetof( ::Sky::Vertex, color ) );
+			base.attributes.index.pointer = (uint8_t*) sky.indices.data();
+			base.attributes.index.stride = sizeof( uint32_t );
+			base.attributes.index.length = sky.indices.size() * sizeof( uint32_t );
+			base.matrices.view = &sky.view;
+			base.matrices.projection = &sky.projection;
+			for ( uint32_t i = 0, quad = 0; i < 6; ++i ) {
+				if ( !sky.faces[i].generated() ) continue;
+				auto draw = base;
+				draw.descriptor.inputs.index.first = quad++ * 6;
+				draw.descriptor.inputs.index.count = 6;
+				draw.textures.primary = sky.faces[i].descriptor;
+				sky.commands.record( draw );
+			}
+			sky.commands.end();
+			sky.made = true;
 		}
 	}
 	#endif
@@ -894,6 +967,22 @@ void ext::ExtSceneBehavior::tick( uf::Object& self ) {
 #if UF_USE_VULKAN
 	rebindDeferredBuffers( self );
 #endif
+#if UF_USE_OPENGL
+	if ( this->hasComponent<::Sky>() && this->getComponent<::Sky>().made && this->hasComponent<uf::renderer::DeferredRenderMode>() ) {
+		auto& sky = this->getComponent<::Sky>();
+		auto& camera = this->getCamera( this->getController() );
+		sky.view = camera.getView();
+		sky.view(0,3) = sky.view(1,3) = sky.view(2,3) = 0; // (its turn only: the sky is as far as anything)
+		sky.projection = camera.getProjection();
+		auto& renderMode = this->getComponent<uf::renderer::DeferredRenderMode>();
+		if ( sky.drawnBy != &renderMode ) {
+			::Sky* drawn = &sky;
+			renderMode.underlays.emplace_back( [drawn]{ drawn->commands.submit(); } );
+			sky.drawnBy = &renderMode;
+			uf::renderer::states::rebuild = true;
+		}
+	}
+#endif
 
 	updatePostProcessing( self, metadata );
 }
@@ -911,6 +1000,14 @@ void ext::ExtSceneBehavior::destroy( uf::Object& self ) {
 		sceneTextures.noise.destroy();
 		sceneTextures.skybox.destroy();
 	}
+#if UF_USE_OPENGL
+	if ( this->hasComponent<::Sky>() ) {
+		auto& sky = this->getComponent<::Sky>();
+		if ( sky.made ) sky.commands.destroy();
+		for ( auto& face : sky.faces ) face.destroy();
+		sky.made = false;
+	}
+#endif
 }
 void ext::ExtSceneBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
 	serializer["light"]["enabled"] = /*this->*/light.enabled;

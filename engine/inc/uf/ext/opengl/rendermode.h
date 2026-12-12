@@ -19,6 +19,8 @@ namespace ext {
 			float scale = 0;
 
 			ext::opengl::Graphic blitter;
+			uf::stl::vector<CommandBuffer::InfoVariant::function_t> overlays; // run after its graphics, each frame: what they draw then (the immediate Gui's)
+			uf::stl::vector<CommandBuffer::InfoVariant::function_t> underlays; // run before them, after the clear (the sky's)
 
 			struct {			
 				uf::Serializer json;

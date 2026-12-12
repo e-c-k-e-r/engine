@@ -20,7 +20,7 @@ namespace {
 void ext::opengl::Shader::bind( const uf::stl::string& name, const module_t& module ) {
 	::modules[name] = module;
 }
-void ext::opengl::Shader::execute( const ext::opengl::Graphic& graphic, void* userdata ) const {
+void ext::opengl::Shader::execute( ext::opengl::Graphic& graphic, void* userdata ) const {
 	if ( module ) module( *this, graphic, userdata );
 }
 #endif
@@ -68,8 +68,10 @@ void ext::opengl::Shader::initialize( ext::opengl::Device& device, const uf::stl
 #else
 	{
 	//	GL_VALIDATION_MESSAGE(filename);
-		if ( ::modules.count(filename) > 0 ) {
-			module = ::modules[filename];
+		for ( const auto& [ name, bound ] : ::modules ) {
+			if ( filename.size() < name.size() || filename.compare( filename.size() - name.size(), name.size(), name ) != 0 ) continue;
+			module = bound;
+			break;
 		}
 	}
 	if ( metadata.autoInitializeUniformBuffers ) {

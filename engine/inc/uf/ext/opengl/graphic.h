@@ -83,6 +83,8 @@ namespace ext {
 				uf::stl::unordered_map<uf::stl::string, size_t> buffers;
 				pod::Uniform* uniforms = NULL;
 			} metadata;
+			// skinned by its CPU shader (modules.cpp): an instance's positions, as many as the mesh has vertices (its draws' filled), drawn instead of the mesh's
+			uf::stl::unordered_map<uint32_t, uf::stl::vector<pod::Vector3f>> skinned;
 
 			~Graphic();
 			void initialize( const uf::stl::string& = "" );

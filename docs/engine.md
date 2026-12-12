@@ -514,6 +514,8 @@ Most of this is enough to allow the engine to render using OpenGL 1.2.
 
 A hand-crafted command buffer system is provided through `engine/ext/opengl/commands.cpp` to keep it seamlessly integrated with the engine that was primarily Vulkan-integrated.
 
+Fixed function has no shaders: what one does is done by the CPU, a module bound to the shader's file (`ext::opengl::Shader::bind`, `engine/ext/opengl/modules.cpp`) and run once a frame for each graphic it is attached to (the skinned vertex shader's skinning, into positions its draws use). Its draws are recorded once and replayed, so a graphic whose mesh moves or changes count is recorded again. The immediate Gui draws after the scene through its render mode's `overlays`: a command list made again each frame, every item triangles of a colour on a texture (text from glyphs made at their drawn size, solids on a white tile of the glyphs'). World text is drawn by the same overlays, before the Gui's and against the scene's depth: its billboards made on the CPU, its signed distances alpha tested (the outline, then the fill). The sky box is six quads round the eye, the scene's render mode's `underlays` (drawn after its clear, before anything).
+
 Enabled through the `opengl` compile feature flag, and flagged through `UF_USE_OPENGL`.
 
 ### `engine/ext/openvr/`

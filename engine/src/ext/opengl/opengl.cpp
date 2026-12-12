@@ -8,10 +8,12 @@
 
 #include <uf/ext/openvr/openvr.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/debug/profile.h>
 
 #include <ostream>
 #include <fstream>
 #include <atomic>
+#include <algorithm>
 
 
 uint32_t ext::opengl::settings::width = 640;
@@ -256,6 +258,9 @@ void ext::opengl::setCurrentRenderMode( ext::opengl::RenderMode* renderMode, uf:
 
 void ext::opengl::initialize() {
 	device.initialize();
+#if UF_USE_OPENGL_FIXED_FUNCTION
+	ext::opengl::bindModules();
+#endif
 	// swapchain.initialize( device );
 	if ( uf::io::exists(uf::io::root + "/textures/missing.png") ) {
 		uf::Image image;
@@ -333,9 +338,14 @@ void ext::opengl::tick(){
 		}
 		if ( entity->hasComponent<ext::opengl::Graphic>() ) {
 			auto& graphic = entity->getComponent<ext::opengl::Graphic>();
-			if ( graphic.initialized || !graphic.process ) continue;
-			graphic.initializePipeline();
-			ext::opengl::states::rebuild = true;
+			if ( !graphic.initialized && graphic.process ) {
+				graphic.initializePipeline();
+				ext::opengl::states::rebuild = true;
+			}
+		#if UF_USE_OPENGL_FIXED_FUNCTION
+			// its CPU shaders, once a frame (before anything is recorded: one that makes what it writes into asks for that)
+			if ( graphic.initialized && graphic.process ) for ( const auto& shader : graphic.material.shaders ) if ( shader.module ) { UF_PROFILE_ZONE("gl cpu shader"); shader.execute( graphic ); }
+		#endif
 		}
 	}
 
@@ -366,7 +376,10 @@ void ext::opengl::render(){
 #endif
 	auto transient = std::move(ext::opengl::device.transient);
 
-	for ( auto& renderMode : renderModes ) {
+	// the Gui's last: one framebuffer, and the scene's clears it
+	auto ordered = renderModes;
+	std::stable_partition( ordered.begin(), ordered.end(), []( const ext::opengl::RenderMode* mode ) { return !mode || mode->getName() != "Gui"; } );
+	for ( auto& renderMode : ordered ) {
 		if ( !renderMode || !renderMode->execute ) continue;
 		ext::opengl::setCurrentRenderMode( renderMode );
 
