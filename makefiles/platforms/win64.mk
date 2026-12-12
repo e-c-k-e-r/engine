@@ -3,6 +3,10 @@ FLAGS 				+= -DUF_DEV_ENV
 ifneq (,$(findstring UF_DEV_ENV,$(FLAGS)))
 	REQ_DEPS 			+= meshoptimizer toml xatlas curl dc:texconv ffx:sdk openvr valve lgs # vall_e cpptrace # ncurses draco discord ultralight-ux
 	FLAGS 				+= -march=native -g # -flto # -g
+	# libvolta only when it's been dropped in: libvolta.dll.a in engine/lib/win64/, volta.dll in bin/exe/lib/win64/ (built in MSYS2 MINGW64: ~/Programs/volta-engine docs/LIBRARY.md "Windows")
+	ifneq (,$(wildcard ./engine/lib/win64/libvolta.dll.a))
+		REQ_DEPS 		+= volta
+	endif
 endif
 
 REQ_DEPS 			+= $(RENDERER) json:nlohmann zlib lz4 luajit simd ctti gltf imgui fmt ttf openal ogg wav adp pcm

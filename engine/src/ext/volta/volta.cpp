@@ -23,10 +23,13 @@ namespace {
 
 	struct {
 		std::string system = "You are {agent}, who lives in a small town. Decide what to do next by calling one of the tools. If you talk, say one short sentence in character.";
-		int maxTokens = 384; // room for a thought it opens on its own before the call
+		int maxTokens = 128; // a call is ~30 (a sentence to say in it): room for a long one (its thought channel is banned without thinking)
 		float temperature = 0.8f;
 	} settings;
 
+	// the planner's replies: how many, how many had no call, the most tokens one took (what max_tokens is measured against)
+	std::atomic<size_t> planned{ 0 }, unplanned{ 0 };
+	std::atomic<int> mostTokens{ 0 };
 	// what the agents ask of the model, answered on volta's thread and read on the main one
 	class Planner : public uf::agent::Planner {
 	public:
@@ -49,6 +52,8 @@ namespace {
 			const uint64_t chat = ext::volta::chat( body.serialize(), [this, id]( const ext::volta::Result& result ) {
 				uf::agent::Reply reply;
 				reply.ok = result.ok && !result.tool.empty();
+				++::planned; if ( !reply.ok ) ++::unplanned;
+				for ( int most = ::mostTokens.load(); result.completionTokens > most && !::mostTokens.compare_exchange_weak( most, result.completionTokens ); );
 				reply.action = result.tool;
 				if ( reply.ok ) reply.arguments = uf::Serializer( uf::stl::string( result.arguments.empty() ? "{}" : result.arguments ) );
 				else reply.error = !result.error.empty() ? result.error : FMT_FORMAT( "no tool call ({}, {} tokens, {} of reasoning): {}", result.finish, result.completionTokens, result.reasoning.size(), ( result.content.empty() ? result.reasoning : result.content ).substr( 0, 160 ) );
@@ -122,9 +127,8 @@ void ext::volta::initialize( const uf::stl::string& config ) {
 		settings.temperature = launch["planner"]["temperature"].as<float>( settings.temperature );
 	}
 	launch.erase( "planner" );
-	// volta's defaults are for a server that owns the box: all of the free VRAM and 16 GiB of pinned RAM
+	// volta's arena is all of the free VRAM unless it is told (it has no default: a size too small for the model ends the process)
 	if ( !launch["options"]["arena_gib"].is<int>() ) launch["options"]["arena_gib"] = 6;
-	if ( !launch["options"]["prefix_cache_gib"].is<int>() ) launch["options"]["prefix_cache_gib"] = 2;
 	if ( !launch["options"]["max_seq"].is<int>() ) launch["options"]["max_seq"] = 8192;
 	if ( !launch["options"]["log_level"].is<uf::stl::string>() ) launch["options"]["log_level"] = "warn";
 
@@ -161,7 +165,7 @@ uf::stl::string ext::volta::status() {
 		case 2: {
 			size_t kept = 0;
 			{ std::lock_guard<std::mutex> lock( voicesMutex ); kept = voices.size(); }
-			return FMT_FORMAT( "ready (text {}, speech {}, planner {}, {} lines spoken, {} voices kept)", engine->has_text(), engine->has_speech(), ::planner && uf::agent::planner() == ::planner ? "on" : "off", spoken.load(), kept );
+			return FMT_FORMAT( "ready (text {}, speech {}, planner {}: {} replies, {} without a call, at most {} of {} tokens; {} lines spoken, {} voices kept)", engine->has_text(), engine->has_speech(), ::planner && uf::agent::planner() == ::planner ? "on" : "off", ::planned.load(), ::unplanned.load(), ::mostTokens.load(), settings.maxTokens, spoken.load(), kept );
 		}
 		default: return "failed: " + failure;
 	}
