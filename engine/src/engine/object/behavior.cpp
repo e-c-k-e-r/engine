@@ -265,7 +265,9 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 		}
 	}
 
-	for ( uf::Entity* kv : this->getChildren() ) kv->destroy();
+	// what is still under it (it was freed, not taken out) is taken out as anything is, and freed a frame later: destroyed here, it never was
+	auto children = this->getChildren();
+	for ( uf::Entity* kv : children ) kv->queueDeletion();
 	if ( this->hasParent() ) this->getParent().removeChild(*this);
 }
 void uf::ObjectBehavior::tick( uf::Object& self ) {

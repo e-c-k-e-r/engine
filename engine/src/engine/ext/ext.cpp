@@ -91,7 +91,6 @@ namespace {
 			struct {
 				bool announce;
 				float every;
-				bool enabled;
 			} gc;
 
 			struct {
@@ -199,7 +198,6 @@ void UF_API uf::load( ext::json::Value& json ) {
 
 	// Various debug settings
 	{
-		::config.engine.gc.enabled = configEngineDebugJson["garbage collection"]["enabled"].as(::config.engine.gc.enabled);
 		::config.engine.gc.every = configEngineDebugJson["garbage collection"]["every"].as(::config.engine.gc.every);
 		::config.engine.gc.announce = configEngineDebugJson["garbage collection"]["announce"].as(::config.engine.gc.announce);
 
@@ -975,14 +973,10 @@ void UF_API uf::tick() {
 #endif
 	uf::editor::tick();
 	
-	// perform GC on entities
-	if ( ::config.engine.gc.enabled ) {
-		TIMER( ::config.engine.gc.every ) {
-			size_t collected = uf::instantiator::collect();
-			if ( collected > 0 ) {
-				if ( ::config.engine.gc.announce ) UF_MSG_DEBUG_IN(Memory, "GC collected {} unused entities", (int) collected);
-			}
-		}
+	// what was taken out is freed (always: without it nothing is, and freeing at once frees what a frame still draws)
+	TIMER( ::config.engine.gc.every ) {
+		size_t collected = uf::instantiator::collect();
+		if ( collected > 0 && ::config.engine.gc.announce ) UF_MSG_DEBUG_IN(Memory, "GC collected {} unused entities", (int) collected);
 	}
 #if UF_THREAD_METRICS
 	// Mark the end of active work and the start of idle/sleep time
@@ -1108,11 +1102,10 @@ void UF_API uf::terminate() {
 	{
 		uf::scene::destroy();
 	}
-	/* Garbage collection */ if ( ::config.engine.gc.enabled ) {
-		size_t collected = uf::instantiator::collect( true );
-		if ( collected > 0 ) {
-			if ( ::config.engine.gc.announce ) UF_MSG_DEBUG_IN(Memory, "GC collected {} unused entities", (int) collected);
-		}
+	/* Garbage collection: until nothing is left (freeing one takes out what was still under it) */ {
+		size_t collected = 0;
+		for ( size_t freed; ( freed = uf::instantiator::collect( true ) ) > 0; ) collected += freed;
+		if ( collected > 0 && ::config.engine.gc.announce ) UF_MSG_DEBUG_IN(Memory, "GC collected {} unused entities", (int) collected);
 	}
 
 	/* Close vulkan */ {

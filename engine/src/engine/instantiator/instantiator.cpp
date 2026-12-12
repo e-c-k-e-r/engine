@@ -59,7 +59,10 @@ void uf::instantiator::free( uf::Entity* pointer ) {
 	if ( !pointer ) return;
 	if ( pointer->isValid() ) pointer->destroy();
 	pointer->~Entity();
-
+	uf::instantiator::release( pointer );
+}
+void uf::instantiator::release( uf::Entity* pointer ) {
+	if ( !pointer ) return;
 #if UF_MEMORYPOOL_INVALID_FREE
 	uf::MemoryPool& memoryPool = uf::Entity::memoryPool.size() > 0 ? uf::Entity::memoryPool : uf::memoryPool::global;
 	memoryPool.free( (void*) pointer );

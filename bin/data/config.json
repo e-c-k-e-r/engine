@@ -453,7 +453,6 @@
 				"every": 1
 			},
 			"garbage collection": {
-				"enabled": true,
 				"every": 0,
 				"announce": true
 			},

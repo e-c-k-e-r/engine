@@ -111,3 +111,30 @@ TEST(Entity_ATakenOutEntityIsNotFoundButKeepsItsUid, {
 	uf::instantiator::collect();
 	EXPECT_EQ( ::destroyedUid, uid );
 })
+
+// one freed with what is under it still there (not taken out first): that is taken out too, not destroyed and never freed
+TEST(Entity_WhatIsUnderOneFreedIsTakenOutToo, {
+	::destroys = 0;
+	auto& a = ::made();
+	auto& b = ::made();
+	a.addChild( b );
+	const auto uid = b.getUid();
+	uf::instantiator::free( &a );
+	EXPECT_EQ( ::destroys, 1 );
+	EXPECT_TRUE( uf::Entity::find( uid ) == NULL ); // (taken out)
+	uf::instantiator::collect();
+	uf::instantiator::collect();
+	EXPECT_EQ( ::destroys, 2 );
+})
+
+// `new` and `delete` (the editor's camera): destroyed and destructed once, its memory given back once (under ASAN, twice was a use-after-poison)
+TEST(Entity_NewAndDeleteDestructOnce, {
+	::destroys = 0;
+	auto* e = new uf::Object;
+	e->setUid();
+	e->addBehavior( ::counting() );
+	const auto uid = e->getUid();
+	delete e;
+	EXPECT_EQ( ::destroys, 1 );
+	EXPECT_TRUE( uf::Entity::find( uid ) == NULL );
+})

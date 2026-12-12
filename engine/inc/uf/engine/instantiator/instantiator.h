@@ -50,7 +50,8 @@ namespace uf {
 
 		uf::Entity* UF_API alloc( size_t );
 		template<typename T> T* alloc();
-		void UF_API free( uf::Entity* );
+		void UF_API free( uf::Entity* ); // destroyed, destructed, its memory given back
+		void UF_API release( uf::Entity* ); // its memory alone (operator delete's: the destructor has run)
 		bool UF_API valid( uf::Entity* );
 
 		size_t UF_API collect( bool everything = false ); // frees what was queued before the last collect (everything: all of it)

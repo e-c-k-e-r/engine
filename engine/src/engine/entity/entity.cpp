@@ -126,7 +126,7 @@ void* uf::Entity::operator new(size_t size, const uf::stl::string& type ) {
 	return type != "" && size == sizeof(uf::Entity) ? &uf::instantiator::instantiate( type ) : uf::instantiator::alloc( size );
 }
 void uf::Entity::operator delete( void* pointer ) {
-	uf::instantiator::free( (uf::Entity*) pointer );
+	uf::instantiator::release( (uf::Entity*) pointer ); // (`delete` ran the destructor: free() ran it again, on what it had given back)
 }
 
 uf::Entity* uf::Entity::findByName( const uf::stl::string& name ) {

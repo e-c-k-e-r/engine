@@ -326,7 +326,7 @@ This system is responsible for binding behaviors to a named entity type, but use
 
 For the most part, this does handle allocation and garbage collection of entities.
 
-An entity taken out (`queueDeletion`) is released from its graph and its parent then, asks the renderer for a rebuild, and is freed by the GC at the end of the next frame's tick (`collect` frees what was queued before the last one): the frame it was taken out in may have recorded and submitted draws of its buffers, wherever in the frame that was, and the next one waits for those and records without it. It can still be found by its uid until it is freed (`markedForDeletion` says it is going).
+An entity taken out (`queueDeletion`) is released from its graph and its parent then, asks the renderer for a rebuild, and is freed by the GC at the end of the next frame's tick (`collect` frees what was queued before the last one): the frame it was taken out in may have recorded and submitted draws of its buffers, wherever in the frame that was, and the next one waits for those and records without it. It is not found by its uid from then on, and keeps it until every behavior's `destroy` has run. One freed with something still under it takes that out the same way. The GC always runs (`engine.debug.garbage collection.every`, 0: each frame): without it nothing is freed, and freeing at once frees what a frame still draws.
 
 ### `engine/engine/object/`
 
