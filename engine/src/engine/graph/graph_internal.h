@@ -20,7 +20,7 @@ namespace graphdetail {
 
 	bool releaseNode( pod::Graph& graph, pod::Node& node, bool say );
 
-	void convertLightmap( uf::Image& image );
+	void convertLightmap( pod::Image& image );
 	uf::stl::string keyedID( size_t id );
 	size_t allocateObjectID( pod::Graph::Storage& storage );
 	size_t allocateJointID( pod::Graph::Storage& storage, const uf::stl::string& name );

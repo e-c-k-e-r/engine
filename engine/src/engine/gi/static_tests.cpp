@@ -331,7 +331,6 @@ TEST(GiStatic_TheMasksAreNotMadeForLightsThatKeepChanging, {
 	for ( int i = 0; i < 120; ++i ) EXPECT_EQ( guard.update( 40 ), 0u );
 	EXPECT_EQ( guard.update( 40 ), 40u );
 })
-#endif
 
 TEST(GiStatic_AWorldThatIsMadeFromASeedKeepsItsMasksUnderTheSeed, {
 	World plain, seeded, other;
@@ -342,3 +341,4 @@ TEST(GiStatic_AWorldThatIsMadeFromASeedKeepsItsMasksUnderTheSeed, {
 	EXPECT_TRUE( seeded.storage.giWorld->name != plain.storage.giWorld->name );
 	EXPECT_TRUE( seeded.storage.giWorld->name != other.storage.giWorld->name );
 })
+#endif

@@ -40,7 +40,7 @@ bool uf::wfc::TileSet::fits( uint32_t a, Side side, uint32_t b ) const {
 }
 
 uf::wfc::Solver::Solver( const TileSet& tiles, const Settings& settings ) : m_set( tiles ), m_settings( settings ) {
-	m_settings.width = std::max( m_settings.width, 1 ); m_settings.height = std::max( m_settings.height, 1 ); m_settings.depth = std::max( m_settings.depth, 1 );
+	m_settings.width = std::max<int32_t>( m_settings.width, 1 ); m_settings.height = std::max<int32_t>( m_settings.height, 1 ); m_settings.depth = std::max<int32_t>( m_settings.depth, 1 );
 	m_cells = size_t( m_settings.width ) * m_settings.height * m_settings.depth;
 	const size_t count = tiles.tiles.size();
 	m_words = std::max<size_t>( ( count + 63 ) / 64, 1 );

@@ -60,10 +60,10 @@ size_t uf::procgen::Town::count( const uf::stl::string& kind ) const {
 
 bool uf::procgen::generate( const TownSettings& settings, Town& out ) {
 	const Set set = make();
-	const int32_t w = std::max( settings.width, 3 ), d = std::max( settings.depth, 3 );
+	const int32_t w = std::max<int32_t>( settings.width, 3 ), d = std::max<int32_t>( settings.depth, 3 );
 	const uint32_t houses = settings.houses ? settings.houses : uint32_t( w * d / 24 );
 	out = Town(); out.settings = settings; out.width = w; out.depth = d;
-	for ( uint32_t attempt = 0; attempt < std::max( settings.tries, 1u ); ++attempt ) {
+	for ( uint32_t attempt = 0; attempt < std::max<uint32_t>( settings.tries, 1 ); ++attempt ) {
 		// a road not joined to the ones across the middle is made again
 		uf::stl::vector<uint8_t> banned( size_t( w ) * d, 0 );
 		uf::stl::vector<uint32_t> others;

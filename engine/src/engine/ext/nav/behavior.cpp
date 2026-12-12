@@ -327,7 +327,7 @@ void ext::NavBehavior::tick( uf::Object& self ) {
 			const pod::Vector3f origin = originOf( metadata );
 			for ( auto& seed : seeds ) seed = seed - origin;
 			const auto places = placesOf( metadata );
-			metadata.builder->finish( metadata.generated, seeds, places.names.empty() ? uf::nav::Builder::Regions() : uf::nav::Builder::Regions( [&]( float x, float z ) {
+			metadata.builder->finish( metadata.generated, seeds, places.names.empty() ? uf::nav::Builder::Regions() : uf::nav::Builder::Regions( [&]( float x, float z ) -> int32_t {
 				for ( size_t i = 0; i < places.rects.size(); ++i ) if ( places.rects[i][0] <= x && x < places.rects[i][2] && places.rects[i][1] <= z && z < places.rects[i][3] ) return places.of[i];
 				return -1;
 			} ) );

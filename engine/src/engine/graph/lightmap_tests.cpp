@@ -140,7 +140,7 @@ TEST(Lightmap_TheStylesTheEngineRunsFollowTheirPatterns, {
 	storage.lightLayers.atlases["atlas"] = { tileOf( 0, 0, 2, 2, 0.1f, 9, 0.3f ) };
 	storage.lightLayers.presetStyles = true;
 	uf::graph::updateLightmaps( storage, false );
-	EXPECT_NEAR( uf::lightmap::level( storage.lightLayers, 9 ), uf::lightmap::preset( 9, uf::time::current ), 1.0e-5f );
+	EXPECT_NEAR( uf::lightmap::level( storage.lightLayers, 9 ), uf::lightmap::preset( 9, uf::time::simulation::current ), 1.0e-5f ); // the styles run on the simulation's clock
 	// a style that is not a preset is not run
 	uf::graph::setLightLevel( storage, 40, 0.25f );
 	uf::graph::updateLightmaps( storage, false );

@@ -102,7 +102,7 @@ namespace {
 		void flat( int32_t paint, float x0, float z0, float x1, float z1, float y ) { quad( paint, { x0, y, z1 }, { x1, y, z1 }, { x1, y, z0 }, { x0, y, z0 } ); }
 		// ground surface cut into pieces of 2 m or less at the ground height of their corners
 		void ground( int32_t paint, float x0, float z0, float x1, float z1, float lift ) {
-			const int32_t nx = std::max( 1, int32_t( std::ceil( ( x1 - x0 ) / 2.0f - 1.0e-4f ) ) ), nz = std::max( 1, int32_t( std::ceil( ( z1 - z0 ) / 2.0f - 1.0e-4f ) ) );
+			const int32_t nx = std::max<int32_t>( 1, std::ceil( ( x1 - x0 ) / 2.0f - 1.0e-4f ) ), nz = std::max<int32_t>( 1, std::ceil( ( z1 - z0 ) / 2.0f - 1.0e-4f ) );
 			auto at = [&]( float x, float z ) { const V w = place( x, 0.0f, z ); return V{ w.x, ( terrain ? terrain->height( w.x, w.z ) : 0.0f ) + lift, w.z }; };
 			for ( int32_t i = 0; i < nx; ++i ) for ( int32_t j = 0; j < nz; ++j ) {
 				const float xa = x0 + ( x1 - x0 ) * i / nx, xb = x0 + ( x1 - x0 ) * ( i + 1 ) / nx, za = z0 + ( z1 - z0 ) * j / nz, zb = z0 + ( z1 - z0 ) * ( j + 1 ) / nz;

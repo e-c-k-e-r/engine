@@ -38,9 +38,9 @@
 namespace graphdetail {
 	// cull a graphic past this many draws, below it the dispatch costs more than it saves
 	constexpr size_t MIN_CULLED_DRAWS = 16;
-	void convertLightmap( uf::Image& image ) {
-		auto* pixels = (pod::Vector4ub*) image.getPixels().data();
-		auto& size = image.getDimensions();
+	void convertLightmap( pod::Image& image ) {
+		auto* pixels = (pod::Vector4ub*) image.pixels.data();
+		auto& size = image.size;
 		for ( auto p = 0; p < size.x * size.y; ++p ) {
 			auto& pixel = pixels[p];
 			if ( pixel.w == 0 ) {
