@@ -62,8 +62,8 @@
 							{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Scale", "dock": "left", "width": 90 }, { "kind": "vector", "name": "scale", "value": [ 1, 1, 1 ], "dock": "fill" } ] }
 						] },
 						{ "kind": "section", "name": "light", "title": "Light", "padding": 6, "children": [
-							{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Colour", "dock": "left", "width": 90 }, { "kind": "colour", "name": "colour", "value": [ 1, 0.8, 0.6 ], "hdr": true, "dock": "fill" } ] },
-							{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Tint", "dock": "left", "width": 90 }, { "kind": "colour", "name": "tint", "value": [ 0.2, 0.6, 1, 0.5 ], "alpha": true, "dock": "fill" } ] },
+							{ "dock": "top", "fit": true, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Colour", "dock": "left", "width": 90 }, { "kind": "colour", "name": "colour", "value": [ 1, 0.8, 0.6 ], "hdr": true, "dock": "fill" } ] },
+							{ "dock": "top", "fit": true, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Tint", "dock": "left", "width": 90 }, { "kind": "colour", "name": "tint", "value": [ 0.2, 0.6, 1, 0.5 ], "alpha": true, "dock": "fill" } ] },
 							{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Power", "dock": "left", "width": 90 }, { "kind": "number", "name": "power", "value": 6, "speed": 0.05, "min": 0, "max": 1000, "dock": "fill" } ] },
 							{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 4 ], "children": [ { "kind": "label", "text": "Samples", "dock": "left", "width": 90 }, { "kind": "number", "name": "samples", "value": 16, "integer": true, "min": 1, "max": 256, "speed": 0.25, "dock": "fill" } ] }
 						] },

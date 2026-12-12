@@ -292,7 +292,9 @@ pod::Vector2f uf::gui::Panel::measureChildren( float width ) const {
 				const float w = width > 0.0f ? width - mw : widthAt( *c, 0.0f );
 				stackH += heightAt( *c, w, 0.0f ) + mh; maxW = std::max( maxW, w + mw );
 			} break;
-			case Dock::LEFT: case Dock::RIGHT: { const float w = widthAt( *c, 0.0f ); stackW += w + mw; maxH = std::max( maxH, heightAt( *c, w, 0.0f ) + mh ); } break;
+			case Dock::LEFT: case Dock::RIGHT: { const float w = widthAt( *c, width ); stackW += w + mw; maxH = std::max( maxH, heightAt( *c, w, 0.0f ) + mh ); } break; // (a part of the width: of the width given)
+			// (one that fills: at the width left to it, what is beside it before it taken; a colour stacks when that is narrow, wrapped text is as tall as it wraps)
+			case Dock::FILL: { const float w = width > 0.0f ? std::max( 0.0f, width - stackW - mw ) : widthAt( *c, 0.0f ); maxW = std::max( maxW, stackW + w + mw ); maxH = std::max( maxH, heightAt( *c, w, 0.0f ) + mh ); } break;
 			default: { const auto s = sizeIn( *c, { 0.0f, 0.0f } ); maxW = std::max( maxW, c->position.x + s.x + mw ); maxH = std::max( maxH, c->position.y + s.y + mh ); } break;
 		}
 	}

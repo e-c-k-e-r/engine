@@ -242,13 +242,27 @@ void uf::gui::Colour::to( const pod::Vector4f& wanted, bool told ) {
 	ext::json::Value j; for ( size_t i = 0; i < ( alpha ? 4 : 3 ); ++i ) j.emplace_back( value[i] );
 	tell( *this, "change", j );
 }
-pod::Vector4f uf::gui::Colour::swatch( const Skin& skin, const pod::Vector4f& box, float scale ) const { return { box.x, box.y, std::round( box.w * 1.6f ), box.w }; }
+namespace {
+	float rowOf( const uf::gui::Skin& skin ) { return uf::gui::lineHeight( { .size = skin.size } ) + skin.pad * 0.75f; }
+	constexpr float GAP = 4.0f;
+	// too narrow for its components beside its swatch (each as wide as a number reads): the swatch over them, as wide as they are
+	bool stacked( const uf::gui::Colour& c, const uf::gui::Skin& skin, float width ) {
+		const float h = rowOf( skin );
+		return width > 0.0f && width - ( std::round( h * 1.6f ) + 6.0f ) < ( c.alpha ? 4.0f : 3.0f ) * h * 2.4f;
+	}
+}
+pod::Vector4f uf::gui::Colour::swatch( const Skin& skin, const pod::Vector4f& box, float scale ) const {
+	if ( ::stacked( *this, skin, box.z / std::max( scale, 1.0e-3f ) ) ) return { box.x, box.y, box.z, std::round( ::rowOf( skin ) * scale ) };
+	return { box.x, box.y, std::round( box.w * 1.6f ), box.w };
+}
 pod::Vector2f uf::gui::Colour::measure( float width ) const {
 	const auto& skin = uf::gui::skinOf( *this );
-	const float h = uf::gui::lineHeight( { .size = skin.size } ) + skin.pad * 0.75f;
+	const float h = ::rowOf( skin );
+	if ( ::stacked( *this, skin, width ) ) return { width, h * 2.0f + ::GAP };
 	return { width > 0.0f ? width : h * 1.6f + 6.0f + ( alpha ? 4.0f : 3.0f ) * 70.0f, h };
 }
 pod::Vector4f uf::gui::Colour::inner( const Skin& skin, const pod::Vector4f& b ) const {
+	if ( ::stacked( *this, skin, b.z ) ) { const float h = ::rowOf( skin ) + ::GAP; return { b.x, b.y + h, b.z, std::max( 0.0f, b.w - h ) }; }
 	const float w = std::round( b.w * 1.6f ) + 6.0f;
 	return { b.x + w, b.y, std::max( 0.0f, b.z - w ), b.w };
 }

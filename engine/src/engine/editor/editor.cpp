@@ -1375,7 +1375,7 @@ namespace {
 		else if ( value.is<int64_t>( true ) ) widget = ::made( *row, R"({ "kind": "number", "integer": true, "speed": 0.25, "dock": "fill" })" );
 		else if ( value.is<double>( true ) ) { widget = ::made( *row, R"({ "kind": "number", "dock": "fill" })" ); ( (uf::gui::Number*) widget )->speed = std::max( 0.001f, std::fabs( value.as<float>( 0.0f ) ) * 0.01f ); }
 		else if ( value.is<uf::stl::string>() ) widget = ::made( *row, R"({ "kind": "entry", "dock": "fill" })" );
-		else if ( numbers && colour ) { widget = ::made( *row, R"({ "kind": "colour", "hdr": true, "dock": "fill" })" ); widget->set( "alpha", ::parsed( value.size() == 4 ? "true" : "false" ) ); }
+		else if ( numbers && colour ) { widget = ::made( *row, R"({ "kind": "colour", "hdr": true, "dock": "fill" })" ); widget->set( "alpha", ::parsed( value.size() == 4 ? "true" : "false" ) ); row->size.y = 0.0f; row->fit = true; } // (as tall as it is: its components go under its swatch when narrow)
 		else if ( numbers ) widget = ::made( *row, R"({ "kind": "vector", "speed": 0.01, "dock": "fill" })" );
 		else { into.remove( row ); return; }
 		widget->set( value.is<bool>() ? "checked" : value.is<uf::stl::string>() ? "text" : "value", value );
