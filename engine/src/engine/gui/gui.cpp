@@ -237,6 +237,12 @@ namespace {
 	}
 	size_t seeded = 0; // the faces whose printable ones are in it
 	uf::Mesh mesh;
+	// what its buffers have: a frame the same as the one before is not uploaded again
+	uf::stl::vector<ImmediateVertex> drawnVertices;
+	uf::stl::vector<uint32_t> drawnIndices;
+	bool sameVertex( const ImmediateVertex& a, const ImmediateVertex& b ) { // (by its fields: the padding between them is anything)
+		return !memcmp( &a.position, &b.position, sizeof( a.position ) ) && !memcmp( &a.uv, &b.uv, sizeof( a.uv ) ) && !memcmp( &a.color, &b.color, sizeof( a.color ) ) && !memcmp( &a.style, &b.style, sizeof( a.style ) ) && !memcmp( &a.shape, &b.shape, sizeof( a.shape ) );
+	}
 	struct Metrics { float cap = 0.0f, space = 0.0f; bool made = false; };
 	uf::stl::vector<Metrics> fonts;
 
@@ -341,6 +347,7 @@ namespace {
 		for ( auto& [ _, p ] : ::pictures ) p.texture.destroy( false );
 		for ( auto& t : ::retired ) t.destroy( false );
 		::pictures.clear(); ::retired.clear(); ::framed.clear(); ::bound.clear();
+		::drawnVertices.clear(); ::drawnIndices.clear();
 	}
 }
 
@@ -543,11 +550,14 @@ void uf::gui::flush() {
 	// (a frame with nothing is a quad of no size: a draw with no buffers bound is not one to record)
 	const bool none = vertices.empty();
 	if ( none ) { vertices.resize( 4 ); indices = { 0, 1, 2, 0, 2, 3 }; }
-	::mesh.clear();
-	::mesh.bind<ImmediateVertex, uint32_t>();
-	::mesh.insertVertices( vertices );
-	::mesh.insertIndices( indices );
-	::mesh.generateIndirect();
+	const bool unchanged = ::immediate && ::immediate->initialized && indices == ::drawnIndices && std::equal( vertices.begin(), vertices.end(), ::drawnVertices.begin(), ::drawnVertices.end(), ::sameVertex );
+	if ( !unchanged ) {
+		::mesh.clear();
+		::mesh.bind<ImmediateVertex, uint32_t>();
+		::mesh.insertVertices( vertices );
+		::mesh.insertIndices( indices );
+		::mesh.generateIndirect();
+	}
 
 	if ( !::immediate ) ::immediate = new uf::renderer::Graphic;
 	auto& graphic = *::immediate;
@@ -568,6 +578,7 @@ void uf::gui::flush() {
 		::bindTextures( graphic, true, images );
 		graphic.initialize( "Gui" );
 		graphic.initializeMesh( ::mesh );
+		::drawnVertices.swap( vertices ); ::drawnIndices.swap( indices );
 		graphic.update(); // its pipeline (the renderer's tick makes a scene's)
 		::gui->overlays.emplace_back( &graphic );
 		uf::renderer::states::rebuild = true;
@@ -576,7 +587,10 @@ void uf::gui::flush() {
 			::bindTextures( graphic, dirty, images );
 			graphic.updateAllDescriptorSets(); // the sets hold the old images' views, not the textures
 		}
-		if ( graphic.updateMesh( ::mesh ) ) uf::renderer::states::rebuild = true;
+		if ( !unchanged ) {
+			if ( graphic.updateMesh( ::mesh ) ) uf::renderer::states::rebuild = true;
+			::drawnVertices.swap( vertices ); ::drawnIndices.swap( indices );
+		}
 	}
 }
 #else
