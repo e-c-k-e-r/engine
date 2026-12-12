@@ -311,7 +311,8 @@ bool uf::glyph::generateAtlas( const uf::stl::vector<pod::GlyphBox>& layout, con
 		}
 		atlas.addImage( image, hash );
 	}
-	atlas.generate();
+	// (packed again only for what is new: it is every glyph's, each frame text was drawn it was a few ms)
+	if ( dirty || !atlas.generated() ) atlas.generate();
 #endif
 	return dirty;
 }
