@@ -317,7 +317,7 @@ namespace {
 			}
 			return "no such agent";
 		}
-		if ( arguments.size() < 2 ) return "agent, agent <index|name|all> goto <x y z|place>, agent <index|name|all> stop, agent <index|name|all> wander [on|off]";
+		if ( arguments.size() < 2 ) return "agent, agent <index|name|all> goto <x y z|place>, agent <index|name|all> stop, agent <index|name|all> wander [on|off], agent <index|name|all> say <words>";
 		size_t done = 0, refused = 0;
 		for ( size_t i = 0; i < instances().size(); ++i ) {
 			auto& agent = *instances()[i];
@@ -330,6 +330,11 @@ namespace {
 				agent.wake(); ++done; continue;
 			}
 			if ( arguments[1] == "wander" ) { ext::NavAgentBehavior::wander( agent, arguments.size() < 3 || arguments[2] != "off" ); ++done; continue; }
+			if ( arguments[1] == "say" && arguments.size() > 2 ) {
+				uf::stl::string words = arguments[2];
+				for ( size_t k = 3; k < arguments.size(); ++k ) words += " " + arguments[k];
+				speak( agent, agent.getComponent<ext::NavAgentBehavior::Metadata>(), words ); ++done; continue;
+			}
 			if ( arguments[1] != "goto" || arguments.size() < 3 ) return "agent <index|name|all> goto <x y z|place>";
 			uf::stl::string place = arguments[2];
 			for ( size_t k = 3; k < arguments.size(); ++k ) place += " " + arguments[k];
@@ -349,7 +354,7 @@ void ext::NavAgentBehavior::initialize( uf::Object& self ) {
 	static bool commanded = false;
 	if ( !commanded ) {
 		commanded = true;
-		uf::console::registerCommand( "agent", "The characters that walk the navigation mesh: `agent` (list), `agent <index|name|all> goto <x y z|place>`, `agent <index|name|all> stop`, `agent hud [on|off|auto|<index|name>]` (H)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string { return describe( arguments ); });
+		uf::console::registerCommand( "agent", "The characters that walk the navigation mesh: `agent` (list), `agent <index|name|all> goto <x y z|place>`, `agent <index|name|all> stop`, `agent <index|name|all> say <words>`, `agent hud [on|off|auto|<index|name>]` (H)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string { return describe( arguments ); });
 		uf::gui::overlay( "town", drawHud );
 	}
 }
