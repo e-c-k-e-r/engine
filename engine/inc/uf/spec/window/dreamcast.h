@@ -22,6 +22,7 @@ namespace spec {
 			void UF_API terminate();
 		// 	Gets
 			spec::dreamcast::Window::handle_t UF_API getHandle() const;
+			Native UF_API native() const { return { Native::Kind::Dreamcast }; }
 			/*virtual*/ spec::dreamcast::Window::vector_t UF_API getPosition() const;
 			/*virtual*/ spec::dreamcast::Window::vector_t UF_API getSize() const;
 			/*virtual*/ size_t UF_API getRefreshRate() const;

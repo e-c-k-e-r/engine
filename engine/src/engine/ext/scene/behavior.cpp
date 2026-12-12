@@ -427,11 +427,10 @@ namespace {
 		}
 	}
 
-#if UF_USE_VULKAN
 	void takeScreenshot() {
 		TIMER(1, uf::inputs::kbm::states::F11 ) {
-			auto& renderMode = uf::renderer::getRenderMode("Swapchain", true);
-			auto image = renderMode.screenshot(uf::renderer::states::currentBuffer ? 0 : 1);
+			auto image = uf::renderer::screenshot( uf::renderer::Capture::SWAPCHAIN );
+			if ( image.getPixels().empty() ) return;
 
 			std::time_t t = std::time(nullptr);
 			const uf::stl::string filename = FMT_FORMAT("{}/screenshots/{:%Y-%m-%d_%H-%M-%S}.png", uf::io::root, ::fmt::localtime(t));
@@ -439,7 +438,6 @@ namespace {
 			UF_MSG_DEBUG_IN(Render, "Screenshot saved to {}", filename);
 		}
 	}
-#endif
 
 #if UF_USE_OPENAL
 	void updateSoundListener( uf::Object& self ) {
@@ -951,9 +949,7 @@ void ext::ExtSceneBehavior::tick( uf::Object& self ) {
 //	uf::renderer::states::frameAccumulate = metadata.shader.frameAccumulate;
 //	uf::renderer::states::frameAccumulateReset = metadata.shader.frameAccumulateReset;
 	printWorldTree();
-#if UF_USE_VULKAN
 	takeScreenshot();
-#endif
 #if UF_USE_OPENAL
 	updateSoundListener( self );
 #endif

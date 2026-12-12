@@ -18,18 +18,10 @@
 #define RENDERER opengl
 #endif
 
-#if UF_USE_VULKAN
-	namespace uf {
-		namespace renderer = ext::vulkan;
-	}
-#elif UF_USE_OPENGL
-	namespace uf {
-		namespace renderer = ext::opengl;
-	}
-#endif
+#include <uf/spec/renderer/namespace.h>
 
-namespace ext {
-	namespace RENDERER {
+namespace uf {
+	namespace renderer {
 	#if UF_ENV_DREAMCAST && !UF_USE_OPENGL_GLDC
 		typedef uint16_t index_t;
 	#else
@@ -39,10 +31,10 @@ namespace ext {
 			// essential for vertex input
 			size_t offset = 0;
 			size_t size = 0;
-			uf::renderer::enums::Format::type_t format = uf::renderer::enums::Format::UNDEFINED;
+			enums::Format::type_t format = enums::Format::UNDEFINED;
 			// not as essential
 			uf::stl::string name = "";
-			uf::renderer::enums::Type::type_t type = 0;
+			enums::Type::type_t type = 0;
 			size_t components = 0;
 			
 			bool operator==( const AttributeDescriptor& right ) const { return name == right.name;
@@ -57,6 +49,12 @@ namespace ext {
 			}
 			bool operator!=( const AttributeDescriptor& right ) const { return !(*this == right); };
 		};
+	}
+}
+namespace ext {
+	namespace RENDERER {
+		using uf::renderer::index_t;
+		using uf::renderer::AttributeDescriptor;
 	}
 }
 
@@ -595,7 +593,7 @@ namespace std {
 	};
 }
 
-#undef UF_RENDERER
+#undef RENDERER
 #define UF_VERTEX_DESCRIPTION( TYPE, FORMAT, ATTRIBUTE ) {\
 		.offset = offsetof(TYPE, ATTRIBUTE),\
 		.size = sizeof(decltype(TYPE::ATTRIBUTE)),\

@@ -1,6 +1,7 @@
 #if UF_USE_OPENGL
 
 #include <uf/ext/opengl/opengl.h>
+#include <uf/utils/renderer/backend.h>
 #include <uf/ext/opengl/initializers.h>
 #include <uf/ext/opengl/graphic.h>
 #include <uf/ext/opengl/rendermode.h>
@@ -14,11 +15,6 @@
 #include <fstream>
 #include <atomic>
 #include <algorithm>
-
-
-uint32_t ext::opengl::settings::width = 640;
-uint32_t ext::opengl::settings::height = 480;
-uint8_t ext::opengl::settings::msaa = 1;
 
 bool ext::opengl::settings::defaultStageBuffers = true;
 bool ext::opengl::settings::defaultDeferBufferDestroy = true;
@@ -41,12 +37,6 @@ bool ext::opengl::settings::validation::messages = false;
 bool ext::opengl::settings::validation::checkpoints = false;
 uf::stl::vector<uf::stl::string> ext::opengl::settings::validation::filters;
 
-// these go hand in hand for the above
-#if UF_ENV_DREAMCAST
-bool ext::opengl::settings::experimental::dedicatedThread = false;
-#else
-bool ext::opengl::settings::experimental::dedicatedThread = true;
-#endif
 bool ext::opengl::settings::experimental::rebuildOnTickBegin = false;
 bool ext::opengl::settings::experimental::batchQueueSubmissions = false;
 bool ext::opengl::settings::experimental::registerRenderMode = true;
@@ -80,8 +70,6 @@ ext::opengl::Device ext::opengl::device;
 std::mutex ext::opengl::mutex;
 std::mutex ext::opengl::immediateModeMutex;
 
-bool ext::opengl::states::resized = false;
-bool ext::opengl::states::rebuild = false;
 uint32_t ext::opengl::states::currentBuffer = 0;
 uint32_t ext::opengl::states::frameAccumulate = 0;
 bool ext::opengl::states::frameAccumulateReset = false;
@@ -670,6 +658,48 @@ ext::opengl::enums::Format::type_t ext::opengl::formatFromString( const uf::stl:
 		{ "ASTC_12x12_SRGB_BLOCK", ext::opengl::enums::Format::ASTC_12x12_SRGB_BLOCK }
 	};
 	return table[string];
+}
+
+namespace {
+	// engine.ext.opengl, read once before initialize
+	void configure( ext::json::Value& configRenderJson ) {
+		auto& configRenderInvariantJson = configRenderJson["invariant"];
+		auto& configRenderExperimentalJson = configRenderJson["experimental"];
+		auto& configRenderPipelinesJson = configRenderJson["pipelines"];
+
+		ext::opengl::settings::validation::enabled = configRenderJson["validation"]["enabled"].as( ext::opengl::settings::validation::enabled );
+		ext::opengl::settings::validation::messages = configRenderJson["validation"]["messages"].as( ext::opengl::settings::validation::messages );
+		ext::opengl::settings::validation::checkpoints = configRenderJson["validation"]["checkpoints"].as( ext::opengl::settings::validation::checkpoints );
+		ext::opengl::settings::experimental::batchQueueSubmissions = configRenderExperimentalJson["batch queue submissions"].as( ext::opengl::settings::experimental::batchQueueSubmissions );
+		ext::opengl::settings::experimental::rebuildOnTickBegin = configRenderExperimentalJson["rebuild on tick begin"].as( ext::opengl::settings::experimental::rebuildOnTickBegin );
+		ext::opengl::settings::experimental::skipRenderOnRebuild = configRenderExperimentalJson["skip render on rebuild"].as( ext::opengl::settings::experimental::skipRenderOnRebuild );
+		ext::opengl::settings::invariant::multithreadedRecording = configRenderInvariantJson["multithreaded recording"].as( ext::opengl::settings::invariant::multithreadedRecording );
+		ext::opengl::settings::invariant::waitOnRenderEnd = configRenderInvariantJson["wait on render end"].as( ext::opengl::settings::invariant::waitOnRenderEnd );
+		ext::opengl::settings::invariant::individualPipelines = configRenderInvariantJson["individual pipelines"].as( ext::opengl::settings::invariant::individualPipelines );
+		ext::opengl::settings::invariant::deferredMode = configRenderInvariantJson["deferred mode"].as( ext::opengl::settings::invariant::deferredMode );
+		ext::opengl::settings::pipelines::vsync = configRenderPipelinesJson["vsync"].as( ext::opengl::settings::pipelines::vsync );
+		ext::opengl::settings::pipelines::culling = configRenderPipelinesJson["culling"].as( ext::opengl::settings::pipelines::culling );
+
+		if ( ext::json::isArray( configRenderJson["framebuffer"]["size"] ) ) {
+			uf::stl::string filter = uf::string::lowercase( configRenderJson["framebuffer"]["size"][2].as<uf::stl::string>() );
+
+			if ( filter == "nearest" ) ext::opengl::settings::swapchainUpscaleFilter = ext::opengl::enums::Filter::NEAREST;
+			else if ( filter == "linear" ) ext::opengl::settings::swapchainUpscaleFilter = ext::opengl::enums::Filter::LINEAR;
+		}
+	}
+
+	const uf::renderer::Backend backend = {
+		.name = "opengl",
+		.configure = configure,
+		.initialize = ext::opengl::initialize,
+		.tick = ext::opengl::tick,
+		.render = ext::opengl::render,
+		.synchronize = ext::opengl::synchronize,
+		.flush = []{},
+		.destroy = ext::opengl::destroy,
+		.screenshot = []( uf::renderer::Capture ) { return ext::opengl::screenshot(); }, // one framebuffer: the Gui's layer is not apart from the scene's
+	};
+	[[maybe_unused]] const bool registered = uf::renderer::registerBackend( backend );
 }
 
 #endif

@@ -57,10 +57,7 @@ namespace spec {
 
 			void UF_API_CALL toggleFullscreen( bool borderless = false );
 
-		#if UF_USE_VULKAN
-			uf::stl::vector<uf::stl::string> UF_API_CALL getExtensions( bool validationEnabled );
-			void UF_API_CALL createSurface( VkInstance instance, VkSurfaceKHR& surface );
-		#endif
+			Native UF_API_CALL native() const { return {}; } // nothing to draw into
 
 			void display();
 

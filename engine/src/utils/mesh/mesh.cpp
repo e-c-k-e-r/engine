@@ -749,7 +749,7 @@ void uf::Mesh::_insertIs( uf::Mesh::Input& dstInput, const uf::Mesh& mesh, const
 	_updateDescriptor( dstInput );
 }
 // Vertices
-bool uf::Mesh::_hasV( const uf::Mesh::Input& input, const uf::stl::vector<ext::RENDERER::AttributeDescriptor>& descriptors ) const {
+bool uf::Mesh::_hasV( const uf::Mesh::Input& input, const uf::stl::vector<uf::renderer::AttributeDescriptor>& descriptors ) const {
 	if ( input.attributes.size() != descriptors.size() ) return false;
 	for ( auto i = 0; i < input.attributes.size(); ++i ) if ( input.attributes[i].descriptor != descriptors[i] ) return false;
 	return true;
@@ -815,7 +815,7 @@ void uf::Mesh::_insertVs( uf::Mesh::Input& input, const void* data, size_t size 
 	}
 }
 // Indices
-void uf::Mesh::_bindI( uf::Mesh::Input& input, size_t size, ext::RENDERER::enums::Type::type_t type, size_t count ) {
+void uf::Mesh::_bindI( uf::Mesh::Input& input, size_t size, uf::renderer::enums::Type::type_t type, size_t count ) {
 	input.attributes.resize( count );
 	input.size = size;
 	for ( auto i = 0; i < count; ++i ) {

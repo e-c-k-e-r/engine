@@ -1,6 +1,7 @@
 #pragma once
 
 #include <uf/ext/vulkan/vk.h>
+#include <uf/utils/renderer/enums.h>
 
 namespace ext {
 	namespace vulkan {
@@ -105,26 +106,7 @@ namespace ext {
 				static const type_t NEAREST = VK_FILTER_NEAREST;
 				static const type_t LINEAR = VK_FILTER_LINEAR;
 			}
-			namespace Type {
-				typedef size_t type_t;
-				static const type_t BYTE = 1;
-				static const type_t UBYTE = 2;
-
-				static const type_t SHORT = 3;
-				static const type_t USHORT = 4;
-				
-				static const type_t INT = 5;
-				static const type_t UINT = 6;
-
-				static const type_t HALF = 7;
-				static const type_t FLOAT = 8;
-				static const type_t DOUBLE = 9;
-				static const type_t FIXED = 10;
-				
-				static const type_t FLOAT16 = 7;
-				static const type_t BFLOAT16 = 11;
-				static const type_t BFLOAT = 11;
-			}
+			namespace Type = ::uf::renderer::enums::Type;
 			namespace Buffer {
 				typedef decltype(VK_BUFFER_USAGE_TRANSFER_SRC_BIT) type_t;
 				static const type_t TRANSFER_SRC = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -148,23 +130,6 @@ namespace ext {
 				static const type_t COPY = {};
 			}
 		}
-		template<typename T>
-		ext::vulkan::enums::Type::type_t typeToEnum() {
-			if ( TYPE(T) == TYPE(int8_t) ) return ext::vulkan::enums::Type::BYTE;
-			if ( TYPE(T) == TYPE(uint8_t) ) return ext::vulkan::enums::Type::UBYTE;
-			if ( TYPE(T) == TYPE(int16_t) ) return ext::vulkan::enums::Type::SHORT;
-			if ( TYPE(T) == TYPE(uint16_t) ) return ext::vulkan::enums::Type::USHORT;
-			if ( TYPE(T) == TYPE(int32_t) ) return ext::vulkan::enums::Type::INT;
-			if ( TYPE(T) == TYPE(uint32_t) ) return ext::vulkan::enums::Type::UINT;
-			if ( TYPE(T) == TYPE(float) ) return ext::vulkan::enums::Type::FLOAT;
-		#if UF_USE_FLOAT16
-			if ( TYPE(T) == TYPE(float16) ) return ext::vulkan::enums::Type::HALF;
-		#endif
-		#if UF_USE_BFLOAT16
-			if ( TYPE(T) == TYPE(bfloat16) ) return ext::vulkan::enums::Type::BFLOAT16;
-		#endif
-			if ( TYPE(T) == TYPE(double) ) return ext::vulkan::enums::Type::DOUBLE;
-			return 0;
-		}
+		using ::uf::renderer::typeToEnum;
 	}
 }

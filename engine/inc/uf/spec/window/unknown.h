@@ -24,6 +24,7 @@ namespace spec {
 			void UF_API_CALL terminate() {}
 		// 	Gets
 			spec::unknown::Window::handle_t UF_API_CALL getHandle() const { return NULL; }
+			Native UF_API_CALL native() const { return {}; }
 			/*virtual*/ spec::unknown::Window::vector_t UF_API_CALL getPosition() const { return spec::unknown::Window::vector_t(0,0); }
 			/*virtual*/ spec::unknown::Window::vector_t UF_API_CALL getSize() const { return spec::unknown::Window::vector_t(0,0); }
 		// 	Attribute modifiers

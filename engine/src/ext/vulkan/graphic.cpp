@@ -228,7 +228,7 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 
 				VkAccelerationStructureGeometryTrianglesDataKHR& triangles = asGeom.geometry.triangles;
 				triangles.sType 					= VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-				triangles.vertexFormat				= vertexAttribute.descriptor.format;
+				triangles.vertexFormat				= (VkFormat) vertexAttribute.descriptor.format;
 				triangles.vertexData.deviceAddress	= vertexBufferAddress;
 				triangles.vertexStride				= vertexAttribute.stride;
 				triangles.maxVertex 				= vertexInput.count;
@@ -265,7 +265,7 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 
 			VkAccelerationStructureGeometryTrianglesDataKHR& triangles = asGeom.geometry.triangles;
 			triangles.sType 					= VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-			triangles.vertexFormat				= vertexAttribute.descriptor.format;
+			triangles.vertexFormat				= (VkFormat) vertexAttribute.descriptor.format;
 			triangles.vertexData.deviceAddress	= vertexBufferAddress;
 			triangles.vertexStride				= vertexAttribute.stride;
 			triangles.maxVertex 				= vertexInput.count;

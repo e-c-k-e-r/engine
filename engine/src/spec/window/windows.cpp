@@ -1421,20 +1421,9 @@ bool spec::win32::Window::isKeyPressed_v(const uf::stl::string& key) {
 uf::stl::string spec::win32::Window::getKey(WPARAM key, LPARAM flags) {
 	return GetKeyName( key, flags );
 }
-#if defined(UF_USE_VULKAN) && UF_USE_VULKAN == 1
-uf::stl::vector<uf::stl::string> spec::win32::Window::getExtensions( bool validationEnabled ) {
-	uf::stl::vector<uf::stl::string> instanceExtensions = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
-	if ( validationEnabled ) instanceExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-	return instanceExtensions;
+spec::win32::Window::Native spec::win32::Window::native() const {
+	return { Native::Kind::Win32, NULL, (uintptr_t) this->m_handle };
 }
-void spec::win32::Window::createSurface( VkInstance instance, VkSurfaceKHR& surface ) {
-	VkWin32SurfaceCreateInfoKHR surfaceCreateInfo = {};
-	surfaceCreateInfo.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
-	surfaceCreateInfo.hinstance = (HINSTANCE) GetModuleHandleW(NULL);
-	surfaceCreateInfo.hwnd = (HWND) this->m_handle; 
-	vkCreateWin32SurfaceKHR( instance, &surfaceCreateInfo, nullptr, &surface);
-}
-#endif
 
 void spec::win32::Window::display() {
 #if UF_USE_OPENGL && UF_OPENGL_CONTEXT_IN_WINDOW

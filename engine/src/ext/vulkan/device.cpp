@@ -1160,7 +1160,7 @@ namespace {
 void ext::vulkan::Device::enumerateInstanceExtensions() {
 	[[maybe_unused]] auto& device = *this;
 	// Get extensions
-	uf::stl::vector<uf::stl::string> requestedExtensions = window->getExtensions( ext::vulkan::settings::validation::enabled );
+	uf::stl::vector<uf::stl::string> requestedExtensions = ext::vulkan::surfaceExtensions( window->native(), ext::vulkan::settings::validation::enabled );
 	// Load any requested extensions
 	requestedExtensions.insert( requestedExtensions.end(), ext::vulkan::settings::requested::instanceExtensions.begin(), ext::vulkan::settings::requested::instanceExtensions.end() );
 
@@ -1834,7 +1834,7 @@ void ext::vulkan::Device::initialize() {
 	enumerateInstanceExtensions();
 	createInstance( instanceLayers );
 	setupDebugMessenger();
-	if ( !surfaceless ) window->createSurface( instance, surface );
+	if ( !surfaceless ) ext::vulkan::createSurface( instance, window->native(), surface );
 
 	uf::stl::vector<VkPhysicalDevice> physicalDevices;
 	pickPhysicalDevice( physicalDevices );

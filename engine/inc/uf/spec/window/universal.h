@@ -8,12 +8,6 @@
 #include <uf/utils/memory/string.h>
 #include <queue>
 
-#if UF_USE_VULKAN
-	// handles only; vulkan.h stays out of here on purpose (its platform branches pull in windowing headers)
-	typedef struct VkInstance_T* VkInstance;
-	typedef struct VkSurfaceKHR_T* VkSurfaceKHR;
-#endif
-
 namespace spec {
 	namespace uni {
 		class UF_API Window {
@@ -72,10 +66,14 @@ namespace spec {
 			virtual void UF_API_CALL toggleFullscreen( bool borderless = false ) = 0;
 			virtual void UF_API_CALL display() = 0;
 
-		#if UF_USE_VULKAN
-			virtual uf::stl::vector<uf::stl::string> UF_API_CALL getExtensions( bool validationEnabled ) = 0;
-			virtual void UF_API_CALL createSurface( VkInstance instance, VkSurfaceKHR& surface ) = 0;
-		#endif
+			// what a renderer needs of the window to draw into it (a Vulkan surface, a GL context)
+			struct Native {
+				enum class Kind : uint8_t { Headless, X11, Win32, Dreamcast };
+				Kind kind = Kind::Headless;
+				void* display = NULL; // X11's Display*
+				uintptr_t handle = 0; // X11's Window, Win32's HWND
+			};
+			virtual Native UF_API_CALL native() const = 0;
 
 			// kept static so existing call sites survive; they forward to the live window's virtuals
 			static bool UF_API_CALL isKeyPressed( const uf::stl::string& key );

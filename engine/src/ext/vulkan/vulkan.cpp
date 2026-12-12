@@ -2,6 +2,8 @@
 
 #include <uf/utils/debug/profile.h>
 #include <uf/ext/vulkan/vulkan.h>
+#include <uf/utils/renderer/backend.h>
+#include <uf/engine/ext.h>
 #include <uf/ext/vulkan/texturetable.h>
 #include <uf/ext/vulkan/async.h>
 #include <uf/ext/vulkan/initializers.h>
@@ -37,9 +39,6 @@ namespace {
 }
 
 float ext::vulkan::settings::version = 1.3;
-uint32_t ext::vulkan::settings::width = 1280;
-uint32_t ext::vulkan::settings::height = 720;
-uint8_t ext::vulkan::settings::msaa = 1;
 
 bool ext::vulkan::settings::defaultStageBuffers = true;
 bool ext::vulkan::settings::defaultDeferBufferDestroy = true;
@@ -65,7 +64,6 @@ uf::stl::vector<uf::stl::string> ext::vulkan::settings::requested::instanceExten
 uf::Serializer ext::vulkan::settings::requested::featureChain;
 
 // these go hand in hand for the above
-bool ext::vulkan::settings::experimental::dedicatedThread = false;
 bool ext::vulkan::settings::experimental::batchQueueSubmissions = true;
 
 bool ext::vulkan::settings::experimental::rebuildOnTickBegin = false;
@@ -115,8 +113,6 @@ ext::vulkan::Swapchain ext::vulkan::swapchain;
 std::mutex ext::vulkan::mutex;
 
 bool ext::vulkan::states::initialized = false;
-bool ext::vulkan::states::resized = false;
-bool ext::vulkan::states::rebuild = false;
 uint32_t ext::vulkan::states::currentBuffer = 0;
 uint32_t ext::vulkan::states::imageIndex = 0;
 uint32_t ext::vulkan::states::frameAccumulate = 0;
@@ -1238,6 +1234,135 @@ ext::vulkan::enums::Format::type_t ext::vulkan::formatFromString( const uf::stl:
 */
 	};
 	return table[string];
+}
+
+namespace {
+	// engine.ext.vulkan, read once before initialize
+	void configure( ext::json::Value& configRenderJson ) {
+		auto& configRenderInvariantJson = configRenderJson["invariant"];
+		auto& configRenderExperimentalJson = configRenderJson["experimental"];
+		auto& configRenderPipelinesJson = configRenderJson["pipelines"];
+
+		ext::vulkan::settings::validation::messages = configRenderJson["validation"]["messages"].as( ext::vulkan::settings::validation::messages );
+		ext::vulkan::settings::validation::checkpoints = configRenderJson["validation"]["checkpoints"].as( ext::vulkan::settings::validation::checkpoints );
+		ext::vulkan::settings::experimental::batchQueueSubmissions = configRenderExperimentalJson["batch queue submissions"].as( ext::vulkan::settings::experimental::batchQueueSubmissions );
+		ext::vulkan::settings::defaultStageBuffers = configRenderInvariantJson["default stage buffers"].as( ext::vulkan::settings::defaultStageBuffers );
+		ext::vulkan::settings::defaultDeferBufferDestroy = configRenderInvariantJson["default defer buffer destroy"].as( ext::vulkan::settings::defaultDeferBufferDestroy );
+		ext::vulkan::settings::defaultCommandBufferImmediate = configRenderInvariantJson["default command buffer immediate"].as( ext::vulkan::settings::defaultCommandBufferImmediate );
+		ext::vulkan::settings::nBufferedUbos = configRenderInvariantJson["n-buffered uniform"].as( ext::vulkan::settings::nBufferedUbos );
+		ext::vulkan::settings::invariant::multithreadedRecording = configRenderInvariantJson["multithreaded recording"].as( ext::vulkan::settings::invariant::multithreadedRecording );
+		ext::vulkan::settings::invariant::waitOnRenderEnd = configRenderInvariantJson["wait on render end"].as( ext::vulkan::settings::invariant::waitOnRenderEnd );
+		ext::vulkan::settings::invariant::individualPipelines = configRenderInvariantJson["individual pipelines"].as( ext::vulkan::settings::invariant::individualPipelines );
+
+		ext::vulkan::settings::validation::enabled = configRenderJson["validation"]["enabled"].as( ext::vulkan::settings::validation::enabled );
+
+		if ( ext::json::isArray( configRenderJson["framebuffer"]["size"] ) ) {
+			uf::stl::string filter = uf::string::lowercase( configRenderJson["framebuffer"]["size"][2].as<uf::stl::string>() );
+
+			if ( filter == "nearest" ) ext::vulkan::settings::swapchainUpscaleFilter = ext::vulkan::enums::Filter::NEAREST;
+			else if ( filter == "linear" ) ext::vulkan::settings::swapchainUpscaleFilter = ext::vulkan::enums::Filter::LINEAR;
+		}
+
+		ext::vulkan::settings::version = configRenderJson["version"].as<float>(1.3);
+
+		if ( configRenderJson["gpu"].as<uf::stl::string>() == "auto" ) {
+			ext::vulkan::settings::gpuID = -1;
+		} else {
+			ext::vulkan::settings::gpuID = configRenderJson["gpu"].as(ext::vulkan::settings::gpuID);
+		}
+		for ( int i = 0; i < configRenderJson["validation"]["filters"].size(); ++i ) {
+			ext::vulkan::settings::validation::filters.emplace_back( configRenderJson["validation"]["filters"][i].as<uf::stl::string>() );
+		}
+
+		#define VK_LOAD_VERSION_LEVEL(VERSION) if ( VERSION <= ext::vulkan::settings::version ) {\
+			auto& configVersionLevel = configRenderJson["versions"][#VERSION];\
+			for ( int i = 0; i < configVersionLevel["extensions"]["device"].size(); ++i ) {\
+				ext::vulkan::settings::requested::deviceExtensions.emplace_back( configVersionLevel["extensions"]["device"][i].as<uf::stl::string>() );\
+			}\
+			for ( int i = 0; i < configVersionLevel["extensions"]["instance"].size(); ++i ) {\
+				ext::vulkan::settings::requested::instanceExtensions.emplace_back( configVersionLevel["extensions"]["instance"][i].as<uf::stl::string>() );\
+			}\
+			for ( int i = 0; i < configVersionLevel["features"].size(); ++i ) {\
+				ext::vulkan::settings::requested::deviceFeatures.emplace_back( configVersionLevel["features"][i].as<uf::stl::string>() );\
+			}\
+			for ( int i = 0; i < configVersionLevel["featureChain"].size(); ++i ) {\
+				uf::stl::string key = configVersionLevel["featureChain"][i].as<uf::stl::string>();\
+				ext::vulkan::settings::requested::featureChain[key] = true;\
+			}\
+		}
+
+		VK_LOAD_VERSION_LEVEL(1.0);
+		VK_LOAD_VERSION_LEVEL(1.1);
+		VK_LOAD_VERSION_LEVEL(1.2);
+		VK_LOAD_VERSION_LEVEL(1.3);
+
+		ext::vulkan::settings::invariant::deviceAddressing = ext::vulkan::settings::requested::featureChain["physicalDeviceVulkan12"].as<bool>(false) || ext::vulkan::settings::requested::featureChain["bufferDeviceAddress"].as<bool>(false);
+		ext::vulkan::settings::experimental::memoryBudgetBit = configRenderExperimentalJson["memory budget"].as( ext::vulkan::settings::experimental::memoryBudgetBit );
+		ext::vulkan::settings::experimental::registerRenderMode = configRenderExperimentalJson["register render modes"].as( ext::vulkan::settings::experimental::registerRenderMode );
+
+		ext::vulkan::settings::experimental::rebuildOnTickBegin = configRenderExperimentalJson["rebuild on tick begin"].as( ext::vulkan::settings::experimental::rebuildOnTickBegin );
+		ext::vulkan::settings::experimental::skipRenderOnRebuild = configRenderExperimentalJson["skip render on rebuild"].as( ext::vulkan::settings::experimental::skipRenderOnRebuild );
+
+		ext::vulkan::settings::invariant::deferredMode = configRenderInvariantJson["deferred mode"].as( ext::vulkan::settings::invariant::deferredMode );
+	
+		ext::vulkan::settings::pipelines::vsync = configRenderPipelinesJson["vsync"].as( ext::vulkan::settings::pipelines::vsync );
+		ext::vulkan::settings::pipelines::culling = configRenderPipelinesJson["culling"].as( ext::vulkan::settings::pipelines::culling );
+
+		ext::vulkan::settings::pipelines::occlusion = ext::vulkan::settings::pipelines::culling && configRenderPipelinesJson["occlusion"].as( ext::vulkan::settings::pipelines::occlusion );
+		ext::vulkan::settings::pipelines::deferred = configRenderPipelinesJson["deferred"].as( ext::vulkan::settings::pipelines::deferred );
+		ext::vulkan::settings::pipelines::hdr = configRenderPipelinesJson["hdr"].as( ext::vulkan::settings::pipelines::hdr );
+		ext::vulkan::settings::pipelines::bloom = configRenderPipelinesJson["bloom"].as( ext::vulkan::settings::pipelines::bloom );
+		ext::vulkan::settings::pipelines::dof = configRenderPipelinesJson["dof"].as( ext::vulkan::settings::pipelines::dof );
+		ext::vulkan::settings::pipelines::rt = configRenderPipelinesJson["rt"].as( ext::vulkan::settings::pipelines::rt );
+		ext::vulkan::settings::pipelines::postProcess = configRenderPipelinesJson["postProcess"].as( ext::vulkan::settings::pipelines::postProcess );
+		
+		if ( configRenderPipelinesJson["postProcess"].is<uf::stl::string>() ) {
+			ext::vulkan::settings::pipelines::postProcess = true;
+		}
+
+	#if UF_USE_FFX_FSR || UF_USE_FFX_SDK
+		ext::vulkan::settings::pipelines::fsr = configRenderPipelinesJson["fsr"].as( ext::vulkan::settings::pipelines::fsr );
+	#endif
+	
+		if ( ext::vulkan::settings::pipelines::rt ) {
+			uf::config["engine"]["scenes"]["lights"]["shadows"]["enabled"] = false;
+		}
+	#define JSON_TO_FORMAT( key ) if ( configRenderJson["formats"][#key].is<uf::stl::string>() ) {\
+			uf::stl::string format = configRenderJson["formats"][#key].as<uf::stl::string>();\
+			format = uf::string::replace( uf::string::uppercase(format), " ", "_" );\
+			ext::vulkan::settings::formats::key = ext::vulkan::formatFromString( format );\
+		}
+
+		JSON_TO_FORMAT(color);
+		JSON_TO_FORMAT(depth);
+	}
+
+	uf::Image captureFrame( uf::renderer::Capture capture ) {
+		if ( !ext::vulkan::states::initialized ) return {};
+		if ( capture == uf::renderer::Capture::SWAPCHAIN ) return ext::vulkan::getRenderMode( "Swapchain", true ).screenshot( ext::vulkan::states::currentBuffer ? 0 : 1 );
+		// the scene render mode composites out of `output`; with no scene up, the Gui's `color` is what is on screen
+		auto* renderMode = &ext::vulkan::getRenderMode( "Deferred", false ); // by type, not name: the scene mode is unnamed
+		size_t attachment = capture == uf::renderer::Capture::GUI ? SIZE_MAX : renderMode->getAttachmentIndex( "output" );
+		if ( attachment == SIZE_MAX ) {
+			renderMode = &ext::vulkan::getRenderMode( "Gui", true );
+			attachment = renderMode->getAttachmentIndex( "color" );
+		}
+		if ( attachment == SIZE_MAX ) return {};
+		return renderMode->screenshot( attachment );
+	}
+
+	const uf::renderer::Backend backend = {
+		.name = "vulkan",
+		.configure = configure,
+		.initialize = []{ ext::vulkan::initialize(); },
+		.tick = ext::vulkan::tick,
+		.render = ext::vulkan::render,
+		.synchronize = ext::vulkan::synchronize,
+		.flush = ext::vulkan::flushCommandBuffers,
+		.destroy = []{ ext::vulkan::destroy(); },
+		.screenshot = captureFrame,
+	};
+	[[maybe_unused]] const bool registered = uf::renderer::registerBackend( backend );
 }
 
 #endif

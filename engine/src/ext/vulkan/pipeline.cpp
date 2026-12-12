@@ -271,7 +271,7 @@ void ext::vulkan::Pipeline::initialize( const Graphic& graphic, const GraphicDes
 				attributeDescriptions.emplace_back(ext::vulkan::initializers::vertexInputAttributeDescription(
 					vertexBindID,
 					vertexLocationID++,
-					attribute.descriptor.format,
+					(VkFormat) attribute.descriptor.format,
 					0 // attribute.descriptor.offset
 				));
 				++vertexBindID;

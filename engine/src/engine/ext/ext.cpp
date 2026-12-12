@@ -166,16 +166,8 @@ void UF_API uf::load( ext::json::Value& json ) {
 #if UF_USE_ULTRALIGHT
 	auto& configEngineExtUltralightJson = configEngineExtJson["ultralight"];
 #endif
-#if UF_USE_VULKAN
-	auto& configRenderJson = configEngineExtJson["vulkan"];
-#elif UF_USE_OPENGL
-	auto& configRenderJson = configEngineExtJson["opengl"];
-#else
-	auto& configRenderJson = configEngineExtJson["software"];
-#endif
-	auto& configRenderInvariantJson = configRenderJson["invariant"];
+	auto& configRenderJson = configEngineExtJson[ uf::renderer::backend ? uf::renderer::backend->name : "software" ];
 	auto& configRenderExperimentalJson = configRenderJson["experimental"];
-	auto& configRenderPipelinesJson = configRenderJson["pipelines"];
 
 	// Scene settings
 	{
@@ -402,28 +394,14 @@ void UF_API uf::load( ext::json::Value& json ) {
 	}
 #endif
 
-	// Renderer settings
+	// Renderer settings (the backend reads its own in uf::initialize)
 	{
-		uf::renderer::settings::validation::messages = configRenderJson["validation"]["messages"].as( uf::renderer::settings::validation::messages );
-		uf::renderer::settings::validation::checkpoints = configRenderJson["validation"]["checkpoints"].as( uf::renderer::settings::validation::checkpoints );
-		
-		uf::renderer::settings::experimental::batchQueueSubmissions = configRenderExperimentalJson["batch queue submissions"].as( uf::renderer::settings::experimental::batchQueueSubmissions );
-
-	#if UF_USE_VULKAN
-		uf::renderer::settings::defaultStageBuffers = configRenderInvariantJson["default stage buffers"].as( uf::renderer::settings::defaultStageBuffers );
-		uf::renderer::settings::defaultDeferBufferDestroy = configRenderInvariantJson["default defer buffer destroy"].as( uf::renderer::settings::defaultDeferBufferDestroy );
-		uf::renderer::settings::defaultCommandBufferImmediate = configRenderInvariantJson["default command buffer immediate"].as( uf::renderer::settings::defaultCommandBufferImmediate );
-		uf::renderer::settings::nBufferedUbos = configRenderInvariantJson["n-buffered uniform"].as( uf::renderer::settings::nBufferedUbos );
-	#endif
 	#if 1
 		uf::renderer::settings::experimental::dedicatedThread = false;
 		::requestDedicatedRenderThread = configRenderExperimentalJson["dedicated thread"].as( uf::renderer::settings::experimental::dedicatedThread );
 	#else
 		uf::renderer::settings::experimental::dedicatedThread = configRenderExperimentalJson["dedicated thread"].as( uf::renderer::settings::experimental::dedicatedThread );
 	#endif
-		uf::renderer::settings::invariant::multithreadedRecording = configRenderInvariantJson["multithreaded recording"].as( uf::renderer::settings::invariant::multithreadedRecording );
-		uf::renderer::settings::invariant::waitOnRenderEnd = configRenderInvariantJson["wait on render end"].as( uf::renderer::settings::invariant::waitOnRenderEnd );
-		uf::renderer::settings::invariant::individualPipelines = configRenderInvariantJson["individual pipelines"].as( uf::renderer::settings::invariant::individualPipelines );
 	}
 #if UF_USE_FFX_FSR || UF_USE_FFX_SDK
 	ext::fsr::preset = configEngineExtFfxJson["preset"].as(ext::fsr::preset);
@@ -595,112 +573,16 @@ void UF_API uf::initialize() {
 
 	uf::load( uf::config );
 
-	// renderer settings
+	// renderer settings: the size is the engine's, the rest its backend's
 	{
-	#if UF_USE_VULKAN
-		auto& configRenderJson = uf::config["engine"]["ext"]["vulkan"];
-	#elif UF_USE_OPENGL
-		auto& configRenderJson = uf::config["engine"]["ext"]["opengl"];
-	#else
-		auto& configRenderJson = uf::config["engine"]["ext"]["software"];
-	#endif
-		auto& configRenderInvariantJson = configRenderJson["invariant"];
-		auto& configRenderExperimentalJson = configRenderJson["experimental"];
-		auto& configRenderPipelinesJson = configRenderJson["pipelines"];
+		auto& configRenderJson = uf::config["engine"]["ext"][ uf::renderer::backend->name ];
 
 		uf::renderer::settings::msaa = configRenderJson["framebuffer"]["msaa"].as( uf::renderer::settings::msaa );
-		
-		uf::renderer::settings::validation::enabled = configRenderJson["validation"]["enabled"].as( uf::renderer::settings::validation::enabled );
-
-		if ( configRenderJson["framebuffer"]["size"].is<float>() ) {
-		//	float scale = configRenderJson["framebuffer"]["size"].as(1.0f);
-		//	uf::renderer::settings::width *= scale;
-		//	uf::renderer::settings::height *= scale;
-		} else if ( ext::json::isArray( configRenderJson["framebuffer"]["size"] ) ) {
+		if ( ext::json::isArray( configRenderJson["framebuffer"]["size"] ) ) {
 			uf::renderer::settings::width = configRenderJson["framebuffer"]["size"][0].as(uf::renderer::settings::width);
 			uf::renderer::settings::height = configRenderJson["framebuffer"]["size"][1].as(uf::renderer::settings::height);
-			uf::stl::string filter = uf::string::lowercase( configRenderJson["framebuffer"]["size"][2].as<uf::stl::string>() );
-
-			if ( filter == "nearest" ) uf::renderer::settings::swapchainUpscaleFilter = uf::renderer::enums::Filter::NEAREST;
-			else if ( filter == "linear" ) uf::renderer::settings::swapchainUpscaleFilter = uf::renderer::enums::Filter::LINEAR;
 		}
-
-	#if UF_USE_VULKAN
-		uf::renderer::settings::version = configRenderJson["version"].as<float>(1.3);
-
-		if ( configRenderJson["gpu"].as<uf::stl::string>() == "auto" ) {
-			uf::renderer::settings::gpuID = -1;
-		} else {
-			uf::renderer::settings::gpuID = configRenderJson["gpu"].as(uf::renderer::settings::gpuID);
-		}
-		for ( int i = 0; i < configRenderJson["validation"]["filters"].size(); ++i ) {
-			uf::renderer::settings::validation::filters.emplace_back( configRenderJson["validation"]["filters"][i].as<uf::stl::string>() );
-		}
-
-		#define VK_LOAD_VERSION_LEVEL(VERSION) if ( VERSION <= uf::renderer::settings::version ) {\
-			auto& configVersionLevel = configRenderJson["versions"][#VERSION];\
-			for ( int i = 0; i < configVersionLevel["extensions"]["device"].size(); ++i ) {\
-				uf::renderer::settings::requested::deviceExtensions.emplace_back( configVersionLevel["extensions"]["device"][i].as<uf::stl::string>() );\
-			}\
-			for ( int i = 0; i < configVersionLevel["extensions"]["instance"].size(); ++i ) {\
-				uf::renderer::settings::requested::instanceExtensions.emplace_back( configVersionLevel["extensions"]["instance"][i].as<uf::stl::string>() );\
-			}\
-			for ( int i = 0; i < configVersionLevel["features"].size(); ++i ) {\
-				uf::renderer::settings::requested::deviceFeatures.emplace_back( configVersionLevel["features"][i].as<uf::stl::string>() );\
-			}\
-			for ( int i = 0; i < configVersionLevel["featureChain"].size(); ++i ) {\
-				uf::stl::string key = configVersionLevel["featureChain"][i].as<uf::stl::string>();\
-				uf::renderer::settings::requested::featureChain[key] = true;\
-			}\
-		}
-
-		VK_LOAD_VERSION_LEVEL(1.0);
-		VK_LOAD_VERSION_LEVEL(1.1);
-		VK_LOAD_VERSION_LEVEL(1.2);
-		VK_LOAD_VERSION_LEVEL(1.3);
-
-		uf::renderer::settings::invariant::deviceAddressing = uf::renderer::settings::requested::featureChain["physicalDeviceVulkan12"].as<bool>(false) || uf::renderer::settings::requested::featureChain["bufferDeviceAddress"].as<bool>(false);
-		uf::renderer::settings::experimental::memoryBudgetBit = configRenderExperimentalJson["memory budget"].as( uf::renderer::settings::experimental::memoryBudgetBit );
-		uf::renderer::settings::experimental::registerRenderMode = configRenderExperimentalJson["register render modes"].as( uf::renderer::settings::experimental::registerRenderMode );
-	#endif
-
-		uf::renderer::settings::experimental::rebuildOnTickBegin = configRenderExperimentalJson["rebuild on tick begin"].as( uf::renderer::settings::experimental::rebuildOnTickBegin );
-		uf::renderer::settings::experimental::skipRenderOnRebuild = configRenderExperimentalJson["skip render on rebuild"].as( uf::renderer::settings::experimental::skipRenderOnRebuild );
-
-		uf::renderer::settings::invariant::deferredMode = configRenderInvariantJson["deferred mode"].as( uf::renderer::settings::invariant::deferredMode );
-	
-		uf::renderer::settings::pipelines::vsync = configRenderPipelinesJson["vsync"].as( uf::renderer::settings::pipelines::vsync );
-		uf::renderer::settings::pipelines::culling = configRenderPipelinesJson["culling"].as( uf::renderer::settings::pipelines::culling );
-
-	#if UF_USE_VULKAN
-		uf::renderer::settings::pipelines::occlusion = uf::renderer::settings::pipelines::culling && configRenderPipelinesJson["occlusion"].as( uf::renderer::settings::pipelines::occlusion );
-		uf::renderer::settings::pipelines::deferred = configRenderPipelinesJson["deferred"].as( uf::renderer::settings::pipelines::deferred );
-		uf::renderer::settings::pipelines::hdr = configRenderPipelinesJson["hdr"].as( uf::renderer::settings::pipelines::hdr );
-		uf::renderer::settings::pipelines::bloom = configRenderPipelinesJson["bloom"].as( uf::renderer::settings::pipelines::bloom );
-		uf::renderer::settings::pipelines::dof = configRenderPipelinesJson["dof"].as( uf::renderer::settings::pipelines::dof );
-		uf::renderer::settings::pipelines::rt = configRenderPipelinesJson["rt"].as( uf::renderer::settings::pipelines::rt );
-		uf::renderer::settings::pipelines::postProcess = configRenderPipelinesJson["postProcess"].as( uf::renderer::settings::pipelines::postProcess );
-		
-		if ( configRenderPipelinesJson["postProcess"].is<uf::stl::string>() ) {
-			uf::renderer::settings::pipelines::postProcess = true;
-		}
-
-	#if UF_USE_FFX_FSR || UF_USE_FFX_SDK
-		uf::renderer::settings::pipelines::fsr = configRenderPipelinesJson["fsr"].as( uf::renderer::settings::pipelines::fsr );
-	#endif
-	
-		if ( uf::renderer::settings::pipelines::rt ) {
-			uf::config["engine"]["scenes"]["lights"]["shadows"]["enabled"] = false;
-		}
-	#define JSON_TO_FORMAT( key ) if ( configRenderJson["formats"][#key].is<uf::stl::string>() ) {\
-			uf::stl::string format = configRenderJson["formats"][#key].as<uf::stl::string>();\
-			format = uf::string::replace( uf::string::uppercase(format), " ", "_" );\
-			uf::renderer::settings::formats::key = uf::renderer::formatFromString( format );\
-		}
-
-		JSON_TO_FORMAT(color);
-		JSON_TO_FORMAT(depth);
-	#endif
+		uf::renderer::configure( configRenderJson );
 	}
 
 	/* Init controllers */ {
@@ -875,9 +757,7 @@ void UF_API uf::tick() {
 		++phase;
 
 	// might be necessary since i bluescreened with a dedicated thread
-	#if UF_USE_VULKAN
-		uf::renderer::flushCommandBuffers();
-	#endif
+		uf::renderer::flush();
 		uf::renderer::synchronize();
 
 		if ( uf::renderer::settings::experimental::dedicatedThread ) {
@@ -890,9 +770,7 @@ void UF_API uf::tick() {
 
 		::sceneTransition.phase = -1;
 	
-	#if UF_USE_VULKAN
-		uf::renderer::flushCommandBuffers();
-	#endif
+		uf::renderer::flush();
 		uf::renderer::synchronize();
 
 		uf::inputs::endFrame();
@@ -1107,9 +985,7 @@ void UF_API uf::terminate() {
 	}
 
 	/* Close vulkan */ {
-	#if UF_USE_VULKAN
-		uf::renderer::flushCommandBuffers();
-	#endif
+		uf::renderer::flush();
 		uf::renderer::synchronize();
 
 		uf::gui::terminate();

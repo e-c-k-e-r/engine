@@ -268,6 +268,37 @@ TEST(GraphCache_AMaterialOfACacheFromBeforeTheTransmissionIsReadAsFarAsItWentAnd
 	EXPECT_TRUE( uf::graph::unpackMaterials( bytes.data(), 0, 0 ).empty() );
 })
 
+// a graph's samplers are written to its cache as what they do, not as a backend's own struct, and read back the same (`test GraphCache`)
+TEST(GraphCache_SamplersAreWrittenAsWhatTheyDoAndReadBackTheSame, {
+	const uf::stl::string base = uf::io::root + "/cache/tests/graph-samplers"; // where caches go (absolute paths are given a scheme by what they hold); written over each run
+	uf::io::mkdir( base );
+	GraphHolder written;
+	written.graph.name = base + "/model.gltf";
+	auto& exporter = written.graph.metadata["exporter"]; // what entities/model.json gives every model
+	exporter["pretty"] = false; exporter["encoding"] = "json"; exporter["compression"] = "none"; exporter["quantize"] = false; exporter["precision"] = 4;
+	exporter["combined"] = false; exporter["encode buffers"] = true; exporter["unwrap"] = false; exporter["conversion"] = "";
+	written.graph.samplers = { "pixels", "tiles" };
+	auto& pixels = written.storage.samplers[ "pixels" ];
+	pixels.min = pixels.mag = pod::TextureSampler::Filter::NEAREST;
+	pixels.u = pixels.v = pixels.w = pod::TextureSampler::Address::CLAMP_TO_EDGE;
+	auto& tiles = written.storage.samplers[ "tiles" ];
+	tiles.u = pod::TextureSampler::Address::MIRRORED_REPEAT;
+	tiles.v = pod::TextureSampler::Address::CLAMP_TO_EDGE;
+	const auto path = uf::graph::save( written.graph, written.graph.name );
+
+	GraphHolder read;
+	uf::Serializer metadata;
+	metadata["storage"]["own"] = true; // kept in the holder's storage, not handed to the scene's
+	uf::graph::load( read.graph, path, metadata );
+	EXPECT_EQ( read.graph.samplers.size(), size_t(2) );
+	for ( size_t i = 0; i < read.graph.samplers.size() && i < 2; ++i ) {
+		const auto& from = written.storage.samplers.map.at( written.graph.samplers[i] );
+		const auto& to = read.storage.samplers.map.at( read.graph.samplers[i] );
+		EXPECT_TRUE( to.min == from.min && to.mag == from.mag );
+		EXPECT_TRUE( to.u == from.u && to.v == from.v && to.w == from.w );
+	}
+})
+
 // a skin that more than one node has is written once per node by the cache's writer so its name repeats
 // it is read once, and what is queued to read into its matrices is read into the ones it has (`test GraphCache`)
 TEST(GraphCache_ASkinWhoseNameRepeatsIsReadOnceAndWhatIsQueuedForItsMatricesIsReadIntoTheOnesItHas, {

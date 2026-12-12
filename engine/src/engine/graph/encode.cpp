@@ -253,21 +253,21 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	});
 
 	tasks.queue([&]{
-		uf::stl::vector<uf::renderer::Sampler> flatSamplers;
-		flatSamplers.reserve(graph.samplers.size());
+		if ( graph.samplers.empty() ) return;
+		static const char* filters[] = { "nearest", "linear" };
+		static const char* addresses[] = { "repeat", "mirrored", "clamp" };
+		auto& node = serializer["samplers"];
+		node["names"] = graph.samplers;
+		ext::json::reserve( node["descriptors"], graph.samplers.size() );
+		auto& descriptors = node["descriptors"];
 		for ( auto& name : graph.samplers ) {
-			flatSamplers.emplace_back(storage.samplers.map.at(name));
-		}
-
-		if (!flatSamplers.empty()) {
-			size_t length = flatSamplers.size() * sizeof(uf::renderer::Sampler);
-			uf::stl::string binName = "samplers.bin";
-			uf::io::write(directory + "/" + binName, flatSamplers.data(), length);
-
-			serializer["samplers"]["names"] = graph.samplers;
-			serializer["samplers"]["buffer"] = binName;
-			serializer["samplers"]["count"] = flatSamplers.size();
-			serializer["samplers"]["length"] = length;
+			auto& sampler = storage.samplers.map.at(name);
+			auto& sJson = descriptors.emplace_back();
+			sJson["min"] = filters[(size_t) sampler.min];
+			sJson["mag"] = filters[(size_t) sampler.mag];
+			sJson["u"] = addresses[(size_t) sampler.u];
+			sJson["v"] = addresses[(size_t) sampler.v];
+			sJson["w"] = addresses[(size_t) sampler.w];
 		}
 	});
 

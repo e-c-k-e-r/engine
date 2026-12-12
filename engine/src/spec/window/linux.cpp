@@ -14,12 +14,6 @@
 #define UF_HOOK_USE_USERDATA 1
 #define UF_HOOK_USE_JSON 0
 
-#if UF_USE_VULKAN
-	#include <vulkan/vulkan.h>
-	#include <vulkan/vulkan_xlib.h>
-#elif UF_USE_OPENGL
-	#include <GL/glx.h>
-#endif
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -1193,17 +1187,8 @@ void spec::x11::Window::toggleFullscreen(bool borderless) {
 	XFlush(m_display);
 }
 
+// the renderer presents (GL swaps its context's buffers in its render): a swap here was a second one each frame
 void spec::x11::Window::display() {
-#if UF_USE_OPENGL
-#if UF_OPENGL_CONTEXT_IN_WINDOW
-	if (m_context) {
-		spec::Context *context = (spec::Context *)this->m_context;
-		if (context->setActive(true)) context->display();
-	}
-#else
-	glXSwapBuffers(m_display, m_handle);
-#endif
-#endif
 }
 
 /*
@@ -1242,28 +1227,8 @@ void spec::x11::Window::display() {
 
 */
 
-#if UF_USE_VULKAN
-uf::stl::vector<uf::stl::string> spec::x11::Window::getExtensions(
-	bool validationEnabled) {
-	uf::stl::vector<uf::stl::string> exts = {
-		VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XLIB_SURFACE_EXTENSION_NAME};
-	if (validationEnabled) exts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-	return exts;
+spec::x11::Window::Native spec::x11::Window::native() const {
+	return { Native::Kind::X11, (void*) m_display, (uintptr_t) m_handle };
 }
-
-void spec::x11::Window::createSurface(VkInstance instance,
-									  VkSurfaceKHR &surface) {
-	VkXlibSurfaceCreateInfoKHR info{};
-	info.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
-	info.dpy = m_display;
-	info.window = m_handle;
-
-	VkResult result =
-		vkCreateXlibSurfaceKHR(instance, &info, nullptr, &surface);
-	if (result != VK_SUCCESS) {
-		UF_EXCEPTION("Failed to create Xlib Vulkan surface");
-	}
-}
-#endif
 
 #endif

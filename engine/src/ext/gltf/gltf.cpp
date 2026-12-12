@@ -24,24 +24,24 @@
 namespace {
 	typedef uf::Meshlet_T<uf::graph::mesh::Skinned, uint32_t> Meshlet;
 
-	decltype(auto) getWrapMode(int32_t wrapMode) {
+	pod::TextureSampler::Address getWrapMode(int32_t wrapMode) {
 		switch (wrapMode) {
-			case 10497: return uf::renderer::enums::AddressMode::REPEAT;
-			case 33071: return uf::renderer::enums::AddressMode::CLAMP_TO_EDGE;
-			case 33648: return uf::renderer::enums::AddressMode::MIRRORED_REPEAT;
-			default: return uf::renderer::enums::AddressMode::REPEAT;
+			case 10497: return pod::TextureSampler::Address::REPEAT;
+			case 33071: return pod::TextureSampler::Address::CLAMP_TO_EDGE;
+			case 33648: return pod::TextureSampler::Address::MIRRORED_REPEAT;
+			default: return pod::TextureSampler::Address::REPEAT;
 		}
 	}
 
-	decltype(auto) getFilterMode(int32_t filterMode) {
+	pod::TextureSampler::Filter getFilterMode(int32_t filterMode) {
 		switch (filterMode) {
-			case 9728: return uf::renderer::enums::Filter::NEAREST;
-			case 9984: return uf::renderer::enums::Filter::NEAREST;
-			case 9985: return uf::renderer::enums::Filter::NEAREST;
-			case 9729: return uf::renderer::enums::Filter::LINEAR;
-			case 9986: return uf::renderer::enums::Filter::LINEAR;
-			case 9987: return uf::renderer::enums::Filter::LINEAR;
-			default: return uf::renderer::enums::Filter::LINEAR;
+			case 9728: return pod::TextureSampler::Filter::NEAREST;
+			case 9984: return pod::TextureSampler::Filter::NEAREST;
+			case 9985: return pod::TextureSampler::Filter::NEAREST;
+			case 9729: return pod::TextureSampler::Filter::LINEAR;
+			case 9986: return pod::TextureSampler::Filter::LINEAR;
+			case 9987: return pod::TextureSampler::Filter::LINEAR;
+			default: return pod::TextureSampler::Filter::LINEAR;
 		}
 	}
 
@@ -336,11 +336,11 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 				UF_MSG_DEBUG_IN(Asset, "Sampler: {}", s.name );
 			}
 
-			sampler.descriptor.filter.min = getFilterMode( s.minFilter );
-			sampler.descriptor.filter.mag = getFilterMode( s.magFilter );
-			sampler.descriptor.addressMode.u = getWrapMode( s.wrapS );
-			sampler.descriptor.addressMode.v = getWrapMode( s.wrapT );
-			sampler.descriptor.addressMode.w = sampler.descriptor.addressMode.v;
+			sampler.min = getFilterMode( s.minFilter );
+			sampler.mag = getFilterMode( s.magFilter );
+			sampler.u = getWrapMode( s.wrapS );
+			sampler.v = getWrapMode( s.wrapT );
+			sampler.w = sampler.v;
 		}
 	}
 	// load textures

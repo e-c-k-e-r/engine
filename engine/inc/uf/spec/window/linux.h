@@ -9,13 +9,6 @@
 #include <X11/Xatom.h>
 #include <X11/XKBlib.h>
 
-#if UF_USE_VULKAN
-	#include <vulkan/vulkan.h>
-	// #include <vulkan/vulkan_xlib.h>
-#elif UF_USE_OPENGL
-	// #include <GL/glx.h>
-#endif
-
 // these macros interfere with other things
 #ifdef Success
 	#undef Success
@@ -83,10 +76,7 @@ namespace spec {
 
 			void UF_API_CALL toggleFullscreen(bool borderless = false);
 
-		#if UF_USE_VULKAN
-			uf::stl::vector<uf::stl::string> UF_API_CALL getExtensions(bool validationEnabled);
-			void UF_API_CALL createSurface(VkInstance instance, VkSurfaceKHR& surface);
-		#endif
+			Native UF_API_CALL native() const;
 
 			void display();
 

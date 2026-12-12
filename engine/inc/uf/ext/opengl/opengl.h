@@ -1,6 +1,7 @@
 #pragma once
 
 #include <uf/ext/opengl/ogl.h>
+#include <uf/utils/renderer/backend.h>
 #include <uf/ext/opengl/enums.h>
 #include <uf/ext/opengl/device.h>
 #include <uf/ext/opengl/swapchain.h>
@@ -11,9 +12,9 @@
 namespace ext {
 	namespace opengl {
 		namespace settings {
-			extern UF_API uint32_t width;
-			extern UF_API uint32_t height;
-			extern UF_API uint8_t msaa;
+			using uf::renderer::settings::width;
+			using uf::renderer::settings::height;
+			using uf::renderer::settings::msaa;
 			extern UF_API bool defaultStageBuffers;
 			extern UF_API bool defaultDeferBufferDestroy;
 			extern UF_API bool defaultCommandBufferWait;
@@ -31,7 +32,7 @@ namespace ext {
 			extern UF_API ext::opengl::enums::Filter::type_t swapchainUpscaleFilter;
 
 			namespace experimental {
-				extern UF_API bool dedicatedThread;
+				using uf::renderer::settings::experimental::dedicatedThread;
 				extern UF_API bool rebuildOnTickBegin;
 				extern UF_API bool batchQueueSubmissions;
 				extern UF_API bool registerRenderMode;
@@ -71,8 +72,8 @@ namespace ext {
 			}
 		}
 		namespace states {
-			extern UF_API bool rebuild;
-			extern UF_API bool resized;
+			using uf::renderer::states::rebuild;
+			using uf::renderer::states::resized;
 			extern UF_API uint32_t currentBuffer;
 
 			extern UF_API uint32_t frameAccumulate;

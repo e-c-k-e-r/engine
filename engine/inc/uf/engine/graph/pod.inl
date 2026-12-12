@@ -147,6 +147,18 @@ namespace pod {
 		uint8_t detail = 0;
 	};
 
+	// how a texture asks to be sampled (glTF's), the same whichever backend draws it
+	struct UF_API TextureSampler {
+		enum class Filter : uint8_t { NEAREST, LINEAR };
+		enum class Address : uint8_t { REPEAT, MIRRORED_REPEAT, CLAMP_TO_EDGE };
+
+		Filter min = Filter::LINEAR;
+		Filter mag = Filter::LINEAR;
+		Address u = Address::REPEAT;
+		Address v = Address::REPEAT;
+		Address w = Address::REPEAT;
+	};
+
 }
 
 namespace pod {

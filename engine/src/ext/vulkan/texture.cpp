@@ -383,42 +383,46 @@ void ext::vulkan::Texture::setImageLayout(
 }
 void ext::vulkan::Texture::loadFromFile(
 	const uf::stl::string& filename, 
-	VkFormat format,
+	uf::renderer::enums::Format::type_t neutralFormat,
 	VkImageUsageFlags usage,
 	VkImageLayout layout,
 	VkImageCreateFlags flags
 ) {
+	VkFormat format = (VkFormat) neutralFormat;
 	return loadFromFile( filename, ext::vulkan::device, format, usage, layout, flags );
 }
 void ext::vulkan::Texture::loadFromFile(
 	const uf::stl::string& filename, 
 	Device& device,
-	VkFormat format,
+	uf::renderer::enums::Format::type_t neutralFormat,
 	VkImageUsageFlags usage,
 	VkImageLayout layout,
 	VkImageCreateFlags flags
 ) {
+	VkFormat format = (VkFormat) neutralFormat;
 	uf::Image image;
 	image.open( filename );
 	return loadFromImage( image, device, format, usage, layout, flags );
 }
 void ext::vulkan::Texture::loadFromImage(
 	const uf::Image& image,
-	VkFormat format,
+	uf::renderer::enums::Format::type_t neutralFormat,
 	VkImageUsageFlags usage,
 	VkImageLayout layout,
 	VkImageCreateFlags flags
 ) {
+	VkFormat format = (VkFormat) neutralFormat;
 	return loadFromImage( image, ext::vulkan::device, format, usage, layout, flags );
 }
 void ext::vulkan::Texture::loadFromImage(
 	const uf::Image& image, 
 	Device& device,
-	VkFormat format,
+	uf::renderer::enums::Format::type_t neutralFormat,
 	VkImageUsageFlags usage,
 	VkImageLayout layout,
 	VkImageCreateFlags flags
 ) {
+	VkFormat format = (VkFormat) neutralFormat;
 	// for some reason this causes everything to get washed out
 	switch ( image.getChannels() ) {
 		// R
@@ -480,7 +484,7 @@ void ext::vulkan::Texture::loadFromImage(
 void ext::vulkan::Texture::fromBuffers(
 	void* buffer,
 	VkDeviceSize bufferSize,
-	VkFormat format,
+	uf::renderer::enums::Format::type_t neutralFormat,
 	uint32_t texWidth,
 	uint32_t texHeight,
 	uint32_t texDepth,
@@ -489,6 +493,7 @@ void ext::vulkan::Texture::fromBuffers(
 	VkImageLayout layout,
 	VkImageCreateFlags flags
 ) {
+	VkFormat format = (VkFormat) neutralFormat;
 	return this->fromBuffers( buffer, bufferSize, format, texWidth, texHeight, texDepth, layers, ext::vulkan::device, usage, layout, flags );
 }
 
@@ -496,7 +501,7 @@ void ext::vulkan::Texture::fromBuffers(
 void ext::vulkan::Texture::fromBuffers(
 	void* data,
 	VkDeviceSize bufferSize,
-	VkFormat format,
+	uf::renderer::enums::Format::type_t neutralFormat,
 	uint32_t texWidth,
 	uint32_t texHeight,
 	uint32_t texDepth,
@@ -506,6 +511,7 @@ void ext::vulkan::Texture::fromBuffers(
 	VkImageLayout layout,
 	VkImageCreateFlags flags
 ) {
+	VkFormat format = (VkFormat) neutralFormat;
 	this->initialize( device, texWidth, texHeight, texDepth, layers );
 	this->usage = usage;
 	this->layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -633,7 +639,8 @@ void ext::vulkan::Texture::fromBuffers(
 	this->updateDescriptors();
 }
 
-void ext::vulkan::Texture::asRenderTarget( Device& device, uint32_t width, uint32_t height, VkFormat format ) {
+void ext::vulkan::Texture::asRenderTarget( Device& device, uint32_t width, uint32_t height, uf::renderer::enums::Format::type_t neutralFormat ) {
+	VkFormat format = (VkFormat) neutralFormat;
 	// Prepare blit target texture
 	this->initialize( device, width, height );
 	

@@ -475,22 +475,32 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 	tasks.queue([&]{
 		UF_DEBUG_TIMER_MULTITRACE("Reading sampler information...");
 		auto& node = serializer["samplers"];
-		if (node.isObject() && node["buffer"].is<uf::stl::string>()) {
-			uf::stl::string binName = node["buffer"].as<uf::stl::string>();
-			uf::stl::vector<uint8_t> ioBuf;
+		if ( node.isObject() ) {
+			auto filter = []( ext::json::Value& v ) { return v.as<uf::stl::string>() == "nearest" ? pod::TextureSampler::Filter::NEAREST : pod::TextureSampler::Filter::LINEAR; };
+			auto address = []( ext::json::Value& v ) {
+				auto name = v.as<uf::stl::string>();
+				return name == "clamp" ? pod::TextureSampler::Address::CLAMP_TO_EDGE : name == "mirrored" ? pod::TextureSampler::Address::MIRRORED_REPEAT : pod::TextureSampler::Address::REPEAT;
+			};
+			auto names = node["names"].as<uf::stl::vector<uf::stl::string>>();
+			// older caches wrote a backend's own structs to samplers.bin instead: those samplers keep the defaults
+			auto& descriptors = node["descriptors"];
+			bool described = descriptors.isArray() && descriptors.size() == names.size();
 
-			if (uf::io::readAsBuffer(ioBuf, directory + binName)) {
-				uf::renderer::Sampler* rawSamplers = reinterpret_cast<uf::renderer::Sampler*>(ioBuf.data());
-				auto names = node["names"].as<uf::stl::vector<uf::stl::string>>();
+			graph.samplers.reserve(names.size());
+			storage.samplers.reserve(names.size());
 
-				graph.samplers.reserve(names.size());
-				storage.samplers.reserve(names.size());
-
-				for (size_t i = 0; i < names.size(); ++i) {
-					auto name = key + names[i];
-					storage.samplers[name] = rawSamplers[i];
-					graph.samplers.emplace_back(name);
+			for (size_t i = 0; i < names.size(); ++i) {
+				auto name = key + names[i];
+				auto& sampler = storage.samplers[name];
+				if ( described ) {
+					auto& d = descriptors[i];
+					sampler.min = filter( d["min"] );
+					sampler.mag = filter( d["mag"] );
+					sampler.u = address( d["u"] );
+					sampler.v = address( d["v"] );
+					sampler.w = address( d["w"] );
 				}
+				graph.samplers.emplace_back(name);
 			}
 		}
 		UF_DEBUG_TIMER_MULTITRACE("Read sampler information");
@@ -551,11 +561,11 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 		uf::stl::vector<uint8_t> ioBuf;
 		pod::Primitive* allPrimitives = nullptr;
 
-		if ( uf::io::readAsBuffer(ioBuf, directory + binName) ) {
+		auto count = serializer["primitives"].size();
+		if ( count && uf::io::readAsBuffer(ioBuf, directory + binName) ) {
 			allPrimitives = reinterpret_cast<pod::Primitive*>(ioBuf.data());
 		}
 
-		auto count = serializer["primitives"].size();
 		graph.primitives.reserve( count );
 		storage.primitives.reserve( count );
 

@@ -2,9 +2,6 @@
 
 #include <uf/utils/io/iostream.h>
 
-#if UF_USE_VULKAN
-	#include <uf/ext/vulkan/vulkan.h>
-#endif
 
 namespace spec {
 	namespace null {
@@ -95,27 +92,6 @@ namespace spec {
 		}
 		void Window::toggleFullscreen( bool borderless ) {
 		}
-
-	#if UF_USE_VULKAN
-		uf::stl::vector<uf::stl::string> Window::getExtensions( bool validationEnabled ) {
-			uf::stl::vector<uf::stl::string> exts = { VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME };
-			if ( validationEnabled ) exts.push_back( VK_EXT_DEBUG_UTILS_EXTENSION_NAME );
-			return exts;
-		}
-		void Window::createSurface( VkInstance instance, VkSurfaceKHR& surface ) {
-			// the extent is unbounded by spec; the swapchain falls back to getSize()
-			VkHeadlessSurfaceCreateInfoEXT info = {};
-			info.sType = VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT;
-
-			{
-				VkResult result = vkCreateHeadlessSurfaceEXT( instance, &info, nullptr, &surface );
-				if ( result == VK_ERROR_EXTENSION_NOT_PRESENT ) {
-					UF_MSG_ERROR("Driver does not expose VK_EXT_headless_surface; the headless build requires a driver that does (Mesa/AMD/Intel, not NVIDIA proprietary)");
-				}
-				VK_CHECK_RESULT(result);
-			}
-		}
-	#endif
 
 		void Window::display() {
 		}

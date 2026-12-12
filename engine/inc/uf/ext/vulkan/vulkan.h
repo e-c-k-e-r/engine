@@ -1,6 +1,7 @@
 #pragma once
 
 #include <uf/ext/vulkan/vk.h>
+#include <uf/utils/renderer/backend.h>
 #include <uf/ext/vulkan/enums.h>
 #include <uf/ext/vulkan/device.h>
 #include <uf/ext/vulkan/swapchain.h>
@@ -90,9 +91,9 @@ namespace ext {
 			constexpr size_t maxViews = 6;
 
 			extern UF_API float version;
-			extern UF_API uint32_t width;
-			extern UF_API uint32_t height;
-			extern UF_API uint8_t msaa;
+			using uf::renderer::settings::width;
+			using uf::renderer::settings::height;
+			using uf::renderer::settings::msaa;
 
 			extern UF_API size_t viewCount;
 			extern UF_API size_t gpuID;
@@ -111,7 +112,7 @@ namespace ext {
 			
 
 			namespace experimental {
-				extern UF_API bool dedicatedThread;
+				using uf::renderer::settings::experimental::dedicatedThread;
 				extern UF_API bool rebuildOnTickBegin;
 				extern UF_API bool batchQueueSubmissions;
 				extern UF_API bool enableMultiGPU;
@@ -171,8 +172,8 @@ namespace ext {
 		}
 		namespace states {
 			extern UF_API bool initialized;
-			extern UF_API bool rebuild;
-			extern UF_API bool resized;
+			using uf::renderer::states::rebuild;
+			using uf::renderer::states::resized;
 			extern UF_API uint32_t currentBuffer;
 			extern UF_API uint32_t imageIndex;
 			
@@ -216,6 +217,9 @@ namespace ext {
 		// until the frames that were submitted together (the render modes that are batched have these fences, and not their own) are done
 		void UF_API synchronizeBatched();
 		void UF_API flushCommandBuffers();
+
+		uf::stl::vector<uf::stl::string> UF_API surfaceExtensions( const uf::Window::Native&, bool validation );
+		void UF_API createSurface( VkInstance, const uf::Window::Native&, VkSurfaceKHR& );
 
 		uf::stl::string UF_API allocatorStats();
 		ext::vulkan::enums::Format::type_t UF_API formatFromString( const uf::stl::string& );

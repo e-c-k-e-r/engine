@@ -6,6 +6,5 @@
 	#include "opengl.h"
 #endif
 
-namespace uf {
-	namespace renderer = spec::renderer;
-}
+#include "namespace.h"
+#include <uf/utils/renderer/backend.h>

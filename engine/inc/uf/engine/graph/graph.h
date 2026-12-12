@@ -134,7 +134,7 @@ namespace pod {
 			uf::stl::KeyMap<pod::ImageTexture> images{ false };
 			uf::stl::KeyMap<pod::Material> materials;
 			uf::stl::KeyMap<pod::Texture> textures;
-			uf::stl::KeyMap<uf::renderer::Sampler> samplers;
+			uf::stl::KeyMap<pod::TextureSampler> samplers;
 			uf::stl::vector<pod::Light> lights;
 			uf::stl::KeyMap<pod::Skin> skins;
 			uf::stl::KeyMap<pod::Animation> animations;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <uf/ext/opengl/ogl.h>
+#include <uf/utils/renderer/enums.h>
 
 namespace ext {
 	namespace opengl {
@@ -18,7 +19,7 @@ namespace ext {
 			}
 			namespace Format {
 				typedef GLenum type_t;
-				#include "enums/format.inl"
+				#include <uf/utils/renderer/enums/format.inl>
 			}
 			namespace Face {
 				typedef GLenum type_t;
@@ -127,26 +128,7 @@ namespace ext {
 				static const type_t NEAREST = GL_NEAREST;
 				static const type_t LINEAR = GL_LINEAR;
 			}
-			namespace Type {
-				typedef size_t type_t;
-				static const type_t BYTE = 1;
-				static const type_t UBYTE = 2;
-
-				static const type_t SHORT = 3;
-				static const type_t USHORT = 4;
-				
-				static const type_t INT = 5;
-				static const type_t UINT = 6;
-
-				static const type_t HALF = 7;
-				static const type_t FLOAT = 8;
-				static const type_t DOUBLE = 9;
-				static const type_t FIXED = 10;
-				
-				static const type_t FLOAT16 = 7;
-				static const type_t BFLOAT16 = 11;
-				static const type_t BFLOAT = 11;
-			}
+			namespace Type = ::uf::renderer::enums::Type;
 			namespace Buffer {
 				typedef GLenum type_t;
 				static const type_t TRANSFER_SRC 	= 0b0000000000000001; //0x00000001;
@@ -181,23 +163,6 @@ namespace ext {
 				static const type_t GENERATE_BUFFER 		= 10;
 			}
 		}
-		template<typename T>
-		ext::opengl::enums::Type::type_t typeToEnum() {
-			if ( TYPE(T) == TYPE(int8_t) ) return ext::opengl::enums::Type::BYTE;
-			if ( TYPE(T) == TYPE(uint8_t) ) return ext::opengl::enums::Type::UBYTE;
-			if ( TYPE(T) == TYPE(int16_t) ) return ext::opengl::enums::Type::SHORT;
-			if ( TYPE(T) == TYPE(uint16_t) ) return ext::opengl::enums::Type::USHORT;
-			if ( TYPE(T) == TYPE(int32_t) ) return ext::opengl::enums::Type::INT;
-			if ( TYPE(T) == TYPE(uint32_t) ) return ext::opengl::enums::Type::UINT;
-			if ( TYPE(T) == TYPE(float) ) return ext::opengl::enums::Type::FLOAT;
-		#if UF_USE_FLOAT16
-			if ( TYPE(T) == TYPE(float16) ) return ext::opengl::enums::Type::HALF;
-		#endif
-		#if UF_USE_BFLOAT16
-			if ( TYPE(T) == TYPE(bfloat16) ) return ext::opengl::enums::Type::BFLOAT16;
-		#endif
-			if ( TYPE(T) == TYPE(double) ) return ext::opengl::enums::Type::DOUBLE;
-			return 0;
-		}
+		using ::uf::renderer::typeToEnum;
 	}
 }
