@@ -422,7 +422,7 @@ void uf::scene::tick() {
 
 	uf::debug::draw( uf::time::delta );
 	uf::text::drawWorlds( uf::time::delta );
-	uf::gui::flush();
+	{ UF_PROFILE_ZONE("gui flush"); uf::gui::flush(); }
 }
 void uf::scene::render() {
 	if ( scenes.empty() ) return;

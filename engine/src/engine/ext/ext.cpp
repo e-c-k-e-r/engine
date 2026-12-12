@@ -875,7 +875,7 @@ void UF_API uf::tick() {
 #if UF_USE_VOLTA
 	ext::volta::ready(); // puts its planner in once the model is loaded
 #endif
-	uf::gui::tick();
+	{ UF_PROFILE_ZONE("gui tick"); uf::gui::tick(); }
 
 #if 1
 	// skip the next tick to load the next scene to ensure nothing's happening
