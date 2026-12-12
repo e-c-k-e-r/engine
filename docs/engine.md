@@ -407,7 +407,7 @@ Enabled through the `gltf` compile feature flag, and flagged through `UF_USE_GLT
 
 This abstracts around the `Dear ImGui` library for a more-in-depth GUI system.
 
-Nothing uses it any more: the editor's panels, the console and the frame's cost are `uf::gui`'s (its panels and its immediate layer).
+The editor's panels, the console and the frame's cost are `uf::gui`'s (its panels and its immediate layer). What only imgui has goes in a `uf::gui::Imgui` panel (`engine/gui/imgui.cpp`): imgui lays it out and the Gui draws it (`uf::gui::triangles`, its font atlas an image made from pixels), so it needs no renderer of its own.
 
 Enabled through the `imgui` compile feature flag, and flagged through `UF_USE_IMGUI`.
 

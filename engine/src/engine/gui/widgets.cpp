@@ -663,6 +663,7 @@ uf::gui::Panel* uf::gui::make( const uf::stl::string& kind ) {
 	if ( kind == "colour" || kind == "color" ) return new Colour;
 	if ( kind == "picker" ) return new Picker;
 	if ( kind == "section" ) return new Section;
+	if ( kind == "imgui" ) return new Imgui;
 	UF_MSG_WARNING( "gui: no panel of the kind {}", kind );
 	return NULL;
 }

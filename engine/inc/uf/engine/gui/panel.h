@@ -477,6 +477,22 @@ namespace uf {
 			ext::json::Value get( const uf::stl::string& key ) const override;
 		};
 
+		// imgui's widgets in it: `content` (its ImGui:: calls) each frame, in a window that is its box, drawn by the Gui where it is among the panels, in its skin's colours and font;
+		// a context of its own, its popups kept in its box, the mouse while it is over it (or a press on it is held), the keys while a field of it is typed into (no imgui in the build: nothing)
+		struct UF_API Imgui : public Panel {
+			std::function<void()> content;
+			Imgui() { kind = "imgui"; }
+			~Imgui();
+			void draw( const Skin& skin, const pod::Vector4f& box, float alpha, float scale ) const override;
+			bool takes() const override { return visible && mouse; }
+			bool act( const Event& event ) override;
+			void blur() override;
+			// an image file as ImGui::Image takes it
+			static void* texture( const uf::stl::string& filename );
+			struct State;
+			mutable State* state = NULL;
+		};
+
 		// what a script holds of a panel: it is looked up by its id each time (gone: nothing)
 		struct UF_API PanelHandle { uint32_t id = 0; };
 
@@ -523,5 +539,10 @@ namespace uf {
 		// an image file drawn into a box (from the image cache: made once)
 		UF_API void image( const pod::Vector4f& box, const uf::stl::string& filename, const pod::Vector4f& uv = { 0, 0, 1, 1 }, const pod::Vector4f& color = { 1, 1, 1, 1 }, float turn = 0.0f, const pod::Vector2f& pivot = { 0.5f, 0.5f } );
 		UF_API pod::Vector2f imageSize( const uf::stl::string& filename );
+		// pixels (RGBA, a byte each) as an image of that name, drawn as a file's is; made again under its name, the old one is kept to the end (a frame may draw it)
+		UF_API void image( const uf::stl::string& name, const uint8_t* rgba, const pod::Vector2ui& size );
+		// triangles in the screen's pixels, not Gui pixels (what imgui lays out): a corner's place, its uv in `image` ("": none, its colour) and colour, cut to `clip` (the screen's pixels, w < 0: none) and to what is cut to now
+		struct UF_API Vertex { pod::Vector2f position, uv; pod::Vector4f color; };
+		UF_API void triangles( const uf::stl::vector<Vertex>& vertices, const uf::stl::vector<uint32_t>& indices, const uf::stl::string& image, const pod::Vector4f& clip );
 	}
 }

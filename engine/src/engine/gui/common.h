@@ -84,6 +84,8 @@ namespace uf {
 		// a popup's root (a dropdown's list): detached now, deleted the next frame (what this frame holds of it stays whole)
 		void bury( Root* root ); // (again: nothing)
 		bool buried( const Root* root );
+		// imgui's demo in a window of the Gui, or closed (`gui imgui`: imgui.cpp)
+		uf::stl::string imguiDemo();
 		// the keyboard, held by a field (panel.cpp): what is typed from the next frame on is its
 		namespace keyboard {
 			void take( Panel& panel );

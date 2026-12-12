@@ -1,5 +1,6 @@
 #include <uf/engine/gui/gui.h>
 #include <uf/engine/gui/panel.h>
+#include "common.h"
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/time/time.h>
 #include <uf/utils/io/console.h>
@@ -59,7 +60,7 @@ void uf::gui::initialize() {
 		const char* names[] = { "off", "on", "timeline" };
 		return FMT_FORMAT( "perf {}", names[uf::gui::perf::shown()] );
 	});
-	uf::console::registerCommand( "gui", "The Gui: `gui scale [n|auto]`, `gui card [seconds]` (a test card), `gui console [open|close|toggle]`, `gui [panels]` (the panels' Guis: each panel's box), `gui open <file>` (a Gui entity into the scene), `gui skin [name]` (the panels' default look: skins/<name>.json, read again)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "gui", "The Gui: `gui scale [n|auto]`, `gui card [seconds]` (a test card), `gui console [open|close|toggle]`, `gui [panels]` (the panels' Guis: each panel's box), `gui open <file>` (a Gui entity into the scene), `gui skin [name]` (the panels' default look: skins/<name>.json, read again), `gui imgui` (imgui's demo in a panel, or closed)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		if ( !arguments.empty() && arguments[0] == "console" ) {
 			const auto& how = arguments.size() > 1 ? arguments[1] : uf::stl::string();
 			if ( how == "open" || how == "close" ) uf::gui::console::show( how == "open" );
@@ -82,6 +83,7 @@ void uf::gui::initialize() {
 			auto* opened = uf::scene::getCurrentScene().loadChildPointer( arguments[1], true );
 			return opened ? FMT_FORMAT( "opened {} ({})", opened->getName(), opened->getUid() ) : "error: could not open " + arguments[1];
 		}
+		if ( arguments[0] == "imgui" ) return uf::gui::imguiDemo();
 		if ( !arguments.empty() && arguments[0] == "card" ) {
 			::cardUntil = uf::time::current + ( arguments.size() > 1 ? std::atof( arguments[1].c_str() ) : 10.0 );
 			return "drawing the test card";
@@ -168,6 +170,7 @@ namespace {
 	pod::GlyphSettings faceOf( int font ) { return { .alignment = "", .font = ::faces[font], .size = 64, .spread = 6, .padding = { 6, 6 } }; }
 	uf::renderer::Graphic* immediate = NULL; // the render mode's, not a scene's
 
+	struct Corner { pod::Vector2f p, uv; pod::Vector4f c; };
 	struct Item {
 		pod::Vector4f box; // pixels
 		pod::Vector4f color;
@@ -184,9 +187,12 @@ namespace {
 		float round = 0.0f, ring = 0.0f; // corners' radius, an edge's width (0: filled): a round box
 		bool shaded = false; // a quad's colour a corner (`colors`), not `color`
 		pod::Vector4f colors[4] = {};
+		int batch = -1; // triangles of their own (imgui's): ::batches'
 	};
+	struct Batch { uf::stl::vector<Corner> corners; uf::stl::vector<uint32_t> indices; };
 	std::mutex mutex;
 	uf::stl::vector<Item> frame;
+	uf::stl::vector<Batch> batches; // the frame's
 	pod::Vector4f clipping = { 0, 0, -1, -1 };
 
 	uf::Atlas atlas; // the fonts' glyphs
@@ -196,6 +202,7 @@ namespace {
 	constexpr size_t IMAGE_SLOTS = 16;
 	struct Picture { uf::renderer::Texture2D texture; pod::Vector2f size = {}; bool tried = false; };
 	uf::stl::unordered_map<uf::stl::string, Picture> pictures;
+	uf::stl::vector<uf::renderer::Texture2D> retired; // made again under their name: a frame may still draw them
 	uf::stl::vector<uf::stl::string> framed; // this frame's, slot = index + 1
 	uf::stl::vector<uf::stl::string> bound; // the graphic's
 	Picture* picture( const uf::stl::string& filename ) {
@@ -211,6 +218,14 @@ namespace {
 			} else UF_MSG_ERROR( "gui: no image at {}", filename );
 		}
 		return p.size.x > 0.0f ? &p : NULL;
+	}
+	// an image's slot this frame (from 1), 0: no room (under ::mutex)
+	int slotOf( const uf::stl::string& name ) {
+		auto it = std::find( ::framed.begin(), ::framed.end(), name );
+		if ( it != ::framed.end() ) return (int) ( it - ::framed.begin() ) + 1;
+		if ( ::framed.size() + 1 >= ::IMAGE_SLOTS ) { static bool told = false; if ( !told ) { told = true; UF_MSG_WARNING( "gui: more than {} images in a frame, the rest are not drawn", ::IMAGE_SLOTS - 1 ); } return 0; }
+		::framed.emplace_back( name );
+		return (int) ::framed.size();
 	}
 	// the graphic's textures: the glyphs (made again when the atlas was), then the frame's images
 	void bindTextures( uf::renderer::Graphic& graphic, bool remade, const uf::stl::vector<uf::stl::string>& images ) {
@@ -285,10 +300,9 @@ namespace {
 		}
 		return { width, line * lines };
 	}
-	// cuts a quad's corners (and their uvs) to the clip, a half-plane at a time: what is left, 0 to 8 corners
-	struct Corner { pod::Vector2f p, uv; pod::Vector4f c; };
-	uf::stl::vector<Corner> cutQuad( const Corner corners[4], const pod::Vector4f& clip ) {
-		uf::stl::vector<Corner> poly( corners, corners + 4 ), next;
+	// cuts a convex shape's corners (and their uvs) to the clip, a half-plane at a time: what is left, 0 to n + 4 corners
+	uf::stl::vector<Corner> cutPolygon( const Corner* corners, size_t n, const pod::Vector4f& clip ) {
+		uf::stl::vector<Corner> poly( corners, corners + n ), next;
 		if ( clip.z < 0.0f ) return poly;
 		// (inside: x >= clip.x, x <= clip.x + w, y >= clip.y, y <= clip.y + h)
 		const auto side = [&]( const Corner& c, int edge ) {
@@ -325,7 +339,8 @@ namespace {
 		delete ::immediate; ::immediate = NULL;
 		::glyphs.destroy( false );
 		for ( auto& [ _, p ] : ::pictures ) p.texture.destroy( false );
-		::pictures.clear(); ::framed.clear(); ::bound.clear();
+		for ( auto& t : ::retired ) t.destroy( false );
+		::pictures.clear(); ::retired.clear(); ::framed.clear(); ::bound.clear();
 	}
 }
 
@@ -378,12 +393,9 @@ void uf::gui::image( const pod::Vector4f& box, const uf::stl::string& filename, 
 	if ( box.z <= 0.0f || box.w <= 0.0f || color.w <= 0.0f || !::picture( filename ) ) return;
 	const float s = uf::gui::scale();
 	std::lock_guard<std::mutex> lock( ::mutex );
-	auto it = std::find( ::framed.begin(), ::framed.end(), filename );
-	if ( it == ::framed.end() ) {
-		if ( ::framed.size() + 1 >= ::IMAGE_SLOTS ) { static bool told = false; if ( !told ) { told = true; UF_MSG_WARNING( "gui: more than {} images in a frame, the rest are not drawn", ::IMAGE_SLOTS - 1 ); } return; }
-		it = ::framed.insert( ::framed.end(), filename );
-	}
-	Item item; item.color = color; item.clip = ::clipping; item.image = (int) ( it - ::framed.begin() ) + 1; item.uv = uv;
+	const int slot = ::slotOf( filename );
+	if ( !slot ) return;
+	Item item; item.color = color; item.clip = ::clipping; item.image = slot; item.uv = uv;
 	if ( turn == 0.0f ) { item.box = box * s; ::frame.emplace_back( item ); return; }
 	// turned about its pivot: a quad
 	const float r = turn * 3.14159265358979f / 180.0f, c = std::cos( r ), sn = std::sin( r );
@@ -402,6 +414,37 @@ pod::Vector2f uf::gui::imageSize( const uf::stl::string& filename ) {
 	const auto* p = ::picture( filename );
 	return p ? p->size : pod::Vector2f{};
 }
+void uf::gui::image( const uf::stl::string& name, const uint8_t* rgba, const pod::Vector2ui& size ) {
+	if ( name.empty() || !rgba || size.x == 0 || size.y == 0 ) return;
+	auto& p = ::pictures[name];
+	if ( p.size.x > 0.0f ) { ::retired.emplace_back( p.texture ); p.texture = uf::renderer::Texture2D{}; }
+	uf::Image image;
+	image.loadFromBuffer( rgba, size, 8, 4 );
+	p.texture.loadFromImage( image );
+	p.size = { (float) size.x, (float) size.y };
+	p.tried = true;
+}
+void uf::gui::triangles( const uf::stl::vector<Vertex>& vertices, const uf::stl::vector<uint32_t>& indices, const uf::stl::string& image, const pod::Vector4f& clip ) {
+	if ( vertices.empty() || indices.size() < 3 ) return;
+	if ( !image.empty() && !::picture( image ) ) return;
+	std::lock_guard<std::mutex> lock( ::mutex );
+	Item item;
+	// cut to both
+	const auto& a = clip, & b = ::clipping;
+	if ( a.z < 0.0f ) item.clip = b;
+	else if ( b.z < 0.0f ) item.clip = a;
+	else {
+		const float x0 = std::max( a.x, b.x ), y0 = std::max( a.y, b.y ), x1 = std::min( a.x + a.z, b.x + b.z ), y1 = std::min( a.y + a.w, b.y + b.w );
+		item.clip = { x0, y0, std::max( 0.0f, x1 - x0 ), std::max( 0.0f, y1 - y0 ) };
+	}
+	if ( !image.empty() && !( item.image = ::slotOf( image ) ) ) return;
+	item.batch = (int) ::batches.size();
+	auto& batch = ::batches.emplace_back();
+	batch.corners.reserve( vertices.size() );
+	for ( const auto& v : vertices ) batch.corners.emplace_back( Corner{ v.position, image.empty() ? pod::Vector2f{ -1, -1 } : v.uv, v.color } );
+	batch.indices = indices;
+	::frame.emplace_back( item );
+}
 pod::Vector2f uf::gui::text( const pod::Vector2f& at, const uf::stl::string& string, const Style& style ) {
 	const float s = uf::gui::scale();
 	std::lock_guard<std::mutex> lock( ::mutex );
@@ -419,10 +462,12 @@ pod::Vector4f uf::gui::clipping() { const float s = uf::gui::scale(); std::lock_
 
 void uf::gui::flush() {
 	uf::stl::vector<Item> items;
+	uf::stl::vector<Batch> batches;
 	uf::stl::vector<uf::stl::string> images;
 	{
 		std::lock_guard<std::mutex> lock( ::mutex );
 		items.swap( ::frame );
+		batches.swap( ::batches );
 		::clipping = { 0, 0, -1, -1 };
 		images.swap( ::framed );
 	}
@@ -443,11 +488,33 @@ void uf::gui::flush() {
 	uf::stl::vector<uint32_t> indices;
 	vertices.reserve( items.size() * 4 ); indices.reserve( items.size() * 6 );
 	for ( const auto& item : items ) {
+		const pod::Vector2f imaged = item.image > 0 ? pod::Vector2f{ 4.0f, (float) item.image } : pod::Vector2f{ 0, 0 };
+		if ( item.batch >= 0 ) {
+			const auto& batch = batches[item.batch];
+			auto ndc = [&]( const pod::Vector2f& p ) { return pod::Vector2f{ p.x / size.x * 2.0f - 1.0f, p.y / size.y * 2.0f - 1.0f }; };
+			const auto& c = item.clip;
+			const auto in = [&]( const Corner& k ) { return c.z < 0.0f || ( k.p.x >= c.x && k.p.y >= c.y && k.p.x <= c.x + c.z && k.p.y <= c.y + c.w ); };
+			for ( size_t t = 0; t + 2 < batch.indices.size(); t += 3 ) {
+				const Corner tri[3] = { batch.corners[batch.indices[t]], batch.corners[batch.indices[t + 1]], batch.corners[batch.indices[t + 2]] };
+				const uint32_t i = (uint32_t) vertices.size();
+				// (most are inside their clip: as they are)
+				if ( in( tri[0] ) && in( tri[1] ) && in( tri[2] ) ) {
+					for ( const auto& k : tri ) vertices.emplace_back( ImmediateVertex{ ndc( k.p ), k.uv, k.c, imaged, {} } );
+					indices.insert( indices.end(), { i, i + 1, i + 2 } );
+					continue;
+				}
+				const auto poly = ::cutPolygon( tri, 3, c );
+				if ( poly.size() < 3 ) continue;
+				for ( const auto& k : poly ) vertices.emplace_back( ImmediateVertex{ ndc( k.p ), k.uv, k.c, imaged, {} } );
+				for ( uint32_t k = 1; k + 1 < (uint32_t) poly.size(); ++k ) indices.insert( indices.end(), { i, i + k, i + k + 1 } );
+			}
+			continue;
+		}
 		if ( item.quad ) {
 			auto ndc = [&]( const pod::Vector2f& p ) { return pod::Vector2f{ p.x / size.x * 2.0f - 1.0f, p.y / size.y * 2.0f - 1.0f }; };
 			Corner corners[4];
 			for ( int k = 0; k < 4; ++k ) corners[k] = { item.corners[k], item.image > 0 ? item.uvs[k] : pod::Vector2f{ -1, -1 }, item.shaded ? item.colors[k] : item.color };
-			const auto poly = ::cutQuad( corners, item.clip );
+			const auto poly = ::cutPolygon( corners, 4, item.clip );
 			if ( poly.size() < 3 ) continue;
 			const uint32_t i = (uint32_t) vertices.size();
 			for ( const auto& c : poly ) vertices.emplace_back( ImmediateVertex{ ndc( c.p ), c.uv, c.c, item.image > 0 ? pod::Vector2f{ 4.0f, (float) item.image } : pod::Vector2f{ 0, 0 }, {} } );
@@ -527,5 +594,7 @@ pod::Vector4f uf::gui::clipping() { return { 0, 0, -1, -1 }; }
 void uf::gui::flush() {}
 void uf::gui::image( const pod::Vector4f&, const uf::stl::string&, const pod::Vector4f&, const pod::Vector4f&, float, const pod::Vector2f& ) {}
 pod::Vector2f uf::gui::imageSize( const uf::stl::string& ) { return {}; }
+void uf::gui::image( const uf::stl::string&, const uint8_t*, const pod::Vector2ui& ) {}
+void uf::gui::triangles( const uf::stl::vector<Vertex>&, const uf::stl::vector<uint32_t>&, const uf::stl::string&, const pod::Vector4f& ) {}
 namespace { void releaseImmediate() {} }
 #endif
