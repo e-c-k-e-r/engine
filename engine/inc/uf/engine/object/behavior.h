@@ -15,6 +15,9 @@ namespace uf {
 		UF_BEHAVIOR_DEFINE_TYPE();
 		UF_BEHAVIOR_DEFINE_TRAITS();
 		UF_BEHAVIOR_DEFINE_FUNCTIONS();
+		// its body from its metadata's `physics` (initialize makes it; a box of no size given on what loads a model of its own waits for the model: GraphBehavior fits it)
+		void UF_API body( uf::Object& );
+		bool UF_API fitsItsModel( uf::Object& );
 		UF_BEHAVIOR_DEFINE_METADATA(
 			struct Queued {
 				uf::stl::string name = "";

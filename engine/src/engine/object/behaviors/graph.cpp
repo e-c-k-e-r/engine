@@ -15,6 +15,35 @@
 #include <uf/utils/io/inputs.h>
 #include <uf/utils/debug/draw.h>
 #include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/object/behavior.h>
+#include <limits>
+#include <mutex>
+
+namespace {
+	// its model's bounds in its own space: every mesh node's, through the node's place
+	pod::AABB boundsOf( uf::Object& self, pod::Graph& graph ) {
+		constexpr float big = std::numeric_limits<float>::max();
+		pod::AABB out{ .min = { big, big, big }, .max = { -big, -big, -big } };
+		auto& storage = uf::graph::getStorage( graph );
+		const auto toSelf = uf::matrix::inverse( uf::transform::model( self.getComponent<pod::Transform<>>(), true ) );
+		std::lock_guard<std::mutex> lock( *storage.mutex );
+		for ( auto& node : graph.nodes ) {
+			if ( node.mesh < 0 || node.mesh >= (int32_t) graph.primitives.size() || !node.entity ) continue;
+			auto found = storage.primitives.map.find( graph.primitives[node.mesh] );
+			if ( found == storage.primitives.map.end() ) continue;
+			const auto into = uf::matrix::multiply( toSelf, uf::transform::model( node.entity->getComponent<pod::Transform<>>(), true ) );
+			for ( const auto& primitive : found->second ) {
+				const auto& b = primitive.instance.bounds;
+				if ( b.min.x > b.max.x ) continue;
+				for ( int i = 0; i < 8; ++i ) {
+					const auto p = uf::matrix::multiply( into, pod::Vector3f{ i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z } );
+					out.min = uf::vector::min( out.min, p ); out.max = uf::vector::max( out.max, p );
+				}
+			}
+		}
+		return out;
+	}
+}
 
 UF_BEHAVIOR_REGISTER_CPP(uf::GraphBehavior)
 UF_BEHAVIOR_TRAITS_CPP(uf::GraphBehavior, ticks = true, renders = false, thread = "")
@@ -61,6 +90,24 @@ void uf::GraphBehavior::initialize( uf::Object& self ) {
 		}
 
 		uf::graph::initialize( graph );
+
+		// a box of no size given: its model's, now that it is in (and the model's own mass, asked for and said)
+		if ( uf::ObjectBehavior::fitsItsModel( self ) ) {
+			const auto bounds = ::boundsOf( self, graph );
+			auto& physics = metadata["physics"];
+			if ( bounds.min.x <= bounds.max.x ) {
+				physics["center"] = uf::vector::encode( ( bounds.min + bounds.max ) * 0.5f );
+				physics["extent"] = uf::vector::encode( ( bounds.max - bounds.min ) * 0.5f );
+				physics["min"] = uf::vector::encode( bounds.min );
+				physics["max"] = uf::vector::encode( bounds.max );
+			}
+			if ( physics["model mass"].as<bool>( false ) ) {
+				float mass = 0.0f; // (a Source model says it: its header's)
+				ext::json::forEach( graph.metadata["valve"]["models"], [&]( const uf::stl::string&, const ext::json::Value& model ) { mass += model["mass"].as<float>( 0.0f ); } );
+				if ( mass > 0.0f ) physics["mass"] = mass;
+			}
+			uf::ObjectBehavior::body( self );
+		}
 
 		if ( graph.metadata["renderer"]["skinned"].as<bool>() ) {
 			if ( ext::json::isObject( metadata["graph"]["animations"] ) ) {

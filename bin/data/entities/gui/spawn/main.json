@@ -7,7 +7,7 @@
 		"layer": 1,
 		"spawn": {
 			"models": "valve://models/", // where the props are found
-			"mass": 25, // a prop's, in a box as big as its model
+			"mass": 25, // a prop's when its model says none (its box is the model's)
 			"reach": 12, // how far away from the eye a spawn may be
 			"entities": [
 				{ "name": "Citizen", "file": "/citizen.json" },

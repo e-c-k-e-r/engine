@@ -26,7 +26,7 @@ local function prop( path )
 		assets = { "valve://" .. path },
 		metadata = {
 			holdable = true,
-			physics = { type = "bounding box", mass = spec.mass or 25 },
+			physics = { type = "bounding box", mass = spec.mass or 25, ["model mass"] = true }, -- (fitted to the model once it is in, its own mass when it says one)
 			graph = { key = path, exporter = { enabled = false, unwrap = false, optimize = false }, baking = { enabled = false } }
 		}
 	} )

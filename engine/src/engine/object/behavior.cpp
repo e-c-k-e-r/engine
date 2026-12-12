@@ -12,6 +12,7 @@
 #include <uf/utils/renderer/renderer.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/object/behaviors/graph.h>
 #include <uf/utils/singletons/pre_main.h>
 
 UF_BEHAVIOR_ENTITY_CPP_BEGIN(uf::Object)
@@ -126,6 +127,14 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 		else addMedium( metadataJsonMedium );
 	}
 
+	// a box of no size given on what loads a model of its own waits for it (GraphBehavior fits it to it)
+	if ( !uf::ObjectBehavior::fitsItsModel( self ) ) uf::ObjectBehavior::body( self );
+
+	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+}
+// its body from its metadata's `physics`
+void uf::ObjectBehavior::body( uf::Object& self ) {
+	auto& metadataJson = this->getComponent<uf::Serializer>();
 	if ( ext::json::isObject(metadataJson["physics"]) ) {
 		auto& metadataJsonPhysics = metadataJson["physics"];
 		auto type = metadataJsonPhysics["type"].as<uf::stl::string>();
@@ -207,8 +216,18 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 		body.angularFactor = uf::vector::decode( metadataJsonPhysics["angularFactor"], body.angularFactor );
 		if ( metadataJsonPhysics["allowSleep"].is<bool>() ) body.activity.allowSleep = metadataJsonPhysics["allowSleep"].as<bool>();
 	}
-
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+}
+// a box (or an AABB) of no size given, on what loads a model of its own and has no body yet: fitted to the model once it is in
+bool uf::ObjectBehavior::fitsItsModel( uf::Object& self ) {
+	auto& metadataJson = this->getComponent<uf::Serializer>();
+	if ( !ext::json::isObject( metadataJson["physics"] ) ) return false;
+	auto& physics = metadataJson["physics"];
+	const auto type = physics["type"].as<uf::stl::string>();
+	if ( type != "bounding box" && type != "box" && type != "obb" && type != "aabb" ) return false;
+	if ( !ext::json::isNull( physics["extent"] ) || !ext::json::isNull( physics["center"] ) || !ext::json::isNull( physics["min"] ) || !ext::json::isNull( physics["max"] ) ) return false;
+	if ( this->hasComponent<pod::PhysicsBody>() && this->getComponent<pod::PhysicsBody>().world ) return false;
+	pod::Behavior graph; graph.type = TYPE(uf::GraphBehavior::Metadata);
+	return this->hasBehavior( graph );
 }
 void uf::ObjectBehavior::destroy( uf::Object& self ) {
 	// (its hooks are gone already: Behaviors::destroy, uid or not)

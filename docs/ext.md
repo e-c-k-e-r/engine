@@ -48,7 +48,7 @@ How the panels look is a skin, `skins/<name>.json`: colours, fonts (a list: the 
 
 Menus opened with `menu:Open` load under the scene. While a `modal` Gui is shown, the player has no control and the cursor is out.
 
-The spawn menu (`entities/gui/spawn`) is loaded with the player and shown while Q is held (once its search is typed into, until Q again or Escape): the models of the mounted games by folder (`io.list( "valve://models/", "mdl", true )`) or found by their names, and the entities its metadata lists, each spawned where the player looks by a click (a model in a box as big as it, `spawn.mass`).
+The spawn menu (`entities/gui/spawn`) is loaded with the player and shown while Q is held (once its search is typed into, until Q again or Escape): the models of the mounted games by folder (`io.list( "valve://models/", "mdl", true )`) or found by their names, and the entities its metadata lists, each spawned where the player looks by a click (a model in a box fitted to it once it is in, of the model's own mass, `spawn.mass` when it says none). An entity's `physics` box (`bounding box`, `box`, `obb`, `aabb`) with no size given, on an entity that loads a model of its own, waits for the model and is fitted to it (`"model mass": true` takes the model's own mass, a Source model's header).
 
 ##### The `Gui` rendermode
 
