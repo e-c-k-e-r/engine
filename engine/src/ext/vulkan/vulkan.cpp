@@ -1354,13 +1354,20 @@ namespace {
 	const uf::renderer::Backend backend = {
 		.name = "vulkan",
 		.configure = configure,
-		.initialize = []{ ext::vulkan::initialize(); },
+		.initialize = []{ ext::vulkan::initialize(); ext::vulkan::initializeOverlay(); },
 		.tick = ext::vulkan::tick,
 		.render = ext::vulkan::render,
 		.synchronize = ext::vulkan::synchronize,
 		.flush = ext::vulkan::flushCommandBuffers,
-		.destroy = []{ ext::vulkan::destroy(); },
+		.destroy = []{ ext::vulkan::destroyOverlay(); ext::vulkan::destroy(); },
 		.screenshot = captureFrame,
+		.caps = { .overlayShapes = true },
+		.createTexture = ext::vulkan::createTexture,
+		.updateTexture = ext::vulkan::updateTexture,
+		.destroyTexture = ext::vulkan::destroyTexture,
+		.overlay = ext::vulkan::overlay,
+		.worldText = ext::vulkan::worldText,
+		.debug = ext::vulkan::debug,
 	};
 	[[maybe_unused]] const bool registered = uf::renderer::registerBackend( backend );
 }

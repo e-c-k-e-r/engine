@@ -61,7 +61,7 @@ namespace ext {
 			size_t requestedAlignment{};
 			uf::stl::vector<Buffer> buffers;
 			Device* device = NULL;
-			bool staged;
+			bool staged = VK_DEFAULT_STAGE_BUFFERS; // (as initialize sets it: a render mode never calls it)
 
 		//	~Buffers();
 			//

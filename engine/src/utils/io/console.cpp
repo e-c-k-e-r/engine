@@ -679,15 +679,17 @@ namespace {
 			return FMT_FORMAT( "cleared {} watch(es)", had );
 		});
 
-		uf::console::registerCommand( "screenshot", "Saves a screenshot to [path] (default: {io root}/screenshots/{timestamp}.png); `screenshot gui [path]` is the GUI's own layer (the menus, imgui), which the scene's is not", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+		uf::console::registerCommand( "screenshot", "Saves a screenshot to [path] (default: {io root}/screenshots/{timestamp}.png); `screenshot gui [path]` is the GUI's own layer (the menus, imgui), which the scene's is not; `screenshot swapchain [path]` is what was last presented", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
 			uf::stl::string filename = trimmed( arguments );
 			const bool guiLayer = filename == "gui" || filename.rfind( "gui ", 0 ) == 0;
 			if ( guiLayer ) filename = trimmed( filename.substr( 3 ) );
+			const bool presented = filename == "swapchain" || filename.rfind( "swapchain ", 0 ) == 0;
+			if ( presented ) filename = trimmed( filename.substr( 9 ) );
 			if ( filename.empty() ) {
 				std::time_t t = std::time( nullptr );
 				filename = FMT_FORMAT( "{}/screenshots/{:%Y-%m-%d_%H-%M-%S}.png", uf::io::root, ::fmt::localtime( t ) );
 			}
-			auto image = uf::renderer::screenshot( guiLayer ? uf::renderer::Capture::GUI : uf::renderer::Capture::SCENE );
+			auto image = uf::renderer::screenshot( presented ? uf::renderer::Capture::SWAPCHAIN : guiLayer ? uf::renderer::Capture::GUI : uf::renderer::Capture::SCENE );
 			if ( image.getPixels().empty() ) return "error: nothing capturable is being rendered";
 			if ( !image.save( filename ) ) return "error: failed to save screenshot: " + filename;
 			return "screenshot saved: " + filename;

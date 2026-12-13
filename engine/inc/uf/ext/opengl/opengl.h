@@ -111,6 +111,16 @@ namespace ext {
 		// a frame, drawn and swapped in now (the scene and the GUI share the one framebuffer); empty on GLdc
 		uf::Image UF_API screenshot();
 
+		// textures the engine asks for by id, and the 2D layer over everything (immediate.cpp)
+		uf::renderer::TextureId UF_API createTexture( const uf::Image&, uf::renderer::TextureUsage );
+		void UF_API updateTexture( uf::renderer::TextureId, const uf::Image& );
+		void UF_API destroyTexture( uf::renderer::TextureId );
+		void UF_API initializeOverlay(); // the Gui's render mode
+		void UF_API overlay( const uf::renderer::Overlay& );
+		void UF_API worldText( const uf::renderer::WorldText& );
+		void UF_API debug( const uf::renderer::Debug& );
+		void UF_API destroyOverlay();
+
 		ext::opengl::enums::Format::type_t UF_API formatFromString( const uf::stl::string& );
 
 		uf::stl::string UF_API errorString();

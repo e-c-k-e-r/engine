@@ -1,0 +1,365 @@
+#if UF_USE_OPENGL
+#include <uf/ext/opengl/opengl.h>
+#include <uf/ext/opengl/rendermodes/rendertarget.h>
+#include <uf/ext/opengl/commands.h>
+#include <uf/utils/mesh/mesh.h>
+#include <uf/utils/graphic/graphic.h>
+#include <uf/utils/io/file.h>
+#include <uf/engine/scene/scene.h>
+#include <uf/engine/graph/graph.h>
+#include <mutex>
+
+// textures the engine asks for by id, and the 2D layer over everything (the Gui's render mode, made with the renderer)
+// GL draws it with no shader: every vertex is a colour modulating a texture, the glyphs' (solids on its white tile) or an image's
+namespace {
+	struct Entry { ext::opengl::Texture2D texture; uf::renderer::TextureUsage usage = uf::renderer::TextureUsage::COLOR; bool live = false; };
+	std::mutex texturesMutex;
+	uf::stl::vector<Entry> textures( 1 ); // [0]: none
+	uf::stl::vector<uf::renderer::TextureId> unused;
+	bool valid( uf::renderer::TextureId id ) { return id > 0 && id < ::textures.size() && ::textures[id].live; }
+	void load( Entry& entry, const uf::Image& image ) {
+		entry.texture = ext::opengl::Texture2D{};
+		if ( entry.usage != uf::renderer::TextureUsage::COVERAGE ) return entry.texture.loadFromImage( image );
+		// white with its coverage (red: a glyph's signed distances are only that) in alpha, drawn modulated by the vertices' colour
+		const auto& in = image.getPixels();
+		const size_t channels = std::max<size_t>( 1, image.getChannels() ), count = (size_t) image.getDimensions().x * image.getDimensions().y;
+		pod::Image::container_t out( count * 4, 255 );
+		for ( size_t i = 0; i < count && i * channels < in.size(); ++i ) out[i * 4 + 3] = in[i * channels];
+		uf::Image white;
+		white.loadFromBuffer( out, image.getDimensions(), 8, 4 );
+		entry.texture.loadFromImage( white );
+	}
+
+	struct FlatVertex { pod::Vector3f position; pod::Vector2f uv; pod::Vector4f color; };
+	struct Run { uf::renderer::TextureId texture = 0; uint32_t first = 0, count = 0; }; // a draw: its indices
+	ext::opengl::RenderTargetRenderMode* gui = NULL;
+	uf::stl::vector<FlatVertex> flatVertices;
+	uf::stl::vector<uint32_t> flatIndices;
+	ext::opengl::CommandBuffer commands; // the frame's draws, which the Gui render mode's overlay runs
+	bool overlaid = false;
+
+	// world text with no shader for it: its billboards made on the CPU (the Vulkan vertex shader's), its signed distances alpha tested (edges at EDGE, then fills);
+	// drawn by the Gui render mode's overlays too (after the scene, its depth still there), before the Gui's own
+	const float EDGE = 0.30f, FILL = 0.5f;
+	struct WorldRun { uint32_t first = 0, count = 0; bool depth = true, edge = false; };
+	uf::stl::vector<FlatVertex> worldVertices;
+	uf::stl::vector<uint32_t> worldIndices;
+	ext::opengl::CommandBuffer worldCommands;
+	pod::Matrix4f worldView = uf::matrix::identity(), worldProjection = uf::matrix::identity(); // the frame's eye's, which the draws point at
+	bool worldOverlaid = false;
+}
+
+// debug lines and labels: scene graphics (labels as they are laid out, not turned to the eye)
+namespace {
+	struct DebugLineVertex {
+		pod::Vector3f position;
+		pod::Vector4f color;
+		static uf::stl::vector<uf::renderer::AttributeDescriptor> descriptor;
+	};
+	struct DebugLabelVertex {
+		pod::Vector3f position;
+		pod::Vector2f uv;
+		pod::Vector4ub color;
+		static uf::stl::vector<uf::renderer::AttributeDescriptor> descriptor;
+	};
+}
+UF_VERTEX_DESCRIPTOR(DebugLineVertex,
+	UF_VERTEX_DESCRIPTION(DebugLineVertex, R32G32B32_SFLOAT, position)
+	UF_VERTEX_DESCRIPTION(DebugLineVertex, R32G32B32A32_SFLOAT, color)
+)
+UF_VERTEX_DESCRIPTOR(DebugLabelVertex,
+	UF_VERTEX_DESCRIPTION(DebugLabelVertex, R32G32B32_SFLOAT, position)
+	UF_VERTEX_DESCRIPTION(DebugLabelVertex, R32G32_SFLOAT, uv)
+	UF_VERTEX_DESCRIPTION(DebugLabelVertex, R8G8B8A8_UNORM, color)
+)
+namespace {
+	uf::Mesh debugLines, debugLabels;
+	bool debugLinesNone = false, debugLabelsNone = true; // what their graphics last got was nothing (sent once)
+	uf::renderer::TextureId debugBound = 0;
+}
+
+uf::renderer::TextureId ext::opengl::createTexture( const uf::Image& image, uf::renderer::TextureUsage usage ) {
+	std::lock_guard<std::mutex> lock( ::texturesMutex );
+	uf::renderer::TextureId id;
+	if ( !::unused.empty() ) { id = ::unused.back(); ::unused.pop_back(); }
+	else { id = (uf::renderer::TextureId) ::textures.size(); ::textures.emplace_back(); }
+	auto& entry = ::textures[id];
+	entry.usage = usage;
+	::load( entry, image );
+	entry.live = true;
+	return id;
+}
+void ext::opengl::updateTexture( uf::renderer::TextureId id, const uf::Image& image ) {
+	std::lock_guard<std::mutex> lock( ::texturesMutex );
+	if ( !::valid( id ) ) return;
+	auto& entry = ::textures[id];
+	entry.texture.destroy( false ); // (the frame's draws are recorded again before they run)
+	::load( entry, image );
+}
+void ext::opengl::destroyTexture( uf::renderer::TextureId id ) {
+	std::lock_guard<std::mutex> lock( ::texturesMutex );
+	if ( !::valid( id ) ) return;
+	auto& entry = ::textures[id];
+	entry.texture.destroy( false );
+	entry.texture = ext::opengl::Texture2D{};
+	entry.live = false;
+	::unused.emplace_back( id );
+}
+
+void ext::opengl::initializeOverlay() {
+	if ( ::gui ) return;
+	::gui = new ext::opengl::RenderTargetRenderMode(); // (value-initialized, as a component is)
+	auto& renderMode = *::gui;
+	renderMode.blitter.descriptor.renderMode = "Swapchain";
+	renderMode.blitter.descriptor.subpass = 0;
+	renderMode.metadata.type = "single";
+	renderMode.metadata.name = "Gui";
+	renderMode.metadata.json["vr"] = true;
+	ext::opengl::addRenderMode( &renderMode, "Gui" );
+}
+void ext::opengl::destroyOverlay() {
+	if ( ::overlaid ) ::commands.destroy();
+	::overlaid = false; ::flatVertices.clear(); ::flatIndices.clear();
+	if ( ::worldOverlaid ) ::worldCommands.destroy();
+	::worldOverlaid = false; ::worldVertices.clear(); ::worldIndices.clear();
+	::debugLines.clear(); ::debugLabels.clear(); ::debugLinesNone = false; ::debugLabelsNone = true; ::debugBound = 0;
+	{
+		std::lock_guard<std::mutex> lock( ::texturesMutex );
+		for ( auto& entry : ::textures ) if ( entry.live ) entry.texture.destroy( false );
+		::textures.clear(); ::textures.resize( 1 ); ::unused.clear();
+	}
+	if ( ::gui ) ext::opengl::removeRenderMode( ::gui, true );
+	::gui = NULL;
+}
+
+void ext::opengl::overlay( const uf::renderer::Overlay& frame ) {
+	if ( !::gui ) return;
+	if ( frame.vertices.empty() && !::overlaid ) return;
+	if ( !::overlaid ) {
+		if ( !::gui->device ) return; // (its render mode is made on the renderer's first tick)
+		::commands.initialize( ext::opengl::device );
+		::gui->overlays.emplace_back( []{ ::commands.submit(); } );
+		::overlaid = true;
+		ext::opengl::states::rebuild = true;
+	}
+
+	const pod::Vector2f size = { (float) ext::opengl::settings::width, (float) ext::opengl::settings::height };
+	::flatVertices.clear(); ::flatIndices.clear();
+	::flatVertices.reserve( frame.vertices.size() );
+	for ( const auto& v : frame.vertices ) ::flatVertices.emplace_back( FlatVertex{ { v.position.x / size.x * 2.0f - 1.0f, 1.0f - v.position.y / size.y * 2.0f, 0.0f }, v.uv, v.color } ); // (GL's y is up)
+	::flatIndices = frame.indices;
+	// a draw for each texture in a row: an image's (style 4, its slot) or the glyphs'
+	uf::stl::vector<Run> runs;
+	for ( size_t t = 0; t + 2 < ::flatIndices.size(); t += 3 ) {
+		const auto& style = frame.vertices[::flatIndices[t]].style;
+		const size_t slot = style.x > 3.5f && style.x < 4.5f ? (size_t) ( style.y + 0.5f ) : 0;
+		const uf::renderer::TextureId texture = slot < frame.textures.size() ? frame.textures[slot] : 0;
+		if ( runs.empty() || runs.back().texture != texture ) runs.emplace_back( Run{ texture, (uint32_t) t } );
+	}
+	for ( size_t r = 0; r < runs.size(); ++r ) runs[r].count = ( r + 1 < runs.size() ? runs[r + 1].first : (uint32_t) ::flatIndices.size() ) - runs[r].first;
+
+	// recorded again each frame (what the overlay runs): their pointers are into the vertices above, kept until the next frame
+	::commands.start();
+	if ( !::flatIndices.empty() ) {
+		ext::opengl::CommandBuffer::InfoDraw base = {};
+		base.type = ext::opengl::enums::Command::DRAW;
+		base.descriptor.depth.test = false;
+		base.descriptor.depth.write = false;
+		base.descriptor.cullMode = ext::opengl::enums::CullMode::NONE;
+		base.descriptor.inputs.vertex.count = ::flatVertices.size();
+		const auto attribute = []( const char* name, size_t components, size_t offset ) {
+			uf::Mesh::Attribute a;
+			a.descriptor.name = name; a.descriptor.components = components; a.descriptor.type = uf::renderer::enums::Type::FLOAT;
+			a.descriptor.size = components * sizeof( float ); a.descriptor.offset = offset;
+			a.stride = sizeof( FlatVertex ); a.length = ::flatVertices.size() * sizeof( FlatVertex );
+			a.pointer = (uint8_t*) ::flatVertices.data() + offset;
+			return a;
+		};
+		base.attributes.position = attribute( "position", 3, offsetof( FlatVertex, position ) );
+		base.attributes.uv = attribute( "uv", 2, offsetof( FlatVertex, uv ) );
+		base.attributes.color = attribute( "color", 4, offsetof( FlatVertex, color ) );
+		base.attributes.index.pointer = (uint8_t*) ::flatIndices.data();
+		base.attributes.index.stride = sizeof( uint32_t );
+		base.attributes.index.length = ::flatIndices.size() * sizeof( uint32_t );
+		base.blend.modeAlpha = 1;
+		std::lock_guard<std::mutex> lock( ::texturesMutex );
+		for ( const auto& run : runs ) {
+			if ( !run.count || !::valid( run.texture ) ) continue;
+			auto draw = base;
+			draw.descriptor.inputs.index.first = run.first;
+			draw.descriptor.inputs.index.count = run.count;
+			draw.textures.primary = ::textures[run.texture].texture.descriptor;
+			::commands.record( draw );
+		}
+	}
+	::commands.end();
+}
+void ext::opengl::worldText( const uf::renderer::WorldText& frame ) {
+	if ( frame.glyphs.empty() && !::worldOverlaid ) return;
+	if ( !::gui || !::gui->device ) return;
+	if ( !::worldOverlaid ) {
+		::worldCommands.initialize( ext::opengl::device );
+		::gui->overlays.insert( ::gui->overlays.begin(), []{ ::worldCommands.submit(); } );
+		::worldOverlaid = true;
+		ext::opengl::states::rebuild = true;
+	}
+	::worldView = frame.view;
+	::worldProjection = frame.projection;
+	// (the view's rows are the eye's axes in the world: as the vertex shader takes them)
+	const pod::Vector3f right = { ::worldView(0,0), ::worldView(0,1), ::worldView(0,2) }, up = { ::worldView(1,0), ::worldView(1,1), ::worldView(1,2) };
+
+	// depth tested ones first, each kind's edges under its fills
+	::worldVertices.clear(); ::worldIndices.clear();
+	uf::stl::vector<WorldRun> runs;
+	for ( bool depth : { true, false } ) for ( bool edge : { true, false } ) {
+		WorldRun run; run.first = (uint32_t) ::worldIndices.size(); run.depth = depth; run.edge = edge;
+		for ( const auto& g : frame.glyphs ) {
+			if ( g.depth != depth ) continue;
+			// where an offset (the glyph's corner, its y down) puts it: along the eye's axes in metres, or as far on the screen whatever the distance
+			const float w = ::worldView(2,0) * g.anchor.x + ::worldView(2,1) * g.anchor.y + ::worldView(2,2) * g.anchor.z + ::worldView(2,3); // (its depth in front of the eye)
+			auto at = [&]( const pod::Vector2f& o ) {
+				if ( !g.screen ) return g.anchor + right * o.x - up * o.y;
+				return g.anchor + right * ( o.x * w / ::worldProjection(0,0) ) - up * ( o.y * w / std::abs( ::worldProjection(1,1) ) );
+			};
+			const pod::Vector4f color = edge ? pod::Vector4f{ 0, 0, 0, 1 } : pod::Vector4f{ g.color.x, g.color.y, g.color.z, 1 };
+			const uint32_t i = (uint32_t) ::worldVertices.size();
+			::worldVertices.emplace_back( FlatVertex{ at( { g.box.x, g.box.y + g.box.w } ), { g.uv.x, g.uv.w }, color } );
+			::worldVertices.emplace_back( FlatVertex{ at( { g.box.x, g.box.y } ), { g.uv.x, g.uv.y }, color } );
+			::worldVertices.emplace_back( FlatVertex{ at( { g.box.x + g.box.z, g.box.y } ), { g.uv.z, g.uv.y }, color } );
+			::worldVertices.emplace_back( FlatVertex{ at( { g.box.x + g.box.z, g.box.y + g.box.w } ), { g.uv.z, g.uv.w }, color } );
+			::worldIndices.insert( ::worldIndices.end(), { i, i + 1, i + 2, i, i + 2, i + 3 } );
+		}
+		run.count = (uint32_t) ::worldIndices.size() - run.first;
+		if ( run.count ) runs.emplace_back( run );
+	}
+
+	// recorded again each frame: their pointers are into the vertices above, kept until the next
+	::worldCommands.start();
+	std::lock_guard<std::mutex> lock( ::texturesMutex );
+	if ( !runs.empty() && ::valid( frame.atlas ) ) {
+		ext::opengl::CommandBuffer::InfoDraw base = {};
+		base.type = ext::opengl::enums::Command::DRAW;
+		base.descriptor.depth.write = false;
+		base.descriptor.depth.min = 0.0f;
+		base.descriptor.depth.max = 1.0f;
+		base.descriptor.depth.operation = ext::opengl::enums::Compare::LESS_OR_EQUAL; // (made the reverse depth's by the command buffer, as the scene's are)
+		base.descriptor.cullMode = ext::opengl::enums::CullMode::NONE;
+		base.descriptor.inputs.vertex.count = ::worldVertices.size();
+		const auto attribute = []( const char* name, size_t components, size_t offset ) {
+			uf::Mesh::Attribute a;
+			a.descriptor.name = name; a.descriptor.components = components; a.descriptor.type = uf::renderer::enums::Type::FLOAT;
+			a.descriptor.size = components * sizeof( float ); a.descriptor.offset = offset;
+			a.stride = sizeof( FlatVertex ); a.length = ::worldVertices.size() * sizeof( FlatVertex );
+			a.pointer = (uint8_t*) ::worldVertices.data() + offset;
+			return a;
+		};
+		base.attributes.position = attribute( "position", 3, offsetof( FlatVertex, position ) );
+		base.attributes.uv = attribute( "uv", 2, offsetof( FlatVertex, uv ) );
+		base.attributes.color = attribute( "color", 4, offsetof( FlatVertex, color ) );
+		base.attributes.index.pointer = (uint8_t*) ::worldIndices.data();
+		base.attributes.index.stride = sizeof( uint32_t );
+		base.attributes.index.length = ::worldIndices.size() * sizeof( uint32_t );
+		base.matrices.view = &::worldView;
+		base.matrices.projection = &::worldProjection;
+		base.textures.primary = ::textures[frame.atlas].texture.descriptor;
+		base.blend.modeAlpha = 2; // (a mask: cut at the alpha, drawn opaque)
+		for ( const auto& run : runs ) {
+			auto draw = base;
+			draw.descriptor.depth.test = run.depth;
+			draw.descriptor.inputs.index.first = run.first;
+			draw.descriptor.inputs.index.count = run.count;
+			draw.blend.alphaCutoff = run.edge ? ::EDGE : ::FILL;
+			::worldCommands.record( draw );
+		}
+	}
+	::worldCommands.end();
+}
+void ext::opengl::debug( const uf::renderer::Debug& frame ) {
+	if ( uf::scene::scenes.empty() ) return;
+	auto& scene = uf::scene::getCurrentScene();
+	auto& graphics = scene.getComponent<ext::opengl::Graphics>();
+
+	if ( !( frame.lines.empty() && ::debugLinesNone ) ) {
+		::debugLinesNone = frame.lines.empty();
+		uf::stl::vector<DebugLineVertex> vertices;
+		vertices.reserve( std::max<size_t>( 2, frame.lines.size() ) );
+		for ( const auto& v : frame.lines ) vertices.emplace_back( DebugLineVertex{ v.position, v.color } );
+		if ( vertices.empty() ) vertices.resize( 2 ); // (a line of no length)
+		::debugLines.clear();
+		::debugLines.bind<DebugLineVertex>();
+		::debugLines.insertVertices<DebugLineVertex>( vertices );
+
+		auto& graphic = graphics["immediate:lines"];
+		if ( !graphic.initialized ) {
+			graphic.device = &ext::opengl::device;
+			graphic.material.device = &ext::opengl::device;
+			graphic.descriptor.depth.test = frame.depth;
+			graphic.descriptor.depth.write = false;
+			graphic.descriptor.renderTarget = 1; // "forward"
+			graphic.descriptor.topology = ext::opengl::enums::PrimitiveTopology::LINE_LIST;
+			graphic.descriptor.fill = ext::opengl::enums::PolygonMode::LINE;
+			graphic.descriptor.lineWidth = frame.width; // (made with the scene's lines: a scale changed later is taken by the next scene)
+			graphic.material.metadata.autoInitializeUniformBuffers = false;
+			graphic.material.attachShader( uf::io::resolveURI( uf::io::root + "/shaders/base/line/vert.spv" ), ext::opengl::enums::Shader::VERTEX );
+			graphic.material.attachShader( uf::io::resolveURI( uf::io::root + "/shaders/base/line/frag.spv" ), ext::opengl::enums::Shader::FRAGMENT );
+			graphic.material.metadata.autoInitializeUniformBuffers = true;
+			graphic.material.getShader( "vertex" ).aliasBuffer( "camera", uf::graph::getStorage( scene ).buffers.camera );
+			graphic.initialize();
+			graphic.initializeMesh( ::debugLines );
+		} else if ( graphic.updateMesh( ::debugLines ) ) ext::opengl::states::rebuild = true;
+	}
+
+	if ( !( frame.labels.empty() && ::debugLabelsNone ) ) {
+		::debugLabelsNone = frame.labels.empty();
+		uf::stl::vector<DebugLabelVertex> vertices;
+		uf::stl::vector<uint32_t> indices;
+		for ( const auto& g : frame.labels ) {
+			const pod::Vector4ub color = { (uint8_t) ( std::clamp( g.color.x, 0.0f, 1.0f ) * 255 ), (uint8_t) ( std::clamp( g.color.y, 0.0f, 1.0f ) * 255 ), (uint8_t) ( std::clamp( g.color.z, 0.0f, 1.0f ) * 255 ), (uint8_t) ( std::clamp( g.color.w, 0.0f, 1.0f ) * 255 ) };
+			auto at = [&]( float x, float y ) { return pod::Vector3f{ g.anchor.x + x, g.anchor.y + y, g.anchor.z }; };
+			const uint32_t i = (uint32_t) vertices.size();
+			vertices.emplace_back( DebugLabelVertex{ at( g.box.x, g.box.y + g.box.w ), { g.uv.x, g.uv.w }, color } );
+			vertices.emplace_back( DebugLabelVertex{ at( g.box.x, g.box.y ), { g.uv.x, g.uv.y }, color } );
+			vertices.emplace_back( DebugLabelVertex{ at( g.box.x + g.box.z, g.box.y ), { g.uv.z, g.uv.y }, color } );
+			vertices.emplace_back( DebugLabelVertex{ at( g.box.x + g.box.z, g.box.y + g.box.w ), { g.uv.z, g.uv.w }, color } );
+			indices.insert( indices.end(), { i, i + 1, i + 2, i, i + 2, i + 3 } );
+		}
+		if ( vertices.empty() ) { vertices.resize( 4 ); indices = { 0, 1, 2, 0, 2, 3 }; } // (a glyph of no size)
+		::debugLabels.clear();
+		::debugLabels.bind<DebugLabelVertex, uint32_t>();
+		::debugLabels.insertVertices( vertices );
+		::debugLabels.insertIndices( indices );
+
+		auto& graphic = graphics["immediate:texts"];
+		std::lock_guard<std::mutex> lock( ::texturesMutex );
+		const auto& texture = ::valid( frame.atlas ) ? ::textures[frame.atlas].texture : ext::opengl::Texture2D::empty;
+		if ( !graphic.initialized ) {
+			graphic.device = &ext::opengl::device;
+			graphic.material.device = &ext::opengl::device;
+			graphic.descriptor.depth.test = frame.depth;
+			graphic.descriptor.depth.write = false;
+			graphic.descriptor.renderTarget = 1; // "forward"
+			graphic.descriptor.blend.enabled = true;
+			graphic.descriptor.cullMode = ext::opengl::enums::CullMode::NONE;
+			graphic.material.metadata.autoInitializeUniformBuffers = false;
+			graphic.material.attachShader( uf::io::resolveURI( uf::io::root + "/shaders/base/textured/vert.spv" ), ext::opengl::enums::Shader::VERTEX );
+			graphic.material.attachShader( uf::io::resolveURI( uf::io::root + "/shaders/base/textured/frag.spv" ), ext::opengl::enums::Shader::FRAGMENT );
+			graphic.material.metadata.autoInitializeUniformBuffers = true;
+			graphic.material.getShader( "vertex" ).aliasBuffer( "camera", uf::graph::getStorage( scene ).buffers.camera );
+			graphic.material.textures.emplace_back().aliasTexture( texture );
+			graphic.initialize();
+			graphic.initializeMesh( ::debugLabels );
+			::debugBound = frame.atlas;
+		} else {
+			bool rebuild = graphic.updateMesh( ::debugLabels );
+			// (its draws are recorded with the texture they bind: one made again under the same id is recorded again)
+			if ( frame.atlas != ::debugBound || graphic.material.textures.empty() || graphic.material.textures[0].image != texture.image ) {
+				graphic.material.textures.clear();
+				graphic.material.textures.emplace_back().aliasTexture( texture );
+				::debugBound = frame.atlas;
+				rebuild = true;
+			}
+			if ( rebuild ) ext::opengl::states::rebuild = true;
+		}
+	}
+}
+#endif

@@ -221,6 +221,16 @@ namespace ext {
 		uf::stl::vector<uf::stl::string> UF_API surfaceExtensions( const uf::Window::Native&, bool validation );
 		void UF_API createSurface( VkInstance, const uf::Window::Native&, VkSurfaceKHR& );
 
+		// textures the engine asks for by id, and the 2D layer over everything (immediate.cpp)
+		uf::renderer::TextureId UF_API createTexture( const uf::Image&, uf::renderer::TextureUsage );
+		void UF_API updateTexture( uf::renderer::TextureId, const uf::Image& );
+		void UF_API destroyTexture( uf::renderer::TextureId );
+		void UF_API initializeOverlay(); // the Gui's render mode
+		void UF_API overlay( const uf::renderer::Overlay& );
+		void UF_API worldText( const uf::renderer::WorldText& );
+		void UF_API debug( const uf::renderer::Debug& );
+		void UF_API destroyOverlay();
+
 		uf::stl::string UF_API allocatorStats();
 		ext::vulkan::enums::Format::type_t UF_API formatFromString( const uf::stl::string& );
 	}

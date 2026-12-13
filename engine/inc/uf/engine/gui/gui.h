@@ -7,11 +7,10 @@
 
 namespace uf {
 	namespace gui {
-		// the "Gui" render mode lives as long as the renderer: the panels, imgui and overlays are drawn into it
+		// what the panels, imgui and overlays draw each frame, given to the renderer's overlay (uf::renderer::overlay)
 		void UF_API initialize();
 		void UF_API tick();
 		void UF_API terminate();
-		uf::renderer::RenderMode* UF_API renderMode();
 
 		// immediate drawing: asked for each frame, in pixels from the top-left, drawn in the order asked (the last on top)
 		struct UF_API Style {

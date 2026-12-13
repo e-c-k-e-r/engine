@@ -2,11 +2,6 @@
 #include <uf/utils/text/graphic.h>
 #include <uf/utils/io/file.h>
 
-#if UF_USE_OPENGL
-#define EXT_COLOR_FLOATS 0
-#else
-#define EXT_COLOR_FLOATS 1
-#endif
 
 namespace {
 	struct {
@@ -18,37 +13,6 @@ namespace {
 	} defaults;
 }
 
-namespace {
-	struct GlyphVertex {
-		pod::Vector3f position;
-		pod::Vector2f uv;
-
-	#if EXT_COLOR_FLOATS
-		pod::Vector4f color;
-	#else
-		pod::Vector4ub color;
-	#endif
-
-	#if !UF_USE_OPENGL
-		pod::Vector3f offset;
-	#endif
-
-		static uf::stl::vector<uf::renderer::AttributeDescriptor> descriptor;
-	};
-}
-
-UF_VERTEX_DESCRIPTOR(GlyphVertex,
-	UF_VERTEX_DESCRIPTION(GlyphVertex, R32G32B32_SFLOAT, position)
-	UF_VERTEX_DESCRIPTION(GlyphVertex, R32G32_SFLOAT, uv)
-#if EXT_COLOR_FLOATS
-	UF_VERTEX_DESCRIPTION(GlyphVertex, R32G32B32A32_SFLOAT, color)
-#else
-	UF_VERTEX_DESCRIPTION(GlyphVertex, R8G8B8A8_UNORM, color)
-#endif
-#if !UF_USE_OPENGL
-	UF_VERTEX_DESCRIPTION(GlyphVertex, R32G32_SFLOAT, offset)
-#endif
-)
 
 namespace {
 	struct {
@@ -316,66 +280,6 @@ bool uf::glyph::generateAtlas( const uf::stl::vector<pod::GlyphBox>& layout, con
 #endif
 	return dirty;
 }
-void uf::glyph::generateMesh( const uf::stl::vector<pod::GlyphBox>& layout, const pod::GlyphSettings& metadata, const uf::Atlas& atlas, uf::Mesh& mesh ) {
-	// generate mesh
-	mesh.clear();
-	mesh.bind<::GlyphVertex, uint16_t>();
-
-	uf::stl::vector<::GlyphVertex> vertices;
-	uf::stl::vector<uint16_t> indices;
-	vertices.reserve(layout.size() * 4);
-	indices.reserve(layout.size() * 6);
-
-	for ( const auto& g : layout ) {
-		auto hash = FMT_FORMAT( "{}", uf::glyph::hashSettings(g.code, metadata) );
-
-		auto& anchor = g.anchor;
-	#if EXT_COLOR_FLOATS
-		auto& color = g.color;
-	#else
-		pod::Vector4ub color = uf::vector::clamp( g.color, 0, 1 ) * 255;
-	#endif
-
-	/*
-		pod::Vector3f anchor = { g.anchor[0], g.anchor[1], 0.0f };
-	#if EXT_COLOR_FLOATS
-		auto& color = g.color;
-	#else
-		pod::Vector4ub color = {
-			(uint8_t)(CLAMP(g.color[0], 0, 1) * 255),
-			(uint8_t)(CLAMP(g.color[1], 0, 1) * 255),
-			(uint8_t)(CLAMP(g.color[2], 0, 1) * 255),
-			(uint8_t)(CLAMP(g.color[3], 0, 1) * 255)
-		};
-	#endif
-	*/
-		// insert indices
-		uint16_t idx = (uint16_t) vertices.size();
-		indices.insert( indices.end(), { idx, idx + 1, idx + 2, idx, idx + 2, idx + 3 });
-
-		// insert vertices
-		auto p0 = pod::Vector2f{ g.box.x, g.box.y + g.box.h };
-		auto p1 = pod::Vector2f{ g.box.x, g.box.y };
-		auto p2 = pod::Vector2f{ g.box.x + g.box.w, g.box.y };
-		auto p3 = pod::Vector2f{ g.box.x + g.box.w, g.box.y + g.box.h };
-
-	#if UF_USE_OPENGL
-		vertices.emplace_back(::GlyphVertex{anchor + p0, atlas.mapUv(pod::Vector2f{ 0.0f, 1.0f }, hash), color});
-		vertices.emplace_back(::GlyphVertex{anchor + p1, atlas.mapUv(pod::Vector2f{ 0.0f, 0.0f }, hash), color});
-		vertices.emplace_back(::GlyphVertex{anchor + p2, atlas.mapUv(pod::Vector2f{ 1.0f, 0.0f }, hash), color});
-		vertices.emplace_back(::GlyphVertex{anchor + p3, atlas.mapUv(pod::Vector2f{ 1.0f, 1.0f }, hash), color});
-	#else
-		vertices.emplace_back(::GlyphVertex{anchor, atlas.mapUv(pod::Vector2f{ 0.0f, 1.0f }, hash), color, p0});
-		vertices.emplace_back(::GlyphVertex{anchor, atlas.mapUv(pod::Vector2f{ 0.0f, 0.0f }, hash), color, p1});
-		vertices.emplace_back(::GlyphVertex{anchor, atlas.mapUv(pod::Vector2f{ 1.0f, 0.0f }, hash), color, p2});
-		vertices.emplace_back(::GlyphVertex{anchor, atlas.mapUv(pod::Vector2f{ 1.0f, 1.0f }, hash), color, p3});
-	#endif
-	}
-
-	mesh.insertVertices(vertices);
-	mesh.insertIndices(indices);
-}
-
 const pod::Glyph* uf::glyph::metrics( uint64_t c, const pod::GlyphSettings& metadata ) {
 #if UF_USE_TRUETYPE
 	auto& face = ::face( metadata.font );

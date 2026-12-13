@@ -6,14 +6,8 @@
 #include <uf/utils/text/graphic.h>
 #include <uf/engine/gui/gui.h>
 
+// what is drawn to debug, a frame's worth, given to the renderer (uf::renderer::debug)
 namespace impl {
-	struct Vertex {
-		pod::Vector3f position;
-		pod::Vector4f color;
-
-		static uf::stl::vector<uf::renderer::AttributeDescriptor> descriptor;
-	};
-
 	struct Line {
 		pod::Vector3f start = {};
 		pod::Vector3f end = {};
@@ -23,10 +17,8 @@ namespace impl {
 
 
 	float decayRate = 1.0f;
-	uf::stl::vector<impl::Vertex> lines;
+	uf::stl::vector<uf::renderer::DebugVertex> lines;
 	uf::stl::vector<impl::Line> transientLines;
-	uf::Mesh lineMesh;
-	bool emptyLine = false;
 }
 
 namespace impl {
@@ -36,9 +28,9 @@ namespace impl {
 		pod::Vector4f color = { 1, 1, 1, 1 };
 	};
 	uf::stl::vector<impl::Text> texts;
-	uf::Mesh textMesh;
+	uf::stl::vector<uf::renderer::WorldGlyph> labels; // the frame's
 	uf::Atlas textAtlas;
-	bool emptyText = true;
+	uf::renderer::TextureId atlas = 0; // made with the first text
 
 	pod::GlyphSettings textSettings = {
 		.alignment = "center",
@@ -48,14 +40,9 @@ namespace impl {
 	};
 }
 
-UF_VERTEX_DESCRIPTOR(impl::Vertex,
-	UF_VERTEX_DESCRIPTION(impl::Vertex, R32G32B32_SFLOAT, position)
-	UF_VERTEX_DESCRIPTION(impl::Vertex, R32G32B32A32_SFLOAT, color)
-)
-
 void uf::debug::drawLine( const pod::Vector3f& start, const pod::Vector3f& end, const pod::Vector4f& color ) {
-	impl::lines.emplace_back( impl::Vertex{ start, color } );
-	impl::lines.emplace_back( impl::Vertex{ end, color } );
+	impl::lines.emplace_back( uf::renderer::DebugVertex{ start, color } );
+	impl::lines.emplace_back( uf::renderer::DebugVertex{ end, color } );
 }
 
 void uf::debug::drawShape( const pod::AABB& aabb, const pod::Transform<>& transform ) {
@@ -222,74 +209,6 @@ void uf::debug::drawLines( float dt ) {
 			++i;
 		}
 	}
-
-	if ( impl::lines.empty() && impl::emptyLine ) return;
-	impl::emptyLine = false;
-
-	STATIC_THREAD_LOCAL(uf::stl::vector<impl::Vertex>, lines);
-	std::swap( impl::lines, lines );
-
-	impl::lineMesh.clear();
-	impl::lineMesh.bind<impl::Vertex>();
-
-	if ( lines.empty() ) {
-		impl::emptyLine = true;
-		lines.emplace_back( impl::Vertex{} );
-		lines.emplace_back( impl::Vertex{} );
-	}
-
-	impl::lineMesh.insertVertices<impl::Vertex>(lines);
-#if !UF_USE_OPENGL
-	impl::lineMesh.generateIndirect();
-#endif
-
-	auto& scene = uf::scene::getCurrentScene();
-	auto& graphics = scene.getComponent<uf::renderer::Graphics>();
-	auto& graphic = graphics["immediate:lines"];
-
-	if ( !graphic.initialized ) {
-		graphic.device = &uf::renderer::device;
-	#if !UF_USE_OPENGL
-		graphic.staged = false;
-	#endif
-		graphic.material.device = &uf::renderer::device;
-
-		// to-do: bin by descriptor instead of one global set
-		graphic.descriptor.depth.test = uf::physics::settings.debugDraw.depthTest;
-		graphic.descriptor.depth.write = false;
-		graphic.descriptor.renderTarget = 1; // "forward";
-		graphic.descriptor.topology = uf::renderer::enums::PrimitiveTopology::LINE_LIST;
-		graphic.descriptor.fill = uf::renderer::enums::PolygonMode::LINE;
-		graphic.descriptor.lineWidth = std::max( 1.0f, std::round( 2.0f * uf::gui::scale() ) ); // (made with the scene's lines: a scale changed later is taken by the next scene)
-
-		uf::stl::string vertexShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/base/line/vert.spv");
-		uf::stl::string fragmentShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/base/line/frag.spv");
-
-		graphic.material.metadata.autoInitializeUniformBuffers = false;
-		graphic.material.attachShader(vertexShaderFilename, uf::renderer::enums::Shader::VERTEX);
-		graphic.material.attachShader(fragmentShaderFilename, uf::renderer::enums::Shader::FRAGMENT);
-		graphic.material.metadata.autoInitializeUniformBuffers = true;
-		
-		auto& storage = uf::graph::getStorage( scene );
-
-		// vertex shader
-		{
-			auto& shader = graphic.material.getShader("vertex");
-			shader.aliasBuffer( "camera", storage.buffers.camera );
-		#if UF_USE_VULKAN
-			uint32_t maxPasses = 6;
-			shader.setSpecializationConstants({
-				{ "PASSES", maxPasses }
-			});
-		#endif
-		}
-
-		graphic.initialize();
-		graphic.initializeMesh( impl::lineMesh );
-	} else {
-		bool rebuild = graphic.updateMesh( impl::lineMesh );
-		if ( rebuild ) uf::renderer::states::rebuild = true; // to-do: rebuild the defer mode only
-	}
 }
 
 void uf::debug::drawText( const uf::stl::string& string, const pod::Vector3f& position, const pod::Vector4f& color ) {
@@ -297,106 +216,43 @@ void uf::debug::drawText( const uf::stl::string& string, const pod::Vector3f& po
 }
 
 void uf::debug::drawTexts( float dt ) {
-	if ( impl::texts.empty() && impl::emptyText ) return;
-	impl::emptyText = false;
-
+	impl::labels.clear();
+	if ( impl::texts.empty() && !impl::atlas ) return;
 	STATIC_THREAD_LOCAL(uf::stl::vector<impl::Text>, texts);
+	texts.clear();
 	std::swap( impl::texts, texts );
-	
-	auto& scene = uf::scene::getCurrentScene();
-	auto& controller = scene.getController();
-	auto& camera = scene.getCamera( controller );
-	auto transform = uf::transform::flatten( camera.getTransform() );
 
 	uf::stl::vector<pod::GlyphBox> textLayout;
 	// pre-init with ASCII characters
-	if ( !impl::textAtlas.generated() || texts.empty() ) {
-		impl::emptyText = true;
+	if ( !impl::textAtlas.generated() ) {
 		uf::stl::string ascii = "";
 		for ( char c = 32; c < 127; ++c ) ascii += c;
 		auto tokens = uf::glyph::parseTextTokens( ascii, {0,0,0,0} );
-		auto layout = uf::glyph::calculateLayout( tokens, impl::textSettings );
-		for ( auto& g : layout ) {
-			g.box.x = 0;
-			g.box.y = 0;
-			g.box.w = 0;
-			g.box.h = 0;
-
-			textLayout.emplace_back( g );
-		}
+		for ( auto& g : uf::glyph::calculateLayout( tokens, impl::textSettings ) ) textLayout.emplace_back( g );
 	}
-
+	const size_t seeded = textLayout.size();
 	for ( auto& text : texts ) {
 		auto tokens = uf::glyph::parseTextTokens( text.string, text.color );
-		auto layout = uf::glyph::calculateLayout( tokens, impl::textSettings );
-		for ( auto& g : layout ) {
+		for ( auto& g : uf::glyph::calculateLayout( tokens, impl::textSettings ) ) {
 			g.anchor += text.position;
 			textLayout.emplace_back( g );
 		}
 	}
-
-	bool dirty = uf::glyph::generateAtlas( textLayout, impl::textSettings, impl::textAtlas );
-	uf::glyph::generateMesh( textLayout, impl::textSettings, impl::textAtlas, impl::textMesh );
-#if !UF_USE_OPENGL
-	impl::textMesh.generateIndirect();
-#endif
-
-	auto& graphics = scene.getComponent<uf::renderer::Graphics>();	
-	auto& graphic = graphics["immediate:texts"];
-	if ( !graphic.initialized ) {
-		graphic.device = &uf::renderer::device;
-	#if !UF_USE_OPENGL
-		graphic.staged = false;
-	#endif
-		graphic.material.device = &uf::renderer::device;
-
-		graphic.descriptor.depth.test = uf::physics::settings.debugDraw.depthTest;
-		graphic.descriptor.depth.write = false;
-		graphic.descriptor.renderTarget = 1; // "forward";
-		graphic.descriptor.blend.enabled = true;
-		graphic.descriptor.cullMode = uf::renderer::enums::CullMode::NONE;
-
-		uf::stl::string vertexShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/base/textured/vert.spv");
-		uf::stl::string fragmentShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/base/textured/frag.spv");
-
-		graphic.material.metadata.autoInitializeUniformBuffers = false;
-		graphic.material.attachShader(vertexShaderFilename, uf::renderer::enums::Shader::VERTEX);
-		graphic.material.attachShader(fragmentShaderFilename, uf::renderer::enums::Shader::FRAGMENT);
-		graphic.material.metadata.autoInitializeUniformBuffers = true;
-		
-		auto& storage = uf::graph::getStorage( scene );
-		
-		// vertex shader
-		{
-			auto& shader = graphic.material.getShader("vertex");
-			shader.aliasBuffer( "camera", storage.buffers.camera );
-		#if UF_USE_VULKAN
-			uint32_t maxPasses = 6;
-			shader.setSpecializationConstants({
-				{ "PASSES", maxPasses }
-			});
-		#endif
-		}
-		// fragment shader
-		auto& texture = graphic.material.textures.emplace_back();
-		texture.loadFromImage( impl::textAtlas.getAtlas() );
-
-		graphic.initialize();
-		graphic.initializeMesh( impl::textMesh );
-	} else {
-		if ( dirty ) {
-			graphic.material.textures.clear();
-			
-			auto& texture = graphic.material.textures.emplace_back();
-			texture.loadFromImage( impl::textAtlas.getAtlas() );
-		}
-
-		bool rebuild = graphic.updateMesh( impl::textMesh );
-		if ( rebuild ) uf::renderer::states::rebuild = true; // to-do: rebuild the defer mode only
+	const bool dirty = uf::glyph::generateAtlas( textLayout, impl::textSettings, impl::textAtlas );
+	if ( dirty || !impl::atlas ) {
+		if ( impl::atlas ) uf::renderer::updateTexture( impl::atlas, impl::textAtlas.getAtlas() );
+		else impl::atlas = uf::renderer::createTexture( impl::textAtlas.getAtlas() );
+	}
+	for ( size_t i = seeded; i < textLayout.size(); ++i ) {
+		const auto& g = textLayout[i];
+		const auto hash = FMT_FORMAT( "{}", uf::glyph::hashSettings( g.code, impl::textSettings ) );
+		const auto a = impl::textAtlas.mapUv( pod::Vector2f{ 0, 0 }, hash ), b = impl::textAtlas.mapUv( pod::Vector2f{ 1, 1 }, hash );
+		impl::labels.emplace_back( uf::renderer::WorldGlyph{ g.anchor, { g.box.x, g.box.y, g.box.w, g.box.h }, { a.x, a.y, b.x, b.y }, g.color } );
 	}
 }
-// think this has issues in OpenGL
 void uf::debug::draw( float dt ) {
 	uf::debug::drawLines( dt );
 	uf::debug::drawTexts( dt );
+	uf::renderer::debug( uf::renderer::Debug{ impl::lines, impl::labels, impl::atlas, uf::physics::settings.debugDraw.depthTest, std::max( 1.0f, std::round( 2.0f * uf::gui::scale() ) ) } );
+	impl::lines.clear();
 }

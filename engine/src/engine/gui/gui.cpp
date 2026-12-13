@@ -12,7 +12,7 @@
 #include <mutex>
 
 namespace {
-	uf::renderer::RenderTargetRenderMode* gui = NULL;
+	bool initialized = false; // (the renderer draws what it is given: uf::renderer::overlay)
 	uf::stl::vector<std::pair<uf::stl::string, std::function<void()>>> overlays;
 	double cardUntil = 0.0;
 	float fixedScale = 0.0f; // 0: auto
@@ -42,15 +42,8 @@ namespace {
 }
 
 void uf::gui::initialize() {
-	if ( ::gui ) return;
-	::gui = new uf::renderer::RenderTargetRenderMode;
-	auto& renderMode = *::gui;
-	renderMode.blitter.descriptor.renderMode = "Swapchain";
-	renderMode.blitter.descriptor.subpass = 0;
-	renderMode.metadata.type = "single";
-	renderMode.metadata.name = "Gui";
-	renderMode.metadata.json["vr"] = true;
-	uf::renderer::addRenderMode( &renderMode, "Gui" );
+	if ( ::initialized ) return;
+	::initialized = true;
 	if ( uf::config["engine"]["gui"]["scale"].is<float>() ) uf::gui::scale( uf::config["engine"]["gui"]["scale"].as<float>() );
 	if ( uf::config["engine"]["gui"]["skin"].is<uf::stl::string>() ) uf::gui::useSkin( uf::config["engine"]["gui"]["skin"].as<uf::stl::string>() );
 
@@ -98,30 +91,18 @@ void uf::gui::overlay( const uf::stl::string& name, const std::function<void()>&
 	else ::overlays.emplace_back( name, draw );
 }
 void uf::gui::tick() {
-	if ( !::gui ) return;
+	if ( !::initialized ) return;
 	uf::gui::panels();
 	for ( auto& [ _, draw ] : ::overlays ) draw();
 	if ( uf::time::current < ::cardUntil ) ::card();
 	uf::gui::perf::tick();
 	uf::gui::console::tick();
-	auto& blitter = ::gui->blitter;
-	if ( !blitter.material.hasShader( "fragment" ) ) return;
-	struct {
-		float time = 0;
-		float gamma = 1.0f;
-		float exposure = 1.0f;
-		uint32_t padding = 0;
-	} uniforms = { .time = (float) uf::time::current };
-	auto& shader = blitter.material.getShader( "fragment" );
-	shader.updateBuffer( (const void*) &uniforms, sizeof( uniforms ), shader.getUniformBuffer( "UBO" ) );
 }
 void uf::gui::terminate() {
-	if ( !::gui ) return;
-	uf::renderer::removeRenderMode( ::gui, true );
-	::gui = NULL;
+	if ( !::initialized ) return;
+	::initialized = false;
 	::releaseImmediate();
 }
-uf::renderer::RenderMode* uf::gui::renderMode() { return ::gui; }
 
 float uf::gui::scale() { return ::fixedScale > 0.0f ? ::fixedScale : std::max( 1.0f, (float) uf::renderer::settings::height / 1080.0f ); }
 void uf::gui::scale( float scale ) { ::fixedScale = std::max( 0.0f, scale ); }
@@ -148,40 +129,10 @@ int uf::gui::font( const uf::stl::string& file ) {
 #include <uf/utils/image/image.h>
 #include <uf/utils/io/file.h>
 
-#if UF_USE_VULKAN
-namespace {
-	struct ImmediateVertex {
-		pod::Vector2f position;
-		pod::Vector2f uv;
-		pod::Vector4f color;
-		pod::Vector2f style;
-		pod::Vector4f shape; // a round box's half size, radius and edge
-		static uf::stl::vector<uf::renderer::AttributeDescriptor> descriptor;
-	};
-}
-UF_VERTEX_DESCRIPTOR(ImmediateVertex,
-	UF_VERTEX_DESCRIPTION(ImmediateVertex, R32G32_SFLOAT, position)
-	UF_VERTEX_DESCRIPTION(ImmediateVertex, R32G32_SFLOAT, uv)
-	UF_VERTEX_DESCRIPTION(ImmediateVertex, R32G32B32A32_SFLOAT, color)
-	UF_VERTEX_DESCRIPTION(ImmediateVertex, R32G32_SFLOAT, style)
-	UF_VERTEX_DESCRIPTION(ImmediateVertex, R32G32B32A32_SFLOAT, shape)
-)
-#endif
 
 namespace {
 	pod::GlyphSettings faceOf( int font ) { return { .alignment = "", .font = ::faces[font], .size = 64, .spread = 6, .padding = { 6, 6 } }; }
-#if UF_USE_VULKAN
-	uf::renderer::Graphic* immediate = NULL; // the render mode's, not a scene's
-#else
-	// GL draws with no shader: every item is triangles of a colour on a texture, the glyphs' (solids on a white tile of theirs) or an image's
-	struct FlatVertex { pod::Vector3f position; pod::Vector2f uv; pod::Vector4f color; };
-	struct Run { uf::renderer::Texture2D::Descriptor texture; uint32_t first = 0, count = 0; }; // a draw: its indices
-	uf::stl::vector<FlatVertex> flatVertices;
-	uf::stl::vector<uint32_t> flatIndices;
-	uf::renderer::CommandBuffer commands; // the frame's draws, which the Gui render mode's overlay runs
-	bool overlaid = false;
-	const uf::stl::string WHITE = "gui white";
-#endif
+	const uf::stl::string WHITE = "gui white"; // the atlas' tile solids are drawn on (by a backend that only modulates a texture)
 
 	struct Corner { pod::Vector2f p, uv; pod::Vector4f c; };
 	struct Item {
@@ -209,15 +160,13 @@ namespace {
 	pod::Vector4f clipping = { 0, 0, -1, -1 };
 
 	uf::Atlas atlas; // the fonts' glyphs
-	uf::renderer::Texture2D glyphs; // its texture, the graphic's first
+	uf::renderer::TextureId glyphs = 0; // its texture, the overlay's first
 
-	// images as they are: a texture each, made the first time one is drawn; those of a frame are the graphic's after the glyphs, a slot each (the shader's IMAGES)
+	// images as they are: a texture each, made the first time one is drawn; those of a frame are the overlay's after the glyphs, a slot each (Vulkan's shader's IMAGES)
 	constexpr size_t IMAGE_SLOTS = 256; // (a spawn menu's icons: the array is partially bound, as every pipeline's)
-	struct Picture { uf::renderer::Texture2D texture; pod::Vector2f size = {}; bool tried = false; };
+	struct Picture { uf::renderer::TextureId texture = 0; pod::Vector2f size = {}; bool tried = false; };
 	uf::stl::unordered_map<uf::stl::string, Picture> pictures;
-	uf::stl::vector<uf::renderer::Texture2D> retired; // made again under their name: a frame may still draw them
 	uf::stl::vector<uf::stl::string> framed; // this frame's, slot = index + 1
-	uf::stl::vector<uf::stl::string> bound; // the graphic's
 	Picture* picture( const uf::stl::string& filename ) {
 		if ( filename.empty() ) return NULL;
 		auto& p = ::pictures[filename];
@@ -225,7 +174,7 @@ namespace {
 			p.tried = true;
 			uf::Image image;
 			if ( image.open( uf::io::resolveURI( filename ), false ) ) {
-				p.texture.loadFromImage( image );
+				p.texture = uf::renderer::createTexture( image );
 				const auto d = image.getDimensions();
 				p.size = { (float) d.x, (float) d.y };
 			} else UF_MSG_ERROR( "gui: no image at {}", filename );
@@ -240,24 +189,7 @@ namespace {
 		::framed.emplace_back( name );
 		return (int) ::framed.size();
 	}
-#if UF_USE_VULKAN
-	// the graphic's textures: the glyphs (made again when the atlas was), then the frame's images
-	void bindTextures( uf::renderer::Graphic& graphic, bool remade, const uf::stl::vector<uf::stl::string>& images ) {
-		if ( remade ) { ::glyphs.destroy( true ); ::glyphs.loadFromImage( ::atlas.getAtlas() ); }
-		graphic.material.textures.clear();
-		graphic.material.textures.emplace_back().aliasTexture( ::glyphs );
-		for ( const auto& name : images ) graphic.material.textures.emplace_back().aliasTexture( ::pictures[name].texture );
-		::bound = images;
-	}
-	size_t seeded = 0; // the faces whose printable ones are in it
-	uf::Mesh mesh;
-	// what its buffers have: a frame the same as the one before is not uploaded again
-	uf::stl::vector<ImmediateVertex> drawnVertices;
-	uf::stl::vector<uint32_t> drawnIndices;
-	bool sameVertex( const ImmediateVertex& a, const ImmediateVertex& b ) { // (by its fields: the padding between them is anything)
-		return !memcmp( &a.position, &b.position, sizeof( a.position ) ) && !memcmp( &a.uv, &b.uv, sizeof( a.uv ) ) && !memcmp( &a.color, &b.color, sizeof( a.color ) ) && !memcmp( &a.style, &b.style, sizeof( a.style ) ) && !memcmp( &a.shape, &b.shape, sizeof( a.shape ) );
-	}
-#endif
+	size_t seeded = 0; // the faces whose printable ones are in it (with signed distances)
 	struct Metrics { float cap = 0.0f, space = 0.0f; bool made = false; };
 	uf::stl::vector<Metrics> fonts;
 
@@ -287,11 +219,8 @@ namespace {
 		const float scale = style.size / (float) ::faceOf( font ).size;
 		const float line = std::ceil( style.size * 1.25f );
 		const float cap = m.cap * scale;
-	#if UF_USE_VULKAN
-		const uint16_t pixels = style.outline <= 0.0f && style.size < BITMAP_BELOW ? (uint16_t) std::max( 6l, std::lround( style.size ) ) : 0;
-	#else
-		const uint16_t pixels = (uint16_t) std::max( 6l, std::lround( style.size ) ); // (no shader for signed distances: every glyph is made at its size)
-	#endif
+		// (a backend with no signed distances has every glyph made at its size)
+		const uint16_t pixels = ( !uf::renderer::caps().overlayShapes || ( style.outline <= 0.0f && style.size < BITMAP_BELOW ) ) ? (uint16_t) std::max( 6l, std::lround( style.size ) ) : 0;
 		const auto settings = settingsOf( font, pixels );
 		const float glyphScale = style.size / (float) settings.size;
 		float x = at.x, baseline = at.y + ( line - cap ) * 0.5f + cap, width = 0.0f;
@@ -361,17 +290,9 @@ namespace {
 		return true;
 	}
 	void releaseImmediate() {
-	#if UF_USE_VULKAN
-		delete ::immediate; ::immediate = NULL;
-		::drawnVertices.clear(); ::drawnIndices.clear();
-	#else
-		if ( ::overlaid ) ::commands.destroy();
-		::overlaid = false; ::flatVertices.clear(); ::flatIndices.clear();
-	#endif
-		::glyphs.destroy( false );
-		for ( auto& [ _, p ] : ::pictures ) p.texture.destroy( false );
-		for ( auto& t : ::retired ) t.destroy( false );
-		::pictures.clear(); ::retired.clear(); ::framed.clear(); ::bound.clear();
+		uf::renderer::destroyTexture( ::glyphs ); ::glyphs = 0;
+		for ( auto& [ _, p ] : ::pictures ) uf::renderer::destroyTexture( p.texture );
+		::pictures.clear(); ::framed.clear();
 	}
 }
 
@@ -448,10 +369,10 @@ pod::Vector2f uf::gui::imageSize( const uf::stl::string& filename ) {
 void uf::gui::image( const uf::stl::string& name, const uint8_t* rgba, const pod::Vector2ui& size ) {
 	if ( name.empty() || !rgba || size.x == 0 || size.y == 0 ) return;
 	auto& p = ::pictures[name];
-	if ( p.size.x > 0.0f ) { ::retired.emplace_back( p.texture ); p.texture = uf::renderer::Texture2D{}; }
 	uf::Image image;
 	image.loadFromBuffer( rgba, size, 8, 4 );
-	p.texture.loadFromImage( image );
+	if ( p.texture ) uf::renderer::updateTexture( p.texture, image ); // (a frame in flight keeps the one it draws)
+	else p.texture = uf::renderer::createTexture( image );
 	p.size = { (float) size.x, (float) size.y };
 	p.tried = true;
 }
@@ -491,134 +412,6 @@ void uf::gui::clip( const pod::Vector4f& box ) { const float s = uf::gui::scale(
 void uf::gui::unclip() { std::lock_guard<std::mutex> lock( ::mutex ); ::clipping = { 0, 0, -1, -1 }; }
 pod::Vector4f uf::gui::clipping() { const float s = uf::gui::scale(); std::lock_guard<std::mutex> lock( ::mutex ); return ::clipping.z < 0.0f ? ::clipping : ::clipping / s; }
 
-#if UF_USE_VULKAN
-void uf::gui::flush() {
-	uf::stl::vector<Item> items;
-	uf::stl::vector<Batch> batches;
-	uf::stl::vector<uf::stl::string> images;
-	{
-		std::lock_guard<std::mutex> lock( ::mutex );
-		items.swap( ::frame );
-		batches.swap( ::batches );
-		::clipping = { 0, 0, -1, -1 };
-		images.swap( ::framed );
-	}
-	if ( !::gui ) return;
-	const bool made = ::immediate && ::immediate->initialized;
-	if ( items.empty() && !made ) return;
-
-	// every glyph asked for in the atlas (the printable ones up front, so it is rarely made again)
-	bool dirty = false;
-	uf::stl::map<std::pair<int, uint16_t>, uf::stl::vector<pod::GlyphBox>> wanted; // by font and size
-	for ( int font = (int) ::seeded; font < (int) ::faces.size(); ++font ) for ( uint64_t c = 33; c < 127; ++c ) { pod::GlyphBox g; g.code = c; wanted[{ font, 0 }].emplace_back( g ); uf::glyph::metrics( c, ::faceOf( font ) ); }
-	for ( const auto& item : items ) if ( item.font >= 0 ) { pod::GlyphBox g; g.code = item.code; wanted[{ item.font, item.pixels }].emplace_back( g ); }
-	for ( const auto& [ key, boxes ] : wanted ) dirty = uf::glyph::generateAtlas( boxes, settingsOf( key.first, key.second ), ::atlas ) || dirty;
-	::seeded = ::faces.size();
-
-	const pod::Vector2f size = { (float) uf::renderer::settings::width, (float) uf::renderer::settings::height }; // (the items are in the screen's pixels)
-	uf::stl::vector<ImmediateVertex> vertices;
-	uf::stl::vector<uint32_t> indices;
-	vertices.reserve( items.size() * 4 ); indices.reserve( items.size() * 6 );
-	for ( const auto& item : items ) {
-		const pod::Vector2f imaged = item.image > 0 ? pod::Vector2f{ 4.0f, (float) item.image } : pod::Vector2f{ 0, 0 };
-		if ( item.batch >= 0 ) {
-			const auto& batch = batches[item.batch];
-			auto ndc = [&]( const pod::Vector2f& p ) { return pod::Vector2f{ p.x / size.x * 2.0f - 1.0f, p.y / size.y * 2.0f - 1.0f }; };
-			const auto& c = item.clip;
-			const auto in = [&]( const Corner& k ) { return c.z < 0.0f || ( k.p.x >= c.x && k.p.y >= c.y && k.p.x <= c.x + c.z && k.p.y <= c.y + c.w ); };
-			for ( size_t t = 0; t + 2 < batch.indices.size(); t += 3 ) {
-				const Corner tri[3] = { batch.corners[batch.indices[t]], batch.corners[batch.indices[t + 1]], batch.corners[batch.indices[t + 2]] };
-				const uint32_t i = (uint32_t) vertices.size();
-				// (most are inside their clip: as they are)
-				if ( in( tri[0] ) && in( tri[1] ) && in( tri[2] ) ) {
-					for ( const auto& k : tri ) vertices.emplace_back( ImmediateVertex{ ndc( k.p ), k.uv, k.c, imaged, {} } );
-					indices.insert( indices.end(), { i, i + 1, i + 2 } );
-					continue;
-				}
-				const auto poly = ::cutPolygon( tri, 3, c );
-				if ( poly.size() < 3 ) continue;
-				for ( const auto& k : poly ) vertices.emplace_back( ImmediateVertex{ ndc( k.p ), k.uv, k.c, imaged, {} } );
-				for ( uint32_t k = 1; k + 1 < (uint32_t) poly.size(); ++k ) indices.insert( indices.end(), { i, i + k, i + k + 1 } );
-			}
-			continue;
-		}
-		if ( item.quad ) {
-			auto ndc = [&]( const pod::Vector2f& p ) { return pod::Vector2f{ p.x / size.x * 2.0f - 1.0f, p.y / size.y * 2.0f - 1.0f }; };
-			Corner corners[4];
-			for ( int k = 0; k < 4; ++k ) corners[k] = { item.corners[k], item.image > 0 ? item.uvs[k] : pod::Vector2f{ -1, -1 }, item.shaded ? item.colors[k] : item.color };
-			const auto poly = ::cutPolygon( corners, 4, item.clip );
-			if ( poly.size() < 3 ) continue;
-			const uint32_t i = (uint32_t) vertices.size();
-			for ( const auto& c : poly ) vertices.emplace_back( ImmediateVertex{ ndc( c.p ), c.uv, c.c, item.image > 0 ? pod::Vector2f{ 4.0f, (float) item.image } : pod::Vector2f{ 0, 0 }, {} } );
-			for ( uint32_t k = 1; k + 1 < (uint32_t) poly.size(); ++k ) indices.insert( indices.end(), { i, i + k, i + k + 1 } ); // (a fan: what is left of a convex quad is convex)
-			continue;
-		}
-		const bool round = item.round > 0.0f || item.ring > 0.0f;
-		pod::Vector4f box = item.box, uv = item.image > 0 ? item.uv : pod::Vector4f{ -1, -1, -1, -1 };
-		if ( round ) uv = { -box.z * 0.5f, -box.w * 0.5f, box.z * 0.5f, box.w * 0.5f }; // (from its middle, in pixels: cut with it)
-		const pod::Vector4f shape = round ? pod::Vector4f{ box.z * 0.5f, box.w * 0.5f, item.round, item.ring } : pod::Vector4f{};
-		if ( item.font >= 0 ) {
-			const auto hash = FMT_FORMAT( "{}", uf::glyph::hashSettings( item.code, settingsOf( item.font, item.pixels ) ) );
-			const auto a = ::atlas.mapUv( pod::Vector2f{ 0, 0 }, hash ), b = ::atlas.mapUv( pod::Vector2f{ 1, 1 }, hash );
-			uv = { a.x, a.y, b.x, b.y };
-		}
-		if ( !::cut( box, uv, item.clip ) ) continue;
-		const pod::Vector2f style = round ? pod::Vector2f{ 5.0f, 0.0f } : item.image > 0 ? pod::Vector2f{ 4.0f, (float) item.image } : pod::Vector2f{ item.font < 0 ? 0.0f : item.pixels ? 3.0f : item.outline > 0.0f ? 2.0f : 1.0f, item.outline };
-		auto ndc = [&]( float x, float y ) { return pod::Vector2f{ x / size.x * 2.0f - 1.0f, y / size.y * 2.0f - 1.0f }; };
-		const uint32_t i = (uint32_t) vertices.size();
-		vertices.emplace_back( ImmediateVertex{ ndc( box.x, box.y ), { uv.x, uv.y }, item.color, style, shape } );
-		vertices.emplace_back( ImmediateVertex{ ndc( box.x + box.z, box.y ), { uv.z, uv.y }, item.color, style, shape } );
-		vertices.emplace_back( ImmediateVertex{ ndc( box.x + box.z, box.y + box.w ), { uv.z, uv.w }, item.color, style, shape } );
-		vertices.emplace_back( ImmediateVertex{ ndc( box.x, box.y + box.w ), { uv.x, uv.w }, item.color, style, shape } );
-		indices.insert( indices.end(), { i, i + 1, i + 2, i, i + 2, i + 3 } );
-	}
-	// (a frame with nothing is a quad of no size: a draw with no buffers bound is not one to record)
-	const bool none = vertices.empty();
-	if ( none ) { vertices.resize( 4 ); indices = { 0, 1, 2, 0, 2, 3 }; }
-	const bool unchanged = ::immediate && ::immediate->initialized && indices == ::drawnIndices && std::equal( vertices.begin(), vertices.end(), ::drawnVertices.begin(), ::drawnVertices.end(), ::sameVertex );
-	if ( !unchanged ) {
-		::mesh.clear();
-		::mesh.bind<ImmediateVertex, uint32_t>();
-		::mesh.insertVertices( vertices );
-		::mesh.insertIndices( indices );
-		::mesh.generateIndirect();
-	}
-
-	if ( !::immediate ) ::immediate = new uf::renderer::Graphic;
-	auto& graphic = *::immediate;
-	if ( !graphic.initialized ) {
-		if ( none ) return;
-		if ( !::gui->device || ::gui->renderTarget.passes.empty() ) return; // (its render mode is made on the renderer's first tick: something drawn from the first frame, the start menu, waits for it)
-		graphic.device = &uf::renderer::device;
-		graphic.staged = false;
-		graphic.material.device = &uf::renderer::device;
-		graphic.descriptor.depth.test = false;
-		graphic.descriptor.depth.write = false;
-		graphic.descriptor.blend.enabled = true;
-		graphic.descriptor.cullMode = uf::renderer::enums::CullMode::NONE;
-		graphic.material.metadata.autoInitializeUniformBuffers = false;
-		graphic.material.attachShader( uf::io::resolveURI( uf::io::root + "/shaders/gui/immediate/vert.spv" ), uf::renderer::enums::Shader::VERTEX );
-		graphic.material.attachShader( uf::io::resolveURI( uf::io::root + "/shaders/gui/immediate/frag.spv" ), uf::renderer::enums::Shader::FRAGMENT );
-		graphic.material.metadata.autoInitializeUniformBuffers = true;
-		::bindTextures( graphic, true, images );
-		graphic.initialize( "Gui" );
-		graphic.initializeMesh( ::mesh );
-		::drawnVertices.swap( vertices ); ::drawnIndices.swap( indices );
-		graphic.update(); // its pipeline (the renderer's tick makes a scene's)
-		::gui->overlays.emplace_back( &graphic );
-		uf::renderer::states::rebuild = true;
-	} else {
-		if ( dirty || images != ::bound ) {
-			::bindTextures( graphic, dirty, images );
-			graphic.updateAllDescriptorSets(); // the sets hold the old images' views, not the textures
-		}
-		if ( !unchanged ) {
-			if ( graphic.updateMesh( ::mesh ) ) uf::renderer::states::rebuild = true;
-			::drawnVertices.swap( vertices ); ::drawnIndices.swap( indices );
-		}
-	}
-}
-#else
 namespace {
 	// a round box's outline from its top left corner's arc on, `segments` a corner (screen y is down: the top left's goes from left to up)
 	void roundOutline( const pod::Vector4f& box, float radius, size_t segments, uf::stl::vector<pod::Vector2f>& out ) {
@@ -631,6 +424,7 @@ namespace {
 		}
 	}
 }
+// the frame's items as triangles for the renderer's overlay: what it cannot draw itself (signed distances, round boxes) as plain ones
 void uf::gui::flush() {
 	uf::stl::vector<Item> items;
 	uf::stl::vector<Batch> batches;
@@ -642,17 +436,10 @@ void uf::gui::flush() {
 		::clipping = { 0, 0, -1, -1 };
 		images.swap( ::framed );
 	}
-	if ( !::gui ) return;
-	if ( items.empty() && !::overlaid ) return;
-	if ( !::overlaid ) {
-		if ( !::gui->device ) return; // (its render mode is made on the renderer's first tick)
-		::commands.initialize( uf::renderer::device );
-		::gui->overlays.emplace_back( []{ ::commands.submit(); } );
-		::overlaid = true;
-		uf::renderer::states::rebuild = true;
-	}
+	if ( !::initialized ) return;
+	const bool shapes = uf::renderer::caps().overlayShapes;
 
-	// every glyph asked for in the atlas, and the white tile the solids are drawn on
+	// every glyph asked for in the atlas (with signed distances the printable ones up front, so it is rarely made again), and the white tile
 	bool dirty = false;
 	if ( !::atlas.has( ::WHITE ) ) {
 		uf::Image white;
@@ -662,141 +449,102 @@ void uf::gui::flush() {
 		dirty = true;
 	}
 	uf::stl::map<std::pair<int, uint16_t>, uf::stl::vector<pod::GlyphBox>> wanted; // by font and size
+	if ( shapes ) for ( int font = (int) ::seeded; font < (int) ::faces.size(); ++font ) for ( uint64_t c = 33; c < 127; ++c ) { pod::GlyphBox g; g.code = c; wanted[{ font, 0 }].emplace_back( g ); uf::glyph::metrics( c, ::faceOf( font ) ); }
+	::seeded = ::faces.size();
 	for ( const auto& item : items ) if ( item.font >= 0 ) { pod::GlyphBox g; g.code = item.code; wanted[{ item.font, item.pixels }].emplace_back( g ); }
 	bool packed = false;
 	for ( const auto& [ key, boxes ] : wanted ) { const bool made = uf::glyph::generateAtlas( boxes, settingsOf( key.first, key.second ), ::atlas ); packed = packed || made; }
 	if ( dirty && !packed ) ::atlas.generate();
-	if ( dirty || packed ) {
-		// white with its coverage in alpha: drawn modulated by the vertices' colour
-		uf::Image image( ::atlas.getAtlas() );
-		auto& texels = image.getPixels();
-		if ( image.getChannels() == 4 ) for ( size_t i = 0; i + 3 < texels.size(); i += 4 ) texels[i] = texels[i + 1] = texels[i + 2] = 255;
-		::glyphs.destroy( false );
-		::glyphs.loadFromImage( image );
+	if ( dirty || packed || !::glyphs ) {
+		if ( ::glyphs ) uf::renderer::updateTexture( ::glyphs, ::atlas.getAtlas() );
+		else ::glyphs = uf::renderer::createTexture( ::atlas.getAtlas(), uf::renderer::TextureUsage::COVERAGE );
 	}
+	uf::stl::vector<uf::renderer::TextureId> textures = { ::glyphs };
+	for ( const auto& name : images ) { auto it = ::pictures.find( name ); textures.emplace_back( it != ::pictures.end() ? it->second.texture : 0 ); }
 
-	const pod::Vector2f size = { (float) uf::renderer::settings::width, (float) uf::renderer::settings::height }; // (the items are in the screen's pixels)
 	const pod::Vector2f white = ::atlas.mapUv( pod::Vector2f{ 0.5f, 0.5f }, ::WHITE );
-	auto ndc = [&]( const pod::Vector2f& p ) { return pod::Vector3f{ p.x / size.x * 2.0f - 1.0f, 1.0f - p.y / size.y * 2.0f, 0.0f }; }; // (GL's y is up)
-	auto textureOf = [&]( int image ) -> const uf::renderer::Texture2D::Descriptor& {
-		if ( image > 0 && image <= (int) images.size() ) { auto it = ::pictures.find( images[image - 1] ); if ( it != ::pictures.end() ) return it->second.texture.descriptor; }
-		return ::glyphs.descriptor;
-	};
-	uf::stl::vector<Run> runs;
-	::flatVertices.clear(); ::flatIndices.clear();
-	auto use = [&]( const uf::renderer::Texture2D::Descriptor& texture ) {
-		if ( runs.empty() || runs.back().texture.image != texture.image ) runs.emplace_back( Run{ texture, (uint32_t) ::flatIndices.size() } );
-	};
-	auto fan = [&]( const uf::stl::vector<Corner>& poly ) {
+	uf::stl::vector<uf::renderer::OverlayVertex> vertices;
+	uf::stl::vector<uint32_t> indices;
+	vertices.reserve( items.size() * 4 ); indices.reserve( items.size() * 6 );
+	const auto fan = [&]( const uf::stl::vector<Corner>& poly, const pod::Vector2f& style ) {
 		if ( poly.size() < 3 ) return;
-		const uint32_t i = (uint32_t) ::flatVertices.size();
-		for ( const auto& k : poly ) ::flatVertices.emplace_back( FlatVertex{ ndc( k.p ), k.uv, k.c } );
-		for ( uint32_t k = 1; k + 1 < (uint32_t) poly.size(); ++k ) ::flatIndices.insert( ::flatIndices.end(), { i, i + k, i + k + 1 } );
+		const uint32_t i = (uint32_t) vertices.size();
+		for ( const auto& k : poly ) vertices.emplace_back( uf::renderer::OverlayVertex{ k.p, k.uv, k.c, style, {} } );
+		for ( uint32_t k = 1; k + 1 < (uint32_t) poly.size(); ++k ) indices.insert( indices.end(), { i, i + k, i + k + 1 } ); // (a fan: what is left of a convex shape is convex)
 	};
-	auto box = [&]( pod::Vector4f b, pod::Vector4f uv, const pod::Vector4f& color, const pod::Vector4f& clip, bool solid ) {
+	const auto box = [&]( pod::Vector4f b, pod::Vector4f uv, const pod::Vector4f& color, const pod::Vector4f& clip, const pod::Vector2f& style, const pod::Vector4f& shape ) {
 		if ( !::cut( b, uv, clip ) ) return;
-		if ( solid ) uv = { white.x, white.y, white.x, white.y };
-		const uint32_t i = (uint32_t) ::flatVertices.size();
-		::flatVertices.emplace_back( FlatVertex{ ndc( { b.x, b.y } ), { uv.x, uv.y }, color } );
-		::flatVertices.emplace_back( FlatVertex{ ndc( { b.x + b.z, b.y } ), { uv.z, uv.y }, color } );
-		::flatVertices.emplace_back( FlatVertex{ ndc( { b.x + b.z, b.y + b.w } ), { uv.z, uv.w }, color } );
-		::flatVertices.emplace_back( FlatVertex{ ndc( { b.x, b.y + b.w } ), { uv.x, uv.w }, color } );
-		::flatIndices.insert( ::flatIndices.end(), { i, i + 1, i + 2, i, i + 2, i + 3 } );
+		const uint32_t i = (uint32_t) vertices.size();
+		vertices.emplace_back( uf::renderer::OverlayVertex{ { b.x, b.y }, { uv.x, uv.y }, color, style, shape } );
+		vertices.emplace_back( uf::renderer::OverlayVertex{ { b.x + b.z, b.y }, { uv.z, uv.y }, color, style, shape } );
+		vertices.emplace_back( uf::renderer::OverlayVertex{ { b.x + b.z, b.y + b.w }, { uv.z, uv.w }, color, style, shape } );
+		vertices.emplace_back( uf::renderer::OverlayVertex{ { b.x, b.y + b.w }, { uv.x, uv.w }, color, style, shape } );
+		indices.insert( indices.end(), { i, i + 1, i + 2, i, i + 2, i + 3 } );
 	};
 	uf::stl::vector<pod::Vector2f> outer, inner;
 	for ( const auto& item : items ) {
+		const pod::Vector2f imaged = item.image > 0 ? pod::Vector2f{ 4.0f, (float) item.image } : pod::Vector2f{ 0, 0 };
 		if ( item.batch >= 0 ) {
 			const auto& batch = batches[item.batch];
-			use( textureOf( item.image ) );
 			const auto& c = item.clip;
+			const auto in = [&]( const Corner& k ) { return c.z < 0.0f || ( k.p.x >= c.x && k.p.y >= c.y && k.p.x <= c.x + c.z && k.p.y <= c.y + c.w ); };
 			for ( size_t t = 0; t + 2 < batch.indices.size(); t += 3 ) {
 				Corner tri[3] = { batch.corners[batch.indices[t]], batch.corners[batch.indices[t + 1]], batch.corners[batch.indices[t + 2]] };
 				if ( item.image <= 0 ) for ( auto& k : tri ) k.uv = white;
-				fan( ::cutPolygon( tri, 3, c ) );
+				// (most are inside their clip: as they are)
+				if ( in( tri[0] ) && in( tri[1] ) && in( tri[2] ) ) {
+					const uint32_t i = (uint32_t) vertices.size();
+					for ( const auto& k : tri ) vertices.emplace_back( uf::renderer::OverlayVertex{ k.p, k.uv, k.c, imaged, {} } );
+					indices.insert( indices.end(), { i, i + 1, i + 2 } );
+					continue;
+				}
+				fan( ::cutPolygon( tri, 3, c ), imaged );
 			}
 			continue;
 		}
 		if ( item.quad ) {
-			use( textureOf( item.image ) );
 			Corner corners[4];
 			for ( int k = 0; k < 4; ++k ) corners[k] = { item.corners[k], item.image > 0 ? item.uvs[k] : white, item.shaded ? item.colors[k] : item.color };
-			fan( ::cutPolygon( corners, 4, item.clip ) );
+			fan( ::cutPolygon( corners, 4, item.clip ), imaged );
 			continue;
 		}
 		if ( item.round > 0.0f || item.ring > 0.0f ) {
+			// its uvs from its middle, in pixels (cut with it): the backend's shape
+			if ( shapes ) { box( item.box, { -item.box.z * 0.5f, -item.box.w * 0.5f, item.box.z * 0.5f, item.box.w * 0.5f }, item.color, item.clip, { 5.0f, 0.0f }, { item.box.z * 0.5f, item.box.w * 0.5f, item.round, item.ring } ); continue; }
 			// cut into triangles: a fan when filled, a quad a step of its edge when a ring (each convex, so each can be cut to the clip)
-			use( ::glyphs.descriptor );
 			const size_t segments = item.round < 0.5f ? 1 : (size_t) std::min( 8.0f, std::max( 2.0f, std::ceil( item.round / 3.0f ) ) );
 			::roundOutline( item.box, item.round, segments, outer );
 			const pod::Vector4f hole = { item.box.x + item.ring, item.box.y + item.ring, item.box.z - item.ring * 2.0f, item.box.w - item.ring * 2.0f };
 			uf::stl::vector<Corner> poly;
 			if ( item.ring <= 0.0f || hole.z <= 0.0f || hole.w <= 0.0f ) {
 				for ( const auto& p : outer ) poly.emplace_back( Corner{ p, white, item.color } );
-				fan( ::cutPolygon( poly.data(), poly.size(), item.clip ) );
+				fan( ::cutPolygon( poly.data(), poly.size(), item.clip ), { 0, 0 } );
 				continue;
 			}
 			::roundOutline( hole, item.round - item.ring, segments, inner );
 			for ( size_t k = 0; k < outer.size(); ++k ) {
 				const size_t n = ( k + 1 ) % outer.size();
 				const Corner quad[4] = { { outer[k], white, item.color }, { outer[n], white, item.color }, { inner[n], white, item.color }, { inner[k], white, item.color } };
-				fan( ::cutPolygon( quad, 4, item.clip ) );
+				fan( ::cutPolygon( quad, 4, item.clip ), { 0, 0 } );
 			}
 			continue;
 		}
 		if ( item.font >= 0 ) {
-			use( ::glyphs.descriptor );
 			const auto hash = FMT_FORMAT( "{}", uf::glyph::hashSettings( item.code, settingsOf( item.font, item.pixels ) ) );
 			const auto a = ::atlas.mapUv( pod::Vector2f{ 0, 0 }, hash ), b = ::atlas.mapUv( pod::Vector2f{ 1, 1 }, hash );
 			const pod::Vector4f uv = { a.x, a.y, b.x, b.y };
-			if ( item.outline <= 0.0f ) { box( item.box, uv, item.color, item.clip, false ); continue; }
-			// the dark edge: the glyph again around it, as far as the shader's signed distance edge reaches (2.4 texels of 64 an outline)
+			if ( shapes || item.outline <= 0.0f ) { box( item.box, uv, item.color, item.clip, { item.pixels ? 3.0f : item.outline > 0.0f ? 2.0f : 1.0f, item.outline }, {} ); continue; }
+			// the dark edge with no signed distances: the glyph again around it, as far as the shader's edge reaches (2.4 texels of 64 an outline)
 			const float o = std::max( 1.0f, std::round( item.outline * 2.4f * item.pixels / 64.0f ) );
 			const pod::Vector4f dark = { 0, 0, 0, item.color.w };
-			for ( int dy = -1; dy <= 1; ++dy ) for ( int dx = -1; dx <= 1; ++dx ) if ( dx || dy ) box( { item.box.x + dx * o, item.box.y + dy * o, item.box.z, item.box.w }, uv, dark, item.clip, false );
+			for ( int dy = -1; dy <= 1; ++dy ) for ( int dx = -1; dx <= 1; ++dx ) if ( dx || dy ) box( { item.box.x + dx * o, item.box.y + dy * o, item.box.z, item.box.w }, uv, dark, item.clip, { 3.0f, 0.0f }, {} );
 			continue;
 		}
-		if ( item.image > 0 ) { use( textureOf( item.image ) ); box( item.box, item.uv, item.color, item.clip, false ); continue; }
-		use( ::glyphs.descriptor );
-		box( item.box, {}, item.color, item.clip, true );
+		if ( item.image > 0 ) { box( item.box, item.uv, item.color, item.clip, imaged, {} ); continue; }
+		box( item.box, { white.x, white.y, white.x, white.y }, item.color, item.clip, { 0, 0 }, {} );
 	}
-	for ( size_t r = 0; r < runs.size(); ++r ) runs[r].count = ( r + 1 < runs.size() ? runs[r + 1].first : (uint32_t) ::flatIndices.size() ) - runs[r].first;
-
-	// recorded again each frame (what the overlay runs): their pointers are into the vertices above, kept until the next flush
-	::commands.start();
-	if ( !::flatIndices.empty() ) {
-		uf::renderer::CommandBuffer::InfoDraw base = {};
-		base.type = uf::renderer::enums::Command::DRAW;
-		base.descriptor.depth.test = false;
-		base.descriptor.depth.write = false;
-		base.descriptor.cullMode = uf::renderer::enums::CullMode::NONE;
-		base.descriptor.inputs.vertex.count = ::flatVertices.size();
-		const auto attribute = []( const char* name, size_t components, size_t offset ) {
-			uf::Mesh::Attribute a;
-			a.descriptor.name = name; a.descriptor.components = components; a.descriptor.type = uf::renderer::enums::Type::FLOAT;
-			a.descriptor.size = components * sizeof( float ); a.descriptor.offset = offset;
-			a.stride = sizeof( FlatVertex ); a.length = ::flatVertices.size() * sizeof( FlatVertex );
-			a.pointer = (uint8_t*) ::flatVertices.data() + offset;
-			return a;
-		};
-		base.attributes.position = attribute( "position", 3, offsetof( FlatVertex, position ) );
-		base.attributes.uv = attribute( "uv", 2, offsetof( FlatVertex, uv ) );
-		base.attributes.color = attribute( "color", 4, offsetof( FlatVertex, color ) );
-		base.attributes.index.pointer = (uint8_t*) ::flatIndices.data();
-		base.attributes.index.stride = sizeof( uint32_t );
-		base.attributes.index.length = ::flatIndices.size() * sizeof( uint32_t );
-		base.blend.modeAlpha = 1;
-		for ( const auto& run : runs ) {
-			if ( !run.count ) continue;
-			auto draw = base;
-			draw.descriptor.inputs.index.first = run.first;
-			draw.descriptor.inputs.index.count = run.count;
-			draw.textures.primary = run.texture;
-			::commands.record( draw );
-		}
-	}
-	::commands.end();
+	uf::renderer::overlay( uf::renderer::Overlay{ vertices, indices, textures } );
 }
-#endif
 #else
 void uf::gui::rect( const pod::Vector4f&, const pod::Vector4f& ) {}
 void uf::gui::rounded( const pod::Vector4f&, const pod::Vector4f&, float, float ) {}

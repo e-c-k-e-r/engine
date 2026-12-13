@@ -691,13 +691,20 @@ namespace {
 	const uf::renderer::Backend backend = {
 		.name = "opengl",
 		.configure = configure,
-		.initialize = ext::opengl::initialize,
+		.initialize = []{ ext::opengl::initialize(); ext::opengl::initializeOverlay(); },
 		.tick = ext::opengl::tick,
 		.render = ext::opengl::render,
 		.synchronize = ext::opengl::synchronize,
 		.flush = []{},
-		.destroy = ext::opengl::destroy,
+		.destroy = []{ ext::opengl::destroyOverlay(); ext::opengl::destroy(); },
 		.screenshot = []( uf::renderer::Capture ) { return ext::opengl::screenshot(); }, // one framebuffer: the Gui's layer is not apart from the scene's
+		.caps = { .overlayShapes = false },
+		.createTexture = ext::opengl::createTexture,
+		.updateTexture = ext::opengl::updateTexture,
+		.destroyTexture = ext::opengl::destroyTexture,
+		.overlay = ext::opengl::overlay,
+		.worldText = ext::opengl::worldText,
+		.debug = ext::opengl::debug,
 	};
 	[[maybe_unused]] const bool registered = uf::renderer::registerBackend( backend );
 }
