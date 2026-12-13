@@ -51,28 +51,24 @@ namespace {
 		instanceObject.previous = instanceObject.model;
 		storage.objects.place( objectID, ::keyID(objectID) ) = instanceObject;
 
-		if ( object.hasComponent<uf::renderer::Graphic>() ) {
-			auto& graphic = object.getComponent<uf::renderer::Graphic>();
-			auto& textures = graphic.material.textures;
-
-			size_t sub = 0;
+		// an entity's mesh, and its image if it has one (a region chunk's) as the albedo of a material of its own
+		if ( object.hasComponent<uf::Mesh>() ) {
 			size_t materialID = graph.materials.size();
-			for ( auto& t : textures ) {
+			if ( object.hasComponent<uf::Image>() ) {
 				size_t textureID = graph.textures.size();
 				size_t texture2DID = graph.images.size();
 
-				uf::stl::string subName = FMT_FORMAT("{}[{}]", keyName, sub++);
+				uf::stl::string subName = FMT_FORMAT("{}[0]", keyName);
 				auto& material = storage.materials[graph.materials.emplace_back(subName)];
 				auto& texture = storage.textures[graph.textures.emplace_back(subName)];
-				// (a graphic's own texture is the backend's, with no id: its slot is kept, the empty texture of its kind)
-				graphdetail::putImage( storage, graph.images.emplace_back(subName), t.viewType == uf::renderer::enums::Image::VIEW_TYPE_CUBE ? uf::renderer::TextureKind::CUBE : uf::renderer::TextureKind::FLAT );
+				graphdetail::putImage( storage, graph.images.emplace_back(subName), uf::renderer::TextureKind::FLAT ).data = object.getComponent<uf::Image>();
 
 				material.indexAlbedo = textureID;
 				material.colorBase = {1, 1, 1, 1};
 				texture.index = texture2DID;
 			}
 
-			if ( object.hasComponent<uf::Mesh>() ) {
+			{
 				node.mesh = meshID;
 				auto& primitives = storage.primitives[graph.primitives.emplace_back(keyName)];
 				auto& mesh = (storage.meshes[graph.meshes.emplace_back(keyName)] = object.getComponent<uf::Mesh>());
@@ -483,12 +479,6 @@ void uf::graph::import( pod::Graph::Storage& target, pod::Graph::Storage& storag
 		target.lights.reserve(target.lights.size() + storage.lights.size());
 		for ( auto& v : storage.lights ) target.lights.emplace_back(std::move(v));
 
-		target.shadow2Ds.reserve(target.shadow2Ds.size() + storage.shadow2Ds.size());
-		for ( auto& v : storage.shadow2Ds ) target.shadow2Ds.emplace_back(std::move(v));
-
-		target.shadowCubes.reserve(target.shadowCubes.size() + storage.shadowCubes.size());
-		for ( auto& v : storage.shadowCubes ) target.shadowCubes.emplace_back(std::move(v));
-
 		target.flattenedPrimitives.reserve(target.flattenedPrimitives.size() + storage.flattenedPrimitives.size());
 		for ( auto& v : storage.flattenedPrimitives ) target.flattenedPrimitives.emplace_back(std::move(v));
 	} else {
@@ -509,12 +499,6 @@ void uf::graph::import( pod::Graph::Storage& target, pod::Graph::Storage& storag
 		
 		target.lights.reserve(target.lights.size() + storage.lights.size());
 		for ( auto& v :storage.lights ) target.lights.emplace_back(v);
-		
-		target.shadow2Ds.reserve(target.shadow2Ds.size() + storage.shadow2Ds.size());
-		for ( auto& v :storage.shadow2Ds ) target.shadow2Ds.emplace_back(v);
-		
-		target.shadowCubes.reserve(target.shadowCubes.size() + storage.shadowCubes.size());
-		for ( auto& v :storage.shadowCubes ) target.shadowCubes.emplace_back(v);
 		
 		target.flattenedPrimitives.reserve(target.flattenedPrimitives.size() + storage.flattenedPrimitives.size());
 		for ( auto& v :storage.flattenedPrimitives ) target.flattenedPrimitives.emplace_back(v);

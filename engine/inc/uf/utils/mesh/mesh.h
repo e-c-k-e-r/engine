@@ -10,14 +10,6 @@
 #include <type_traits>
 #include <uf/utils/memory/unordered_map.h>
 
-#if UF_USE_VULKAN
-#include <uf/ext/vulkan/enums.h>
-#define RENDERER vulkan
-#elif UF_USE_OPENGL
-#include <uf/ext/opengl/enums.h>
-#define RENDERER opengl
-#endif
-
 #include <uf/spec/renderer/namespace.h>
 
 namespace uf {
@@ -52,7 +44,11 @@ namespace uf {
 	}
 }
 namespace ext {
-	namespace RENDERER {
+	namespace vulkan {
+		using uf::renderer::index_t;
+		using uf::renderer::AttributeDescriptor;
+	}
+	namespace opengl {
 		using uf::renderer::index_t;
 		using uf::renderer::AttributeDescriptor;
 	}
@@ -516,84 +512,6 @@ namespace uf {
 	};
 }
 
-namespace ext {
-	namespace RENDERER {
-		struct UF_API GraphicDescriptor {
-			typedef size_t hash_t;
-			
-			uf::stl::string renderMode = "";
-			uf::stl::string pipeline = "";
-			hash_t material = {};
-
-			uint32_t renderTarget = 0;
-			uint32_t subpass = 0;
-			uint32_t aux = 0;
-			uint32_t constant = 0xFFFFFFFFu;
-			
-			struct {
-				size_t width = 1;
-				size_t height = 1;
-				size_t depth = 1;
-				uint32_t point = 0;
-			} bind;
-
-			struct {
-				uf::Mesh::Input vertex, index, instance, indirect;
-				size_t bufferOffset = 0;
-			} inputs;
-
-			uf::renderer::enums::PrimitiveTopology::type_t topology = uf::renderer::enums::PrimitiveTopology::TRIANGLE_LIST;
-			uf::renderer::enums::PolygonMode::type_t fill = uf::renderer::enums::PolygonMode::FILL;
-			uf::renderer::enums::CullMode::type_t cullMode = uf::renderer::enums::CullMode::BACK;
-			uf::renderer::enums::Face::type_t frontFace = uf::renderer::enums::Face::CW;
-			float lineWidth = 1.0f;
-
-			struct {
-				bool test = true;
-				bool write = true;
-				uf::renderer::enums::Compare::type_t operation = uf::renderer::enums::Compare::GREATER_OR_EQUAL;
-				float min = 1.0f;
-				float max = 0.0f;
-				struct {
-					bool enable = false;
-					float constant = 0;
-					float slope = 0;
-					float clamp = 0;
-				} bias;
-			} depth;
-
-		// to-do: port the rest
-			struct {
-				bool enabled = true;
-		#if UF_USE_VULKAN
-				VkBlendFactor			srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-				VkBlendFactor			dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-				VkBlendOp				colorBlendOp = VK_BLEND_OP_ADD;
-				VkBlendFactor			srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-				VkBlendFactor			dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-				VkBlendOp				alphaBlendOp = VK_BLEND_OP_ADD;
-				VkColorComponentFlags	colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-		#endif
-			} blend;
-			
-			bool invalidated = false;
-
-			hash_t hash() const;
-			void parse( ext::json::Value& );
-			bool operator==( const GraphicDescriptor& right ) const { return this->hash() == right.hash(); }
-			bool operator!=( const GraphicDescriptor& right ) const { return this->hash() != right.hash(); }
-		};
-	}
-}
-
-namespace std {
-	template <>
-	struct hash<uf::renderer::GraphicDescriptor> {
-		size_t operator()(const uf::renderer::GraphicDescriptor& descriptor) const { return descriptor.hash(); }
-	};
-}
-
-#undef RENDERER
 #define UF_VERTEX_DESCRIPTION( TYPE, FORMAT, ATTRIBUTE ) {\
 		.offset = offsetof(TYPE, ATTRIBUTE),\
 		.size = sizeof(decltype(TYPE::ATTRIBUTE)),\

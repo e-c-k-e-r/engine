@@ -916,7 +916,7 @@ bool ext::vulkan::Shader::validate() {
 	bool valid = true;
 	auto it = uniforms.begin();
 	for ( auto& buffer : buffers ) {
-		if ( !(buffer.usage & uf::renderer::enums::Buffer::UNIFORM) ) continue;
+		if ( !(buffer.usage & ext::vulkan::enums::Buffer::UNIFORM) ) continue;
 		if ( it == uniforms.end() ) break;
 		auto& uniform = *(it++);
 		if ( uniform.data().len != buffer.allocationInfo.size ) {
@@ -967,7 +967,7 @@ ext::vulkan::Buffer& ext::vulkan::Shader::getUniformBuffer( const uf::stl::strin
 	UF_ASSERT( hasUniform(name) );
 	size_t uniformIndex = metadata.definitions.uniforms[name].index;
 	for ( size_t bufferIndex = 0, uniformCounter = 0; bufferIndex < buffers.size(); ++bufferIndex ) {
-		if ( !(buffers[bufferIndex].usage & uf::renderer::enums::Buffer::UNIFORM) ) continue;
+		if ( !(buffers[bufferIndex].usage & ext::vulkan::enums::Buffer::UNIFORM) ) continue;
 		if ( uniformCounter++ != uniformIndex ) continue;
 		return buffers[bufferIndex];
 	}
@@ -977,7 +977,7 @@ const ext::vulkan::Buffer& ext::vulkan::Shader::getUniformBuffer( const uf::stl:
 	UF_ASSERT( hasUniform(name) );
 	size_t uniformIndex = metadata.definitions.uniforms.at(name).index;
 	for ( size_t bufferIndex = 0, uniformCounter = 0; bufferIndex < buffers.size(); ++bufferIndex ) {
-		if ( !(buffers.at(bufferIndex).usage & uf::renderer::enums::Buffer::UNIFORM) ) continue;
+		if ( !(buffers.at(bufferIndex).usage & ext::vulkan::enums::Buffer::UNIFORM) ) continue;
 		if ( uniformCounter++ != uniformIndex ) continue;
 		return buffers.at(bufferIndex);
 	}
@@ -1009,7 +1009,7 @@ ext::vulkan::Buffer& ext::vulkan::Shader::getStorageBuffer( const uf::stl::strin
 	UF_ASSERT( hasStorage(name) );
 	size_t storageIndex = metadata.definitions.storage[name].index;
 	for ( size_t bufferIndex = 0, storageCounter = 0; bufferIndex < buffers.size(); ++bufferIndex ) {
-		if ( !(buffers[bufferIndex].usage & uf::renderer::enums::Buffer::STORAGE) ) continue;
+		if ( !(buffers[bufferIndex].usage & ext::vulkan::enums::Buffer::STORAGE) ) continue;
 		if ( storageCounter++ != storageIndex ) continue;
 		return buffers[bufferIndex];
 	}
@@ -1019,7 +1019,7 @@ const ext::vulkan::Buffer& ext::vulkan::Shader::getStorageBuffer( const uf::stl:
 	UF_ASSERT( hasStorage(name) );
 	size_t storageIndex = metadata.definitions.storage.at(name).index;
 	for ( size_t bufferIndex = 0, storageCounter = 0; bufferIndex < buffers.size(); ++bufferIndex ) {
-		if ( !(buffers.at(bufferIndex).usage & uf::renderer::enums::Buffer::STORAGE) ) continue;
+		if ( !(buffers.at(bufferIndex).usage & ext::vulkan::enums::Buffer::STORAGE) ) continue;
 		if ( storageCounter++ != storageIndex ) continue;
 		return buffers.at(bufferIndex);
 	}

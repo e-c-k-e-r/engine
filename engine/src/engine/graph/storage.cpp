@@ -1,6 +1,6 @@
 
 #include <uf/engine/graph/graph.h>
-#include <uf/engine/graph/buffers.h>
+#include <uf/engine/scene/scene.h>
 #include <uf/engine/gi/static.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/debug/profile.h>
@@ -71,8 +71,6 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 		uf::renderer::destroyTexture( pair.second.texture );
 		pair.second.texture = 0;
 	}
-	for ( auto& t : storage.shadow2Ds ) t.destroy();
-	for ( auto& t : storage.shadowCubes ) t.destroy();
 
 	for ( auto& pair : storage.atlases.map ) pair.second.clear();
 	for ( auto& pair : storage.meshes.map ) pair.second.destroy();
@@ -89,8 +87,6 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 	storage.atlases.clear();
 	storage.joints.clear();
 	storage.entities.clear();
-	storage.shadow2Ds.clear();
-	storage.shadowCubes.clear();
 
 	// cleanup storage buffers (its renderer scene's are freed by the renderer when the frames in flight are done with them)
 	uf::renderer::destroyScene( storage.scene );

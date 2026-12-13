@@ -5,6 +5,10 @@
 #include <uf/utils/string/ext.h>
 #include <uf/utils/string/io.h>
 #include <uf/utils/renderer/renderer.h>
+#if UF_USE_VULKAN
+#include <uf/ext/vulkan/vulkan.h>
+#include <uf/ext/vulkan/rendermodes/deferred.h>
+#endif
 #include <uf/utils/io/inputs.h>
 #include <uf/engine/scene/scene.h>
 
@@ -415,13 +419,13 @@ void ext::openvr::submit() {
 	bool invert = g_vr.swapEyes;
 
 	auto& scene = uf::scene::getCurrentScene();
-	uf::renderer::RenderMode* renderModePointer = nullptr;
-	if ( uf::renderer::hasRenderMode("VR") ) {
-		renderModePointer = &uf::renderer::getRenderMode("VR");
-	} else if ( scene.hasComponent<uf::renderer::DeferredRenderMode>() ) {
-		renderModePointer = &scene.getComponent<uf::renderer::DeferredRenderMode>();
+	ext::vulkan::RenderMode* renderModePointer = nullptr;
+	if ( ext::vulkan::hasRenderMode("VR") ) {
+		renderModePointer = &ext::vulkan::getRenderMode("VR");
+	} else if ( scene.hasComponent<ext::vulkan::DeferredRenderMode>() ) {
+		renderModePointer = &scene.getComponent<ext::vulkan::DeferredRenderMode>();
 	} else {
-		renderModePointer = &uf::renderer::getRenderMode("", true);
+		renderModePointer = &ext::vulkan::getRenderMode("", true);
 	}
 	if ( !renderModePointer ) {
 		return;
@@ -444,11 +448,11 @@ void ext::openvr::submit() {
 	bounds.vMax = 1.0f;
 
 	vr::VRVulkanTextureData_t vulkanData = {};
-	vulkanData.m_pDevice = ( VkDevice_T * ) uf::renderer::device;
-	vulkanData.m_pPhysicalDevice = ( VkPhysicalDevice_T * ) uf::renderer::device.physicalDevice;
-	vulkanData.m_pInstance = ( VkInstance_T *) uf::renderer::device.instance;
-	vulkanData.m_pQueue = ( VkQueue_T * ) uf::renderer::device.getQueue( uf::renderer::QueueEnum::PRESENT );
-	vulkanData.m_nQueueFamilyIndex = uf::renderer::device.queueFamilyIndices.present;
+	vulkanData.m_pDevice = ( VkDevice_T * ) ext::vulkan::device;
+	vulkanData.m_pPhysicalDevice = ( VkPhysicalDevice_T * ) ext::vulkan::device.physicalDevice;
+	vulkanData.m_pInstance = ( VkInstance_T *) ext::vulkan::device.instance;
+	vulkanData.m_pQueue = ( VkQueue_T * ) ext::vulkan::device.getQueue( ext::vulkan::QueueEnum::PRESENT );
+	vulkanData.m_nQueueFamilyIndex = ext::vulkan::device.queueFamilyIndices.present;
 	vulkanData.m_nWidth = width;
 	vulkanData.m_nHeight = height;
 	vulkanData.m_nSampleCount = 1;
@@ -551,10 +555,11 @@ pod::Matrix4t<> ext::openvr::hmdProjectionMatrix( vr::Hmd_Eye eye, float zNear, 
 	float idx = 1.0f / (right - left);
 	float idy = 1.0f / (bottom - top);
 
+	// (the engine's clip space: y up; Vulkan flips it as it takes it)
 	m(0,0) = 2.0f * idx;
-	m(1,1) = -2.0f * idy;
+	m(1,1) = 2.0f * idy;
 	m(0,2) = (right + left) * idx;
-	m(1,2) = -(bottom + top) * idy;
+	m(1,2) = (bottom + top) * idy;
 	m(3,2) = 1.0f;
 	m(3,3) = 0.0f;
 

@@ -600,9 +600,9 @@ void ext::vulkan::Texture::fromBuffers(
 	VK_REGISTER_HANDLE( view );
 
 	{
-		auto commandBuffer = device.fetchCommandBuffer(uf::renderer::QueueEnum::GRAPHICS);
+		auto commandBuffer = device.fetchCommandBuffer(ext::vulkan::QueueEnum::GRAPHICS);
 		device.UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
-		uf::renderer::Texture::setImageLayout( commandBuffer, image, VK_IMAGE_LAYOUT_UNDEFINED, (this->layout = layout), viewCreateInfo.subresourceRange );
+		ext::vulkan::Texture::setImageLayout( commandBuffer, image, VK_IMAGE_LAYOUT_UNDEFINED, (this->layout = layout), viewCreateInfo.subresourceRange );
 		device.flushCommandBuffer(commandBuffer);
 	}
 

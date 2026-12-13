@@ -280,23 +280,6 @@ void uf::scene::unloadScene() {
 		uf::physics::terminate( *current );
 	}
 
-	// mark rendermodes as disabled immediately
-	auto graph = current->getGraph();
-	for ( auto entity : std::views::reverse( graph ) ) {
-		if ( entity->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
-			auto& renderMode = entity->getComponent<uf::renderer::RenderTargetRenderMode>();
-			auto& blitter = renderMode.getBlitter();
-			renderMode.execute = false;
-			blitter.process = false;
-		}
-		if ( entity->hasComponent<uf::renderer::DeferredRenderMode>() ) {
-			auto& renderMode = entity->getComponent<uf::renderer::DeferredRenderMode>();
-			auto& blitter = renderMode.getBlitter();
-			renderMode.execute = false;
-			blitter.process = false;
-		}
-	}
-
 	uf::renderer::states::rebuild = true;
 	uf::renderer::states::resized = true;
 	

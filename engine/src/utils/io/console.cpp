@@ -337,21 +337,10 @@ namespace {
 			size_t bodyCount = 0;
 			if ( !uf::scene::scenes.empty() && uf::scene::getCurrentScene().hasComponent<pod::World>() ) bodyCount = uf::scene::getCurrentScene().getComponent<pod::World>().bodies.size();
 
-			uf::stl::string renderModeNames;
-			for ( auto* renderMode : uf::renderer::renderModes ) {
-				if ( !renderModeNames.empty() ) renderModeNames += ",";
-				renderModeNames += renderMode->getName();
-			}
-			if ( renderModeNames.empty() ) renderModeNames = "none";
-
 			uf::stl::string state = "running";
 			if ( uf::paused ) state = uf::stepBudget > 0 ? FMT_FORMAT( "stepping={}", uf::stepBudget ) : "paused";
 
-		#if UF_USE_VULKAN
-			return FMT_FORMAT( "frame={} fps={:.2f} ms/frame={:.3f} entities={} bodies={} scene={} renderModes={} surfaceless={} state={}", uf::time::frame, fps, msPerFrame, entityCount, bodyCount, sceneName, renderModeNames, uf::renderer::device.surfaceless, state );
-		#else
-			return FMT_FORMAT( "frame={} fps={:.2f} ms/frame={:.3f} entities={} bodies={} scene={} renderModes={} state={}", uf::time::frame, fps, msPerFrame, entityCount, bodyCount, sceneName, renderModeNames, state );
-		#endif
+			return FMT_FORMAT( "frame={} fps={:.2f} ms/frame={:.3f} entities={} bodies={} scene={} {} state={}", uf::time::frame, fps, msPerFrame, entityCount, bodyCount, sceneName, uf::renderer::describe(), state );
 		});
 
 		// time control

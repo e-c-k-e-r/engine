@@ -129,8 +129,8 @@ uf::renderer::DrawableId ext::opengl::addDrawable( uf::renderer::SceneId scene, 
 	if ( state.giStatic ) graphic.material.metadata.json["gi"]["static"] = true;
 	::bindTextures( *d );
 	graphic.material.metadata.autoInitializeUniformBuffers = false;
-	graphic.material.attachShader( state.vertex, uf::renderer::enums::Shader::VERTEX );
-	graphic.material.attachShader( state.fragment, uf::renderer::enums::Shader::FRAGMENT );
+	graphic.material.attachShader( state.vertex, ext::opengl::enums::Shader::VERTEX );
+	graphic.material.attachShader( state.fragment, ext::opengl::enums::Shader::FRAGMENT );
 	graphic.material.metadata.autoInitializeUniformBuffers = true;
 	::bindBuffers( *d );
 	graphic.process = true;

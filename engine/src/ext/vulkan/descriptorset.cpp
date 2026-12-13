@@ -103,7 +103,7 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 		uf::stl::vector<VkDescriptorImageInfo> sampler;
 		uf::stl::vector<VkDescriptorImageInfo> input;
 		
-		uf::stl::vector<uf::renderer::AccelerationStructure> tlases;
+		uf::stl::vector<ext::vulkan::AccelerationStructure> tlases;
 		uf::stl::vector<ext::vulkan::enums::Image::viewType_t> texture_types;
 	};
 	STATIC_THREAD_LOCAL(uf::stl::vector<Infos>, INFOS);
@@ -113,8 +113,8 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 		auto& infos = INFOS.emplace_back();
 
 		this->collectBuffers( *shader, renderMode, graphic, [&]( const Buffer& buffer ){
-			if ( buffer.usage & uf::renderer::enums::Buffer::UNIFORM ) infos.uniform.emplace_back(buffer.descriptor);
-			if ( buffer.usage & uf::renderer::enums::Buffer::STORAGE ) infos.storage.emplace_back(buffer.descriptor);
+			if ( buffer.usage & ext::vulkan::enums::Buffer::UNIFORM ) infos.uniform.emplace_back(buffer.descriptor);
+			if ( buffer.usage & ext::vulkan::enums::Buffer::STORAGE ) infos.storage.emplace_back(buffer.descriptor);
 		} );
 
 		if ( descriptor.subpass < renderTarget.passes.size() ) {
@@ -247,7 +247,7 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 		}
 
 		if ( infos.accelerationStructure.empty() ) {
-			auto& blitter = uf::renderer::getRenderMode("", true).getBlitter();
+			auto& blitter = ext::vulkan::getRenderMode("", true).getBlitter();
 			if ( !blitter.accelerationStructures.tops.empty() ) {
 				infos.tlases.emplace_back(blitter.accelerationStructures.tops.front());
 			}

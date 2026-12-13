@@ -82,7 +82,7 @@ namespace ext {
 			uint32_t gpuQueryPending = 0;
 			uint8_t gpuMarkCount[16] = {};
 			const char* gpuMarkLabels[16][16] = {};
-			uf::renderer::QueueEnum queueEnum = {};
+			ext::vulkan::QueueEnum queueEnum = {};
 			
 			typedef uf::stl::vector<VkCommandBuffer> commands_container_t;
 			uf::thread::id_t mostRecentCommandPoolId;

@@ -160,22 +160,10 @@ namespace {
 		if ( valid ) return cache.result;
 		UF_PROFILE_ZONE("renderer: render mode list rebuilt");
 
-		uf::stl::vector<uf::renderer::RenderMode*> renderModes = ext::vulkan::renderModes;
-		for ( auto entity : graph ) {
-			if ( entity->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
-				auto& renderMode = entity->getComponent<uf::renderer::RenderTargetRenderMode>();
-				if ( std::find( renderModes.begin(), renderModes.end(), &renderMode ) == renderModes.end() )
-					renderModes.emplace_back(&renderMode);
-			}
-			if ( entity->hasComponent<uf::renderer::DeferredRenderMode>() ) {
-				auto& renderMode = entity->getComponent<uf::renderer::DeferredRenderMode>();
-				if ( std::find( renderModes.begin(), renderModes.end(), &renderMode ) == renderModes.end() )
-					renderModes.emplace_back(&renderMode);
-			}
-		}
+		uf::stl::vector<ext::vulkan::RenderMode*> renderModes = ext::vulkan::renderModes;
 
 		// group by category
-		uf::stl::unordered_map<uf::stl::string, uf::stl::vector<uf::renderer::RenderMode*>> renderModesMap;
+		uf::stl::unordered_map<uf::stl::string, uf::stl::vector<ext::vulkan::RenderMode*>> renderModesMap;
 		for ( auto* renderMode : renderModes ) {
 			renderModesMap[renderMode->getName()].emplace_back( renderMode );
 		}
@@ -184,7 +172,7 @@ namespace {
 		renderModes = {};
 
 		// order the end rendermodes in a specific way: Gui -> Deferred -> Swapchain
-		uf::stl::vector<uf::renderer::RenderMode*> end;
+		uf::stl::vector<ext::vulkan::RenderMode*> end;
 
 		if ( renderModesMap.count("Gui") > 0 ) {
 			end.insert( end.end(), renderModesMap["Gui"].begin(), renderModesMap["Gui"].end() );
@@ -417,15 +405,16 @@ namespace {
 void ext::vulkan::initialize( bool soft ) {
 	soft = false;
 //	ext::vulkan::mutex.lock();
+	device.window = uf::renderer::window;
 	if ( !soft ) {
 		device.initialize();
 		swapchain.initialize( device );
 	}
 
-	if ( uf::renderer::settings::invariant::deviceAddressing ) {
+	if ( ext::vulkan::settings::invariant::deviceAddressing ) {
 		ext::vulkan::scratchBuffer.alignment = ext::vulkan::settings::scratchBufferAlignment;
 		ext::vulkan::scratchBuffer.initialize( NULL, ext::vulkan::settings::scratchBufferInitialSize,
-			uf::renderer::enums::Buffer::ACCELERATION_STRUCTURE | uf::renderer::enums::Buffer::ADDRESS | uf::renderer::enums::Buffer::STORAGE
+			ext::vulkan::enums::Buffer::ACCELERATION_STRUCTURE | ext::vulkan::enums::Buffer::ADDRESS | ext::vulkan::enums::Buffer::STORAGE
 		);
 	}
 	
@@ -433,8 +422,8 @@ void ext::vulkan::initialize( bool soft ) {
 		uf::Image image;
 		image.open(uf::io::root + "/textures/missing.png");
 
-		Texture2D::empty.sampler.descriptor.filter.min = uf::renderer::enums::Filter::NEAREST;
-		Texture2D::empty.sampler.descriptor.filter.mag = uf::renderer::enums::Filter::NEAREST;
+		Texture2D::empty.sampler.descriptor.filter.min = ext::vulkan::enums::Filter::NEAREST;
+		Texture2D::empty.sampler.descriptor.filter.mag = ext::vulkan::enums::Filter::NEAREST;
 		Texture2D::empty.loadFromImage( image );
 	} else {
 		// hard coded missing texture if not provided
@@ -564,12 +553,6 @@ void ext::vulkan::tick() {
 				graphic.update();
 				ext::vulkan::states::rebuild = true;
 			}
-		}
-		if ( entity->hasComponent<ext::vulkan::Graphic>() ) {
-			auto& graphic = entity->getComponent<ext::vulkan::Graphic>();
-			if ( graphic.initialized || !graphic.process ) continue;
-			graphic.update();
-			ext::vulkan::states::rebuild = true;
 		}
 	}
 	{
@@ -791,7 +774,7 @@ void ext::vulkan::render() {
 	transient.textures.clear();
 	
 	for ( auto& as : transient.ass ) {
-		uf::renderer::vkDestroyAccelerationStructureKHR(device, as.handle, nullptr);
+		ext::vulkan::vkDestroyAccelerationStructureKHR(device, as.handle, nullptr);
 		VK_UNREGISTER_HANDLE( as.handle );
 	}
 	transient.ass.clear();
@@ -806,7 +789,7 @@ void ext::vulkan::render() {
 		for ( auto& r : retired ) {
 			if ( r.frames > 0 ) { --r.frames; kept.emplace_back( r ); continue; }
 			if ( r.handle != VK_NULL_HANDLE ) {
-				uf::renderer::vkDestroyAccelerationStructureKHR(device, r.handle, nullptr);
+				ext::vulkan::vkDestroyAccelerationStructureKHR(device, r.handle, nullptr);
 				VK_UNREGISTER_HANDLE( r.handle );
 			}
 			r.buffer.destroy(false);
@@ -1376,6 +1359,7 @@ namespace {
 		return renderMode->screenshot( attachment );
 	}
 
+
 	const uf::renderer::Backend backend = {
 		.name = "vulkan",
 		.configure = configure,
@@ -1386,6 +1370,7 @@ namespace {
 		.flush = ext::vulkan::flushCommandBuffers,
 		.destroy = []{ ext::vulkan::destroyOverlay(); ext::vulkan::tickBakes( true ); ext::vulkan::tickViews( true ); ext::vulkan::destroy(); },
 		.screenshot = captureFrame,
+		.describe = ext::vulkan::describe,
 		.caps = {
 			.overlayShapes = true,
 			.cubes = true,
@@ -1401,6 +1386,9 @@ namespace {
 			.vr = true,
 		#endif
 			.bake = true,
+			.motion = true,
+			.rgbe = true,
+			.regions = true,
 		},
 		.createTexture = ext::vulkan::createTexture,
 		.updateTexture = ext::vulkan::updateTexture,
@@ -1441,4 +1429,10 @@ namespace {
 	[[maybe_unused]] const bool registered = uf::renderer::registerBackend( backend );
 }
 
+// for the console: its passes, and whether it draws to a window
+uf::stl::string ext::vulkan::describe() {
+	uf::stl::string names;
+	for ( auto* renderMode : ext::vulkan::renderModes ) names += ( names.empty() ? "" : "," ) + renderMode->getName();
+	return FMT_FORMAT( "renderModes={} surfaceless={}", names.empty() ? "none" : names, ext::vulkan::device.surfaceless );
+}
 #endif

@@ -2,6 +2,7 @@
 
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/rendermodes/rendertarget.h>
+#include "../backend.h"
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/utils/window/window.h>
 #include <uf/utils/math/physics.h>
@@ -39,7 +40,7 @@ void ext::vulkan::RenderTargetRenderMode::initialize( Device& device ) {
 	
 	//
 	if ( metadata.type == "depth" ) {
-		this->metadata.buffers["camera"] = this->initializeBuffer( (const void*) nullptr, sizeof(pod::Camera::Viewports), uf::renderer::enums::Buffer::UNIFORM );
+		this->metadata.buffers["camera"] = this->initializeBuffer( (const void*) nullptr, sizeof(pod::Camera::Viewports), ext::vulkan::enums::Buffer::UNIFORM );
 	}
 
 	if ( metadata.type == "depth" ) {
@@ -181,7 +182,7 @@ void ext::vulkan::RenderTargetRenderMode::initialize( Device& device ) {
 			});
 		}
 
-		if ( metadata.type == uf::renderer::settings::pipelines::names::rt ) {
+		if ( metadata.type == ext::vulkan::settings::pipelines::names::rt ) {
 			// handled by its rendermode
 		} else {	
 			auto& shader = blitter.material.getShader("fragment");
@@ -200,8 +201,8 @@ void ext::vulkan::RenderTargetRenderMode::initialize( Device& device ) {
 			uf::stl::string vertexShaderFilename = uf::io::resolveURI(FMT_FORMAT("{}/shaders/display/vr/{}.vert.spv", uf::io::root, metadata.json["stereo"].as<bool>(metadata.views == 2) ? "stereo" : "flat"));
 			uf::stl::string fragmentShaderFilename = uf::io::resolveURI(FMT_FORMAT("{}/shaders/display/vr/{}.frag.spv", uf::io::root, metadata.json["stereo"].as<bool>(metadata.views == 2) ? "stereo" : "flat"));
 
-			blitter.material.attachShader(vertexShaderFilename, uf::renderer::enums::Shader::VERTEX, "vr");
-			blitter.material.attachShader(fragmentShaderFilename, uf::renderer::enums::Shader::FRAGMENT, "vr");
+			blitter.material.attachShader(vertexShaderFilename, ext::vulkan::enums::Shader::VERTEX, "vr");
+			blitter.material.attachShader(fragmentShaderFilename, ext::vulkan::enums::Shader::FRAGMENT, "vr");
 
 			{
 				auto& shader = blitter.material.getShader("fragment", "vr");
@@ -214,8 +215,8 @@ void ext::vulkan::RenderTargetRenderMode::initialize( Device& device ) {
 				transform.scale = { 1, -1, 1 };
 				transform.orientation = {0, 0, 0, 1};
 				metadata.camera.setTransform(transform);
-				metadata.camera.setProjection( ext::openvr::hmdProjectionMatrix(0, 0.001f, 0.0f), 0 );
-				metadata.camera.setProjection( ext::openvr::hmdProjectionMatrix(1, 0.001f, 0.0f), 1 );
+				metadata.camera.setProjection( ext::vulkan::clipped( ext::openvr::hmdProjectionMatrix(0, 0.001f, 0.0f) ), 0 );
+				metadata.camera.setProjection( ext::vulkan::clipped( ext::openvr::hmdProjectionMatrix(1, 0.001f, 0.0f) ), 1 );
 			}
 		}
 	#endif
@@ -250,7 +251,7 @@ void ext::vulkan::RenderTargetRenderMode::build( bool resized ) {
 		descriptor.renderMode = "VR";
 		descriptor.bind.point = VK_PIPELINE_BIND_POINT_GRAPHICS;
 		descriptor.depth.test = false;
-		descriptor.cullMode = uf::renderer::enums::CullMode::NONE;
+		descriptor.cullMode = ext::vulkan::enums::CullMode::NONE;
 		blitter.update( descriptor );
 	}
 #endif
@@ -374,7 +375,7 @@ void ext::vulkan::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 			if ( this->getName() == "Compute" ) {
 				for ( auto graphic : graphics ) {
 					if ( graphic->descriptor.renderMode != this->getTarget() ) continue;
-					if ( graphic->descriptor.pipeline != uf::renderer::settings::pipelines::names::rt ) continue;
+					if ( graphic->descriptor.pipeline != ext::vulkan::settings::pipelines::names::rt ) continue;
 					device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, FMT_FORMAT("graphic[{}]", graphic->descriptor.pipeline) );
 					graphic->record( commandBuffer );
 				}
@@ -385,7 +386,7 @@ void ext::vulkan::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 						if ( graphic->descriptor.renderMode != this->getTarget() ) continue;
 						ext::vulkan::GraphicDescriptor descriptor = bindGraphicDescriptor(graphic->descriptor, currentPass);
 						descriptor.pipeline = pipeline;
-						if ( pipeline == uf::renderer::settings::pipelines::names::culling ) {
+						if ( pipeline == ext::vulkan::settings::pipelines::names::culling ) {
 							descriptor.bind.width = graphic->descriptor.inputs.indirect.count;
 							descriptor.bind.height = 1;
 							descriptor.bind.depth = 1;
@@ -394,7 +395,7 @@ void ext::vulkan::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 							before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
 							before.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
 							vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &before, 0, nullptr, 0, nullptr );
-						} else if ( pipeline == uf::renderer::settings::pipelines::names::rt ) {
+						} else if ( pipeline == ext::vulkan::settings::pipelines::names::rt ) {
 							descriptor.bind.width = width;
 							descriptor.bind.height = height;
 							descriptor.bind.depth = 1;
@@ -403,10 +404,10 @@ void ext::vulkan::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 							UF_MSG_DEBUG_IN(Render, "Aux pipeline: {}", pipeline);
 						}
 						device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, FMT_FORMAT("graphic[{}]", pipeline) );
-						graphic->record( commandBuffer, descriptor, 0, pipeline == uf::renderer::settings::pipelines::names::culling ? MIN(renderTarget.views,6) : MIN(subpasses,6), frame );
+						graphic->record( commandBuffer, descriptor, 0, pipeline == ext::vulkan::settings::pipelines::names::culling ? MIN(renderTarget.views,6) : MIN(subpasses,6), frame );
 					}
 				}
-				if ( std::find( metadata.pipelines.begin(), metadata.pipelines.end(), uf::renderer::settings::pipelines::names::culling ) != metadata.pipelines.end() ) {
+				if ( std::find( metadata.pipelines.begin(), metadata.pipelines.end(), ext::vulkan::settings::pipelines::names::culling ) != metadata.pipelines.end() ) {
 					VkMemoryBarrier after = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
 					after.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
 					after.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT;

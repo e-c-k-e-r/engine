@@ -58,7 +58,7 @@ void client::initialize() {
 		uf::renderer::settings::height = size.y;
 		// backend chosen at runtime (null window when uf::headless)
 		client::window.reset( uf::Window::create_instance( size, title ) );
-		uf::renderer::device.window = client::window.get();
+		uf::renderer::window = client::window.get();
 	#if !UF_ENV_DREAMCAST
 		if ( !client::headless::active() ) {
 			// Set refresh rate

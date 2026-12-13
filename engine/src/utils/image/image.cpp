@@ -21,7 +21,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb/stb_image.h>
 #include <stb/stb_image_write.h>
-#include <uf/utils/renderer/renderer.h>
+#include <uf/utils/renderer/enums.h>
 #include <uf/utils/string/ext.h>
 
 namespace {
@@ -140,7 +140,7 @@ bool uf::image::open( pod::Image& image, const uf::stl::string& filename, bool f
 	}
 
 	auto extension = uf::io::extension( filename );
-#if UF_USE_OPENGL_GLDC
+#if UF_ENV_DREAMCAST
 	if ( extension != "dtex" ) {
 		UF_MSG_WARNING("non-dtex loading is highly discouraged on this platform: {}", filename);
 	}
@@ -153,7 +153,7 @@ bool uf::image::open( pod::Image& image, const uf::stl::vector<uint8_t>& buffer,
 	image.pixels.clear();
 	int width = 0, height = 0, channelsDud = 0, bpp = 8, channels = 4;
 
-#if UF_USE_OPENGL_GLDC
+	// the Dreamcast's PVR texture: its pixels as they are, in its layout's format (only GLdc draws them)
 	if ( formatHint == "dtex" ) {
 		struct {
 			char		id[4]; // 'DTEX'
@@ -187,37 +187,12 @@ bool uf::image::open( pod::Image& image, const uf::stl::vector<uint8_t>& buffer,
 		height = header.height;
 
 		bpp = 4;
-		image.format = format;
-		if ( compressed ) {
-			if ( twiddled ) {
-				switch ( format ) {
-					case 1: image.format = mipmapped ? GL_COMPRESSED_RGB_565_VQ_MIPMAP_TWID_KOS : GL_COMPRESSED_RGB_565_VQ_TWID_KOS; channels = 3; break;
-					case 0: image.format = mipmapped ? GL_COMPRESSED_ARGB_1555_VQ_MIPMAP_TWID_KOS : GL_COMPRESSED_ARGB_1555_VQ_TWID_KOS; break;
-					case 2: image.format = mipmapped ? GL_COMPRESSED_ARGB_4444_VQ_MIPMAP_TWID_KOS : GL_COMPRESSED_ARGB_4444_VQ_TWID_KOS; break;
-					default: UF_EXCEPTION("Image error: invalid texture format"); return false;
-				}
-			} else {
-				switch ( format ) {
-					case 1: image.format = mipmapped ? GL_COMPRESSED_RGB_565_VQ_MIPMAP_KOS : GL_COMPRESSED_RGB_565_VQ_KOS; channels = 3; break;
-					case 0: image.format = mipmapped ? GL_COMPRESSED_ARGB_1555_VQ_MIPMAP_KOS : GL_COMPRESSED_ARGB_1555_VQ_KOS; break;
-					case 2: image.format = mipmapped ? GL_COMPRESSED_ARGB_4444_VQ_MIPMAP_KOS : GL_COMPRESSED_ARGB_4444_VQ_KOS; break;
-					default: UF_EXCEPTION("Image error: invalid texture format"); return false;
-				}
-			}
-		} else {
-			if ( twiddled ) {
-				switch ( format ) {
-					case 1: image.format = GL_RGB565_TWID_KOS; channels = 3; break;
-					case 0: image.format = GL_ARGB1555_TWID_KOS; break;
-					case 2: image.format = GL_ARGB4444_TWID_KOS ; break;
-					default: UF_EXCEPTION("Image error: invalid texture format"); return false;
-				}
-			} else {
-				UF_EXCEPTION("Unsupported configuration: compressed={}, twiddled={}, format={}", compressed, twiddled, format);
-			}
-		}
+		if ( format > 2 ) { UF_EXCEPTION("Image error: invalid texture format"); return false; }
+		if ( !compressed && !twiddled ) { UF_EXCEPTION("Unsupported configuration: compressed={}, twiddled={}, format={}", compressed, twiddled, format); return false; }
+		namespace Format = uf::renderer::enums::Format;
+		image.format = format + ( !compressed ? Format::PVR_ARGB1555_TWID : twiddled ? ( mipmapped ? Format::PVR_ARGB1555_VQ_MIPMAP_TWID : Format::PVR_ARGB1555_VQ_TWID ) : ( mipmapped ? Format::PVR_ARGB1555_VQ_MIPMAP : Format::PVR_ARGB1555_VQ ) );
+		if ( format == 1 ) channels = 3;
 	} else
-#endif
 	{
 		// the flag is the decoding thread's own, images decode on several threads at once
 		stbi_set_flip_vertically_on_load_thread( flip );

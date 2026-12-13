@@ -9,6 +9,33 @@
 
 ext::opengl::Texture2D ext::opengl::Texture2D::empty;
 
+#if UF_USE_OPENGL_GLDC
+namespace {
+	// GLdc's own enum for a PVR layout (a .dtex's), 0 for any other format
+	GLenum nativeOf( ext::opengl::enums::Format::type_t format ) {
+		namespace Format = ext::opengl::enums::Format;
+		switch ( format ) {
+			case Format::PVR_ARGB1555_TWID: return GL_ARGB1555_TWID_KOS;
+			case Format::PVR_RGB565_TWID: return GL_RGB565_TWID_KOS;
+			case Format::PVR_ARGB4444_TWID: return GL_ARGB4444_TWID_KOS;
+			case Format::PVR_ARGB1555_VQ_TWID: return GL_COMPRESSED_ARGB_1555_VQ_TWID_KOS;
+			case Format::PVR_RGB565_VQ_TWID: return GL_COMPRESSED_RGB_565_VQ_TWID_KOS;
+			case Format::PVR_ARGB4444_VQ_TWID: return GL_COMPRESSED_ARGB_4444_VQ_TWID_KOS;
+			case Format::PVR_ARGB1555_VQ_MIPMAP_TWID: return GL_COMPRESSED_ARGB_1555_VQ_MIPMAP_TWID_KOS;
+			case Format::PVR_RGB565_VQ_MIPMAP_TWID: return GL_COMPRESSED_RGB_565_VQ_MIPMAP_TWID_KOS;
+			case Format::PVR_ARGB4444_VQ_MIPMAP_TWID: return GL_COMPRESSED_ARGB_4444_VQ_MIPMAP_TWID_KOS;
+			case Format::PVR_ARGB1555_VQ: return GL_COMPRESSED_ARGB_1555_VQ_KOS;
+			case Format::PVR_RGB565_VQ: return GL_COMPRESSED_RGB_565_VQ_KOS;
+			case Format::PVR_ARGB4444_VQ: return GL_COMPRESSED_ARGB_4444_VQ_KOS;
+			case Format::PVR_ARGB1555_VQ_MIPMAP: return GL_COMPRESSED_ARGB_1555_VQ_MIPMAP_KOS;
+			case Format::PVR_RGB565_VQ_MIPMAP: return GL_COMPRESSED_RGB_565_VQ_MIPMAP_KOS;
+			case Format::PVR_ARGB4444_VQ_MIPMAP: return GL_COMPRESSED_ARGB_4444_VQ_MIPMAP_KOS;
+		}
+		return 0;
+	}
+}
+#endif
+
 void ext::opengl::Sampler::initialize( Device& device ) {
 }
 void ext::opengl::Sampler::destroy() {
@@ -116,9 +143,10 @@ void ext::opengl::Texture::loadFromImage(
 		break;
 	}
 
-	if ( image.getFormat() != 0 ) {
-		internalFormat = image.getFormat();
-	} else {
+#if UF_USE_OPENGL_GLDC
+	internalFormat = ::nativeOf( image.getFormat() );
+#endif
+	if ( image.getFormat() == 0 ) {
 		switch ( image.getChannels() ) {
 			// R
 			case 1:

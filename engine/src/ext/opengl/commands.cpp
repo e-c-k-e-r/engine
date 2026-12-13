@@ -747,7 +747,7 @@ void ext::opengl::CommandBuffer::drawIndexed( const ext::opengl::CommandBuffer::
 	GLenum mode = GL_TRIANGLES;
 	float lineWidth = 1.0f;
 	
-	if ( drawInfo.descriptor.fill == uf::renderer::enums::PolygonMode::LINE ) {
+	if ( drawInfo.descriptor.fill == ext::opengl::enums::PolygonMode::LINE ) {
 		mode = GL_LINES;
 		lineWidth = drawInfo.descriptor.lineWidth;
 	}

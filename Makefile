@@ -35,20 +35,15 @@ ifeq ($(strip $(COMPILER)),)
 	_write_cc := $(shell echo -n "$(COMPILER)" > "$(DEFAULTS_DIR)/cc")
 endif
 
-# to-do: deduce via existence of Vulkan/OpenGL headers
-ifeq ($(origin RENDERER),undefined)
-	RENDERER := $(shell cat "$(DEFAULTS_DIR)/renderer" 2>/dev/null)
-endif
-ifeq ($(strip $(RENDERER)),)
-	RENDERER := vulkan
-	_write_rend := $(shell echo -n "$(RENDERER)" > "$(DEFAULTS_DIR)/renderer")
-endif
+# the backends built in: RENDERER names one (a build of it alone, program.<arch>.<cc>.<renderer>), else the platform's all in one binary (program.<arch>.<cc>),
+# which picks one at launch: --renderer, UF_RENDERER, engine.renderer (bin/exe/default/renderer is what program.sh asks for)
+RENDERER ?=
 
 TARGET_NAME			= program
 TARGET_EXTENSION	= .exe
 DLIB_EXTENSION		= .dll
 SLIB_EXTENSION		= .a
-PREFIX				= $(ARCH).$(COMPILER).$(RENDERER)
+PREFIX				= $(ARCH).$(COMPILER)$(if $(RENDERER),.$(RENDERER))
 
 # Basic Paths
 CXX 				:= $(CDIR)$(CXX)
@@ -69,7 +64,7 @@ FLAGS 				+= -std=c++2b $(OPTIMIZATIONS) $(WARNINGS) -fdiagnostics-color=always
 # Base Library Definitions
 LIB_NAME 			+= uf
 EXT_LIB_NAME 		+= ext
-PREFIX_PATH 		= $(ARCH)/$(COMPILER)/$(RENDERER)
+PREFIX_PATH 		= $(ARCH)/$(COMPILER)$(if $(RENDERER),/$(RENDERER))
 INC_DIR 			+= $(ENGINE_INC_DIR)
 LIB_DIR 			+= $(ENGINE_LIB_DIR)
 
@@ -108,9 +103,6 @@ TARGET 				+= $(BIN_DIR)/exe/$(TARGET_NAME).$(PREFIX)$(TARGET_EXTENSION)
 SRCS_SHADERS 		:= $(shell find bin/data/shaders/ -name "*.slang")
 TARGET_SHADERS 		+= $(patsubst %.slang,%.spv,$(SRCS_SHADERS))
 
-.DEFAULT_GOAL := $(PREFIX)
-
-.PHONY: $(PREFIX) clean run run-debug clean-shaders backup
 .FORCE:
 
 include makefiles/platforms/$(ARCH).$(COMPILER).mk
@@ -124,6 +116,10 @@ else ifneq (,$(findstring dreamcast,$(ARCH)))
 endif
 
 include makefiles/dependencies.mk
+
+# (after the platform's makefile: it may name the renderer)
+.DEFAULT_GOAL := $(PREFIX)
+.PHONY: $(PREFIX) clean run run-debug clean-shaders backup
 
 # Build Rules
 $(PREFIX): $(EX_DLL) $(EXT_EX_DLL) $(TARGET) $(TARGET_SHADERS)
@@ -188,12 +184,12 @@ clean-shaders:
 run:
 	@echo -n $(ARCH) > "./bin/exe/default/arch"
 	@echo -n $(COMPILER) > "./bin/exe/default/cc"
-	@echo -n $(RENDERER) > "./bin/exe/default/renderer"
+	$(if $(RENDERER),@echo -n $(RENDERER) > "./bin/exe/default/renderer")
 	./program.sh
 
 run-debug:
 	@echo -n $(ARCH) > "./bin/exe/default/arch"
 	@echo -n $(COMPILER) > "./bin/exe/default/cc"
-	@echo -n $(RENDERER) > "./bin/exe/default/renderer"
+	$(if $(RENDERER),@echo -n $(RENDERER) > "./bin/exe/default/renderer")
 	./debug.sh
 

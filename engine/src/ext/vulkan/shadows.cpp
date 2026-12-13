@@ -98,7 +98,7 @@ void ext::vulkan::setShadows( uf::renderer::ViewId view, uf::stl::vector<uf::ren
 		if ( shadow.due ) caster->owed = true;
 		mode.execute = mode.metadata.limiter.execute = caster->owed;
 		if ( caster->owed ) mode.executed = false;
-		for ( size_t i = 0; i < shadow.views.size() && i < uf::camera::maxViews; ++i ) caster->viewports.matrices[i] = { shadow.views[i].view, shadow.views[i].projection };
+		for ( size_t i = 0; i < shadow.views.size() && i < uf::camera::maxViews; ++i ) caster->viewports.matrices[i] = { shadow.views[i].view, ext::vulkan::clipped( shadow.views[i].projection ) };
 
 		shadow.map = -1;
 		if ( shadow.count == 0 ) continue; // (not read)

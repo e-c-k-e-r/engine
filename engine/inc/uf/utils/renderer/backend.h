@@ -9,6 +9,8 @@
 #include <uf/utils/memory/string.h>
 #include <cstdint>
 
+namespace spec { namespace uni { class Window; } }
+
 namespace uf { struct Mesh; }
 namespace pod { struct Primitive; }
 
@@ -48,6 +50,13 @@ namespace uf {
 			bool upscale = false; // an upscaler (FSR)
 			bool vr = false;
 			bool bake = false; // lightmap baking (bake)
+			// what the engine does for it
+			bool motion = false; // last frame's joints (JOINTS_PREVIOUS): what moved, and how
+			bool rgbe = false; // decodes RGBE lightmaps itself (else they are made linear when loaded)
+			bool regions = false; // updateTextureRegion (else a texture is updated whole)
+			bool streams = false; // a graph's "stream": "auto" streams it
+			bool minified = false; // a graph's minified meshes are preferred
+			bool retained = false; // draws what it recorded until told again: a graph reloaded asks for states::rebuild
 		};
 
 		// a texture the backend made from an image, 0: none; its own until destroyed (made again when updated)
@@ -132,6 +141,7 @@ namespace uf {
 			pod::Matrix4f view;
 			pod::Matrix4f projection;
 		};
+		// projections are in the engine's clip space (y up, depth 0-1 reversed): a backend whose clip space differs converts them as it takes them (Vulkan: y down)
 		struct UF_API Camera {
 			Eye eyes[2];
 			uint8_t count = 1;
@@ -295,8 +305,10 @@ namespace uf {
 			void (*destroyBake)( BakeId ) = NULL; // when the frames in flight are done with it
 		};
 
-		extern UF_API const Backend* backend; // the one in use: the first registered
+		extern UF_API const Backend* backend; // the one in use: the one selected, else the first registered
+		extern UF_API spec::uni::Window* window; // what it draws to (the client's; a null window when headless), taken at initialize
 		bool UF_API registerBackend( const Backend& );
+		bool UF_API select( const uf::stl::string& name ); // the registered one of that name is the one in use; false: none is (it stays)
 
 		inline void configure( ext::json::Value& json ) { backend->configure( json ); }
 		inline void initialize() { backend->initialize(); }

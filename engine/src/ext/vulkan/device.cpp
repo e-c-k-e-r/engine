@@ -1216,19 +1216,19 @@ void ext::vulkan::Device::createInstance( const uf::stl::vector<uf::stl::string>
 	appInfo.engineVersion = VK_MAKE_VERSION(1, 3, 0);
 	appInfo.apiVersion = VK_API_VERSION_1_3;
 
-	if ( uf::renderer::settings::version <= 1.0 ) {
+	if ( ext::vulkan::settings::version <= 1.0 ) {
 		appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
 		appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
 		appInfo.apiVersion = VK_API_VERSION_1_0;
-	} else if ( uf::renderer::settings::version <= 1.1 ) {
+	} else if ( ext::vulkan::settings::version <= 1.1 ) {
 		appInfo.applicationVersion = VK_MAKE_VERSION(1, 1, 0);
 		appInfo.engineVersion = VK_MAKE_VERSION(1, 1, 0);
 		appInfo.apiVersion = VK_API_VERSION_1_1;
-	} else if ( uf::renderer::settings::version <= 1.2 ) {
+	} else if ( ext::vulkan::settings::version <= 1.2 ) {
 		appInfo.applicationVersion = VK_MAKE_VERSION(1, 2, 0);
 		appInfo.engineVersion = VK_MAKE_VERSION(1, 2, 0);
 		appInfo.apiVersion = VK_API_VERSION_1_2;
-	} else if ( uf::renderer::settings::version <= 1.3 ) {
+	} else if ( ext::vulkan::settings::version <= 1.3 ) {
 		appInfo.applicationVersion = VK_MAKE_VERSION(1, 3, 0);
 		appInfo.engineVersion = VK_MAKE_VERSION(1, 3, 0);
 		appInfo.apiVersion = VK_API_VERSION_1_3;
@@ -1782,17 +1782,17 @@ void ext::vulkan::Device::createAllocator() {
 	allocatorInfo.device = logicalDevice;
 	allocatorInfo.pVulkanFunctions = &vulkanFunctions;
 
-	if ( uf::renderer::settings::version <= 1.0 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_0;
-	else if ( uf::renderer::settings::version <= 1.1 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_1;
-	else if ( uf::renderer::settings::version <= 1.2 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_2;
-//	else if ( uf::renderer::settings::version <= 1.3 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_3;
+	if ( ext::vulkan::settings::version <= 1.0 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_0;
+	else if ( ext::vulkan::settings::version <= 1.1 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_1;
+	else if ( ext::vulkan::settings::version <= 1.2 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_2;
+//	else if ( ext::vulkan::settings::version <= 1.3 ) allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_3;
 
-	if ( uf::renderer::settings::invariant::deviceAddressing ) {
+	if ( ext::vulkan::settings::invariant::deviceAddressing ) {
 		allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
 	} else {
 		allocatorInfo.flags = 0;
 	}
-	if ( uf::renderer::settings::experimental::memoryBudgetBit ) {
+	if ( ext::vulkan::settings::experimental::memoryBudgetBit ) {
 		UF_MSG_DEBUG_IN(Render, "MEMORY BUDGET BIT SET");
 		allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
 	}
@@ -1906,7 +1906,7 @@ void ext::vulkan::Device::destroy() {
 	// what was retired, which nothing is running on any more
 	for ( auto& r : this->retired ) {
 		if ( r.handle != VK_NULL_HANDLE ) {
-			uf::renderer::vkDestroyAccelerationStructureKHR( this->logicalDevice, r.handle, nullptr );
+			ext::vulkan::vkDestroyAccelerationStructureKHR( this->logicalDevice, r.handle, nullptr );
 			VK_UNREGISTER_HANDLE( r.handle );
 		}
 		r.buffer.destroy(false);

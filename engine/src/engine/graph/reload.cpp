@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/scene/scene.h>
 #include <uf/engine/gi/static.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
@@ -359,8 +360,8 @@ void uf::graph::reload( pod::Graph& graph ) {
 				auto key = ctx->key;
 
 				uf::image::open( ctx->image, buffer, ctx->formatHint, false );
-			#if UF_USE_OPENGL && !UF_ENV_DREAMCAST
-				if ( key.starts_with("lightmap") ) convertLightmap( ctx->image );
+			#if !UF_ENV_DREAMCAST
+				if ( !uf::renderer::caps().rgbe && key.starts_with("lightmap") ) convertLightmap( ctx->image );
 			#endif
 
 				uf::thread::queue( uf::thread::mainThreadName, [ctx, &graph, arrived]() mutable {
@@ -444,7 +445,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 			if ( bvhValid && !rebuildBvh ) uf::bvh::flagAsActive( bvh, ctx->updatedCommands );
 
 			mesh.updateDescriptor();
-		#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+		#if !UF_ENV_DREAMCAST
 			uf::gi::meshChanged( graph, ctx->meshID );
 		#endif
 			if ( rebuildBvh ) {
@@ -455,11 +456,11 @@ void uf::graph::reload( pod::Graph& graph ) {
 				uf::graph::reload( graph, graph.nodes[nodeID] );
 			}
 
-		#if UF_USE_OPENGL
-			// to-do: only rebuild rendermodes that are bound to this graphic?
-			uf::renderer::states::rebuild = true;
-			storage.stale = true;
-		#endif
+			if ( uf::renderer::caps().retained ) {
+				// to-do: only rebuild rendermodes that are bound to this graphic?
+				uf::renderer::states::rebuild = true;
+				storage.stale = true;
+			}
 			arrived();
 		};
 
@@ -480,7 +481,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 				ctx->bvhRawBuffer.shrink_to_fit();
 			}
 
-		#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+		#if !UF_ENV_DREAMCAST
 			uf::gi::meshChanged( graph, ctx->meshID );
 		#endif
 

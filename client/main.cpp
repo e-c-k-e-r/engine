@@ -108,6 +108,8 @@ int main(int argc, char** argv){
 	}
 
 	for ( int i = 1; i < argc; ++i ) if ( std::string( argv[i] ) == "--headless" ) uf::headless = true;
+	if ( const char* env = getenv( "UF_RENDERER" ) ) uf::rendererRequested = env;
+	for ( int i = 1; i + 1 < argc; ++i ) if ( std::string( argv[i] ) == "--renderer" ) uf::rendererRequested = argv[i + 1];
 	if ( const char* env = getenv( "UF_HEADLESS" ) ) if ( env[0] == '1' ) uf::headless = true;
 	for ( int i = 1; i < argc; ++i ) if ( std::string( argv[i] ) == "--io-socket" ) {
 		uf::socketRequested = true;

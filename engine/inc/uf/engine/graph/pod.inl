@@ -143,7 +143,6 @@ namespace pod {
 
 	struct UF_API ImageTexture {
 		uf::Image data;
-		uf::renderer::Texture2D handle;
 		uint8_t detail = 0;
 		uf::renderer::TextureKind kind = uf::renderer::TextureKind::FLAT; // what it is drawn as, decided before it is uploaded
 		uf::renderer::TextureId texture = 0; // the backend's

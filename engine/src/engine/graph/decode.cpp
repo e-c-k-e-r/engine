@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/window/window.h> // (DC_STATS: the Dreamcast's memory counts)
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/mesh/grid.h>
@@ -375,11 +376,7 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 
 	// failsafes
 	if ( graph.metadata["stream"]["enabled"].is<uf::stl::string>() && graph.metadata["stream"]["enabled"].as<uf::stl::string>() == "auto" ) {
-	#if UF_USE_OPENGL
-		graph.metadata["stream"]["enabled"] = true;
-	#else
-		graph.metadata["stream"]["enabled"] = false;
-	#endif
+		graph.metadata["stream"]["enabled"] = uf::renderer::caps().streams;
 	}
 	if ( graph.metadata["stream"]["enabled"].as<bool>() && graph.metadata["stream"]["radius"].as<float>(0) <= 0.0f ) {
 		graph.metadata["stream"]["enabled"] = false;
@@ -614,11 +611,7 @@ void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const 
 		graph.meshes.reserve( serializer["meshes"].size() );
 		storage.meshes.reserve( serializer["meshes"].size() );
 
-	#if UF_USE_OPENGL
-		bool preferMinified = true;
-	#else
-		bool preferMinified = false;
-	#endif
+		bool preferMinified = uf::renderer::caps().minified;
 
 		ext::json::forEach( serializer["meshes"], [&]( ext::json::Value& value ){
 			auto name = key + value["name"].as<uf::stl::string>();

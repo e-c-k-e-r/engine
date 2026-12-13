@@ -7,6 +7,7 @@
 #include <uf/ext/vulkan/texture.h>
 #include <uf/ext/vulkan/shader.h>
 #include <uf/utils/mesh/mesh.h>
+#include <uf/ext/vulkan/graphicdescriptor.h>
 #include <uf/utils/memory/unordered_map.h>
 
 namespace ext {
@@ -113,8 +114,8 @@ namespace ext {
 			} metadata;
 
 			struct {
-				uf::stl::vector<uf::renderer::AccelerationStructure> bottoms;
-				uf::stl::vector<uf::renderer::AccelerationStructure> tops;
+				uf::stl::vector<ext::vulkan::AccelerationStructure> bottoms;
+				uf::stl::vector<ext::vulkan::AccelerationStructure> tops;
 
 				// BLASes that follow what moves (skinned, built to be refit) and what each is refit from, in order of `bottoms`
 				struct Refit {
@@ -142,7 +143,7 @@ namespace ext {
 			void generateBottomAccelerationStructures();
 			// the scene's one TLAS, made empty with room for `capacity` so readers always have one and grown when needed
 			void initializeTopAccelerationStructure( size_t capacity );
-			void updateTopAccelerationStructure( const uf::stl::vector<uf::renderer::Graphic*>&, const uf::stl::vector<pod::Instance>&, const uf::stl::vector<pod::Matrix4f>&, const uf::stl::vector<int32_t>& notOpaque );
+			void updateTopAccelerationStructure( const uf::stl::vector<ext::vulkan::Graphic*>&, const uf::stl::vector<pod::Instance>&, const uf::stl::vector<pod::Matrix4f>&, const uf::stl::vector<int32_t>& notOpaque );
 			void recordBottomAccelerationStructures( VkCommandBuffer ) const;
 			void recordTopAccelerationStructure( VkCommandBuffer ) const;
 

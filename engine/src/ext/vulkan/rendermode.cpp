@@ -279,11 +279,6 @@ void ext::vulkan::RenderMode::createCommandBuffers() {
 				graphics.emplace_back(&graphic);
 			}
 		}
-		if ( entity->hasComponent<ext::vulkan::Graphic>() ) {
-			auto& graphic = entity->getComponent<ext::vulkan::Graphic>();
-			if ( !graphic.initialized || !graphic.process ) continue;
-			graphics.emplace_back(&graphic);
-		}
 	}
 	ext::vulkan::drawableGraphics( graphics ); // (the graph's, the backend's)
 	for ( auto* graphic : overlays ) if ( graphic->initialized && graphic->process ) graphics.emplace_back( graphic );
@@ -395,15 +390,6 @@ void ext::vulkan::RenderMode::createCommandBuffers( const uf::stl::vector<ext::v
 }
 void ext::vulkan::RenderMode::bindPipelines() {
 	uf::stl::vector<ext::vulkan::Graphic*> graphics;
-	auto& scene = uf::scene::getCurrentScene(); 
-	auto graph = scene.getGraph();
-	for ( auto entity : graph ) {
-		if ( !entity->hasComponent<uf::Graphic>() ) continue;
-		ext::vulkan::Graphic& graphic = entity->getComponent<uf::Graphic>();
-		if ( !graphic.initialized || !graphic.process ) continue;
-	//	if ( graphic.descriptor.renderMode != "" && graphic.descriptor.renderMode != this->getName() ) continue;
-		graphics.emplace_back(&graphic);
-	}
 	ext::vulkan::drawableGraphics( graphics );
 	//this->synchronize();
 	this->bindPipelines( graphics );
@@ -560,7 +546,7 @@ void ext::vulkan::RenderMode::initialize( Device& device ) {
 	}
 /*
 	if ( !this->hasBuffer("camera") ) {
-		this->metadata.buffers["camera"] = this->initializeBuffer( (const void*) nullptr, sizeof(pod::Camera::Viewports), uf::renderer::enums::Buffer::UNIFORM );
+		this->metadata.buffers["camera"] = this->initializeBuffer( (const void*) nullptr, sizeof(pod::Camera::Viewports), ext::vulkan::enums::Buffer::UNIFORM );
 	}
 */
 }

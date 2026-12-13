@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/scene/scene.h>
 #include <uf/engine/gi/static.h>
 #include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
@@ -102,9 +103,8 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 		const uf::stl::string dir = state.forward ? "/base/graph/" : "/graph/base/";
 		state.fragment = entity.resolveURI( tag["shaders"]["fragment"].as<uf::stl::string>( graphMetadataJson["shaders"]["fragment"].as<uf::stl::string>( FMT_FORMAT( "{}/{}", dir, "frag.spv" ) ) ), root );
 		state.depth = entity.resolveURI( graphMetadataJson["shaders"]["depth"]["fragmment"].as<uf::stl::string>( "/graph/depth/frag.spv" ), root );
-	#if UF_USE_VULKAN
-		state.culling = entity.resolveURI( graphMetadataJson["shaders"][uf::renderer::settings::pipelines::names::culling]["compute"].as<uf::stl::string>( uf::renderer::settings::pipelines::occlusion ? "/graph/cull/occlusion.comp.spv" : "/graph/cull/comp.spv" ), root );
-	#endif
+		// (none named: the backend's own)
+		if ( graphMetadataJson["shaders"]["culling"]["compute"].is<uf::stl::string>() ) state.culling = entity.resolveURI( graphMetadataJson["shaders"]["culling"]["compute"].as<uf::stl::string>(), root );
 		state.skinning = entity.resolveURI( graphMetadataJson["shaders"]["skinning"]["compute"].as<uf::stl::string>( "/graph/skinning/skinning.comp.spv" ), root );
 	}
 
@@ -188,8 +188,8 @@ void uf::graph::process( pod::Graph& graph ) {
 		graphMetadataJson["baking"]["enabled"] = false;
 		textureDescriptors["lightmap_atlas"].srgb = false;
 		if ( sceneMetadataJson["light"]["lightmaps"].as<bool>(true) ) {
-		#if UF_USE_OPENGL && !UF_ENV_DREAMCAST
-			convertLightmap( storage.images["lightmap_atlas"].data );
+		#if !UF_ENV_DREAMCAST
+			if ( !uf::renderer::caps().rgbe ) convertLightmap( storage.images["lightmap_atlas"].data );
 		#endif
 		} else {
 			for ( auto& name : graph.primitives ) {
@@ -206,8 +206,8 @@ void uf::graph::process( pod::Graph& graph ) {
 		if ( sceneMetadataJson["light"]["lightmaps"].as<bool>(true) ) {
 			ext::json::forEach( graphMetadataJson["lightmaps"], [&]( const uf::stl::string& key, const ext::json::Value& value ) {
 				textureDescriptors[key].srgb = false;
-			#if UF_USE_OPENGL && !UF_ENV_DREAMCAST
-				convertLightmap( storage.images[key].data );
+			#if !UF_ENV_DREAMCAST
+				if ( !uf::renderer::caps().rgbe ) convertLightmap( storage.images[key].data );
 			#endif
 			});
 		} else {
@@ -621,7 +621,7 @@ void uf::graph::process( pod::Graph& graph ) {
 		}
 	}
 
-#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+#if !UF_ENV_DREAMCAST
 	// static world as a signed distance, meshes loaded so far, later ones come in as they load
 	UF_DEBUG_TIMER_MULTITRACE("Making the static distance bricks");
 	uf::gi::meshChanged( graph );
@@ -928,11 +928,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		if ( graph.lights.count( lightName ) > 0 ) {
 			auto& l = graph.lights[lightName];
 			
-		#if UF_USE_OPENGL
-			metadata.system.ignoreGraph = true;
-		#else
-			metadata.system.ignoreGraph = graphMetadataJson["debug"]["static"].as<bool>();
-		#endif
+			metadata.system.ignoreGraph = !uf::renderer::caps().lights || graphMetadataJson["debug"]["static"].as<bool>(); // (a renderer that lights with none leaves its lights alone)
 			const float LIGHT_POWER_CUTOFF = 0.005f;
 			float power = l.intensity * graphMetadataJson["lights"]["scale"].as<float>(1);
 			float range = l.range;

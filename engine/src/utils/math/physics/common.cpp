@@ -1,5 +1,6 @@
 #include <uf/utils/math/physics/common.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/scene/scene.h>
 
 // create ID from pointers
 size_t impl::makePairKey( const pod::PhysicsBody& a, const pod::PhysicsBody& b ) {

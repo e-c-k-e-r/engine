@@ -68,11 +68,6 @@ void ext::opengl::RenderMode::createCommandBuffers() {
 				graphics.emplace_back(&graphic);
 			}
 		}
-		if ( entity->hasComponent<ext::opengl::Graphic>() ) {
-			auto& graphic = entity->getComponent<ext::opengl::Graphic>();
-			if ( !graphic.initialized || !graphic.process ) continue;
-			graphics.emplace_back(&graphic);
-		}
 	}
 	ext::opengl::drawableGraphics( graphics ); // (the graph's, the backend's)
 
@@ -109,14 +104,6 @@ void ext::opengl::RenderMode::bindPipelines() {
 	this->execute = true;
 
 	uf::stl::vector<ext::opengl::Graphic*> graphics;
-	auto& scene = uf::scene::getCurrentScene(); 
-	auto graph = scene.getGraph();
-	for ( auto entity : graph ) {
-		if ( !entity->hasComponent<uf::Graphic>() ) continue;
-		ext::opengl::Graphic& graphic = entity->getComponent<uf::Graphic>();
-		if ( !graphic.initialized || !graphic.process ) continue;
-		graphics.emplace_back(&graphic);
-	}
 	ext::opengl::drawableGraphics( graphics );
 
 	this->synchronize();
@@ -164,7 +151,7 @@ void ext::opengl::RenderMode::initialize( Device& device ) {
 
 /*
 	if ( !this->hasBuffer("camera") ) {
-		this->metadata.buffers["camera"] = this->initializeBuffer( (const void*) nullptr, sizeof(pod::Camera::Viewports), uf::renderer::enums::Buffer::UNIFORM );
+		this->metadata.buffers["camera"] = this->initializeBuffer( (const void*) nullptr, sizeof(pod::Camera::Viewports), ext::opengl::enums::Buffer::UNIFORM );
 	}
 */
 }

@@ -1,4 +1,5 @@
 #include <uf/engine/ext.h>
+#include <uf/utils/window/window.h> // (DC_STATS: the Dreamcast's memory counts)
 #include <uf/utils/debug/profile.h>
 
 #include <fstream>
@@ -59,6 +60,7 @@ bool uf::paused = false;
 uint32_t uf::stepBudget = 0;
 bool uf::socketRequested = false;
 uf::stl::string uf::socketPath = "";
+uf::stl::string uf::rendererRequested = "";
 uf::stl::vector<uf::stl::string> uf::arguments;
 uf::Serializer uf::config;
 
@@ -408,29 +410,6 @@ void UF_API uf::load( ext::json::Value& json ) {
 		ext::fsr::frameInterpolation = false;
 	}
 #endif
-
-	// shouldn't ever fire because the deferred rendermode is owned by the scene now
-	if ( uf::renderer::hasRenderMode("", true) ) {
-		auto& renderMode = uf::renderer::getRenderMode("", true);
-	#if UF_USE_FFX_FSR || UF_USE_FFX_SDK
-		if ( uf::renderer::settings::pipelines::fsr ) {
-			float factor = 1.0f;
-			auto mode = uf::string::lowercase( ext::fsr::preset );
-			if ( mode == "native" ) factor = 1.0f;
-			else if ( mode == "quality" ) factor = 1.5f;
-			else if ( mode == "balanced" ) factor = 1.7f;
-			else if ( mode == "performance" ) factor = 2.0f;
-			else if ( mode == "ultra" ) factor = 3.0f;
-			else {
-				UF_MSG_WARNING("Invalid FFX FSR preset enum string specified: {}", mode);
-			}
-			renderMode.scale = 1.0f / factor;
-			UF_MSG_DEBUG_IN(Render, "Using FFX FSR Preset: {} ({:.3f}% render scale)", mode, (100.0f / renderMode.scale));
-		} else
-	#endif
-		renderMode.scale = configRenderJson["framebuffer"]["size"].as(1.0f);
-		UF_MSG_DEBUG_IN(Render, "Geometry render scale: {:.3f}", renderMode.scale);
-	}
 }
 
 void UF_API uf::initialize() {
@@ -565,6 +544,13 @@ void UF_API uf::initialize() {
 
 	uf::load( uf::config );
 
+	// the renderer: the one asked for at launch, else the config's (engine.renderer), else vulkan if it is built in
+	{
+		auto& configured = uf::config["engine"]["renderer"];
+		const bool asked = !uf::rendererRequested.empty() || configured.is<uf::stl::string>();
+		const uf::stl::string name = !uf::rendererRequested.empty() ? uf::rendererRequested : configured.as<uf::stl::string>( "vulkan" );
+		if ( !uf::renderer::select( name ) && asked ) UF_MSG_ERROR( "renderer `{}` is not built in, using `{}`", name, uf::renderer::backend->name );
+	}
 	// renderer settings: the size is the engine's, the rest its backend's
 	{
 		auto& configRenderJson = uf::config["engine"]["ext"][ uf::renderer::backend->name ];

@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/renderer/backend.h>
 #include <uf/engine/gi/static.h>
 #include <uf/engine/graph/visibility.h>
 #include <uf/engine/graph/residency.h>
@@ -672,8 +673,8 @@ TEST(GraphRelease_AGraphThatHadNoLightmapLayersLeavesTheLevelsAsTheyAre, {
 	EXPECT_EQ( f.storage.lightLayers.levels.count( 7 ), size_t(1) );
 })
 
-#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
-TEST(GraphRelease_AGraphGivesBackTheSlicesOfTheStaticGridThatAreItsOwnAndANodeThoseOfItsOwn, {
+#if !UF_ENV_DREAMCAST
+TEST_WHEN(GraphRelease_AGraphGivesBackTheSlicesOfTheStaticGridThatAreItsOwnAndANodeThoseOfItsOwn, uf::renderer::caps().gi, {
 	Fixture f; pod::Graph a, b;
 	make( f, a, "world1", 1 ); make( f, b, "world2", 1 );
 	a.nodes[0].index = 0;

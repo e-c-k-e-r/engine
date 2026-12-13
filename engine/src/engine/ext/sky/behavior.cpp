@@ -26,8 +26,7 @@ namespace {
 		bool complete = true;
 
 		// the cube map: each layer is a write of its own
-	#if UF_USE_VULKAN
-		if ( this->hasComponent<pod::Graph>() ) {
+		if ( uf::renderer::caps().regions && this->hasComponent<pod::Graph>() ) {
 			auto& graph = this->getComponent<pod::Graph>();
 			const auto key = graph.metadata["town"]["sky"].as<uf::stl::string>( "" );
 			auto& storage = uf::graph::getStorage( graph );
@@ -42,7 +41,6 @@ namespace {
 				}
 			} else complete = false;
 		}
-	#endif
 
 		// the sun (the moon when the sun has no light): the light travels from it
 		if ( auto* sun = uf::scene::getCurrentScene().findByName( metadata.settings.sun ); sun && sun->hasComponent<ext::LightBehavior::Metadata>() ) {

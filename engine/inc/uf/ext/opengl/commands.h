@@ -12,6 +12,7 @@
 #include <uf/utils/thread/perthread.h>
 #include <uf/utils/userdata/userdata.h>
 #include <uf/utils/mesh/mesh.h>
+#include <uf/ext/opengl/graphicdescriptor.h>
 
 #define UF_COMMAND_BUFFER_USERDATA 1
 #define UF_COMMAND_BUFFER_POINTERED_USERDATA 1

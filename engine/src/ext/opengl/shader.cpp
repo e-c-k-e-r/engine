@@ -75,7 +75,7 @@ void ext::opengl::Shader::initialize( ext::opengl::Device& device, const uf::stl
 		}
 	}
 	if ( metadata.autoInitializeUniformBuffers ) {
-		initializeBuffer( NULL, sizeof(pod::Uniform), uf::renderer::enums::Buffer::UNIFORM );
+		initializeBuffer( NULL, sizeof(pod::Uniform), ext::opengl::enums::Buffer::UNIFORM );
 	}
 #endif
 }
@@ -126,7 +126,7 @@ ext::opengl::Buffer& ext::opengl::Shader::getUniformBuffer( const uf::stl::strin
 	UF_ASSERT( hasUniform(name) );
 	size_t uniformIndex = 0; // metadata.definitions.uniforms[name].index;
 	for ( size_t bufferIndex = 0, uniformCounter = 0; bufferIndex < buffers.size(); ++bufferIndex ) {
-		if ( !(buffers[bufferIndex].usage & uf::renderer::enums::Buffer::UNIFORM) ) continue;
+		if ( !(buffers[bufferIndex].usage & ext::opengl::enums::Buffer::UNIFORM) ) continue;
 		if ( uniformCounter++ != uniformIndex ) continue;
 		return buffers[bufferIndex];
 	}
@@ -136,7 +136,7 @@ const ext::opengl::Buffer& ext::opengl::Shader::getUniformBuffer( const uf::stl:
 	UF_ASSERT( hasUniform(name) );
 	size_t uniformIndex = 0; // metadata.definitions.uniforms.at(name).index;
 	for ( size_t bufferIndex = 0, uniformCounter = 0; bufferIndex < buffers.size(); ++bufferIndex ) {
-		if ( !(buffers.at(bufferIndex).usage & uf::renderer::enums::Buffer::UNIFORM) ) continue;
+		if ( !(buffers.at(bufferIndex).usage & ext::opengl::enums::Buffer::UNIFORM) ) continue;
 		if ( uniformCounter++ != uniformIndex ) continue;
 		return buffers.at(bufferIndex);
 	}
@@ -167,7 +167,7 @@ ext::opengl::Buffer& ext::opengl::Shader::getStorageBuffer( const uf::stl::strin
 	UF_ASSERT( hasStorage(name) );
 	size_t storageIndex = 0; // metadata.definitions.storage[name].index;
 	for ( size_t bufferIndex = 0, storageCounter = 0; bufferIndex < buffers.size(); ++bufferIndex ) {
-		if ( !(buffers[bufferIndex].usage & uf::renderer::enums::Buffer::STORAGE) ) continue;
+		if ( !(buffers[bufferIndex].usage & ext::opengl::enums::Buffer::STORAGE) ) continue;
 		if ( storageCounter++ != storageIndex ) continue;
 		return buffers[bufferIndex];
 	}
@@ -177,7 +177,7 @@ const ext::opengl::Buffer& ext::opengl::Shader::getStorageBuffer( const uf::stl:
 	UF_ASSERT( hasStorage(name) );
 	size_t storageIndex = 0; // metadata.definitions.storage.at(name).index;
 	for ( size_t bufferIndex = 0, storageCounter = 0; bufferIndex < buffers.size(); ++bufferIndex ) {
-		if ( !(buffers.at(bufferIndex).usage & uf::renderer::enums::Buffer::STORAGE) ) continue;
+		if ( !(buffers.at(bufferIndex).usage & ext::opengl::enums::Buffer::STORAGE) ) continue;
 		if ( storageCounter++ != storageIndex ) continue;
 		return buffers.at(bufferIndex);
 	}

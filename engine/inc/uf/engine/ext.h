@@ -14,6 +14,7 @@ namespace uf {
 	extern uint32_t UF_API stepBudget;
 	extern bool UF_API socketRequested;
 	extern uf::stl::string UF_API socketPath;
+	extern uf::stl::string UF_API rendererRequested; // --renderer / UF_RENDERER: the backend over engine.renderer
 
 	extern void UF_API load();
 	extern void UF_API load( ext::json::Value& );

@@ -139,17 +139,15 @@ size_t uf::graph::updateLightmaps( pod::Graph::Storage& storage, bool upload ) {
 
 		const auto texture = found->second.texture;
 		if ( !texture ) continue;
-	#if UF_USE_VULKAN
-		// what changed, as one rectangle
-		const uint32_t w = high.x - low.x, h = high.y - low.y;
-		scratch.resize( (size_t) w * h * 4 );
-		for ( uint32_t y = 0; y < h; ++y ) std::memcpy( scratch.data() + (size_t) y * w * 4, pixels + ( ( (size_t) low.y + y ) * width + low.x ) * 4, (size_t) w * 4 );
-		uf::Image region;
-		region.loadFromBuffer( scratch, { w, h }, 8, 4 );
-		uf::renderer::updateTextureRegion( texture, region, { low.x, low.y, w, h } );
-	#else
-		uf::renderer::updateTexture( texture, image ); // (GL writes it whole, in place: the Dreamcast's twiddled formats take no rectangle)
-	#endif
+		if ( uf::renderer::caps().regions ) {
+			// what changed, as one rectangle
+			const uint32_t w = high.x - low.x, h = high.y - low.y;
+			scratch.resize( (size_t) w * h * 4 );
+			for ( uint32_t y = 0; y < h; ++y ) std::memcpy( scratch.data() + (size_t) y * w * 4, pixels + ( ( (size_t) low.y + y ) * width + low.x ) * 4, (size_t) w * 4 );
+			uf::Image region;
+			region.loadFromBuffer( scratch, { w, h }, 8, 4 );
+			uf::renderer::updateTextureRegion( texture, region, { low.x, low.y, w, h } );
+		} else uf::renderer::updateTexture( texture, image ); // (GL writes it whole, in place: the Dreamcast's twiddled formats take no rectangle)
 	}
 	return made;
 }

@@ -322,21 +322,6 @@ bool graphdetail::sendDifferences( pod::Graph::Storage& storage, uf::renderer::S
 	spans.join( 256 );
 	return graphdetail::upload( storage, array, fresh, bytes, &spans.list );
 }
-bool graphdetail::sendDifferences( uf::renderer::Buffer& buffer, const void* held, size_t heldBytes, const void* fresh, size_t bytes, bool known ) {
-	if ( !bytes ) return false;
-	if ( !known || heldBytes != bytes ) return buffer.update( fresh, bytes );
-	constexpr size_t block = 64;
-	const auto* a = static_cast<const uint8_t*>( held );
-	const auto* b = static_cast<const uint8_t*>( fresh );
-	Spans spans;
-	for ( size_t at = 0; at < bytes; at += block ) {
-		const size_t length = std::min( block, bytes - at );
-		if ( std::memcmp( a + at, b + at, length ) != 0 ) spans.add( at, length );
-	}
-	if ( spans.empty() ) return false;
-	spans.join( 256 );
-	return buffer.updateRanges( fresh, bytes, spans.list );
-}
 
 #include <uf/engine/graph/visibility.h>
 #include <uf/engine/graph/residency.h>

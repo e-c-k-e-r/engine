@@ -203,7 +203,7 @@ namespace {
 			uf::stl::vector<pod::Matrix4f> models;
 			uf::stl::vector<int32_t> notOpaque;
 			uf::stl::vector<ext::vulkan::Graphic*> graphics;
-			uf::stl::vector<uf::renderer::AccelerationStructure> blases;
+			uf::stl::vector<ext::vulkan::AccelerationStructure> blases;
 		} rt;
 	};
 	std::mutex viewsMutex;
@@ -237,9 +237,9 @@ namespace {
 		ext::json::Value json; // (a copy: what is not there is not written into the scene's)
 		if ( metadata && metadata->contains( "noise" ) ) json = (*metadata)["noise"];
 		texture.sampler.descriptor.addressMode = {
-			uf::renderer::enums::AddressMode::MIRRORED_REPEAT,
-			uf::renderer::enums::AddressMode::MIRRORED_REPEAT,
-			uf::renderer::enums::AddressMode::MIRRORED_REPEAT
+			ext::vulkan::enums::AddressMode::MIRRORED_REPEAT,
+			ext::vulkan::enums::AddressMode::MIRRORED_REPEAT,
+			ext::vulkan::enums::AddressMode::MIRRORED_REPEAT
 		};
 
 		uf::PerlinNoise noiseGenerator;
@@ -772,7 +772,9 @@ void ext::vulkan::setCamera( uf::renderer::ViewId id, const uf::renderer::Camera
 	std::lock_guard<std::mutex> lock( ::viewsMutex );
 	auto* view = ::viewOf( id );
 	if ( !view ) return;
+	if ( !uf::matrix::equals( camera.eyes[0].view, view->camera.eyes[0].view, 0.0001f ) ) ext::vulkan::states::frameAccumulateReset = true; // (the frames accumulated start again when the view moved)
 	view->camera = camera;
+	for ( auto& eye : view->camera.eyes ) eye.projection = ext::vulkan::clipped( eye.projection );
 	::bind( *view );
 }
 // after the engine's tick sent the frame's objects: a view's TLAS holds where they are drawn (made in the scene's tick, a crate that moves is drawn in one place and its shadows are of the frame before's)
@@ -783,7 +785,7 @@ void ext::vulkan::tickRayTracing() {
 	static thread_local uf::stl::vector<pod::Matrix4f> models;
 	static thread_local uf::stl::vector<int32_t> notOpaque;
 	static thread_local uf::stl::vector<ext::vulkan::Graphic*> drawn, graphics;
-	static thread_local uf::stl::vector<uf::renderer::AccelerationStructure> blases;
+	static thread_local uf::stl::vector<ext::vulkan::AccelerationStructure> blases;
 	const auto differs = []( const auto& a, const auto& b ) { return a.size() != b.size() || ( !a.empty() && std::memcmp( (const void*) a.data(), (const void*) b.data(), a.size() * sizeof( a[0] ) ) != 0 ); };
 	std::lock_guard<std::mutex> lock( ::viewsMutex );
 	for ( auto& view : ::views ) {

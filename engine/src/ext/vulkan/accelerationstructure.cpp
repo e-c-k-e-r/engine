@@ -21,7 +21,7 @@ namespace {
 		buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
 
 		VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
-		uf::renderer::vkGetAccelerationStructureBuildSizesKHR( device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &buildInfo, &count, &sizes );
+		ext::vulkan::vkGetAccelerationStructureBuildSizesKHR( device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &buildInfo, &count, &sizes );
 		return sizes;
 	}
 }
@@ -71,12 +71,12 @@ void ext::vulkan::Graphic::initializeTopAccelerationStructure( size_t capacity )
 	createInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
 	createInfo.size = sizes.accelerationStructureSize;
 	createInfo.buffer = tlas.buffer.buffer;
-	VK_CHECK_RESULT( uf::renderer::vkCreateAccelerationStructureKHR( device, &createInfo, nullptr, &tlas.handle ) );
+	VK_CHECK_RESULT( ext::vulkan::vkCreateAccelerationStructureKHR( device, &createInfo, nullptr, &tlas.handle ) );
 	VK_REGISTER_HANDLE( tlas.handle );
 
 	VkAccelerationStructureDeviceAddressInfoKHR addressInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
 	addressInfo.accelerationStructure = tlas.handle;
-	tlas.deviceAddress = uf::renderer::vkGetAccelerationStructureDeviceAddressKHR( device, &addressInfo );
+	tlas.deviceAddress = ext::vulkan::vkGetAccelerationStructureDeviceAddressKHR( device, &addressInfo );
 
 	this->accelerationStructures.capacity = capacity;
 	this->accelerationStructures.instances = 0;
@@ -102,9 +102,9 @@ void ext::vulkan::Graphic::initializeTopAccelerationStructure( size_t capacity )
 		VkAccelerationStructureBuildRangeInfoKHR range{ 0, 0, 0, 0 };
 		const VkAccelerationStructureBuildRangeInfoKHR* ranges = &range;
 
-		auto commandBuffer = device.fetchCommandBuffer( uf::renderer::QueueEnum::COMPUTE, true );
+		auto commandBuffer = device.fetchCommandBuffer( ext::vulkan::QueueEnum::COMPUTE, true );
 		device.UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "buildTLAS[empty]" );
-		uf::renderer::vkCmdBuildAccelerationStructuresKHR( commandBuffer, 1, &buildInfo, &ranges );
+		ext::vulkan::vkCmdBuildAccelerationStructuresKHR( commandBuffer, 1, &buildInfo, &ranges );
 		device.flushCommandBuffer( commandBuffer );
 	}
 
@@ -112,7 +112,7 @@ void ext::vulkan::Graphic::initializeTopAccelerationStructure( size_t capacity )
 	uf::renderer::states::rebuild = true;
 }
 
-void ext::vulkan::Graphic::updateTopAccelerationStructure( const uf::stl::vector<uf::renderer::Graphic*>& graphics, const uf::stl::vector<pod::Instance>& instances, const uf::stl::vector<pod::Matrix4f>& modelMatrices, const uf::stl::vector<int32_t>& notOpaque ) {
+void ext::vulkan::Graphic::updateTopAccelerationStructure( const uf::stl::vector<ext::vulkan::Graphic*>& graphics, const uf::stl::vector<pod::Instance>& instances, const uf::stl::vector<pod::Matrix4f>& modelMatrices, const uf::stl::vector<int32_t>& notOpaque ) {
 	if ( this->accelerationStructures.tops.empty() || this->accelerationStructures.tops[0].handle == VK_NULL_HANDLE ) this->initializeTopAccelerationStructure( 16384 );
 
 	uf::stl::vector<VkAccelerationStructureInstanceKHR> instancesVK; instancesVK.reserve( instances.size() );
@@ -176,7 +176,7 @@ void ext::vulkan::Graphic::recordBottomAccelerationStructures( VkCommandBuffer c
 
 		const VkAccelerationStructureBuildRangeInfoKHR* range = &as.refits[i].range;
 		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "refitBLAS" );
-		uf::renderer::vkCmdBuildAccelerationStructuresKHR( commandBuffer, 1, &buildInfo, &range );
+		ext::vulkan::vkCmdBuildAccelerationStructuresKHR( commandBuffer, 1, &buildInfo, &range );
 
 		VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
 		barrier.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
@@ -217,7 +217,7 @@ void ext::vulkan::Graphic::recordTopAccelerationStructure( VkCommandBuffer comma
 	VkAccelerationStructureBuildRangeInfoKHR range{ as.instances, 0, 0, 0 };
 	const VkAccelerationStructureBuildRangeInfoKHR* ranges = &range;
 	device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "buildTLAS" );
-	uf::renderer::vkCmdBuildAccelerationStructuresKHR( commandBuffer, 1, &buildInfo, &ranges );
+	ext::vulkan::vkCmdBuildAccelerationStructuresKHR( commandBuffer, 1, &buildInfo, &ranges );
 
 	VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
 	barrier.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;

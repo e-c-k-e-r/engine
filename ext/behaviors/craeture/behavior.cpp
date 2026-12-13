@@ -24,9 +24,7 @@ UF_BEHAVIOR_TRAITS_CPP(ext::CraetureBehavior, ticks = false, renders = false, th
 #define this (&self)
 namespace {
 	void load( uf::Object& self, const uf::Image& image ) {
-		auto& graphic = self.getComponent<uf::Graphic>();
-		auto& texture = graphic.material.textures.emplace_back();
-		texture.loadFromImage( image );
+		self.getComponent<uf::Image>() = image; // (what convert gives its mesh as its albedo)
 
 		auto& mesh = self.getComponent<uf::Mesh>();
 		mesh.bindIndirect<pod::DrawCommand>();
@@ -117,12 +115,8 @@ namespace {
 		uf::Image albedoImage;
 		albedoImage.open( root + "/" + json["albedo_path"].as<uf::stl::string>() );
 
-		auto& graphic = self.getComponent<uf::Graphic>();
-		auto& albedoTexture = graphic.material.textures.emplace_back();
 		auto& mesh = self.getComponent<uf::Mesh>();
-
-
-		albedoTexture.loadFromImage( albedoImage );
+		self.getComponent<uf::Image>() = albedoImage; // (what convert gives its mesh as its albedo)
 
 		mesh.bindIndirect<pod::DrawCommand>();
 		mesh.bind<uf::graph::mesh::Skinned, uint32_t>();

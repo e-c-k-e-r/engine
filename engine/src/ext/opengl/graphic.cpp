@@ -139,9 +139,9 @@ void ext::opengl::Material::attachShader( const uf::stl::string& filename, enums
 	
 	uf::stl::string type = "unknown";
 	switch ( stage ) {
-		case uf::renderer::enums::Shader::VERTEX: type = "vertex"; break;
-		case uf::renderer::enums::Shader::FRAGMENT: type = "fragment"; break;
-		case uf::renderer::enums::Shader::COMPUTE: type = "compute"; break;
+		case ext::opengl::enums::Shader::VERTEX: type = "vertex"; break;
+		case ext::opengl::enums::Shader::FRAGMENT: type = "fragment"; break;
+		case ext::opengl::enums::Shader::COMPUTE: type = "compute"; break;
 	}
 	shader.metadata.pipeline = pipeline;
 	shader.metadata.type = type;
@@ -254,10 +254,10 @@ void ext::opengl::Graphic::initializeMesh( uf::Mesh& mesh, bool buffer ) {
 			}\
 		}
 		// allocate buffers
-		PARSE_INPUT_INITIALIZE(vertex, uf::renderer::enums::Buffer::VERTEX )
-		PARSE_INPUT_INITIALIZE(index, uf::renderer::enums::Buffer::INDEX )
-		PARSE_INPUT_INITIALIZE(instance, uf::renderer::enums::Buffer::VERTEX )
-		PARSE_INPUT_INITIALIZE(indirect, uf::renderer::enums::Buffer::INDIRECT )
+		PARSE_INPUT_INITIALIZE(vertex, ext::opengl::enums::Buffer::VERTEX )
+		PARSE_INPUT_INITIALIZE(index, ext::opengl::enums::Buffer::INDEX )
+		PARSE_INPUT_INITIALIZE(instance, ext::opengl::enums::Buffer::VERTEX )
+		PARSE_INPUT_INITIALIZE(indirect, ext::opengl::enums::Buffer::INDIRECT )
 	}
 
 	if ( mesh.instance.count == 0 && mesh.instance.attributes.empty() ) {
@@ -293,7 +293,7 @@ bool ext::opengl::Graphic::updateMesh( uf::Mesh& mesh ) {
 	struct Queue {
 		void* data;
 		size_t size;
-		uf::renderer::enums::Buffer::type_t usage;
+		ext::opengl::enums::Buffer::type_t usage;
 	};
 	uf::stl::vector<Queue> queue;
 
@@ -314,10 +314,10 @@ bool ext::opengl::Graphic::updateMesh( uf::Mesh& mesh ) {
 	// as vertex data is directly read from the mesh object
 	/*
 	bool rebuild = false;
-	PARSE_INPUT_UPDATE(vertex, uf::renderer::enums::Buffer::VERTEX)
-	PARSE_INPUT_UPDATE(index, uf::renderer::enums::Buffer::INDEX)
-	PARSE_INPUT_UPDATE(instance, uf::renderer::enums::Buffer::VERTEX)
-	PARSE_INPUT_UPDATE(indirect, uf::renderer::enums::Buffer::INDIRECT)
+	PARSE_INPUT_UPDATE(vertex, ext::opengl::enums::Buffer::VERTEX)
+	PARSE_INPUT_UPDATE(index, ext::opengl::enums::Buffer::INDEX)
+	PARSE_INPUT_UPDATE(instance, ext::opengl::enums::Buffer::VERTEX)
+	PARSE_INPUT_UPDATE(indirect, ext::opengl::enums::Buffer::INDIRECT)
 	*/
 
 	return rebuild || moved;
@@ -377,27 +377,27 @@ void ext::opengl::Graphic::record( CommandBuffer& commandBuffer, const GraphicDe
 
 			if ( !buffer ) continue;
 
-			if ( buffer->usage & uf::renderer::enums::Buffer::UNIFORM ) uniformBuffers.emplace_back(buffer->descriptor);
-			if ( buffer->usage & uf::renderer::enums::Buffer::STORAGE ) storageBuffers.emplace_back(buffer->descriptor);
+			if ( buffer->usage & ext::opengl::enums::Buffer::UNIFORM ) uniformBuffers.emplace_back(buffer->descriptor);
+			if ( buffer->usage & ext::opengl::enums::Buffer::STORAGE ) storageBuffers.emplace_back(buffer->descriptor);
 
 			// if ( descriptor.name != "" ) bufferMap[descriptor.name] = buffer->descriptor;
 		}
 		// bind shader
 		for ( auto& buffer : shader->buffers ) {
-			if ( buffer.usage & uf::renderer::enums::Buffer::UNIFORM ) { uniformBuffers.emplace_back(buffer.descriptor); }
-			if ( buffer.usage & uf::renderer::enums::Buffer::STORAGE ) { storageBuffers.emplace_back(buffer.descriptor); }
+			if ( buffer.usage & ext::opengl::enums::Buffer::UNIFORM ) { uniformBuffers.emplace_back(buffer.descriptor); }
+			if ( buffer.usage & ext::opengl::enums::Buffer::STORAGE ) { storageBuffers.emplace_back(buffer.descriptor); }
 		}
 		/*
 		// add per-pipeline buffers
 		for ( auto& buffer : this->buffers ) {
-			if ( buffer.usage & uf::renderer::enums::Buffer::UNIFORM ) infos.uniform.emplace_back(buffer.descriptor);
-			if ( buffer.usage & uf::renderer::enums::Buffer::STORAGE ) infos.storage.emplace_back(buffer.descriptor);
+			if ( buffer.usage & ext::opengl::enums::Buffer::UNIFORM ) infos.uniform.emplace_back(buffer.descriptor);
+			if ( buffer.usage & ext::opengl::enums::Buffer::STORAGE ) infos.storage.emplace_back(buffer.descriptor);
 		//	if ( buffer.usage & VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR ) infos.accelerationStructure.emplace_back(buffer.descriptor);
 		}
 		// add per-graphics buffers
 		for ( auto& buffer : graphic.buffers ) {
-			if ( buffer.usage & uf::renderer::enums::Buffer::UNIFORM ) infos.uniform.emplace_back(buffer.descriptor);
-			if ( buffer.usage & uf::renderer::enums::Buffer::STORAGE ) infos.storage.emplace_back(buffer.descriptor);
+			if ( buffer.usage & ext::opengl::enums::Buffer::UNIFORM ) infos.uniform.emplace_back(buffer.descriptor);
+			if ( buffer.usage & ext::opengl::enums::Buffer::STORAGE ) infos.storage.emplace_back(buffer.descriptor);
 		//	if ( buffer.usage & VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR ) infos.accelerationStructure.emplace_back(buffer.descriptor);
 		}
 		*/
@@ -598,14 +598,14 @@ void ext::opengl::Graphic::destroy() {
 #include <uf/utils/string/hash.h>
 void ext::opengl::GraphicDescriptor::parse( ext::json::Value& metadata ) {
 	if ( metadata["front face"].is<uf::stl::string>() ) {
-		if ( metadata["front face"].as<uf::stl::string>() == "ccw" ) frontFace = uf::renderer::enums::Face::CCW;
-		else if ( metadata["front face"].as<uf::stl::string>() == "cw" ) frontFace = uf::renderer::enums::Face::CW;
+		if ( metadata["front face"].as<uf::stl::string>() == "ccw" ) frontFace = ext::opengl::enums::Face::CCW;
+		else if ( metadata["front face"].as<uf::stl::string>() == "cw" ) frontFace = ext::opengl::enums::Face::CW;
 	}
 	if ( metadata["cull mode"].is<uf::stl::string>() ) {
-		if ( metadata["cull mode"].as<uf::stl::string>() == "back" ) cullMode = uf::renderer::enums::CullMode::BACK;
-		else if ( metadata["cull mode"].as<uf::stl::string>() == "front" ) cullMode = uf::renderer::enums::CullMode::FRONT;
-		else if ( metadata["cull mode"].as<uf::stl::string>() == "none" ) cullMode = uf::renderer::enums::CullMode::NONE;
-		else if ( metadata["cull mode"].as<uf::stl::string>() == "both" ) cullMode = uf::renderer::enums::CullMode::BOTH;
+		if ( metadata["cull mode"].as<uf::stl::string>() == "back" ) cullMode = ext::opengl::enums::CullMode::BACK;
+		else if ( metadata["cull mode"].as<uf::stl::string>() == "front" ) cullMode = ext::opengl::enums::CullMode::FRONT;
+		else if ( metadata["cull mode"].as<uf::stl::string>() == "none" ) cullMode = ext::opengl::enums::CullMode::NONE;
+		else if ( metadata["cull mode"].as<uf::stl::string>() == "both" ) cullMode = ext::opengl::enums::CullMode::BOTH;
 	}
 
 	if ( ext::json::isObject(metadata["depth bias"]) ) {

@@ -52,10 +52,10 @@ namespace {
 		if ( bytes == 0 ) {
 			// the GI's and the path tracer's: nothing yet (a few zeros: a shader reads them as an empty grid), the light masks read back
 			static const uint32_t nothing[32] = {};
-			buffer.initialize( (const void*) nothing, sizeof( nothing ), array == A::GI_LIGHT_MASK ? uf::renderer::enums::Buffer::STORAGE : uf::renderer::enums::Buffer::STORAGE );
+			buffer.initialize( (const void*) nothing, sizeof( nothing ), array == A::GI_LIGHT_MASK ? ext::opengl::enums::Buffer::STORAGE : ext::opengl::enums::Buffer::STORAGE );
 			return;
 		}
-		buffer.initialize( (const void*) nullptr, bytes, uniform ? uf::renderer::enums::Buffer::UNIFORM : uf::renderer::enums::Buffer::STORAGE );
+		buffer.initialize( (const void*) nullptr, bytes, uniform ? ext::opengl::enums::Buffer::UNIFORM : ext::opengl::enums::Buffer::STORAGE );
 	}
 }
 

@@ -58,11 +58,11 @@ namespace {
 				targetLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 			}
 
-			uf::renderer::Texture::setImageLayout( commandBuffer, image, oldLayout, targetLayout, subresourceRange );
+			ext::vulkan::Texture::setImageLayout( commandBuffer, image, oldLayout, targetLayout, subresourceRange );
 			if ( mips > 1 ) {
 				subresourceRange.baseMipLevel = 1;
 				subresourceRange.levelCount = VK_REMAINING_MIP_LEVELS;
-				uf::renderer::Texture::setImageLayout( commandBuffer, image, initialLayout, targetLayout, subresourceRange );
+				ext::vulkan::Texture::setImageLayout( commandBuffer, image, initialLayout, targetLayout, subresourceRange );
 			}
 		}
 	}
@@ -117,11 +117,11 @@ namespace {
 			if ( isDepth && layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ) {
 				newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 			}
-			uf::renderer::Texture::setImageLayout( commandBuffer, image, descriptor.layout, newLayout, subresourceRange );
+			ext::vulkan::Texture::setImageLayout( commandBuffer, image, descriptor.layout, newLayout, subresourceRange );
 			if ( mips > 1 ) {
 				subresourceRange.baseMipLevel = 1;
 				subresourceRange.levelCount = VK_REMAINING_MIP_LEVELS;
-				uf::renderer::Texture::setImageLayout( commandBuffer, image, descriptor.layout, initialLayout, subresourceRange );
+				ext::vulkan::Texture::setImageLayout( commandBuffer, image, descriptor.layout, initialLayout, subresourceRange );
 			}
 		}
 	}

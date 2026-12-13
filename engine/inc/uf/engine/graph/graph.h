@@ -18,7 +18,6 @@
 
 #include "pod.inl"
 #include "mesh.inl"
-#include "scene.inl"
 #include "rig.inl"
 #include "lightmap.inl"
 #include "ambient.inl"
@@ -154,8 +153,6 @@ namespace pod {
 			uf::stl::KeyMap<uf::stl::vector<pod::Matrix4f>> joints{ false };
 			uf::stl::KeyMap<uf::Entity*> entities{ false };
 			
-			uf::stl::vector<uf::renderer::Texture2D> shadow2Ds;
-			uf::stl::vector<uf::renderer::TextureCube> shadowCubes;
 #if !UF_ENV_DREAMCAST
 			// static surfaces as signed distance bricks (uf/engine/gi/brick.h), uploaded to the shaders when changed
 			std::shared_ptr<uf::gi::BrickGrid> giStatic;
@@ -178,41 +175,6 @@ namespace pod {
 
 			// flattened variants
 			uf::stl::vector<pod::Primitive> flattenedPrimitives;
-
-			struct Buffer {
-				uf::renderer::Buffer camera;
-				uf::renderer::Buffer time;
-				uf::renderer::Buffer drawCommands;
-				uf::renderer::Buffer instance;
-				uf::renderer::Buffer addresses;
-				uf::renderer::Buffer lodMetadata;
-				uf::renderer::Buffer joint;
-				uf::renderer::Buffer jointPrevious;
-				uf::renderer::Buffer object;
-				uf::renderer::Buffer material;
-				uf::renderer::Buffer texture;
-				uf::renderer::Buffer light;
-				uf::renderer::Buffer giPages; // see uf::gi::upload
-				uf::renderer::Buffer giVoxels;
-				uf::renderer::Buffer giRadiance;
-				uf::renderer::Buffer giLattice; // the levels of it above the bricks
-				uf::renderer::Buffer giSurface;
-				uf::renderer::Buffer giCascades;
-				uf::renderer::Buffer giDynDraws;
-				uf::renderer::Buffer giDynamic;
-				uf::renderer::Buffer giLightMask;
-				uf::renderer::Buffer giScreen;
-				uf::renderer::Buffer giDynRadiance;
-				uf::renderer::Buffer ptFilter;
-				uf::renderer::Buffer ptAux;
-				uf::renderer::Buffer ptSparse;
-				uf::renderer::Buffer ptSpecular;
-				uf::renderer::Buffer ptTemporal;
-				uf::renderer::Buffer ptEmitters;
-				uf::renderer::Buffer ptHistory;
-
-				uf::renderer::Texture2D depthPyramid;
-			} buffers;
 
 			struct TickCache {
 				struct Item {

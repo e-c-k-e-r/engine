@@ -187,3 +187,20 @@ static const type_t ASTC_12x12_SRGB_BLOCK = 184;
 static const type_t R8G8B8A8_RGBE = 255;
 static const type_t R8G8B8_UNORM_E8_SINT = R8G8B8A8_RGBE;
 static const type_t R8G8B8E8_UFLOAT = R8G8B8A8_RGBE;
+
+// the Dreamcast's PVR layouts, as a .dtex has them, each three in its pixel format's order (0 ARGB1555, 1 RGB565, 2 ARGB4444)
+static const type_t PVR_ARGB1555_TWID = 256;
+static const type_t PVR_RGB565_TWID = 257;
+static const type_t PVR_ARGB4444_TWID = 258;
+static const type_t PVR_ARGB1555_VQ_TWID = 259;
+static const type_t PVR_RGB565_VQ_TWID = 260;
+static const type_t PVR_ARGB4444_VQ_TWID = 261;
+static const type_t PVR_ARGB1555_VQ_MIPMAP_TWID = 262;
+static const type_t PVR_RGB565_VQ_MIPMAP_TWID = 263;
+static const type_t PVR_ARGB4444_VQ_MIPMAP_TWID = 264;
+static const type_t PVR_ARGB1555_VQ = 265;
+static const type_t PVR_RGB565_VQ = 266;
+static const type_t PVR_ARGB4444_VQ = 267;
+static const type_t PVR_ARGB1555_VQ_MIPMAP = 268;
+static const type_t PVR_RGB565_VQ_MIPMAP = 269;
+static const type_t PVR_ARGB4444_VQ_MIPMAP = 270;

@@ -493,10 +493,7 @@ pod::Matrix4t<T> /*UF_API*/ uf::matrix::perspective( T fov, T raidou, T znear, T
 
 	T f = static_cast<T>(1) / tan(static_cast<T>(0.5) * fov);
 	m(0,0) = f / raidou;
-	m(1,1) = f;
-#if UF_USE_VULKAN
-	m(1,1) = -f;
-#endif
+	m(1,1) = f; // (the engine's clip space has y up: a renderer whose is down flips it as it takes it)
 	m(3,2) = 1;
 	m(3,3) = 0;
 

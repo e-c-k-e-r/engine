@@ -209,15 +209,15 @@ size_t ext::vulkan::RenderTarget::attach( const Attachment::Descriptor& descript
 	}
 
 	if ( false ) {
-		auto commandBuffer = device->fetchCommandBuffer(uf::renderer::QueueEnum::GRAPHICS);
+		auto commandBuffer = device->fetchCommandBuffer(ext::vulkan::QueueEnum::GRAPHICS);
 		VkImageSubresourceRange subresourceRange;
 		subresourceRange.baseMipLevel = 0;
 		subresourceRange.baseArrayLayer = 0;
 		subresourceRange.levelCount = attachment->descriptor.mips;
 		subresourceRange.layerCount = layers;
 		subresourceRange.aspectMask = isDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-		uf::renderer::Texture::setImageLayout( commandBuffer, attachment->image, VK_IMAGE_LAYOUT_UNDEFINED, attachment->descriptor.layout, subresourceRange );
-		device->flushCommandBuffer(commandBuffer, uf::renderer::QueueEnum::GRAPHICS);
+		ext::vulkan::Texture::setImageLayout( commandBuffer, attachment->image, VK_IMAGE_LAYOUT_UNDEFINED, attachment->descriptor.layout, subresourceRange );
+		device->flushCommandBuffer(commandBuffer, ext::vulkan::QueueEnum::GRAPHICS);
 	}
 
 	return index;

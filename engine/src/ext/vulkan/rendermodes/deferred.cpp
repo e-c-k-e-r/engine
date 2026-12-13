@@ -1,6 +1,5 @@
 #if UF_USE_VULKAN
 
-#include <uf/engine/graph/buffers.h>
 #include <thread>
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/async.h>
@@ -206,7 +205,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 		// its frame-sized buffers: nothing until the frame's size asks for them (a few zeros: what reads them reads none)
 		static const uint32_t nothing[32] = {};
 		for ( auto* buffer : { &this->gi.screen, &this->pt.history, &this->pt.temporal, &this->pt.filter, &this->pt.aux, &this->pt.sparse, &this->pt.specular } ) {
-			if ( !buffer->buffer ) buffer->initialize( (const void*) nothing, sizeof( nothing ), uf::renderer::enums::Buffer::STORAGE );
+			if ( !buffer->buffer ) buffer->initialize( (const void*) nothing, sizeof( nothing ), ext::vulkan::enums::Buffer::STORAGE );
 		}
 	}
 	
@@ -414,8 +413,8 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 				FOR_ARRAY( settings ) if ( settings[i].first ) fragmentShaderFilename = uf::string::replace( fragmentShaderFilename, "frag", settings[i].second );
 			}
 			blitter.material.initializeShaders({
-				{uf::io::resolveURI(vertexShaderFilename), uf::renderer::enums::Shader::VERTEX},
-				{uf::io::resolveURI(fragmentShaderFilename), uf::renderer::enums::Shader::FRAGMENT}
+				{uf::io::resolveURI(vertexShaderFilename), ext::vulkan::enums::Shader::VERTEX},
+				{uf::io::resolveURI(fragmentShaderFilename), ext::vulkan::enums::Shader::FRAGMENT}
 			});
 
 			auto& shader = blitter.material.getShader("fragment");
@@ -432,14 +431,14 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 				uf::stl::string filename = "comp.spv";
 				std::pair<bool, uf::stl::string> settings[] = {
 					{ gi, "gi.comp" },
-					{ uf::renderer::settings::pipelines::rt, "rt.comp" },
+					{ ext::vulkan::settings::pipelines::rt, "rt.comp" },
 					{ msaa > 1, "msaa.comp" },
 				};
 				FOR_ARRAY( settings ) if ( settings[i].first ) filename = uf::string::replace( filename, "comp", settings[i].second );
 				return uf::io::root+"/shaders/display/deferred/comp/" + filename;
 			};
 			uf::stl::string computeShaderFilename = shadingFile( false );
-			blitter.material.attachShader(uf::io::resolveURI(computeShaderFilename), uf::renderer::enums::Shader::COMPUTE, "deferred");
+			blitter.material.attachShader(uf::io::resolveURI(computeShaderFilename), ext::vulkan::enums::Shader::COMPUTE, "deferred");
 			UF_MSG_DEBUG_IN(Render, "Using deferred shader: {}", computeShaderFilename);
 
 			auto& shader = blitter.material.getShader("compute", "deferred");
@@ -488,7 +487,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 				{ "gi", uf::io::root+"/shaders/display/gi/comp.spv" }, // the passes that make the field
 			};
 			for ( const auto& entry : giShaders ) {
-				blitter.material.attachShader( uf::io::resolveURI( entry.filename ), uf::renderer::enums::Shader::COMPUTE, entry.name );
+				blitter.material.attachShader( uf::io::resolveURI( entry.filename ), ext::vulkan::enums::Shader::COMPUTE, entry.name );
 				auto& giShader = blitter.material.getShader("compute", entry.name);
 
 				giShader.setSpecializationConstants({
@@ -519,7 +518,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 		// a shader of its own like the GI's passes, same header
 		if ( settings::pipelines::rt && msaa <= 1 && metadata.eyes == 1 && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 && uf::config["engine"]["scenes"]["rt"]["sparse"].as<size_t>( 1 ) > 1 ) {
 			const bool giPaths = uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false );
-			blitter.material.attachShader(uf::io::resolveURI(uf::io::root+( giPaths ? "/shaders/display/pt/paths.gi.comp.spv" : "/shaders/display/pt/paths.comp.spv" )), uf::renderer::enums::Shader::COMPUTE, "pt-paths");
+			blitter.material.attachShader(uf::io::resolveURI(uf::io::root+( giPaths ? "/shaders/display/pt/paths.gi.comp.spv" : "/shaders/display/pt/paths.comp.spv" )), ext::vulkan::enums::Shader::COMPUTE, "pt-paths");
 			auto& shader = blitter.material.getShader("compute", "pt-paths");
 			const size_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(4096);
 			const size_t maxTexturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(256);
@@ -543,14 +542,14 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 		}
 
 		if ( settings::pipelines::rt && msaa <= 1 && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 && uf::config["engine"]["scenes"]["rt"]["filter"].as<size_t>( 0 ) > 0 ) {
-			blitter.material.attachShader(uf::io::resolveURI(uf::io::root+"/shaders/display/pt/filter.comp.spv"), uf::renderer::enums::Shader::COMPUTE, "pt-filter");
+			blitter.material.attachShader(uf::io::resolveURI(uf::io::root+"/shaders/display/pt/filter.comp.spv"), ext::vulkan::enums::Shader::COMPUTE, "pt-filter");
 			auto& shader = blitter.material.getShader("compute", "pt-filter");
 			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
 		}
 
 		if ( settings::pipelines::bloom ) {
 			uf::stl::string computeShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/display/bloom/down.comp.spv");
-			blitter.material.attachShader(computeShaderFilename, uf::renderer::enums::Shader::COMPUTE, "bloom-down");
+			blitter.material.attachShader(computeShaderFilename, ext::vulkan::enums::Shader::COMPUTE, "bloom-down");
 
 			auto& shader = blitter.material.getShader("compute", "bloom-down");
 
@@ -562,7 +561,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 		if ( settings::pipelines::bloom ) {
 			uf::stl::string computeShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/display/bloom/up.comp.spv");
 			blitter.material.metadata.autoInitializeUniformBuffers = false;
-			blitter.material.attachShader(computeShaderFilename, uf::renderer::enums::Shader::COMPUTE, "bloom-up");
+			blitter.material.attachShader(computeShaderFilename, ext::vulkan::enums::Shader::COMPUTE, "bloom-up");
 			blitter.material.metadata.autoInitializeUniformBuffers = true;
 
 			auto& shader = blitter.material.getShader("compute", "bloom-up");
@@ -580,7 +579,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 
 		if ( settings::pipelines::dof ) {
 			uf::stl::string computeShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/display/dof/down.comp.spv");
-			blitter.material.attachShader(computeShaderFilename, uf::renderer::enums::Shader::COMPUTE, "dof-down");
+			blitter.material.attachShader(computeShaderFilename, ext::vulkan::enums::Shader::COMPUTE, "dof-down");
 
 			auto& shader = blitter.material.getShader("compute", "dof-down");
 
@@ -591,7 +590,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			// focus distance: a float made by the pass before the downsample, read by the downsample and upsample
 			{
 				const float zeros[4] = {};
-				this->postprocesses.dof.focus.initialize( (const void*) zeros, sizeof(zeros), uf::renderer::enums::Buffer::STORAGE );
+				this->postprocesses.dof.focus.initialize( (const void*) zeros, sizeof(zeros), ext::vulkan::enums::Buffer::STORAGE );
 				shader.aliasBuffer("dofFocus", this->postprocesses.dof.focus);
 			}
 		}
@@ -599,7 +598,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 		if ( settings::pipelines::dof ) {
 			uf::stl::string computeShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/display/dof/up.comp.spv");
 			blitter.material.metadata.autoInitializeUniformBuffers = false;
-			blitter.material.attachShader(computeShaderFilename, uf::renderer::enums::Shader::COMPUTE, "dof-up");
+			blitter.material.attachShader(computeShaderFilename, ext::vulkan::enums::Shader::COMPUTE, "dof-up");
 			blitter.material.metadata.autoInitializeUniformBuffers = true;
 
 			auto& shader = blitter.material.getShader("compute", "dof-up");
@@ -620,7 +619,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 		if ( settings::pipelines::dof ) {
 			uf::stl::string computeShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/display/dof/focus.comp.spv");
 			blitter.material.metadata.autoInitializeUniformBuffers = false;
-			blitter.material.attachShader(computeShaderFilename, uf::renderer::enums::Shader::COMPUTE, "dof-focus");
+			blitter.material.attachShader(computeShaderFilename, ext::vulkan::enums::Shader::COMPUTE, "dof-focus");
 			blitter.material.metadata.autoInitializeUniformBuffers = true;
 
 			auto& shader = blitter.material.getShader("compute", "dof-focus");
@@ -638,14 +637,14 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 
 		if ( settings::pipelines::occlusion ) {
 			uf::stl::string computeShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/display/depth-pyramid/comp.spv");
-			blitter.material.attachShader(computeShaderFilename, uf::renderer::enums::Shader::COMPUTE, "depth-pyramid");
+			blitter.material.attachShader(computeShaderFilename, ext::vulkan::enums::Shader::COMPUTE, "depth-pyramid");
 
 			auto& shader = blitter.material.getShader("compute", "depth-pyramid");
 
 			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
 
 			// atomic counter buffer
-			this->postprocesses.depthPyramid.atomicCounter.initialize( (const void*) nullptr, sizeof(::AtomicCounter) * 1, uf::renderer::enums::Buffer::STORAGE | VK_BUFFER_USAGE_TRANSFER_DST_BIT  );
+			this->postprocesses.depthPyramid.atomicCounter.initialize( (const void*) nullptr, sizeof(::AtomicCounter) * 1, ext::vulkan::enums::Buffer::STORAGE | VK_BUFFER_USAGE_TRANSFER_DST_BIT  );
 			shader.aliasBuffer("atomicCounterDepth", this->postprocesses.depthPyramid.atomicCounter);
 		}
 
@@ -667,7 +666,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			if ( post.stage != "lit" && post.stage != "final" ) { UF_MSG_ERROR( "post {}: no stage {} (lit, final)", post.name, post.stage ); continue; }
 			if ( !uf::io::exists( filename ) ) { UF_MSG_ERROR( "post {}: no shader at {}", post.name, filename ); continue; }
 			const auto pipeline = "post-" + post.name;
-			blitter.material.attachShader( filename, uf::renderer::enums::Shader::COMPUTE, pipeline );
+			blitter.material.attachShader( filename, ext::vulkan::enums::Shader::COMPUTE, pipeline );
 			auto& shader = blitter.material.getShader( "compute", pipeline );
 			post.usable = true;
 			for ( const auto& binding : ::bindingsOf( shader ) ) switch ( binding.type ) {
@@ -691,8 +690,8 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 		if ( ext::openvr::enabled ) {
 			uf::stl::string vertexShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/display/vr/stereo.vert.spv");
 			uf::stl::string fragmentShaderFilename = uf::io::resolveURI(uf::io::root+"/shaders/display/vr/stereo.frag.spv");
-			blitter.material.attachShader(vertexShaderFilename, uf::renderer::enums::Shader::VERTEX, "vr");
-			blitter.material.attachShader(fragmentShaderFilename, uf::renderer::enums::Shader::FRAGMENT, "vr");
+			blitter.material.attachShader(vertexShaderFilename, ext::vulkan::enums::Shader::VERTEX, "vr");
+			blitter.material.attachShader(fragmentShaderFilename, ext::vulkan::enums::Shader::FRAGMENT, "vr");
 
 			auto& shader = blitter.material.getShader("fragment", "vr");
 			shader.aliasAttachment("output", this);
@@ -966,7 +965,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 			descriptor.renderMode = "VR";
 			descriptor.bind.point = VK_PIPELINE_BIND_POINT_GRAPHICS;
 			descriptor.depth.test = false;
-			descriptor.cullMode = uf::renderer::enums::CullMode::NONE;
+			descriptor.cullMode = ext::vulkan::enums::CullMode::NONE;
 			blitter.update( descriptor );
 		}
 	#endif
@@ -1021,11 +1020,11 @@ void ext::vulkan::DeferredRenderMode::tick() {
 
 	// path history of a still view (`rt.accumulate`): a float per channel per pixel kept across frames, a buffer not an image since render target images are cleared each frame
 	// a larger frame is a new buffer, shaders are bound again
-	if ( uf::renderer::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && this->pt.history.buffer && uf::config["engine"]["scenes"]["rt"]["accumulate"].as<bool>( false ) ) {
+	if ( ext::vulkan::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && this->pt.history.buffer && uf::config["engine"]["scenes"]["rt"]["accumulate"].as<bool>( false ) ) {
 		if ( this->pt.history.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
 	}
 
-	if ( uf::renderer::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && this->pt.temporal.buffer && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 ) {
+	if ( ext::vulkan::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && this->pt.temporal.buffer && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 ) {
 		if ( this->pt.temporal.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 32 ) ) rebuild = true;
 		if ( this->pt.filter.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
 		if ( this->pt.aux.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 4 ) ) rebuild = true;
@@ -1280,7 +1279,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				subresourceRange.layerCount = renderTarget.views;
 				subresourceRange.aspectMask = attachment.descriptor.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
-				uf::renderer::Texture::setImageLayout( commandBuffer, attachment.getImage(frame), VK_IMAGE_LAYOUT_UNDEFINED, attachment.descriptor.layout, subresourceRange );
+				ext::vulkan::Texture::setImageLayout( commandBuffer, attachment.getImage(frame), VK_IMAGE_LAYOUT_UNDEFINED, attachment.descriptor.layout, subresourceRange );
 			}
 		#endif
 
@@ -1291,7 +1290,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 					if ( graphic->descriptor.renderMode != this->getName() ) continue;
 					ext::vulkan::GraphicDescriptor descriptor = bindGraphicDescriptor(graphic->descriptor, currentSubpass);
 					descriptor.pipeline = pipeline;
-					if ( pipeline == uf::renderer::settings::pipelines::names::culling ) {
+					if ( pipeline == ext::vulkan::settings::pipelines::names::culling ) {
 						descriptor.bind.width = graphic->descriptor.inputs.indirect.count;
 						descriptor.bind.height = 1;
 						descriptor.bind.depth = 1;
@@ -1593,7 +1592,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 					colorRange.baseArrayLayer = 0;
 					colorRange.layerCount = metadata.eyes;
 
-					uf::renderer::Texture::setImageLayout(
+					ext::vulkan::Texture::setImageLayout(
 						commandBuffer,
 						forwardRenderTarget.attachments[0].getImage(frame),
 						VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -1605,7 +1604,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 					VkImageSubresourceRange depthRange = colorRange;
 					depthRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
 
-					uf::renderer::Texture::setImageLayout(
+					ext::vulkan::Texture::setImageLayout(
 						commandBuffer,
 						forwardRenderTarget.attachments[1].getImage(frame),
 						VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
@@ -1861,7 +1860,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				range.baseArrayLayer = 0;
 				range.layerCount = metadata.eyes;
 
-				uf::renderer::Texture::setImageLayout( commandBuffer, outputAttachment.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, range );
+				ext::vulkan::Texture::setImageLayout( commandBuffer, outputAttachment.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, range );
 			*/
 			} else {
 			// OpenVR does not respect layered images
@@ -1878,8 +1877,8 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				VkImageSubresourceRange scratchRange = outRange;
 				scratchRange.layerCount = 1;
 
-				uf::renderer::Texture::setImageLayout( commandBuffer, outputAttachment.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, outRange );
-				uf::renderer::Texture::setImageLayout( commandBuffer, scratchAttachment.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, scratchRange );
+				ext::vulkan::Texture::setImageLayout( commandBuffer, outputAttachment.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, outRange );
+				ext::vulkan::Texture::setImageLayout( commandBuffer, scratchAttachment.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, scratchRange );
 
 				VkImageCopy copy = {};
 				copy.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -1896,7 +1895,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 
 				vkCmdCopyImage( commandBuffer, outputAttachment.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scratchAttachment.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy );
 
-				uf::renderer::Texture::setImageLayout( commandBuffer, scratchAttachment.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scratchRange );
+				ext::vulkan::Texture::setImageLayout( commandBuffer, scratchAttachment.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scratchRange );
 			}
 		}
 	#endif

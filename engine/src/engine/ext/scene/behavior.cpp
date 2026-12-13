@@ -307,7 +307,6 @@ namespace {
 		uf::renderer::setImages( storage.scene, flat, cubes, sky );
 	}
 
-#if UF_USE_VULKAN
 	struct SceneLight {
 		uf::Entity* entity = NULL;
 		pod::Vector3f position = {0,0,0};
@@ -575,6 +574,7 @@ namespace {
 		}
 
 		uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::LIGHTS, (const void*) storage.lights.data(), storage.lights.size() * sizeof(pod::Light) );
+	#if !UF_ENV_DREAMCAST
 		// (what the field is lit by: when the lights are not the ones of the frame before, whatever order they came in, it is looked at again, see uf::gi::fieldIdle)
 		{
 			static uint64_t before = 0;
@@ -583,86 +583,19 @@ namespace {
 			const uint64_t now = uf::gi::lightsHash( storage.lights.data(), storage.lights.size() );
 			if ( now != before ) { before = now; uf::gi::fieldTouched(); }
 		}
+	#endif
 	}
 
-#endif
 
 	void updateLights( uf::Object& self ) {
 		auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
-#if UF_USE_OPENGL
-		if ( false && metadata.light.enabled ) {
-			auto graph = this->getGraph();
-			auto& controller = this->getController();
-		//	auto& camera = controller.getComponent<uf::Camera>();
-		//	auto& camera = this->getCamera( controller );
-			auto& controllerMetadata = controller.getComponent<uf::Serializer>();
-			auto& controllerTransform = controller.getComponent<pod::Transform<>>();
-			auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
-			auto& metadataJson = this->getComponent<uf::Serializer>();
-
-			struct LightInfo {
-				uf::Entity* entity = NULL;
-				pod::Vector4f position = {0,0,0,1}; // OpenGL requires a W
-				pod::Vector4f color = {0,0,0,1}; // OpenGL requires an alpha
-				float distance = 0;
-				float power = 0;
-				bool global = 0;
-			};
-			uf::stl::vector<LightInfo> entities;
-			for ( auto entity : graph ) {
-				if ( entity == this || entity == &controller || !entity->hasComponent<ext::LightBehavior::Metadata>() ) continue;
-				auto& metadata = entity->getComponent<ext::LightBehavior::Metadata>();
-				if ( metadata.power <= 0 ) continue;
-				auto flatten = uf::transform::flatten( entity->getComponent<pod::Transform<>>() );
-				LightInfo& info = entities.emplace_back(LightInfo{
-					.entity = entity,
-					.position = flatten.position,
-					.color = metadata.color,
-					.distance = uf::vector::magnitude( uf::vector::subtract( flatten.position, controllerTransform.position ) ),
-					.power = metadata.power,
-					.global = metadata.global,
-				});
-				info.position.w = 1;
-				info.color.w = 1;
-			}
-			std::sort( entities.begin(), entities.end(), [&]( LightInfo& l, LightInfo& r ){
-				if ( l.global && !r.global ) return true;
-				if ( !l.global && r.global ) return false;
-				return l.distance < r.distance;
-			});
-
-			static GLint glMaxLights = 0;
-			if ( !glMaxLights ) glGetIntegerv(GL_MAX_LIGHTS, &glMaxLights);
-			metadata.light.max = std::min( (uint32_t) glMaxLights, metadata.light.max );
-
-			// add lighting
-			{
-				uint32_t i = 0;	
-				for ( ; i < entities.size() && i < metadata.light.max; ++i ) {
-					auto& info = entities[i];
-				//	uf::Entity* entity = info.entity;
-					GLenum target = GL_LIGHT0+i;
-					GL_ERROR_CHECK(glEnable(target));
-					GL_ERROR_CHECK(glLightfv(target, GL_AMBIENT, &metadata.light.ambient[0]));
-					GL_ERROR_CHECK(glLightfv(target, GL_SPECULAR, &metadata.light.specular[0]));
-					GL_ERROR_CHECK(glLightfv(target, GL_DIFFUSE, &info.color[0]));
-					GL_ERROR_CHECK(glLightfv(target, GL_POSITION, &info.position[0]));
-					GL_ERROR_CHECK(glLightf(target, GL_CONSTANT_ATTENUATION, 0.0f));
-					GL_ERROR_CHECK(glLightf(target, GL_LINEAR_ATTENUATION, 0));
-					GL_ERROR_CHECK(glLightf(target, GL_QUADRATIC_ATTENUATION, 1.0f / info.power));
-				}
-				for ( ; i < metadata.light.max; ++i ) GL_ERROR_CHECK(glDisable(GL_LIGHT0+i));
-			}
-		}
-#elif UF_USE_VULKAN
-		{
+		if ( uf::renderer::caps().lights ) { // (a backend that lights with none has no light buffer)
 			auto& storage = uf::graph::getStorage( *this );
 			SceneLights lights;
 			gatherSceneLights( self, storage, lights );
 			chooseShadowedLights( self, lights );
 			fillLightBuffer( self, storage, lights );
 		}
-#endif
 	}
 
 	// what the renderer's view sees and how it is shaded, a frame's worth (the backend writes its passes' uniforms from it)
@@ -687,13 +620,12 @@ namespace {
 		}
 		eyes.position = camera.getEye( 0 );
 
-		// the frames accumulated start again when the view moved (the backend starts them again when what it draws with changed)
+		// the frames accumulated start again when the view moved (the backend's, too, in setCamera)
 		static uf::stl::unordered_map<size_t, pod::Matrix4f> lastViews;
 		auto& lastView = lastViews[this->getUid()];
 		if ( !uf::matrix::equals( eyes.eyes[0].view, lastView, 0.0001f ) ) {
 			lastView = eyes.eyes[0].view;
 			metadata.shader.frameAccumulateReset = true;
-			uf::renderer::states::frameAccumulateReset = true;
 		}
 
 		uf::renderer::ViewSettings settings;
@@ -934,16 +866,6 @@ void ext::ExtSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 	if ( 0 <= /*this->*/shader.time && /*this->*/shader.time < 4 ) {
 		/*this->*/shader.parameters[/*this->*/shader.time] = uf::physics::time::current;
 	}
-#if UF_USE_OPENGL_FIXED_FUNCTION
-	uf::renderer::states::rebuild = true;
-/*
-	if ( light.enabled ) {
-		GL_ERROR_CHECK(glEnable(GL_LIGHTING));
-	} else {
-		GL_ERROR_CHECK(glDisable(GL_LIGHTING));
-	}
-*/
-#endif
 	// what the view is drawn at (an upscaler's preset over it is the backend's)
 	/*this->*/framebuffer.scale = serializer["system"]["renderer"]["scale"].as(/*this->*/framebuffer.scale);
 	if ( self.hasComponent<pod::SceneView>() && self.getComponent<pod::SceneView>().id ) uf::renderer::setScale( self.getComponent<pod::SceneView>().id, /*this->*/framebuffer.scale );

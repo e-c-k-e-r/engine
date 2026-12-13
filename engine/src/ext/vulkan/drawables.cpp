@@ -75,22 +75,23 @@ namespace {
 		auto& graphic = d.graphic;
 		const auto& state = d.state;
 		graphic.material.metadata.autoInitializeUniformBuffers = false;
-		graphic.material.attachShader( state.vertex, uf::renderer::enums::Shader::VERTEX );
-		graphic.material.attachShader( state.fragment, uf::renderer::enums::Shader::FRAGMENT );
-		if ( !state.geometry.empty() && ext::vulkan::device.enabledFeatures.geometryShader ) graphic.material.attachShader( state.geometry, uf::renderer::enums::Shader::GEOMETRY );
+		graphic.material.attachShader( state.vertex, ext::vulkan::enums::Shader::VERTEX );
+		graphic.material.attachShader( state.fragment, ext::vulkan::enums::Shader::FRAGMENT );
+		if ( !state.geometry.empty() && ext::vulkan::device.enabledFeatures.geometryShader ) graphic.material.attachShader( state.geometry, ext::vulkan::enums::Shader::GEOMETRY );
 		graphic.material.metadata.autoInitializeUniformBuffers = true;
 		graphic.material.getShader("vertex").setSpecializationConstants({ { "PASSES", uint32_t( 6 ) } });
 		graphic.material.getShader("fragment").setSpecializationConstants({ { "TEXTURES", ::maxTextures( "2D", 4096 ) }, { "CUBEMAPS", ::maxTextures( "cube", 256 ) } });
 
 		// depth only (shadow maps)
 		graphic.material.metadata.autoInitializeUniformBuffers = false;
-		graphic.material.attachShader( state.depth, uf::renderer::enums::Shader::FRAGMENT, "depth" );
+		graphic.material.attachShader( state.depth, ext::vulkan::enums::Shader::FRAGMENT, "depth" );
 		graphic.material.metadata.autoInitializeUniformBuffers = true;
 		graphic.material.getShader("fragment", "depth").setSpecializationConstants({ { "TEXTURES", (uint32_t) ::maxTextures( "2D", 4096 ) } });
 
 		if ( ext::vulkan::settings::pipelines::culling && graphic.descriptor.inputs.indirect.count >= ::MIN_CULLED_DRAWS ) {
 			graphic.material.metadata.autoInitializeUniformBuffers = false;
-			graphic.material.attachShader( state.culling, uf::renderer::enums::Shader::COMPUTE, ext::vulkan::settings::pipelines::names::culling );
+			const uf::stl::string culling = !state.culling.empty() ? state.culling : uf::io::resolveURI( ext::vulkan::settings::pipelines::occlusion ? "/graph/cull/occlusion.comp.spv" : "/graph/cull/comp.spv" ); // (the graph's, else the pass's)
+			graphic.material.attachShader( culling, ext::vulkan::enums::Shader::COMPUTE, ext::vulkan::settings::pipelines::names::culling );
 			graphic.material.metadata.autoInitializeUniformBuffers = true;
 		}
 		if ( state.baking ) {
@@ -98,8 +99,8 @@ namespace {
 			uf::stl::string fragmentShaderFilename = uf::io::resolveURI("/graph/baking/frag.spv");
 			if ( ext::vulkan::settings::pipelines::rt ) fragmentShaderFilename = uf::string::replace( fragmentShaderFilename, "frag", "rt.frag" );
 			graphic.material.metadata.autoInitializeUniformBuffers = false;
-			graphic.material.attachShader( vertexShaderFilename, uf::renderer::enums::Shader::VERTEX, "baking" );
-			graphic.material.attachShader( fragmentShaderFilename, uf::renderer::enums::Shader::FRAGMENT, "baking" );
+			graphic.material.attachShader( vertexShaderFilename, ext::vulkan::enums::Shader::VERTEX, "baking" );
+			graphic.material.attachShader( fragmentShaderFilename, ext::vulkan::enums::Shader::FRAGMENT, "baking" );
 			graphic.material.metadata.autoInitializeUniformBuffers = true;
 			graphic.material.getShader("vertex", "baking").setSpecializationConstants({ { "PASSES", uint32_t( 6 ) } });
 			graphic.material.getShader("fragment", "baking").setSpecializationConstants({ { "TEXTURES", ::maxTextures( "2D", 4096 ) }, { "CUBEMAPS", ::maxTextures( "cube", 256 ) } });
@@ -107,7 +108,7 @@ namespace {
 		// ray tracing: a skinned mesh is skinned into a buffer of its own, which its bottom structure is made of
 		if ( ext::vulkan::settings::pipelines::rt && mesh.vertex.count ) {
 			if ( state.skinned ) {
-				graphic.material.attachShader( state.skinning, uf::renderer::enums::Shader::COMPUTE, "skinning" );
+				graphic.material.attachShader( state.skinning, ext::vulkan::enums::Shader::COMPUTE, "skinning" );
 				graphic.descriptor.bind.width = mesh.vertex.count;
 				graphic.descriptor.bind.height = 1;
 				graphic.descriptor.bind.depth = 1;
@@ -126,7 +127,7 @@ namespace {
 	void bindBuffers( Held& d, uf::Mesh& mesh ) {
 		auto& graphic = d.graphic;
 		ext::vulkan::Buffer* indirect = NULL;
-		for ( auto& buffer : graphic.buffers ) if ( !indirect && buffer.usage & uf::renderer::enums::Buffer::INDIRECT ) indirect = &buffer;
+		for ( auto& buffer : graphic.buffers ) if ( !indirect && buffer.usage & ext::vulkan::enums::Buffer::INDIRECT ) indirect = &buffer;
 		{
 			auto& shader = graphic.material.getShader("vertex");
 			::resetBuffers( shader );

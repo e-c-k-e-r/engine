@@ -13,14 +13,11 @@ namespace {
 		size_t current = 0;
 		uf::stl::vector<uf::Object*> lights;
 	} roundRobin;
-	// box projection like the engine's others: depth 0-1, y flipped
+	// box projection like the engine's others: depth 0-1, y up
 	pod::Matrix4f orthographicBox( float half, float depth ) {
 		pod::Matrix4f m = uf::matrix::identity();
 		m(0,0) = 1.0f / half;
 		m(1,1) = 1.0f / half;
-	#if UF_USE_VULKAN
-		m(1,1) = -m(1,1);
-	#endif
 		if ( uf::matrix::reverseInfiniteProjection ) {
 			m(2,2) = -1.0f / depth;
 			m(2,3) = 1.0f;
@@ -232,14 +229,6 @@ void ext::LightBehavior::tick( uf::Object& self ) {
 static uf::StaticInitialization LightBehaviorSleeper( []{ uf::scene::registerSleeper( &ext::LightBehavior::tick, uf::scene::SLEEP_LIGHT ); } );
 void ext::LightBehavior::render( uf::Object& self ){}
 void ext::LightBehavior::destroy( uf::Object& self ){
-/*
-	if ( this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
-		auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
-
-		uf::renderer::removeRenderMode( &renderMode, false );
-		this->deleteComponent<uf::renderer::RenderTargetRenderMode>();
-	}
-*/
 
 	::roundRobin.lights.erase(std::remove(::roundRobin.lights.begin(), ::roundRobin.lights.end(), this), ::roundRobin.lights.end());
 	::roundRobin.current = 0;

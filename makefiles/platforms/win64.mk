@@ -9,7 +9,7 @@ ifneq (,$(findstring UF_DEV_ENV,$(FLAGS)))
 	endif
 endif
 
-REQ_DEPS 			+= $(RENDERER) json:nlohmann zlib lz4 luajit simd ctti gltf imgui fmt ttf openal ogg wav adp pcm
+REQ_DEPS 			+= $(if $(RENDERER),$(RENDERER),vulkan opengl) json:nlohmann zlib lz4 luajit simd ctti gltf imgui fmt ttf openal ogg wav adp pcm
 FLAGS 				+= -DUF_ENV_WINDOWS -DUF_ENV_WIN64 -DWIN32_LEAN_AND_MEAN
 DEPS 				+= -lgdi32 -ldwmapi -lws2_32 # ws2_32: the io::socket winsock backend
 LINKS 				+= #-Wl,-subsystem,windows
@@ -47,7 +47,7 @@ $(EX_DLL): $(OBJS_DLL)
 	$(CXX) $(FLAGS) -shared -o $(EX_DLL) -Wl,--out-implib=$(IM_DLL)$(SLIB_EXTENSION) $(OBJS_DLL) $(LIBS) $(INCS) $(LINKS)
 	@echo -n $(ARCH) > "./bin/exe/default/arch"
 	@echo -n $(CC) > "./bin/exe/default/cc"
-	@echo -n $(RENDERER) > "./bin/exe/default/renderer"
+	$(if $(RENDERER),@echo -n $(RENDERER) > "./bin/exe/default/renderer")
 
 $(EXT_EX_DLL): FLAGS += -DEXT_EXPORTS
 $(EXT_EX_DLL): $(OBJS_EXT_DLL)

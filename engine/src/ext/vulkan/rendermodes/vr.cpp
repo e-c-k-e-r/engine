@@ -1,6 +1,7 @@
 #if UF_USE_VULKAN
 
 #include <uf/ext/vulkan/vulkan.h>
+#include <uf/ext/vulkan/rendermodes/rendertarget.h>
 #include <uf/ext/vulkan/rendermodes/vr.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/utils/window/window.h>
@@ -167,7 +168,7 @@ void ext::vulkan::VrRenderMode::createCommandBuffers(const uf::stl::vector<ext::
 							descriptor.subpass = 0;
 							descriptor.depth.test = false;
 							descriptor.inputs.vertex.count = 6;
-							descriptor.cullMode = uf::renderer::enums::CullMode::NONE;
+							descriptor.cullMode = ext::vulkan::enums::CullMode::NONE;
 
 							// to-do: transition attachment here
 
@@ -197,8 +198,8 @@ void ext::vulkan::VrRenderMode::createCommandBuffers(const uf::stl::vector<ext::
 				range.baseArrayLayer = 0;
 				range.layerCount = 1;
 
-				uf::renderer::Texture::setImageLayout( commandBuffer, leftEyeAttachment.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, range );
-				uf::renderer::Texture::setImageLayout( commandBuffer, rightEyeAttachment.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, range );
+				ext::vulkan::Texture::setImageLayout( commandBuffer, leftEyeAttachment.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, range );
+				ext::vulkan::Texture::setImageLayout( commandBuffer, rightEyeAttachment.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, range );
 			}
 		}
 		device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::END, "end" );

@@ -6,6 +6,7 @@
 #include <uf/utils/renderer/renderer.h>
 
 #if UF_USE_FFX_FSR || UF_USE_FFX_SDK
+#include <uf/ext/vulkan/vulkan.h> // (FSR is Vulkan's)
 namespace ext {
 	namespace fsr {
 		extern bool UF_API initialized;
@@ -32,7 +33,7 @@ namespace ext {
 		VkResult getSwapchainImages( VkDevice, VkSwapchainKHR swapchain, uint32_t* pSwapchainImageCount, VkImage* pSwapchainImages );
 		VkSwapchainKHR getSwapchain( VkSwapchainKHR swapchain );
 
-		uf::renderer::Texture& getRenderTarget();	
+		ext::vulkan::Texture& getRenderTarget();	
 		pod::Matrix4f UF_API getJitterMatrix();
 	}
 }

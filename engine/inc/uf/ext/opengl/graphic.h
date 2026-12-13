@@ -6,6 +6,7 @@
 #include <uf/ext/opengl/texture.h>
 #include <uf/ext/opengl/shader.h>
 #include <uf/utils/mesh/mesh.h>
+#include <uf/ext/opengl/graphicdescriptor.h>
 #include <uf/utils/memory/unordered_map.h>
 #define UF_GRAPHIC_POINTERED_USERDATA 1
 

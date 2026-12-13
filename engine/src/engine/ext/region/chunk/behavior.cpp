@@ -14,7 +14,7 @@
 #include <uf/engine/asset/asset.h>
 #include <uf/utils/math/physics.h>
 #include <uf/spec/controller/controller.h>
-#include <uf/utils/graphic/graphic.h>
+#include <uf/utils/image/image.h>
 #include <uf/utils/io/inputs.h>
 
 #include <sstream>
@@ -30,17 +30,13 @@ namespace {
 
 		auto& mesh = this->getComponent<uf::Mesh>();
 		
-		auto& graphic = this->getComponent<uf::Graphic>();
-		auto& texture = graphic.material.textures.emplace_back();
 
 		auto& region = this->getParent();
 		auto& regionMetadata = region.getComponent<ext::RegionBehavior::Metadata>();
 		
 		// logic to load from disk here // logic to generate terrain here
 
-		{
-			texture.loadFromImage( image );
-		}
+		this->getComponent<uf::Image>() = image; // (what attach gives its mesh as its albedo)
 		{
 			mesh.bindIndirect<pod::DrawCommand>();
 			mesh.bind<uf::graph::mesh::Base, uint16_t>();

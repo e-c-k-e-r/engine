@@ -1,6 +1,7 @@
 #if UF_USE_VULKAN
 
 #include <uf/ext/vulkan/vulkan.h>
+#include <uf/ext/vulkan/rendermodes/rendertarget.h>
 #include "../backend.h"
 #include <uf/ext/vulkan/rendermodes/base.h>
 #include <uf/ext/vulkan/initializers.h>
@@ -207,11 +208,6 @@ void ext::vulkan::BaseRenderMode::_record() {
 					if ( !graphic.initialized || !graphic.process ) continue;
 					graphics.emplace_back(&graphic);
 				}
-			}
-			if ( entity->hasComponent<ext::vulkan::Graphic>() ) {
-				auto& graphic = entity->getComponent<ext::vulkan::Graphic>();
-				if ( !graphic.initialized || !graphic.process ) continue;
-				graphics.emplace_back(&graphic);
 			}
 		}
 		ext::vulkan::drawableGraphics( graphics ); // (the graph's, the backend's)

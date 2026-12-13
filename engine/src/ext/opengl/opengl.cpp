@@ -82,22 +82,10 @@ namespace {
 		auto& scene = uf::scene::getCurrentScene(); 
 		auto graph = scene.getGraph();
 
-		uf::stl::vector<uf::renderer::RenderMode*> renderModes = ext::opengl::renderModes;
-		for ( auto entity : graph ) {
-			if ( entity->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
-				auto& renderMode = entity->getComponent<uf::renderer::RenderTargetRenderMode>();
-				if ( std::find( renderModes.begin(), renderModes.end(), &renderMode ) == renderModes.end() )
-					renderModes.emplace_back(&renderMode);
-			}
-			if ( entity->hasComponent<uf::renderer::DeferredRenderMode>() ) {
-				auto& renderMode = entity->getComponent<uf::renderer::DeferredRenderMode>();
-				if ( std::find( renderModes.begin(), renderModes.end(), &renderMode ) == renderModes.end() )
-					renderModes.emplace_back(&renderMode);
-			}
-		}
+		uf::stl::vector<ext::opengl::RenderMode*> renderModes = ext::opengl::renderModes;
 
 		// group by category
-		uf::stl::unordered_map<uf::stl::string, uf::stl::vector<uf::renderer::RenderMode*>> renderModesMap;
+		uf::stl::unordered_map<uf::stl::string, uf::stl::vector<ext::opengl::RenderMode*>> renderModesMap;
 		for ( auto* renderMode : renderModes ) {
 			renderModesMap[renderMode->getName()].emplace_back( renderMode );
 		}
@@ -106,7 +94,7 @@ namespace {
 		renderModes = {};
 
 		// order the end rendermodes in a specific way: Gui -> Deferred -> Swapchain
-		uf::stl::vector<uf::renderer::RenderMode*> end;
+		uf::stl::vector<ext::opengl::RenderMode*> end;
 
 		if ( renderModesMap.count("Gui") > 0 ) {
 			end.insert( end.end(), renderModesMap["Gui"].begin(), renderModesMap["Gui"].end() );
@@ -246,6 +234,7 @@ void ext::opengl::setCurrentRenderMode( ext::opengl::RenderMode* renderMode, uf:
 }
 
 void ext::opengl::initialize() {
+	device.window = uf::renderer::window;
 	device.initialize();
 #if UF_USE_OPENGL_FIXED_FUNCTION
 	ext::opengl::bindModules();
@@ -255,8 +244,8 @@ void ext::opengl::initialize() {
 		uf::Image image;
 		image.open(uf::io::root + "/textures/missing.png");
 
-		Texture2D::empty.sampler.descriptor.filter.min = uf::renderer::enums::Filter::NEAREST;
-		Texture2D::empty.sampler.descriptor.filter.mag = uf::renderer::enums::Filter::NEAREST;
+		Texture2D::empty.sampler.descriptor.filter.min = ext::opengl::enums::Filter::NEAREST;
+		Texture2D::empty.sampler.descriptor.filter.mag = ext::opengl::enums::Filter::NEAREST;
 		Texture2D::empty.loadFromImage( image );
 	} else {
 		// hard coded missing texture if not provided
@@ -270,8 +259,8 @@ void ext::opengl::initialize() {
 			0,   0,   0, 255, 0,   0,   0, 255, 0,   0,   0, 255, 0,   0,   0, 255, 255,   0, 255, 255, 255,   0, 255, 255, 255,   0, 255, 255, 255,   0, 255, 255,
 			0,   0,   0, 255, 0,   0,   0, 255, 0,   0,   0, 255, 0,   0,   0, 255, 255,   0, 255, 255, 255,   0, 255, 255, 255,   0, 255, 255, 255,   0, 255, 255,
 		};
-		Texture2D::empty.sampler.descriptor.filter.min = uf::renderer::enums::Filter::NEAREST;
-		Texture2D::empty.sampler.descriptor.filter.mag = uf::renderer::enums::Filter::NEAREST;
+		Texture2D::empty.sampler.descriptor.filter.min = ext::opengl::enums::Filter::NEAREST;
+		Texture2D::empty.sampler.descriptor.filter.mag = ext::opengl::enums::Filter::NEAREST;
 		Texture2D::empty.fromBuffers( (void*) &pixels[0], pixels.size(), uf::renderer::enums::Format::R8G8B8A8_UNORM, 2, 2 );
 	}
 
@@ -324,17 +313,6 @@ void ext::opengl::tick(){
 				graphic.initializePipeline();
 				ext::opengl::states::rebuild = true;
 			}
-		}
-		if ( entity->hasComponent<ext::opengl::Graphic>() ) {
-			auto& graphic = entity->getComponent<ext::opengl::Graphic>();
-			if ( !graphic.initialized && graphic.process ) {
-				graphic.initializePipeline();
-				ext::opengl::states::rebuild = true;
-			}
-		#if UF_USE_OPENGL_FIXED_FUNCTION
-			// its CPU shaders, once a frame (before anything is recorded: one that makes what it writes into asks for that)
-			if ( graphic.initialized && graphic.process ) for ( const auto& shader : graphic.material.shaders ) if ( shader.module ) { UF_PROFILE_ZONE("gl cpu shader"); shader.execute( graphic ); }
-		#endif
 		}
 	}
 	{
@@ -437,15 +415,6 @@ void ext::opengl::destroy() {
 	synchronize();
 
 	Texture2D::empty.destroy();
-/*
-	auto& scene = uf::scene::getCurrentScene(); 
-	auto& graph = scene.getGraph();
-	for ( auto entity : graph ) {
-		if ( !entity->hasComponent<uf::Graphic>() ) continue;
-		uf::Graphic& graphic = entity->getComponent<uf::Graphic>();
-		graphic.destroy();
-	}
-*/
 	for ( auto& renderMode : renderModes ) {
 		if ( !renderMode ) continue;
 		renderMode->destroy();
@@ -700,6 +669,7 @@ namespace {
 		}
 	}
 
+
 	const uf::renderer::Backend backend = {
 		.name = "opengl",
 		.configure = configure,
@@ -710,7 +680,12 @@ namespace {
 		.flush = []{},
 		.destroy = []{ ext::opengl::destroyOverlay(); ext::opengl::tickViews( true ); ext::opengl::destroy(); },
 		.screenshot = []( uf::renderer::Capture ) { return ext::opengl::screenshot(); }, // one framebuffer: the Gui's layer is not apart from the scene's
-		.caps = {}, // (fixed function: none of them yet)
+		.describe = ext::opengl::describe,
+		.caps = { // (fixed function: none of the features yet)
+			.streams = true,
+			.minified = true,
+			.retained = true,
+		},
 		.createTexture = ext::opengl::createTexture,
 		.updateTexture = ext::opengl::updateTexture,
 		.destroyTexture = ext::opengl::destroyTexture,
@@ -739,4 +714,10 @@ namespace {
 	[[maybe_unused]] const bool registered = uf::renderer::registerBackend( backend );
 }
 
+// for the console: its passes
+uf::stl::string ext::opengl::describe() {
+	uf::stl::string names;
+	for ( auto* renderMode : ext::opengl::renderModes ) names += ( names.empty() ? "" : "," ) + renderMode->getName();
+	return FMT_FORMAT( "renderModes={}", names.empty() ? "none" : names );
+}
 #endif

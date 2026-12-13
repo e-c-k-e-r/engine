@@ -1,6 +1,7 @@
 // graph entry points of the frame: initialize, tick, render
 
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/scene/scene.h>
 #include <uf/engine/gi/static.h>
 #include <uf/engine/graph/residency.h>
 #include <uf/ext/gltf/gltf.h>
@@ -71,11 +72,11 @@ namespace {
 	}
 }
 
-#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+#if !UF_ENV_DREAMCAST
 namespace {
 	// `engine.scenes.gi.reach` makes the static grid follow the eye, the world ring tells it, else it's saved once
 	void followEye( uf::Scene& scene ) {
-		if ( uf::gi::reach() <= 0.0f ) return;
+		if ( !uf::renderer::caps().gi || uf::gi::reach() <= 0.0f ) return;
 		static uf::stl::unordered_map<uint32_t, std::pair<size_t, bool>> known;
 		auto& controller = scene.getController();
 		if ( !controller.hasComponent<pod::Transform<>>() ) return;
@@ -100,7 +101,7 @@ namespace {
 
 void uf::graph::tick() {
 	auto& scene = uf::scene::getCurrentScene();
-#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+#if !UF_ENV_DREAMCAST
 	followEye( scene );
 #endif
 

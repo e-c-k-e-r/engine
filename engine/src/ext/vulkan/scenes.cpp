@@ -3,6 +3,7 @@
 #include "backend.h"
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/camera/camera.h>
+#include <uf/engine/ext.h>
 #include <cstring>
 #include <mutex>
 
@@ -62,10 +63,10 @@ namespace {
 		if ( bytes == 0 ) {
 			// the GI's and the path tracer's: nothing yet (a few zeros: a shader reads them as an empty grid), the light masks read back
 			static const uint32_t nothing[32] = {};
-			buffer.initialize( (const void*) nothing, sizeof( nothing ), array == A::GI_LIGHT_MASK ? uf::renderer::enums::Buffer::STORAGE | uf::renderer::enums::Buffer::TRANSFER_SRC : uf::renderer::enums::Buffer::STORAGE );
+			buffer.initialize( (const void*) nothing, sizeof( nothing ), array == A::GI_LIGHT_MASK ? ext::vulkan::enums::Buffer::STORAGE | ext::vulkan::enums::Buffer::TRANSFER_SRC : ext::vulkan::enums::Buffer::STORAGE );
 			return;
 		}
-		buffer.initialize( (const void*) nullptr, bytes, uniform ? uf::renderer::enums::Buffer::UNIFORM : uf::renderer::enums::Buffer::STORAGE );
+		buffer.initialize( (const void*) nullptr, bytes, uniform ? ext::vulkan::enums::Buffer::UNIFORM : ext::vulkan::enums::Buffer::STORAGE );
 	}
 }
 
@@ -98,6 +99,14 @@ bool ext::vulkan::uploadArray( uf::renderer::SceneId id, uf::renderer::SceneArra
 	if ( !scene || (size_t) array >= ARRAYS ) return false;
 	auto& buffer = scene->arrays[(size_t) array];
 	scene->sent[(size_t) array] = bytes;
+	// the lights' projections, as the views' (backend.h, clipped)
+	static thread_local uf::stl::vector<uint8_t> converted;
+	if ( array == uf::renderer::SceneArray::LIGHTS && data && bytes ) {
+		converted.assign( (const uint8_t*) data, (const uint8_t*) data + bytes );
+		auto* lights = (pod::Light*) converted.data();
+		for ( size_t i = 0; i < bytes / sizeof( pod::Light ); ++i ) lights[i].projection = ext::vulkan::clipped( lights[i].projection );
+		data = converted.data();
+	}
 	if ( array == uf::renderer::SceneArray::LIGHTS && ext::vulkan::settings::pipelines::rt ) {
 		if ( scene->lights.size() != bytes || std::memcmp( scene->lights.data(), data, bytes ) != 0 ) {
 			scene->lights.assign( (const uint8_t*) data, (const uint8_t*) data + bytes );
@@ -125,6 +134,13 @@ void ext::vulkan::setImages( uf::renderer::SceneId id, const uf::stl::vector<uf:
 	scene->flat = flat;
 	scene->cubes = cubes;
 	scene->skyPlace = sky;
+	// the shaders read as many as the table holds (engine.scenes.textures.max.2D): said once for each count past it
+	static size_t told = 0;
+	const size_t limit = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>( 4096 );
+	if ( flat.size() > limit && flat.size() != told ) {
+		told = flat.size();
+		UF_MSG_ERROR( "The scene has {} 2D images and the shaders read {} (engine.scenes.textures.max.2D): the {} that are past it draw as white. Raise it (`materials` of the console says which)", flat.size(), limit, flat.size() - limit );
+	}
 }
 bool ext::vulkan::sceneImages( uf::renderer::SceneId id, uf::stl::vector<uf::renderer::TextureId>& flat, uf::stl::vector<uf::renderer::TextureId>& cubes, int32_t& sky ) {
 	std::lock_guard<std::mutex> lock( ::scenesMutex );

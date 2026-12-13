@@ -1,10 +1,11 @@
 // The static grid of a graph follows what of its mesh is loaded (`test GiStatic`)
 #include <uf/engine/gi/static.h>
+#include <uf/utils/renderer/backend.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/ext.h>
 #include <uf/utils/tests/tests.h>
 
-#if UF_USE_VULKAN && !UF_ENV_DREAMCAST
+#if !UF_ENV_DREAMCAST
 namespace {
 	using Meshlet = uf::Meshlet_T<uf::graph::mesh::Base, uint32_t>;
 	// 2 m square floor facing up at (x, 0, 0) as a draw of slice `slice`
@@ -52,7 +53,7 @@ namespace {
 	};
 }
 
-TEST(GiStatic_ASliceIsAGridOfItsOwnDraws, {
+TEST_WHEN(GiStatic_ASliceIsAGridOfItsOwnDraws, uf::renderer::caps().gi, {
 	World world;
 	EXPECT_EQ( uf::gi::meshChanged( world.graph ), size_t( 2 ) );
 	EXPECT_EQ( world.slices(), size_t( 2 ) );
@@ -64,7 +65,7 @@ TEST(GiStatic_ASliceIsAGridOfItsOwnDraws, {
 	EXPECT_TRUE( world.storage.giStaticDirty );
 })
 
-TEST(GiStatic_WithAReachOnlyWhatIsNearTheEyeIsInTheGridAndItFollowsTheEye, {
+TEST_WHEN(GiStatic_WithAReachOnlyWhatIsNearTheEyeIsInTheGridAndItFollowsTheEye, uf::renderer::caps().gi, {
 	World world;
 	const auto was = uf::config["engine"]["scenes"]["gi"]["reach"];
 	uf::config["engine"]["scenes"]["gi"]["reach"] = 10.0f;
@@ -85,7 +86,7 @@ TEST(GiStatic_WithAReachOnlyWhatIsNearTheEyeIsInTheGridAndItFollowsTheEye, {
 	uf::config["engine"]["scenes"]["gi"]["reach"] = was;
 })
 
-TEST(GiStatic_AGridForTheEyeIsMadeOverTheCallsThatAreGivenABudget, {
+TEST_WHEN(GiStatic_AGridForTheEyeIsMadeOverTheCallsThatAreGivenABudget, uf::renderer::caps().gi, {
 	World world;
 	const auto was = uf::config["engine"]["scenes"]["gi"]["reach"];
 	uf::config["engine"]["scenes"]["gi"]["reach"] = 100.0f;
@@ -99,7 +100,7 @@ TEST(GiStatic_AGridForTheEyeIsMadeOverTheCallsThatAreGivenABudget, {
 	uf::config["engine"]["scenes"]["gi"]["reach"] = was;
 })
 
-TEST(GiStatic_ASliceThatTakesMoreThanTheBudgetIsMadeOverTheCallsAndIsWhatItWouldHaveBeen, {
+TEST_WHEN(GiStatic_ASliceThatTakesMoreThanTheBudgetIsMadeOverTheCallsAndIsWhatItWouldHaveBeen, uf::renderer::caps().gi, {
 	World once( 12 ), over( 12 );
 	uf::gi::meshChanged( once.graph );
 	const auto& whole = once.storage.giWorld->slices.begin()->second;
@@ -118,7 +119,7 @@ TEST(GiStatic_ASliceThatTakesMoreThanTheBudgetIsMadeOverTheCallsAndIsWhatItWould
 	uf::config["engine"]["scenes"]["gi"]["reach"] = was;
 })
 
-TEST(GiStatic_WhatHasNotChangedIsNotMadeAgain, {
+TEST_WHEN(GiStatic_WhatHasNotChangedIsNotMadeAgain, uf::renderer::caps().gi, {
 	World world;
 	uf::gi::meshChanged( world.graph );
 	world.storage.giStaticDirty = false;
@@ -126,7 +127,7 @@ TEST(GiStatic_WhatHasNotChangedIsNotMadeAgain, {
 	EXPECT_FALSE( world.storage.giStaticDirty ); // nothing to upload
 })
 
-TEST(GiStatic_ASliceWhoseDrawsAreEvictedIsDroppedAndComesBack, {
+TEST_WHEN(GiStatic_ASliceWhoseDrawsAreEvictedIsDroppedAndComesBack, uf::renderer::caps().gi, {
 	World world;
 	uf::gi::meshChanged( world.graph );
 	// the draw is evicted the way streaming does it, counts 0
@@ -140,21 +141,21 @@ TEST(GiStatic_ASliceWhoseDrawsAreEvictedIsDroppedAndComesBack, {
 	EXPECT_EQ( world.slices(), size_t( 2 ) );
 })
 
-TEST(GiStatic_NothingIsMadeUnlessItIsOn, {
+TEST_WHEN(GiStatic_NothingIsMadeUnlessItIsOn, uf::renderer::caps().gi, {
 	World world;
 	uf::config["engine"]["scenes"]["gi"]["static"] = false;
 	EXPECT_EQ( uf::gi::meshChanged( world.graph ), size_t( 0 ) );
 	EXPECT_EQ( world.slices(), size_t( 0 ) );
 })
 
-TEST(GiStatic_OnlyTheWorldIsStatic, {
+TEST_WHEN(GiStatic_OnlyTheWorldIsStatic, uf::renderer::caps().gi, {
 	World world;
 	world.graph.nodes[0].name = "a prop";
 	EXPECT_EQ( uf::gi::meshChanged( world.graph ), size_t( 0 ) );
 	world.graph.nodes[0].metadata["gi"]["static"] = true;
 	EXPECT_EQ( uf::gi::meshChanged( world.graph ), size_t( 2 ) );
 })
-TEST(GiStatic_TheVolumeOfWhatMovesIsKeptOnceNothingHasChangedForAWhile, {
+TEST_WHEN(GiStatic_TheVolumeOfWhatMovesIsKeptOnceNothingHasChangedForAWhile, uf::renderer::caps().gi, {
 	uf::gi::DynamicStill still;
 	const pod::Vector3f eye = { 1, 1, 1 };
 	EXPECT_FALSE( still.update( false, eye, 0.25f, false ) );
@@ -171,7 +172,7 @@ TEST(GiStatic_TheVolumeOfWhatMovesIsKeptOnceNothingHasChangedForAWhile, {
 	EXPECT_TRUE( still.update( false, eye, 0.25f, false ) );
 })
 
-TEST(GiStatic_TheVolumeOfWhatMovesIsMadeAgainWhereTheEyeHasMovedItTo, {
+TEST_WHEN(GiStatic_TheVolumeOfWhatMovesIsMadeAgainWhereTheEyeHasMovedItTo, uf::renderer::caps().gi, {
 	uf::gi::DynamicStill still;
 	// a cell is 16 voxels, 4 m at 0.25 m
 	for ( int i = 0; i < 4; ++i ) still.update( false, { 1, 1, 1 }, 0.25f, false );
@@ -186,10 +187,10 @@ TEST(GiStatic_TheVolumeOfWhatMovesIsMadeAgainWhereTheEyeHasMovedItTo, {
 	EXPECT_FALSE( still.update( false, { 4.1f, -0.1f, 1 }, 0.5f, false ) );
 })
 
-TEST(GiStatic_TheVolumeIsOnlyKeptWhereThereIsOneToKeep, {
+TEST_WHEN(GiStatic_TheVolumeIsOnlyKeptWhereThereIsOneToKeep, uf::renderer::caps().gi, {
 	EXPECT_FALSE( uf::gi::dynamicFrozen( { 0, 0, 0 }, false ) );
 })
-TEST(GiStatic_TheFieldSettlesWhenNothingThatLightsItHasChangedForAWhile, {
+TEST_WHEN(GiStatic_TheFieldSettlesWhenNothingThatLightsItHasChangedForAWhile, uf::renderer::caps().gi, {
 	uf::gi::FieldIdle idle;
 	for ( uint32_t i = 1; i < 5; ++i ) EXPECT_FALSE( idle.update( false, false, 5 ) );
 	EXPECT_TRUE( idle.update( false, false, 5 ) );
@@ -212,7 +213,7 @@ namespace {
 		return light;
 	}
 }
-TEST(GiStatic_TheLightsAreTheSameWhateverOrderTheyComeIn, {
+TEST_WHEN(GiStatic_TheLightsAreTheSameWhateverOrderTheyComeIn, uf::renderer::caps().gi, {
 	pod::Light a = someLight( 1 ), b = someLight( 2 ), c = someLight( 3 );
 	const pod::Light one[] = { a, b, c }, other[] = { c, a, b };
 	EXPECT_EQ( uf::gi::lightsHash( one, 3 ), uf::gi::lightsHash( other, 3 ) );
@@ -229,7 +230,7 @@ TEST(GiStatic_TheLightsAreTheSameWhateverOrderTheyComeIn, {
 	EXPECT_TRUE( uf::gi::lightsHash( one, 3 ) != uf::gi::lightsHash( twice, 3 ) );
 })
 
-TEST(GiStatic_TheLightsDoNotSayWhereTheirShadowMapsAreButThatTheyHaveOne, {
+TEST_WHEN(GiStatic_TheLightsDoNotSayWhereTheirShadowMapsAreButThatTheyHaveOne, uf::renderer::caps().gi, {
 	pod::Light a = someLight( 1 ), b = someLight( 2 );
 	a.indexMap = 7; b.indexMap = 9;
 	const pod::Light shadowed[] = { a, b };
@@ -245,7 +246,7 @@ TEST(GiStatic_TheLightsDoNotSayWhereTheirShadowMapsAreButThatTheyHaveOne, {
 	EXPECT_TRUE( uf::gi::lightsHash( shadowed, 2 ) != uf::gi::lightsHash( unshadowed, 2 ) );
 })
 
-TEST(GiStatic_TheShapesOfTheBodiesAreTheSameWhateverOrderTheyComeIn, {
+TEST_WHEN(GiStatic_TheShapesOfTheBodiesAreTheSameWhateverOrderTheyComeIn, uf::renderer::caps().gi, {
 	pod::Vector4f center[3], extent[3], rotation[3], albedo[3];
 	for ( int i = 0; i < 3; ++i ) { center[i] = { float( i ), 1, 2, 2 }; extent[i] = { 0.5f, 0.5f, 0.5f, 1 }; rotation[i] = { 0, 0, 0, 1 }; albedo[i] = { 0.5f, 0.5f, 0.5f, 1 }; }
 	pod::Vector4f center2[3] = { center[2], center[0], center[1] }, extent2[3] = { extent[2], extent[0], extent[1] }, rotation2[3] = { rotation[2], rotation[0], rotation[1] }, albedo2[3] = { albedo[2], albedo[0], albedo[1] };
@@ -255,7 +256,7 @@ TEST(GiStatic_TheShapesOfTheBodiesAreTheSameWhateverOrderTheyComeIn, {
 	EXPECT_TRUE( uf::gi::proxiesHash( center, extent, rotation, albedo, 3 ) != uf::gi::proxiesHash( center, extent, rotation, albedo, 2 ) );
 })
 
-TEST(GiStatic_TheMasksAreForTheLightsThatDoNotMove, {
+TEST_WHEN(GiStatic_TheMasksAreForTheLightsThatDoNotMove, uf::renderer::caps().gi, {
 	pod::Light a = someLight( 1 ), b = someLight( 2 ), c = someLight( 3 );
 	a.type = 1; b.type = 2; c.type = 1;
 	const pod::Light one[] = { a, b, c };
@@ -291,7 +292,7 @@ TEST(GiStatic_TheMasksAreForTheLightsThatDoNotMove, {
 	EXPECT_TRUE( uf::gi::lightEpoch( nullptr, 0 ) != 0 );
 })
 
-TEST(GiStatic_TheMasksHaveRoomForTheLightsTheSceneHasAndMoreWhenItGetsThem, {
+TEST_WHEN(GiStatic_TheMasksHaveRoomForTheLightsTheSceneHasAndMoreWhenItGetsThem, uf::renderer::caps().gi, {
 	const uint32_t most = uf::gi::lightWordsMax();
 	uint32_t before = 0;
 	for ( size_t lights = 0; lights <= 300; ++lights ) {
@@ -316,7 +317,7 @@ TEST(GiStatic_TheMasksHaveRoomForTheLightsTheSceneHasAndMoreWhenItGetsThem, {
 	EXPECT_EQ( uf::gi::lightWordsToGrow( 2, 1000, 8, 1000 ), uint32_t( 2 ) );
 })
 
-TEST(GiStatic_TheMasksAreNotMadeForLightsThatKeepChanging, {
+TEST_WHEN(GiStatic_TheMasksAreNotMadeForLightsThatKeepChanging, uf::renderer::caps().gi, {
 	uf::gi::LightEpochGuard guard;
 	// the lights are what they are: the masks are for them
 	for ( int i = 0; i < 5; ++i ) EXPECT_EQ( guard.update( 11 ), 11u );
@@ -332,7 +333,7 @@ TEST(GiStatic_TheMasksAreNotMadeForLightsThatKeepChanging, {
 	EXPECT_EQ( guard.update( 40 ), 40u );
 })
 
-TEST(GiStatic_AWorldThatIsMadeFromASeedKeepsItsMasksUnderTheSeed, {
+TEST_WHEN(GiStatic_AWorldThatIsMadeFromASeedKeepsItsMasksUnderTheSeed, uf::renderer::caps().gi, {
 	World plain, seeded, other;
 	plain.graph.name = "a.town"; seeded.graph.name = "a.town"; other.graph.name = "a.town";
 	seeded.graph.metadata["gi"]["cache"] = "seed 1"; other.graph.metadata["gi"]["cache"] = "seed 2";

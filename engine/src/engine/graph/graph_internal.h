@@ -24,7 +24,6 @@ namespace graphdetail {
 	uf::stl::string keyedID( size_t id );
 	size_t allocateObjectID( pod::Graph::Storage& storage );
 	size_t allocateJointID( pod::Graph::Storage& storage, const uf::stl::string& name );
-	void resetBuffers( uf::renderer::Shader& shader );
 
 	// place of an image among its own kind (2D or cube), which is a texture's `index`
 	int32_t placeAmongKind( pod::Graph::Storage& storage, const uf::stl::string& image );
@@ -96,17 +95,10 @@ namespace graphdetail {
 	bool sendLayout( pod::Graph::Storage& storage, Layout& layout );
 	// Gives the draw commands of the places that changed to the graphics that draw them
 	void sendIndirect( pod::Graph::Storage& storage, Layout& layout );
-	// send only what differs from `held`, or all when `known` is false or the size changed
-	bool sendDifferences( uf::renderer::Buffer& buffer, const void* held, size_t heldBytes, const void* fresh, size_t bytes, bool known );
 	// into the storage's renderer scene: all of it, or the ranges (offset, length) that changed; true: the array was made again (what is bound to it is bound again)
 	bool upload( pod::Graph::Storage& storage, uf::renderer::SceneArray array, const void* data, size_t bytes, const uf::stl::vector<std::pair<size_t, size_t>>* ranges = NULL );
+	// send only what differs from `held`, or all when `known` is false or the size changed
 	bool sendDifferences( pod::Graph::Storage& storage, uf::renderer::SceneArray array, const void* held, size_t heldBytes, const void* fresh, size_t bytes, bool known );
-	template<typename T>
-	bool sendDifferences( uf::renderer::Buffer& buffer, uf::stl::vector<T>& held, const uf::stl::vector<T>& fresh, bool known ) {
-		const bool made = sendDifferences( buffer, held.data(), held.size() * sizeof(T), fresh.data(), fresh.size() * sizeof(T), known );
-		held = fresh;
-		return made;
-	}
 	template<typename T>
 	bool sendDifferences( pod::Graph::Storage& storage, uf::renderer::SceneArray array, uf::stl::vector<T>& held, const uf::stl::vector<T>& fresh, bool known ) {
 		const bool made = sendDifferences( storage, array, held.data(), held.size() * sizeof(T), fresh.data(), fresh.size() * sizeof(T), known );

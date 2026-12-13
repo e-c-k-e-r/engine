@@ -6,6 +6,9 @@
 
 namespace ext {
 	namespace vulkan {
+		// the engine's clip space (y up) as Vulkan's (y down): what every projection it is given is drawn with
+		inline pod::Matrix4f clipped( pod::Matrix4f projection ) { for ( int c = 0; c < 4; ++c ) projection( 1, c ) = -projection( 1, c ); return projection; }
+
 		// the surface it draws to, from what the window is (surface.cpp)
 		uf::stl::vector<uf::stl::string> UF_API surfaceExtensions( const uf::Window::Native&, bool validation );
 		void UF_API createSurface( VkInstance, const uf::Window::Native&, VkSurfaceKHR& );

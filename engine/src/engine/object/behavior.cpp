@@ -249,11 +249,6 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 		uf::renderer::removeDrawable( drawable.id ); // (the renderer frees it when the frames that may draw it are done)
 		drawable = {};
 	}
-	if ( this->hasComponent<uf::Graphic>() ) {
-		auto& graphic = this->getComponent<uf::Graphic>();
-		graphic.destroy();
-	//	this->deleteComponent<uf::Graphic>();
-	}
 	if ( this->hasComponent<pod::Graph>() ) {
 		auto& graph = this->getComponent<pod::Graph>();
 		uf::graph::release( graph );
@@ -263,24 +258,6 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 		auto& atlas = this->getComponent<uf::Atlas>();
 		atlas.clear();
 	//	this->deleteComponent<uf::Atlas>();
-	}
-	if ( this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
-		auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
-		if ( uf::renderer::settings::experimental::registerRenderMode ) {
-			uf::renderer::removeRenderMode( &renderMode, false );
-		} else {
-			renderMode.destroy();
-		//	this->deleteComponent<uf::renderer::RenderTargetRenderMode>();
-		}
-	}
-	if ( this->hasComponent<uf::renderer::DeferredRenderMode>() ) {
-		auto& renderMode = this->getComponent<uf::renderer::DeferredRenderMode>();
-		if ( uf::renderer::settings::experimental::registerRenderMode ) {
-			uf::renderer::removeRenderMode( &renderMode, false );
-		} else {
-			renderMode.destroy();
-		//	this->deleteComponent<uf::renderer::DeferredRenderMode>();
-		}
 	}
 
 	// what is still under it (it was freed, not taken out) is taken out as anything is, and freed a frame later: destroyed here, it never was

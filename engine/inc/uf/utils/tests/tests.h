@@ -33,6 +33,15 @@
 		uf::unitTests::tests[#name] = { true, 0, {}, TOKEN_PASTE(UNIT_TEST_, name) };\
 	});\
 
+// one that runs only when `condition` holds as the tests run (what the renderer in use can do), skipped otherwise
+#define TEST_WHEN(name, condition, ...) \
+	void TOKEN_PASTE(UNIT_TEST_, name)(){\
+		__VA_ARGS__;\
+	};\
+	static uf::StaticInitialization TOKEN_PASTE(STATIC_INITIALIZATION_, __LINE__)( []{\
+		uf::unitTests::tests[#name] = { true, 0, {}, TOKEN_PASTE(UNIT_TEST_, name), []{ return bool( condition ); } };\
+	});\
+
 namespace pod {
 	struct UnitTest {
 		typedef std::function<void()> function_t;
@@ -41,6 +50,7 @@ namespace pod {
 		size_t expectations = 0;
 		uf::stl::vector<uf::stl::string> failures;
 		pod::UnitTest::function_t function;
+		std::function<bool()> when; // (none: always)
 	};
 }
 

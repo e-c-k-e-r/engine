@@ -69,7 +69,7 @@ void ext::vulkan::Graphic::initializeMesh( uf::Mesh& mesh, bool buffer ) {
 		};
 		uf::stl::vector<Queue> queue;
 		descriptor.inputs.bufferOffset = buffers.size(); // buffers.empty() ? 0 : buffers.size() - 1;
-		VkBufferUsageFlags baseUsage = uf::renderer::settings::invariant::deviceAddressing ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR : 0;
+		VkBufferUsageFlags baseUsage = ext::vulkan::settings::invariant::deviceAddressing ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR : 0;
 	//	VkBufferUsageFlags baseUsage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
 
 		#define PARSE_INPUT_INITIALIZE(NAME, USAGE){\
@@ -84,10 +84,10 @@ void ext::vulkan::Graphic::initializeMesh( uf::Mesh& mesh, bool buffer ) {
 		// allocate buffers
 		auto previousRequestedAlignment = this->requestedAlignment;
 		this->requestedAlignment = 16;
-		PARSE_INPUT_INITIALIZE(vertex, uf::renderer::enums::Buffer::VERTEX | uf::renderer::enums::Buffer::STORAGE )
-		PARSE_INPUT_INITIALIZE(index, uf::renderer::enums::Buffer::INDEX )
-		PARSE_INPUT_INITIALIZE(instance, uf::renderer::enums::Buffer::VERTEX )
-		PARSE_INPUT_INITIALIZE(indirect, uf::renderer::enums::Buffer::INDIRECT | uf::renderer::enums::Buffer::STORAGE )
+		PARSE_INPUT_INITIALIZE(vertex, ext::vulkan::enums::Buffer::VERTEX | ext::vulkan::enums::Buffer::STORAGE )
+		PARSE_INPUT_INITIALIZE(index, ext::vulkan::enums::Buffer::INDEX )
+		PARSE_INPUT_INITIALIZE(instance, ext::vulkan::enums::Buffer::VERTEX )
+		PARSE_INPUT_INITIALIZE(indirect, ext::vulkan::enums::Buffer::INDIRECT | ext::vulkan::enums::Buffer::STORAGE )
 		this->requestedAlignment = previousRequestedAlignment;
 	}
 
@@ -108,7 +108,7 @@ bool ext::vulkan::Graphic::updateMesh( uf::Mesh& mesh ) {
 	struct Queue {
 		void* data;
 		size_t size;
-		uf::renderer::enums::Buffer::type_t usage;
+		ext::vulkan::enums::Buffer::type_t usage;
 	};
 	uf::stl::vector<Queue> queue;
 
@@ -124,10 +124,10 @@ bool ext::vulkan::Graphic::updateMesh( uf::Mesh& mesh ) {
 	bool rebuild = false;
 	auto previousRequestedAlignment = this->requestedAlignment;
 	this->requestedAlignment = 16;
-	PARSE_INPUT_UPDATE(vertex, uf::renderer::enums::Buffer::VERTEX)
-	PARSE_INPUT_UPDATE(index, uf::renderer::enums::Buffer::INDEX)
-	PARSE_INPUT_UPDATE(instance, uf::renderer::enums::Buffer::VERTEX)
-	PARSE_INPUT_UPDATE(indirect, uf::renderer::enums::Buffer::INDIRECT)
+	PARSE_INPUT_UPDATE(vertex, ext::vulkan::enums::Buffer::VERTEX)
+	PARSE_INPUT_UPDATE(index, ext::vulkan::enums::Buffer::INDEX)
+	PARSE_INPUT_UPDATE(instance, ext::vulkan::enums::Buffer::VERTEX)
+	PARSE_INPUT_UPDATE(indirect, ext::vulkan::enums::Buffer::INDIRECT)
 	this->requestedAlignment = previousRequestedAlignment;
 
 	if ( mesh.instance.count == 0 && mesh.instance.attributes.empty() ) {
@@ -169,9 +169,9 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 		VkAccelerationStructureBuildSizesInfoKHR sizeInfo{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
 
 		const VkAccelerationStructureBuildRangeInfoKHR* rangeInfo;
-		uf::renderer::AccelerationStructure as;
+		ext::vulkan::AccelerationStructure as;
 		
-		uf::renderer::AccelerationStructure previous;
+		ext::vulkan::AccelerationStructure previous;
   	};
   	uf::stl::vector<BlasData> blasDatas;
 
@@ -310,7 +310,7 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 		uf::stl::vector<uint32_t> maxPrimCount(blasData.asBuildOffsetInfo.size());
 		for(auto _ = 0; _ < blasData.asBuildOffsetInfo.size(); _++) maxPrimCount[_] = blasData.asBuildOffsetInfo[_].primitiveCount;
 		
-		uf::renderer::vkGetAccelerationStructureBuildSizesKHR(
+		ext::vulkan::vkGetAccelerationStructureBuildSizesKHR(
 			device,
 			VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
 			&blasData.buildInfo,
@@ -352,7 +352,7 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 		scratchBuffer.alignment = acclerationStructureProperties.minAccelerationStructureScratchOffsetAlignment;
 		scratchBuffer.update( NULL, maxScratchBufferSize );
 		
-		auto commandBuffer = device.fetchCommandBuffer(uf::renderer::QueueEnum::COMPUTE, true);
+		auto commandBuffer = device.fetchCommandBuffer(ext::vulkan::QueueEnum::COMPUTE, true);
 		commandBuffer.afterUploads = true;
 		for ( auto i = 0; i < blasDatas.size(); ++i ) {
 			auto& blasData = blasDatas[i];
@@ -367,14 +367,14 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 			createInfo.buffer = blasData.as.buffer.buffer;
 			createInfo.offset = blasData.as.buffer.descriptor.offset;
 
-			VK_CHECK_RESULT(uf::renderer::vkCreateAccelerationStructureKHR(device, &createInfo, nullptr, &blasData.as.handle));
+			VK_CHECK_RESULT(ext::vulkan::vkCreateAccelerationStructureKHR(device, &createInfo, nullptr, &blasData.as.handle));
 			VK_REGISTER_HANDLE( blasData.as.handle );
 			
 			VkAccelerationStructureDeviceAddressInfoKHR accelerationDeviceAddressInfo{};
 			accelerationDeviceAddressInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
 			accelerationDeviceAddressInfo.accelerationStructure = blasData.as.handle;
 
-			blasData.as.deviceAddress = uf::renderer::vkGetAccelerationStructureDeviceAddressKHR(device, &accelerationDeviceAddressInfo);
+			blasData.as.deviceAddress = ext::vulkan::vkGetAccelerationStructureDeviceAddressKHR(device, &accelerationDeviceAddressInfo);
 
 			// write to BLAS
 			blasData.buildInfo.srcAccelerationStructure  = VK_NULL_HANDLE;
@@ -382,7 +382,7 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 			blasData.buildInfo.scratchData.deviceAddress = scratchBuffer.getAddress();
 
 			device.UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "buildBLAS" );
-			uf::renderer::vkCmdBuildAccelerationStructuresKHR(
+			ext::vulkan::vkCmdBuildAccelerationStructuresKHR(
 				commandBuffer,
 				1,
 				&blasData.buildInfo,
@@ -395,7 +395,7 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 			barrier.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
 			vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1, &barrier, 0, nullptr, 0, nullptr);
 
-			if ( queryPool ) uf::renderer::vkCmdWriteAccelerationStructuresPropertiesKHR(
+			if ( queryPool ) ext::vulkan::vkCmdWriteAccelerationStructuresPropertiesKHR(
 				commandBuffer,
 				1,
 				&blasData.buildInfo.dstAccelerationStructure,
@@ -429,7 +429,7 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 		this->buffers[blasBufferIndex].swap(oldBuffer);
 		
 		size_t blasBufferOffset{};
-		auto commandBuffer = device.fetchCommandBuffer(uf::renderer::QueueEnum::COMPUTE, true);
+		auto commandBuffer = device.fetchCommandBuffer(ext::vulkan::QueueEnum::COMPUTE, true);
 		for ( auto& blasData : blasDatas ) {
 			blasData.as.buffer = this->buffers[blasBufferIndex].alias();
 			blasData.as.buffer.descriptor.offset = blasBufferOffset;
@@ -441,13 +441,13 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 			createInfo.buffer = blasData.as.buffer.buffer;
 			createInfo.offset = blasData.as.buffer.descriptor.offset;
 
-			VK_CHECK_RESULT(uf::renderer::vkCreateAccelerationStructureKHR(device, &createInfo, nullptr, &blasData.as.handle));
+			VK_CHECK_RESULT(ext::vulkan::vkCreateAccelerationStructureKHR(device, &createInfo, nullptr, &blasData.as.handle));
 			VK_REGISTER_HANDLE( blasData.as.handle );
 
 			VkAccelerationStructureDeviceAddressInfoKHR accelerationDeviceAddressInfo{};
 			accelerationDeviceAddressInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
 			accelerationDeviceAddressInfo.accelerationStructure = blasData.as.handle;
-			blasData.as.deviceAddress = uf::renderer::vkGetAccelerationStructureDeviceAddressKHR(device, &accelerationDeviceAddressInfo);
+			blasData.as.deviceAddress = ext::vulkan::vkGetAccelerationStructureDeviceAddressKHR(device, &accelerationDeviceAddressInfo);
 
 			VkCopyAccelerationStructureInfoKHR copyInfo{VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR};
 			copyInfo.src  = blasData.previous.handle;
@@ -455,7 +455,7 @@ void ext::vulkan::Graphic::generateBottomAccelerationStructures() {
 			copyInfo.mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR;
 			
 			device.UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "copyBLAS" );
-			uf::renderer::vkCmdCopyAccelerationStructureKHR(commandBuffer, &copyInfo);
+			ext::vulkan::vkCmdCopyAccelerationStructureKHR(commandBuffer, &copyInfo);
 		}
 		device.flushCommandBuffer(commandBuffer);
 
@@ -669,8 +669,8 @@ void ext::vulkan::Graphic::record( VkCommandBuffer commandBuffer, const GraphicD
 	} index, indirect;
 
 	for ( auto& buffer : buffers ) {
-		if ( !index.buffer && buffer.usage & uf::renderer::enums::Buffer::INDEX ) index.buffer = buffer.buffer;
-		if ( !indirect.buffer && buffer.usage & uf::renderer::enums::Buffer::INDIRECT ) indirect.buffer = buffer.buffer;
+		if ( !index.buffer && buffer.usage & ext::vulkan::enums::Buffer::INDEX ) index.buffer = buffer.buffer;
+		if ( !indirect.buffer && buffer.usage & ext::vulkan::enums::Buffer::INDIRECT ) indirect.buffer = buffer.buffer;
 	}
 
 	if ( !vertexInstance.buffer.empty() ) {
@@ -746,14 +746,14 @@ void ext::vulkan::Graphic::destroy() {
 	if ( device ) {
 		for ( auto& as : accelerationStructures.bottoms ) {
 			if ( as.aliased ) continue;
-			uf::renderer::vkDestroyAccelerationStructureKHR(*device, as.handle, nullptr);
+			ext::vulkan::vkDestroyAccelerationStructureKHR(*device, as.handle, nullptr);
 			VK_UNREGISTER_HANDLE( as.handle );
 		}
 		accelerationStructures.bottoms.clear();
 		
 		for ( auto& as : accelerationStructures.tops ) {
 			if ( as.aliased ) continue;
-			uf::renderer::vkDestroyAccelerationStructureKHR(*device, as.handle, nullptr);
+			ext::vulkan::vkDestroyAccelerationStructureKHR(*device, as.handle, nullptr);
 			VK_UNREGISTER_HANDLE( as.handle );
 		}
 		accelerationStructures.tops.clear();

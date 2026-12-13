@@ -38,7 +38,7 @@ uf::renderer::BakeId ext::vulkan::bake( uf::renderer::SceneId scene, const uf::r
 	bake->scene = scene;
 	bake->desc = desc;
 	struct { uint32_t lights; uint32_t padding; float exposure; float gamma; } uniforms = { desc.lights, 0, desc.exposure, desc.gamma };
-	bake->uniforms.initialize( (const void*) &uniforms, sizeof( uniforms ), uf::renderer::enums::Buffer::UNIFORM );
+	bake->uniforms.initialize( (const void*) &uniforms, sizeof( uniforms ), ext::vulkan::enums::Buffer::UNIFORM );
 	bake->image.mips = 0;
 	bake->image.fromBuffers( NULL, 0, uf::renderer::enums::Format::R8G8B8A8_UNORM, desc.size.x, desc.size.y, std::max<uint32_t>( desc.layers, 1 ), 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_LAYOUT_GENERAL );
 

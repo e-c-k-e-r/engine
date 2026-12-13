@@ -9,7 +9,7 @@ ifneq (,$(findstring -DUF_DEV_ENV,$(FLAGS)))
 	endif
 endif
 
-REQ_DEPS 			+= $(RENDERER) json:nlohmann zlib lz4 luajit simd ctti gltf imgui fmt ttf openal ogg wav pcm
+REQ_DEPS 			+= $(if $(RENDERER),$(RENDERER),vulkan opengl) json:nlohmann zlib lz4 luajit simd ctti gltf imgui fmt ttf openal ogg wav pcm
 FLAGS 				+= -DUF_ENV_LINUX -fPIC
 DEPS 				+= -pthread -ldl -lX11 -lXrandr
 INCS 				:= -I./dep/master/include $(INCS)
@@ -43,7 +43,7 @@ $(EX_DLL): $(OBJS_DLL)
 	cp $(EX_DLL) $(IM_DLL)
 	@echo -n $(ARCH) > "./bin/exe/default/arch"
 	@echo -n $(CC) > "./bin/exe/default/cc"
-	@echo -n $(RENDERER) > "./bin/exe/default/renderer"
+	$(if $(RENDERER),@echo -n $(RENDERER) > "./bin/exe/default/renderer")
 
 $(EXT_EX_DLL): FLAGS += -DEXT_EXPORTS
 $(EXT_EX_DLL): $(OBJS_EXT_DLL)

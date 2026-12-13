@@ -5,6 +5,7 @@
 #include <uf/ext/ffx/fsr.h>
 #include <uf/ext/vulkan/rendermodes/deferred.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/scene/scene.h>
 
 #define FFX_FSR_BLOCK_SIZE 8
 #define FFX_FSR_MAX_WIDTH 3840
@@ -195,7 +196,7 @@ namespace {
 	FfxSwapchain ffxSwapchain = nullptr;
 	FfxSwapchainReplacementFunctions ffxSwapchainFuncs = {};
 
-	uf::renderer::Graphic compositor;
+	ext::vulkan::Graphic compositor;
 
 	uf::stl::vector<uint8_t> scratchBufferFG;
 	uf::stl::vector<uint8_t> scratchBufferOF;
@@ -207,19 +208,19 @@ namespace {
 	FfxOpticalflowContextDescription contextDescriptionOF;
 #endif
 	struct {
-		uf::renderer::Texture empty;
-		uf::renderer::Texture output;
+		ext::vulkan::Texture empty;
+		ext::vulkan::Texture output;
 	#if UF_USE_FFX_SDK == FFX_SDK_3_1
-		uf::renderer::Texture outputComposited;
-		uf::renderer::Texture dilatedMotionVectors;
-		uf::renderer::Texture dilatedDepth;
-		uf::renderer::Texture reconstructedPrevNearestDepth;
-		uf::renderer::Texture opticalFlowVector;
-		uf::renderer::Texture opticalFlowSceneChangeDetection;
+		ext::vulkan::Texture outputComposited;
+		ext::vulkan::Texture dilatedMotionVectors;
+		ext::vulkan::Texture dilatedDepth;
+		ext::vulkan::Texture reconstructedPrevNearestDepth;
+		ext::vulkan::Texture opticalFlowVector;
+		ext::vulkan::Texture opticalFlowSceneChangeDetection;
 	#endif
 	} resources;
 
-	void initializeResource( uf::renderer::Texture& resource, uint32_t width = 0, uint32_t height = 0, VkImageUsageFlags usage = 0, VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL ) {
+	void initializeResource( ext::vulkan::Texture& resource, uint32_t width = 0, uint32_t height = 0, VkImageUsageFlags usage = 0, VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL ) {
 		if ( width == 0 ) width = uf::renderer::settings::width;
 		if ( height == 0 ) height = uf::renderer::settings::height;
 		resource.mips = 0;
@@ -261,7 +262,7 @@ namespace {
 	#define FFX_ERROR_CHECK(f) { auto error = f; if ( error != FFX_OK) UF_MSG_ERROR("FFX-FSR Error {}: {}", #f, FFX_ERROR_TO_STRING(error)); }
 
 #if UF_USE_FFX_SDK
-	FfxResource createFfxResource( const uf::renderer::Texture& texture, const wchar_t* name, FfxResourceStates state = FFX_RESOURCE_STATE_COMPUTE_READ ) {
+	FfxResource createFfxResource( const ext::vulkan::Texture& texture, const wchar_t* name, FfxResourceStates state = FFX_RESOURCE_STATE_COMPUTE_READ ) {
 		FfxResourceDescription desc = {};
 		desc.type = FFX_RESOURCE_TYPE_TEXTURE2D;
 		desc.width = texture.width > 0 ? texture.width : 1;
@@ -275,8 +276,8 @@ namespace {
 
 		return ffxGetResourceVK(texture.image, desc, (wchar_t*) name, state);
    };
-   FfxResource createFfxResource( const uf::renderer::RenderTarget::Attachment& attachment, const wchar_t* name, FfxResourceStates state = FFX_RESOURCE_STATE_COMPUTE_READ ) {
-   		uf::renderer::Texture texture;
+   FfxResource createFfxResource( const ext::vulkan::RenderTarget::Attachment& attachment, const wchar_t* name, FfxResourceStates state = FFX_RESOURCE_STATE_COMPUTE_READ ) {
+   		ext::vulkan::Texture texture;
    		texture.aliasAttachment( attachment );
 		return createFfxResource( texture, name, state );
 	}
@@ -310,8 +311,8 @@ namespace {
 		FfxDispatchDescription dispatchParameters = {};
 		dispatchParameters.commandList = ffxGetCommandListVK(commandBuffer);
 	
-		if ( !uf::renderer::hasRenderMode("", true) ) return;	
-		auto& renderMode = uf::renderer::getRenderMode("", true);
+		if ( !ext::vulkan::hasRenderMode("", true) ) return;	
+		auto& renderMode = ext::vulkan::getRenderMode("", true);
 		if ( !renderMode.hasAttachment("output") && !renderMode.hasAttachment("color") ) return;	
 
 		pod::Vector2ui renderSize = {
@@ -324,7 +325,7 @@ namespace {
 		auto& scene = uf::scene::getCurrentScene();
 
 		auto& attachmentColor = renderMode.hasAttachment("output") ? renderMode.getAttachment("output") : renderMode.getAttachment("color");
-		auto& attachmentDepth = ( (uf::renderer::DeferredRenderMode&) renderMode ).depthPyramid; // (the view's)
+		auto& attachmentDepth = ( (ext::vulkan::DeferredRenderMode&) renderMode ).depthPyramid; // (the view's)
 	//	auto& attachmentDepth = renderMode.getAttachment("depth"); // using the depth pyramid since it's already a R32_SFLOAT format
 		auto& attachmentMotion = renderMode.getAttachment("motion");
 
@@ -370,7 +371,7 @@ namespace {
 		dispatchParameters.jitterOffset.x = ext::fsr::jitter.x;
 		dispatchParameters.jitterOffset.y = ext::fsr::jitter.y;
 
-		dispatchParameters.reset = uf::renderer::states::frameAccumulateReset;
+		dispatchParameters.reset = ext::vulkan::states::frameAccumulateReset;
 		dispatchParameters.enableSharpening = ext::fsr::sharpness > 0.0f;
 		dispatchParameters.sharpness = ext::fsr::sharpness;
 		dispatchParameters.frameTimeDelta = uf::time::delta * 1000;
@@ -386,10 +387,10 @@ namespace {
 	// finish filling out
 #if UF_USE_FFX_SDR_FRAME_INTERP
 	void framegen( VkCommandBuffer commandBuffer ) {
-		if ( !uf::renderer::hasRenderMode("", true) ) return;	
-		if ( !uf::renderer::hasRenderMode("Swapchain", true) ) return;
-		auto& swapchainRenderMode = uf::renderer::getRenderMode("Swapchain", true);
-		auto& renderMode = uf::renderer::getRenderMode("", true);
+		if ( !ext::vulkan::hasRenderMode("", true) ) return;	
+		if ( !ext::vulkan::hasRenderMode("Swapchain", true) ) return;
+		auto& swapchainRenderMode = ext::vulkan::getRenderMode("Swapchain", true);
+		auto& renderMode = ext::vulkan::getRenderMode("", true);
 
 		pod::Vector2ui renderSize = {
 			renderMode.width > 0 ? renderMode.width : (uf::renderer::settings::width * renderMode.scale),
@@ -420,7 +421,7 @@ namespace {
 		FFX_ERROR_CHECK(ffxFsr3ContextDispatchFrameGenerationPrepare(&::context, &dispatchParameters));
 	#elif UF_USE_FFX_SDK == FFX_SDK_3_1
 		FfxFrameGenerationConfig fgConfig = {};
-		fgConfig.swapChain = ffxGetSwapchainVK(uf::renderer::swapchain.swapChain);
+		fgConfig.swapChain = ffxGetSwapchainVK(ext::vulkan::swapchain.swapChain);
 		fgConfig.frameGenerationEnabled = true;
 		fgConfig.allowAsyncWorkloads = true;
 
@@ -448,7 +449,7 @@ namespace {
 		// attach HUD'd image
 		dispatchParameters.currentBackBuffer = createFfxResource(::resources.outputComposited, L"FSR3_InterpolationSource");
 
-		dispatchParameters.output = ffxGetFrameinterpolationTextureVK( ffxGetSwapchainVK(uf::renderer::swapchain.swapChain) );
+		dispatchParameters.output = ffxGetFrameinterpolationTextureVK( ffxGetSwapchainVK(ext::vulkan::swapchain.swapChain) );
 
 		dispatchParameters.cameraNear = projection(2,3);
 		dispatchParameters.cameraFar = FLT_MAX;
@@ -456,12 +457,12 @@ namespace {
 		dispatchParameters.viewSpaceToMetersFactor = 1.0f;
 
 		dispatchParameters.frameTimeDelta = uf::time::delta * 1000.0f;
-		dispatchParameters.reset = uf::renderer::states::frameAccumulateReset;
+		dispatchParameters.reset = ext::vulkan::states::frameAccumulateReset;
 
 		static uint64_t frameID = 0;
 		dispatchParameters.frameID = frameID++;
 
-		dispatchParameters.backBufferTransferFunction = uf::renderer::settings::pipelines::hdr ? FFX_BACKBUFFER_TRANSFER_FUNCTION_PQ : FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+		dispatchParameters.backBufferTransferFunction = ext::vulkan::settings::pipelines::hdr ? FFX_BACKBUFFER_TRANSFER_FUNCTION_PQ : FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
 		dispatchParameters.minMaxLuminance[0] = 0.0f;
 		dispatchParameters.minMaxLuminance[1] = 1000.0f;
 
@@ -488,17 +489,17 @@ namespace {
 
 		// use output from rendermode
 		if ( !ext::fsr::frameUpscale ) {
-			if ( !uf::renderer::hasRenderMode("", true) ) return;	
-			auto& renderMode = uf::renderer::getRenderMode("", true);
+			if ( !ext::vulkan::hasRenderMode("", true) ) return;	
+			auto& renderMode = ext::vulkan::getRenderMode("", true);
 			if ( !renderMode.hasAttachment("output") && !renderMode.hasAttachment("color") ) return;
 			auto& attachmentColor = renderMode.hasAttachment("output") ? renderMode.getAttachment("output") : renderMode.getAttachment("color");
 			dispatchParameters.color = createFfxResource(attachmentColor, L"OF_InputColor");
 		} else {
 			dispatchParameters.color = createFfxResource(::resources.output, L"OF_InputColor");
 		}
-		dispatchParameters.reset = uf::renderer::states::frameAccumulateReset;
+		dispatchParameters.reset = ext::vulkan::states::frameAccumulateReset;
 
-		dispatchParameters.backbufferTransferFunction = uf::renderer::settings::pipelines::hdr ? FFX_BACKBUFFER_TRANSFER_FUNCTION_PQ : FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+		dispatchParameters.backbufferTransferFunction = ext::vulkan::settings::pipelines::hdr ? FFX_BACKBUFFER_TRANSFER_FUNCTION_PQ : FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
 		dispatchParameters.minMaxLuminance.x = 0.0f;
 		dispatchParameters.minMaxLuminance.y = 1000.0f;
 
@@ -524,7 +525,7 @@ bool ext::fsr::frameInterpolation = true;
 void ext::fsr::initialize() {
 	// setup scratch buffer
 	{
-		auto scratchSize = ffxGetScratchMemorySizeVK(uf::renderer::device.physicalDevice, MAX(uf::renderer::device.extensions.properties.device.size(), 1) );
+		auto scratchSize = ffxGetScratchMemorySizeVK(ext::vulkan::device.physicalDevice, MAX(ext::vulkan::device.extensions.properties.device.size(), 1) );
 		if ( ext::fsr::frameUpscale ) {
 			::scratchBuffer.resize(scratchSize);
 		}
@@ -557,14 +558,14 @@ void ext::fsr::initialize() {
 		::contextDescription.backBufferFormat = ffxGetSurfaceFormatVK(ext::vulkan::settings::formats::color);
 	#endif
 
-		if ( uf::renderer::settings::pipelines::hdr ) ::contextDescription.flags |= FFX_FSR_ENABLE_HIGH_DYNAMIC_RANGE;
+		if ( ext::vulkan::settings::pipelines::hdr ) ::contextDescription.flags |= FFX_FSR_ENABLE_HIGH_DYNAMIC_RANGE;
 		if ( uf::matrix::reverseInfiniteProjection ) ::contextDescription.flags |= FFX_FSR_ENABLE_DEPTH_INVERTED | FFX_FSR_ENABLE_DEPTH_INFINITE;
 	}
 
 #if UF_USE_FFX_SDK
 	VkDeviceContext deviceContextVK = {};
-	deviceContextVK.vkDevice = uf::renderer::device.logicalDevice;
-	deviceContextVK.vkPhysicalDevice = uf::renderer::device.physicalDevice;
+	deviceContextVK.vkDevice = ext::vulkan::device.logicalDevice;
+	deviceContextVK.vkPhysicalDevice = ext::vulkan::device.physicalDevice;
 	deviceContextVK.vkDeviceProcAddr = vkGetDeviceProcAddr;
 	FfxDevice ffxDevice = ffxGetDeviceVK(&deviceContextVK);
 #endif
@@ -578,7 +579,7 @@ void ext::fsr::initialize() {
 		#elif UF_USE_FFX_SDK
 			FFX_ERROR_CHECK(ffxGetInterfaceVK( &::contextDescription.backendInterface, ffxDevice, ::scratchBuffer.data(), ::scratchBuffer.size(), 1 ));
 		#else
-			FFX_ERROR_CHECK(ffxGetInterfaceVK( &::contextDescription.callbacks, ::scratchBuffer.data(), ::scratchBuffer.size(), uf::renderer::device.physicalDevice, &vkGetDeviceProcAddr ));
+			FFX_ERROR_CHECK(ffxGetInterfaceVK( &::contextDescription.callbacks, ::scratchBuffer.data(), ::scratchBuffer.size(), ext::vulkan::device.physicalDevice, &vkGetDeviceProcAddr ));
 		#endif
 		FFX_ERROR_CHECK(ffxContextCreate( &::context, &::contextDescription ));
 	}
@@ -590,13 +591,13 @@ void ext::fsr::initialize() {
 		::contextDescriptionFG.maxRenderSize.height = FFX_FSR_MAX_HEIGHT;
 		::contextDescriptionFG.displaySize.width = uf::renderer::settings::width;
 		::contextDescriptionFG.displaySize.height = uf::renderer::settings::height;
-		::contextDescriptionFG.previousInterpolationSourceFormat = ffxGetSurfaceFormatVK( uf::renderer::settings::pipelines::hdr ? uf::renderer::enums::Format::HDR : uf::renderer::enums::Format::SDR );
+		::contextDescriptionFG.previousInterpolationSourceFormat = ffxGetSurfaceFormatVK( ext::vulkan::settings::pipelines::hdr ? ext::vulkan::enums::Format::HDR : ext::vulkan::enums::Format::SDR );
 		::contextDescriptionFG.backBufferFormat = ::contextDescriptionFG.previousInterpolationSourceFormat;
 	//	::contextDescriptionFG.backBufferFormat = ffxGetSurfaceFormatVK( ext::vulkan::settings::formats::color );
 
 		// to-do: validate if motion vectors are rendered with jitter
 		// ::contextDescriptionFG.flags = FFX_FRAMEINTERPOLATION_ENABLE_DISPLAY_RESOLUTION_MOTION_VECTORS;
-		if ( uf::renderer::settings::pipelines::hdr ) ::contextDescriptionFG.flags |= FFX_FRAMEINTERPOLATION_ENABLE_HDR_COLOR_INPUT;
+		if ( ext::vulkan::settings::pipelines::hdr ) ::contextDescriptionFG.flags |= FFX_FRAMEINTERPOLATION_ENABLE_HDR_COLOR_INPUT;
 		if ( uf::matrix::reverseInfiniteProjection ) ::contextDescriptionFG.flags |= FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED | FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INFINITE;
 
 		FFX_ERROR_CHECK(ffxGetInterfaceVK( &::contextDescriptionFG.backendInterface, ffxDevice, ::scratchBufferFG.data(), ::scratchBufferFG.size(), 1 ));
@@ -617,15 +618,15 @@ void ext::fsr::initialize() {
 
 	// setup resources
 	{
-		::resources.output.format = uf::renderer::settings::pipelines::hdr ? uf::renderer::enums::Format::HDR : uf::renderer::enums::Format::SDR;
+		::resources.output.format = ext::vulkan::settings::pipelines::hdr ? ext::vulkan::enums::Format::HDR : ext::vulkan::enums::Format::SDR;
 		::initializeResource( ::resources.output );
 	#if UF_USE_FFX_SDK == FFX_SDK_3_1
-		::resources.outputComposited.format = uf::renderer::settings::pipelines::hdr ? uf::renderer::enums::Format::HDR : uf::renderer::enums::Format::SDR;
-		::resources.dilatedMotionVectors.format = uf::renderer::enums::Format::R16G16_SFLOAT;
-		::resources.dilatedDepth.format = uf::renderer::enums::Format::R32_SFLOAT;
-		::resources.reconstructedPrevNearestDepth.format = uf::renderer::enums::Format::R32_UINT;
-		::resources.opticalFlowVector.format = uf::renderer::enums::Format::R16G16_SINT;
-		::resources.opticalFlowSceneChangeDetection.format = uf::renderer::enums::Format::R32_UINT;
+		::resources.outputComposited.format = ext::vulkan::settings::pipelines::hdr ? ext::vulkan::enums::Format::HDR : ext::vulkan::enums::Format::SDR;
+		::resources.dilatedMotionVectors.format = ext::vulkan::enums::Format::R16G16_SFLOAT;
+		::resources.dilatedDepth.format = ext::vulkan::enums::Format::R32_SFLOAT;
+		::resources.reconstructedPrevNearestDepth.format = ext::vulkan::enums::Format::R32_UINT;
+		::resources.opticalFlowVector.format = ext::vulkan::enums::Format::R16G16_SINT;
+		::resources.opticalFlowSceneChangeDetection.format = ext::vulkan::enums::Format::R32_UINT;
 
 		uint32_t block_size = FFX_FSR_BLOCK_SIZE;
 		uint32_t ofWidth = (uf::renderer::settings::width + block_size) / block_size;
@@ -646,8 +647,8 @@ void ext::fsr::initialize() {
 		mesh.vertex.count = 3;
 
 		auto& blitter = ::compositor;
-		blitter.device = &uf::renderer::device;
-		blitter.material.device = &uf::renderer::device;
+		blitter.device = &ext::vulkan::device;
+		blitter.material.device = &ext::vulkan::device;
 		blitter.descriptor.renderMode = "Swapchain";
 		blitter.descriptor.subpass = -1;
 
@@ -657,7 +658,7 @@ void ext::fsr::initialize() {
 
 		blitter.material.textures.clear();
 		blitter.material.textures.emplace_back().aliasTexture(::resources.output);
-		blitter.material.textures.emplace_back().aliasTexture(uf::renderer::Texture2D::empty);
+		blitter.material.textures.emplace_back().aliasTexture(ext::vulkan::Texture2D::empty);
 		blitter.material.textures.emplace_back().aliasTexture(::resources.outputComposited);
 
 		blitter.descriptor.bind.width = uf::renderer::settings::width;
@@ -675,11 +676,11 @@ void ext::fsr::tick() {
 	pod::Vector2ui renderSize = {};
 	pod::Vector2ui displaySize = {};
 	
-	if ( !uf::renderer::hasRenderMode("", true) ) return;
-	if ( !uf::renderer::hasRenderMode("Swapchain", true) ) return;
+	if ( !ext::vulkan::hasRenderMode("", true) ) return;
+	if ( !ext::vulkan::hasRenderMode("Swapchain", true) ) return;
 	
-	auto& renderMode = uf::renderer::getRenderMode("", true);
-	auto& swapchainRenderMode = uf::renderer::getRenderMode("Swapchain", true);
+	auto& renderMode = ext::vulkan::getRenderMode("", true);
+	auto& swapchainRenderMode = ext::vulkan::getRenderMode("Swapchain", true);
 	
 	// update sizes
 	{
@@ -748,12 +749,12 @@ void ext::fsr::tick() {
 			auto& blitter = ::compositor;
 			blitter.material.textures.clear();
 			blitter.material.textures.emplace_back().aliasTexture(::resources.output);
-			if ( uf::renderer::hasRenderMode("Gui", true) ) {
-				auto& renderMode = uf::renderer::getRenderMode("Gui", true);
+			if ( ext::vulkan::hasRenderMode("Gui", true) ) {
+				auto& renderMode = ext::vulkan::getRenderMode("Gui", true);
 				auto& attachment = renderMode.getAttachment("color");
 				blitter.material.textures.emplace_back().aliasAttachment( attachment );
 			} else {
-				blitter.material.textures.emplace_back().aliasTexture( uf::renderer::Texture2D::empty );
+				blitter.material.textures.emplace_back().aliasTexture( ext::vulkan::Texture2D::empty );
 			}
 			blitter.material.textures.emplace_back().aliasTexture(::resources.outputComposited);
 
@@ -783,9 +784,9 @@ void ext::fsr::tick() {
 }
 void ext::fsr::render() {
 	if ( !ext::fsr::initialized ) return;
-	auto commandBuffer = uf::renderer::device.fetchCommandBuffer(uf::renderer::QueueEnum::GRAPHICS, true); // immediately flush
+	auto commandBuffer = ext::vulkan::device.fetchCommandBuffer(ext::vulkan::QueueEnum::GRAPHICS, true); // immediately flush
 	render( commandBuffer );
-	uf::renderer::device.flushCommandBuffer(commandBuffer);
+	ext::vulkan::device.flushCommandBuffer(commandBuffer);
 }
 void ext::fsr::render( VkCommandBuffer commandBuffer ) {
 	if ( !ext::fsr::initialized ) return;
@@ -837,17 +838,17 @@ void ext::fsr::terminate() {
 VkResult ext::fsr::acquireNextImage( uint32_t* imageIndex, VkSemaphore presentCompleteSemaphore, VkFence acquireFence ) {
 #if UF_USE_FFX_SDR_FRAME_INTERP && UF_USE_FFX_SDK == FFX_SDK_3_1
 	if ( ext::fsr::frameInterpolation && ::ffxSwapchainFuncs.acquireNextImageKHR ) {
-		return ::ffxSwapchainFuncs.acquireNextImageKHR( uf::renderer::device, uf::renderer::swapchain.swapChain, VK_DEFAULT_FENCE_TIMEOUT, presentCompleteSemaphore, acquireFence, imageIndex );
+		return ::ffxSwapchainFuncs.acquireNextImageKHR( ext::vulkan::device, ext::vulkan::swapchain.swapChain, VK_DEFAULT_FENCE_TIMEOUT, presentCompleteSemaphore, acquireFence, imageIndex );
 	}
 #endif
-	return vkAcquireNextImageKHR( uf::renderer::device, uf::renderer::swapchain.swapChain, VK_DEFAULT_FENCE_TIMEOUT, presentCompleteSemaphore, acquireFence, imageIndex );
+	return vkAcquireNextImageKHR( ext::vulkan::device, ext::vulkan::swapchain.swapChain, VK_DEFAULT_FENCE_TIMEOUT, presentCompleteSemaphore, acquireFence, imageIndex );
 }
 VkResult ext::fsr::queuePresent( VkQueue queue, uint32_t imageIndex, VkSemaphore waitSemaphore ) {
 	VkPresentInfoKHR presentInfo = {};
 	presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
 	presentInfo.pNext = NULL;
 	presentInfo.swapchainCount = 1;
-	presentInfo.pSwapchains = &uf::renderer::swapchain.swapChain;
+	presentInfo.pSwapchains = &ext::vulkan::swapchain.swapChain;
 	presentInfo.pImageIndices = &imageIndex;
 
 	if ( waitSemaphore != VK_NULL_HANDLE ) {
@@ -869,7 +870,7 @@ VkResult ext::fsr::createSwapchain( VkDevice device, VkSwapchainCreateInfoKHR* p
 	if ( ext::fsr::frameInterpolation && !::ffxSwapchainFuncs.createSwapchainFFX ) {
 		VkDeviceContext deviceContextVK = {};
 		deviceContextVK.vkDevice = device;
-		deviceContextVK.vkPhysicalDevice = uf::renderer::device.physicalDevice;
+		deviceContextVK.vkPhysicalDevice = ext::vulkan::device.physicalDevice;
 		deviceContextVK.vkDeviceProcAddr = vkGetDeviceProcAddr;
 		FfxDevice ffxDevice = ffxGetDeviceVK(&deviceContextVK);
 
@@ -878,24 +879,24 @@ VkResult ext::fsr::createSwapchain( VkDevice device, VkSwapchainCreateInfoKHR* p
 	if ( ext::fsr::frameInterpolation && ::ffxSwapchainFuncs.createSwapchainFFX ) {
 		VkFrameInterpolationInfoFFX fiInfo = {};
 		fiInfo.device = device;
-		fiInfo.physicalDevice = uf::renderer::device.physicalDevice;
+		fiInfo.physicalDevice = ext::vulkan::device.physicalDevice;
 		fiInfo.pAllocator = pAllocator;
 		fiInfo.compositionMode = VK_COMPOSITION_MODE_GAME_QUEUE_FFX; // Standard mode
 
-		fiInfo.gameQueue.queue = uf::renderer::device.getQueue( uf::renderer::QueueEnum::GRAPHICS );
-		fiInfo.gameQueue.familyIndex = uf::renderer::device.queueFamilyIndices.graphics;
+		fiInfo.gameQueue.queue = ext::vulkan::device.getQueue( ext::vulkan::QueueEnum::GRAPHICS );
+		fiInfo.gameQueue.familyIndex = ext::vulkan::device.queueFamilyIndices.graphics;
 		fiInfo.gameQueue.submitFunc = nullptr;
 
-		fiInfo.presentQueue.queue = uf::renderer::device.getQueue( uf::renderer::QueueEnum::PRESENT );
-		fiInfo.presentQueue.familyIndex = uf::renderer::device.queueFamilyIndices.present;
+		fiInfo.presentQueue.queue = ext::vulkan::device.getQueue( ext::vulkan::QueueEnum::PRESENT );
+		fiInfo.presentQueue.familyIndex = ext::vulkan::device.queueFamilyIndices.present;
 		fiInfo.presentQueue.submitFunc = nullptr;
 
-		fiInfo.asyncComputeQueue.queue = uf::renderer::device.getQueue( uf::renderer::QueueEnum::COMPUTE );
-		fiInfo.asyncComputeQueue.familyIndex = uf::renderer::device.queueFamilyIndices.compute;
+		fiInfo.asyncComputeQueue.queue = ext::vulkan::device.getQueue( ext::vulkan::QueueEnum::COMPUTE );
+		fiInfo.asyncComputeQueue.familyIndex = ext::vulkan::device.queueFamilyIndices.compute;
 		fiInfo.asyncComputeQueue.submitFunc = nullptr;
 
-		fiInfo.imageAcquireQueue.queue = uf::renderer::device.getQueue( uf::renderer::QueueEnum::ACQUIRE );
-		fiInfo.imageAcquireQueue.familyIndex = uf::renderer::device.queueFamilyIndices.acquire;
+		fiInfo.imageAcquireQueue.queue = ext::vulkan::device.getQueue( ext::vulkan::QueueEnum::ACQUIRE );
+		fiInfo.imageAcquireQueue.familyIndex = ext::vulkan::device.queueFamilyIndices.acquire;
 		fiInfo.imageAcquireQueue.submitFunc = nullptr;
 
 		return ::ffxSwapchainFuncs.createSwapchainFFX( device, pCreateInfo, pAllocator, pSwapchain, &fiInfo );
@@ -926,7 +927,7 @@ pod::Matrix4f ext::fsr::getJitterMatrix() {
 	return ::jitterMatrix;
 }
 
-uf::renderer::Texture& ext::fsr::getRenderTarget() {
+ext::vulkan::Texture& ext::fsr::getRenderTarget() {
 	return ::resources.output;
 }
 

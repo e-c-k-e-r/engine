@@ -22,7 +22,12 @@ bool uf::renderer::states::rebuild = false;
 bool uf::renderer::states::resized = false;
 
 const uf::renderer::Backend* uf::renderer::backend = NULL; // constant-initialized, so set before any backend registers
+spec::uni::Window* uf::renderer::window = NULL;
 
+bool uf::renderer::select( const uf::stl::string& name ) {
+	for ( auto* table : registered() ) if ( name == table->name ) { uf::renderer::backend = table; return true; }
+	return false;
+}
 bool uf::renderer::registerBackend( const Backend& table ) {
 	registered().emplace_back( &table );
 	if ( !uf::renderer::backend ) uf::renderer::backend = &table;
