@@ -119,6 +119,11 @@ spec::uni::Window* spec::uni::Window::create_instance( const vector_t& size, con
 	return new spec::x11::Window( size, title );
 #elif UF_ENV_WINDOWS
 	return new spec::win32::Window( size, title ); // win32 audited against the current uni::Window interface; first MSYS2 compile is still pending
+#elif UF_ENV_DREAMCAST
+	// (its keyboard is read here: the null window had none; not run yet, there is no Dreamcast/Flycast harness)
+	auto* window = new spec::dreamcast::Window();
+	window->create( size, title );
+	return window;
 #else
 	return new spec::null::Window( size, title ); // no OS backend here; null is all there is
 #endif
