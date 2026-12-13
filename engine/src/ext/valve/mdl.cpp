@@ -1,5 +1,6 @@
 #if UF_USE_VALVE
 #include <uf/ext/valve/bsp.h>
+#include <uf/utils/singletons/pre_main.h>
 #include <uf/ext/valve/mdl.h>
 #include <uf/ext/valve/vtf.h>
 #include <uf/ext/valve/vpk.h>
@@ -1179,4 +1180,6 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 
 	uf::graph::postprocess( graph );
 }
+// read as a graph by uf::graph::load and the asset system
+static uf::StaticInitialization mdlGraphReader( []{ uf::graph::registerReader( { "mdl" }, []( pod::Graph& graph, const uf::stl::string& filename, const uf::Serializer& metadata ) { ext::valve::loadMdl( graph, filename, metadata ); } ); } );
 #endif

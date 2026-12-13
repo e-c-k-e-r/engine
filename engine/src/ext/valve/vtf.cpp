@@ -1,4 +1,6 @@
 #if UF_USE_VALVE
+#include <uf/engine/asset/asset.h>
+#include <uf/utils/singletons/pre_main.h>
 #include <uf/ext/valve/bsp.h>
 #include <uf/ext/valve/mdl.h>
 #include <uf/ext/valve/vtf.h>
@@ -527,4 +529,18 @@ bool ext::valve::loadVtf( pod::Image& image, const uf::stl::string& filename ) {
 
 	return true;
 }
+
+// read alone (uf::asset::load<uf::Image>): a texture, and a material as its albedo (its $basetexture, beside it in the same mount)
+static uf::StaticInitialization valveImageLoaders( []{
+	uf::asset::registerLoader<uf::Image>( uf::asset::Type::IMAGE, { "vtf" }, []( uf::Image& image, uf::asset::Payload& payload ) {
+		return ext::valve::loadVtf( image, payload.filename );
+	} );
+	uf::asset::registerLoader<uf::Image>( uf::asset::Type::IMAGE, { "vmt" }, []( uf::Image& image, uf::asset::Payload& payload ) {
+		uf::Serializer vmt;
+		if ( !ext::valve::loadVmt( vmt, payload.filename ) || !vmt["$basetexture"].is<uf::stl::string>() ) return false;
+		const size_t at = uf::string::lowercase( payload.filename ).rfind( "materials/" );
+		const uf::stl::string root = at == uf::stl::string::npos ? "" : payload.filename.substr( 0, at );
+		return ext::valve::loadVtf( image, FMT_FORMAT( "{}materials/{}.vtf", root, uf::string::lowercase( vmt["$basetexture"].as<uf::stl::string>() ) ) );
+	} );
+} );
 #endif

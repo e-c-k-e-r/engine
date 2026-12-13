@@ -1,5 +1,6 @@
 #if UF_USE_VALVE
 #include <uf/ext/valve/bsp.h>
+#include <uf/utils/singletons/pre_main.h>
 #include <uf/ext/valve/mdl.h>
 #include <uf/ext/valve/vtf.h>
 #include <uf/ext/valve/sky.h>
@@ -2053,6 +2054,22 @@ namespace impl {
 	}
 }
 
+namespace {
+	struct Pakfile { uf::vfs::Mount mount; };
+	std::shared_ptr<Pakfile> pakfileOf( const uf::stl::string& filename, uf::stl::vector<uint8_t>& bytes ) {
+		static std::mutex mutex;
+		static uf::stl::unordered_map<uf::stl::string, std::weak_ptr<Pakfile>> mounted;
+		std::lock_guard<std::mutex> lock( mutex );
+		auto& slot = mounted[filename];
+		if ( auto shared = slot.lock() ) return shared;
+		auto shared = std::make_shared<Pakfile>();
+		auto made = uf::vfs::mount( ext::zlib::createZipMount( FMT_FORMAT( "pakfile://{}", filename ), bytes, 1000 ), true );
+		shared->mount = made; // (the shared one unmounts it, with the last graph of the map)
+		made.temp = false;
+		slot = shared;
+		return shared;
+	}
+}
 void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, const uf::Serializer& metadata ) {
 	uf::stl::vector<uint8_t> buffer;
 	if ( !uf::io::readAsBuffer(buffer, filename) ) {
@@ -2072,8 +2089,8 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	impl::BspContext context;
 	impl::readLumps( buffer, header, context );
 
-	// mount pakfile
-	auto pakfileMount = uf::vfs::mount( ext::zlib::createZipMount(FMT_FORMAT("pakfile://{}", filename), context.pakfile, 1000 ), true );
+	// mount pakfile: once for every graph of the map, unmounted with the last (a map loaded again is loaded before the one it replaces is let go)
+	auto pakfile = ::pakfileOf( filename, context.pakfile );
 
 	impl::loadCubemaps( graph, storage, context, impl::mapNameOf( filename ) );
 	// game's navigation mesh from the VPKs, read by the scene's navigation behavior (see ext::NavBehavior)
@@ -2115,6 +2132,8 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 		UF_MSG_INFO("Lightmaps with lights that change: {} tiles in {} atlases, {:.1f} KiB", tiles, storage.lightLayers.atlases.size(), storage.lightLayers.bytes() / 1024.0);
 	}
 
+	graph.source = pakfile; // (its cubemaps and packed files read again as pakfile://<map>/... while the map is loaded)
+
 	// disable postprocessing flags
 	if ( filename.starts_with("valve://") ) graph.metadata["exporter"]["enabled"] = false; // disable exporting if loaded from a VPK
 	graph.metadata["exporter"]["unwrap"] = false; // do not unwrap UVs for baking (we already have those)
@@ -2122,4 +2141,6 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 
 	uf::graph::postprocess( graph );
 }
+// read as a graph by uf::graph::load and the asset system
+static uf::StaticInitialization bspGraphReader( []{ uf::graph::registerReader( { "bsp" }, ext::valve::loadBsp ); } );
 #endif

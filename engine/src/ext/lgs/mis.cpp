@@ -1,5 +1,6 @@
 #if UF_USE_LGS
 #include "mis_internal.h"
+#include <uf/utils/singletons/pre_main.h>
 
 namespace impl {
 	pod::Atlas::hash_t darkFaceHash(size_t cellIdx, size_t polyIdx) {
@@ -512,4 +513,6 @@ void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, cons
 
 	uf::graph::postprocess(graph);
 }
+// read as a graph by uf::graph::load and the asset system
+static uf::StaticInitialization misGraphReader( []{ uf::graph::registerReader( { "mis" }, ext::lgs::loadMis ); } );
 #endif

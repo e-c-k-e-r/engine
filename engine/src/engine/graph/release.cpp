@@ -129,6 +129,7 @@ bool uf::graph::release( pod::Graph& graph ) {
 	auto alive = graph.homeAlive.lock();
 	if ( !alive ) return false;
 	graph.released = true;
+	graph.source.reset();
 	auto& storage = *graph.home;
 
 	uf::stl::vector<uf::stl::string> orphaned;

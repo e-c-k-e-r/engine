@@ -237,6 +237,8 @@ namespace pod {
 		pod::Graph::Storage* home = NULL;
 		std::weak_ptr<std::mutex> homeAlive;
 		bool released = false;
+		// what its importer keeps to read its parts again (a Source map's pakfile mount): let go with it (released or destroyed)
+		std::shared_ptr<void> source;
 		// what the graph is called by in storage with no name for it, 0 until asked
 		uint32_t token = 0;
 	};
@@ -351,6 +353,9 @@ namespace uf {
 		void UF_API aggregate( uf::Object&, pod::Graph::Storage& );
 
 		void UF_API load( pod::Graph&, const uf::stl::string&, const uf::Serializer& = ext::json::null() );
+		// what reads a kind of graph file, by its name ("graph.json") or its extension ("bsp"): each importer its own, registered at static initialization; also the asset loader of those files (read, then processed)
+		typedef std::function<void( pod::Graph&, const uf::stl::string& filename, const uf::Serializer& metadata )> reader_t;
+		bool UF_API registerReader( const uf::stl::vector<uf::stl::string>& keys, const reader_t& read );
 		inline pod::Graph load( const uf::stl::string& filename, const uf::Serializer& metadata = ext::json::null() ) {
 			// do some deprecation warning or something because this actually is bad for doing a copy + dealloc
 			pod::Graph graph;

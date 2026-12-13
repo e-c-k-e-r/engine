@@ -1,4 +1,6 @@
 #include <uf/config.h>
+#include <uf/engine/asset/asset.h>
+#include <uf/utils/singletons/pre_main.h>
 #if UF_USE_GLTF
 #define TINYGLTF_IMPLEMENTATION
 
@@ -241,6 +243,47 @@ namespace {
 		if ( ext::json::isArray( colliders ) || ext::json::isArray( chains ) ) uf::graph::metadataChanged( graph );
 	}
 
+	// an image of the file as the engine's: four channels, flipped as the graph says
+	void toImage( const tinygltf::Image& i, uf::Image& image, bool flip ) {
+		if ( i.component == 4 ) {
+			image.loadFromBuffer( &i.image[0], {i.width, i.height}, 8, i.component, flip );
+			return;
+		}
+		const uint8_t* buffer = &i.image[0];
+		pod::Image::container_t pixels;
+		size_t len = i.width * i.height;
+		pixels.resize(len * 4);
+		for ( auto p = 0; p < len; ++p ) {
+			if ( i.component == 1 ) {
+				pixels[p * 4 + 0] = buffer[p]; // R
+				pixels[p * 4 + 1] = buffer[p]; // G
+				pixels[p * 4 + 2] = buffer[p]; // B
+				pixels[p * 4 + 3] = 255; // A
+			} else if ( i.component == 2 ) {
+				pixels[p * 4 + 0] = buffer[p * 2 + 0];			   // R
+				pixels[p * 4 + 1] = buffer[p * 2 + 0];			   // G
+				pixels[p * 4 + 2] = buffer[p * 2 + 0];			   // B
+				pixels[p * 4 + 3] = buffer[p * 2 + 1]; // A
+			} else if ( i.component == 3 ) {
+				pixels[p * 4 + 0] = buffer[p * 3 + 0]; // R
+				pixels[p * 4 + 1] = buffer[p * 3 + 1]; // G
+				pixels[p * 4 + 2] = buffer[p * 3 + 2]; // B
+				pixels[p * 4 + 3] = 255;			   // A
+			}
+		}
+		image.loadFromBuffer( &pixels[0], { i.width, i.height }, 8, 4, flip );
+	}
+	// the file's model (a .glb's binary, a .gltf's text)
+	bool openModel( tinygltf::Model& model, const uf::stl::string& filename ) { // (not `open`: MinGW declares the C library's in the global namespace, which `::open` finds first)
+		tinygltf::TinyGLTF loader;
+		uf::stl::string warn, err;
+		const bool ret = uf::io::extension( filename ) == "glb" ? loader.LoadBinaryFromFile(&model, &err, &warn, uf::vfs::resolveBase(filename)) : loader.LoadASCIIFromFile(&model, &err, &warn, uf::vfs::resolveBase(filename));
+		if ( !warn.empty() ) UF_MSG_WARNING("glTF warning: {}", warn);
+		if ( !err.empty() ) UF_MSG_ERROR("glTF error: {}", err);
+		if ( !ret ) UF_MSG_ERROR("glTF error: failed to parse file: {}", filename);
+		return ret;
+	}
+
 	pod::Vector3f computeTangent( const pod::Vector3f& normal ) {
 		pod::Vector3f up = ( std::fabs(normal.y) < 0.999f ) ? pod::Vector3f{0,1,0} : pod::Vector3f{1,0,0}; // pick a vector not parallel to normal
 		pod::Vector3f tangent = uf::vector::normalize( uf::vector::cross( up, normal ) );
@@ -255,27 +298,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 	}
 
 	tinygltf::Model model;
-	tinygltf::TinyGLTF loader;
-
-	uf::stl::string warn, err;
-	//bool ret = extension == "glb" ? loader.LoadBinaryFromFile(&model, &err, &warn, filename) : loader.LoadASCIIFromFile(&model, &err, &warn, filename);
-
-	bool ret = false;
-	if ( extension == "glb" ) {
-	//	uf::stl::vector<uint8_t> buffer;
-	//	if ( !uf::io::readAsBuffer( buffer, filename ) ) return;
-	//	ret = loader.LoadBinaryFromMemory(&model, &err, &warn, buffer.data(), buffer.size());
-		ret = loader.LoadBinaryFromFile(&model, &err, &warn, uf::vfs::resolveBase(filename));
-	} else {
-		// crunge
-		ret = loader.LoadASCIIFromFile(&model, &err, &warn, uf::vfs::resolveBase(filename));
-	}
-
-	if ( !warn.empty() ) UF_MSG_WARNING("glTF warning: {}", warn);
-	if ( !err.empty() ) UF_MSG_ERROR("glTF error: {}", err);
-	if ( !ret ) { UF_MSG_ERROR("glTF error: failed to parse file: {}", filename);
-		return;
-	}
+	if ( !::openModel( model, filename ) ) return;
 
 	uf::graph::preprocess( graph, metadata, filename );
 	auto& storage = uf::graph::getStorage( graph );
@@ -296,33 +319,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 				UF_MSG_DEBUG_IN(Asset, "Image: {}", i.name );
 			}
 
-			if ( i.component == 4 ) {
-				image.loadFromBuffer( &i.image[0], {i.width, i.height}, 8, i.component, graph.metadata["renderer"]["flip textures"].as<bool>(true) );
-			} else {
-				const uint8_t* buffer = &i.image[0];
-				pod::Image::container_t pixels;
-				size_t len = i.width * i.height;
-				pixels.resize(len * 4);
-				for ( auto p = 0; p < len; ++p ) {
-					if ( i.component == 1 ) {
-						pixels[p * 4 + 0] = buffer[p]; // R
-						pixels[p * 4 + 1] = buffer[p]; // G
-						pixels[p * 4 + 2] = buffer[p]; // B
-						pixels[p * 4 + 3] = 255; // A
-					} else if ( i.component == 2 ) {
-						pixels[p * 4 + 0] = buffer[p * 2 + 0];			   // R
-						pixels[p * 4 + 1] = buffer[p * 2 + 0];			   // G
-						pixels[p * 4 + 2] = buffer[p * 2 + 0];			   // B
-						pixels[p * 4 + 3] = buffer[p * 2 + 1]; // A
-					} else if ( i.component == 3 ) {
-						pixels[p * 4 + 0] = buffer[p * 3 + 0]; // R
-						pixels[p * 4 + 1] = buffer[p * 3 + 1]; // G
-						pixels[p * 4 + 2] = buffer[p * 3 + 2]; // B
-						pixels[p * 4 + 3] = 255;			   // A
-					}
-				}
-				image.loadFromBuffer( &pixels[0], { i.width, i.height }, 8, 4, graph.metadata["renderer"]["flip textures"].as<bool>(true) );
-			}
+			::toImage( i, image, graph.metadata["renderer"]["flip textures"].as<bool>(true) );
 		}
 	}
 	// load samplers
@@ -649,4 +646,21 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 
 	uf::graph::postprocess( graph );
 }
+// read as a graph by uf::graph::load and the asset system
+static uf::StaticInitialization gltfGraphReader( []{ uf::graph::registerReader( { "glb", "gltf" }, []( pod::Graph& graph, const uf::stl::string& filename, const uf::Serializer& metadata ) { ext::gltf::load( graph, filename, metadata ); } ); } );
+// an image alone (uf::asset::load<uf::Image>): `model.glb#image/<index or name>`, flipped as a graph's are unless `#image/<n>/unflipped` (registered after the reader: a model is a graph when not asked as an image)
+static uf::StaticInitialization gltfImageLoader( []{
+	uf::asset::registerLoader<uf::Image>( uf::asset::Type::IMAGE, { "glb", "gltf" }, []( uf::Image& image, uf::asset::Payload& payload ) {
+		const auto parts = uf::string::split( payload.selector, "/" );
+		if ( parts.size() < 2 || parts[0] != "image" ) return false;
+		tinygltf::Model model;
+		if ( !::openModel( model, payload.filename ) ) return false;
+		int index = -1;
+		for ( size_t n = 0; n < model.images.size() && index < 0; ++n ) if ( model.images[n].name == parts[1] ) index = (int) n;
+		if ( index < 0 && !parts[1].empty() && std::all_of( parts[1].begin(), parts[1].end(), ::isdigit ) ) index = std::stoi( parts[1] );
+		if ( index < 0 || index >= (int) model.images.size() || model.images[index].image.empty() ) return false;
+		::toImage( model.images[index], image, !( parts.size() > 2 && parts[2] == "unflipped" ) );
+		return true;
+	} );
+} );
 #endif

@@ -1,4 +1,5 @@
 #include <uf/engine/procgen/sky.h>
+#include <uf/utils/singletons/pre_main.h>
 #include <uf/engine/procgen/town_graph.h>
 #include <uf/utils/mesh/mesh.h>
 #include <uf/utils/io/iostream.h>
@@ -408,3 +409,5 @@ void uf::procgen::loadTown( pod::Graph& graph, const uf::stl::string& filename, 
 	{ auto& first = graph.metadata["town"]["houses"][0]; UF_MSG_INFO( "Town: the first house is at {} {} {}, its door a little way out from it at {} {} {}", first["position"][0].as<float>(), first["position"][1].as<float>(), first["position"][2].as<float>(), first["door"][0].as<float>(), first["door"][1].as<float>(), first["door"][2].as<float>() ); }
 	uf::graph::postprocess( graph );
 }
+// read as a graph by uf::graph::load and the asset system
+static uf::StaticInitialization townGraphReader( []{ uf::graph::registerReader( { "town" }, uf::procgen::loadTown ); } );

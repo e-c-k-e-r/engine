@@ -228,40 +228,127 @@ void uf::asset::stream( uf::asset::Stream::container_t& container, const uf::stl
 	container[filename].emplace_back(uf::asset::Stream{ offset, length, chunkSize, callback });
 }
 
+// the loaders: by a file's name, else its extension
+namespace {
+	uf::stl::unordered_map<uf::stl::string, uf::stl::vector<uf::asset::Loader>>& loaders() { // (by key: the kinds it reads as, the first what it is)
+		static uf::stl::unordered_map<uf::stl::string, uf::stl::vector<uf::asset::Loader>> map;
+		return map;
+	}
+	const uf::stl::vector<uf::asset::Loader>* loadersOf( const uf::stl::string& filename ) {
+		const uf::stl::string basename = uf::string::lowercase( uf::string::replace( uf::io::filename( filename ), "/.(?:gz|lz4?)$/", "" ) );
+		if ( auto it = ::loaders().find( basename ); it != ::loaders().end() ) return &it->second;
+		const uf::stl::string extension = uf::string::lowercase( uf::io::extension( filename, -1 ) );
+		if ( auto it = ::loaders().find( extension ); it != ::loaders().end() ) return &it->second;
+		return NULL;
+	}
+	uf::stl::vector<uf::stl::string>& loaderOrder() { // (registered first is the first of its kind)
+		static uf::stl::vector<uf::stl::string> order;
+		return order;
+	}
+}
+bool uf::asset::registerLoader( const uf::stl::vector<uf::stl::string>& keys, const uf::asset::Loader& loader ) {
+	for ( auto& key : keys ) {
+		const auto k = uf::string::lowercase( key );
+		if ( ::loaders().count( k ) == 0 ) ::loaderOrder().emplace_back( k );
+		auto& list = ::loaders()[k];
+		auto it = std::find_if( list.begin(), list.end(), [&]( const uf::asset::Loader& l ) { return l.kind == loader.kind; } );
+		if ( it != list.end() ) *it = loader; // (the same kind again: the later one)
+		else list.emplace_back( loader );
+	}
+	return true;
+}
+const uf::asset::Loader* uf::asset::loaderOf( const uf::stl::string& filename ) {
+	const auto* list = ::loadersOf( filename );
+	return list && !list->empty() ? &list->front() : NULL;
+}
+const uf::asset::Loader* uf::asset::loaderOf( const uf::stl::string& filename, TYPE_HASH_T kind ) {
+	if ( const auto* list = ::loadersOf( filename ) ) for ( auto& loader : *list ) if ( loader.kind == kind ) return &loader;
+	return NULL;
+}
+bool uf::asset::exists( const uf::stl::string& filename ) { return uf::io::exists( filename ); }
+const uf::asset::Loader* uf::asset::loaderOf( uf::asset::Type type ) {
+	if ( type == uf::asset::Type::UNKNOWN ) return NULL;
+	for ( auto& key : ::loaderOrder() ) for ( auto& loader : ::loaders()[key] ) if ( loader.type == type ) return &loader;
+	return NULL;
+}
+
+// the core's: images, sounds, data, scripts (graphs: uf::graph::registerReader, each importer its own)
+static uf::StaticInitialization assetCoreLoaders( []{
+	uf::asset::registerLoader<uf::Image>( uf::asset::Type::IMAGE, { "jpg", "jpeg", "png", "dtex" }, []( uf::Image& asset, uf::asset::Payload& payload ) {
+		const uf::stl::string& filename = payload.filename;
+		[[maybe_unused]] const uf::stl::string extension = uf::string::lowercase( uf::io::extension( filename, -1 ) );
+		asset.open(filename);
+
+	#if UF_USE_DC_TEXCONV
+		uf::stl::string target = "dtex";
+	#if !UF_CONVERSION_TO_CACHE
+		uf::stl::string output = uf::io::replace_extension( filename, target );
+		if ( !uf::vfs::isPhysical( filename ) ) output = "cache://" + output;
+	#else
+		uf::stl::string output = "cache://" + uf::io::replace_extension( filename, target );
+	#endif
+		bool stale = uf::io::exists( output ) ? uf::io::mtime( filename ) > uf::io::mtime( output ) : true;
+		if ( extension != target && stale ) {
+			UF_MSG_DEBUG_IN(Asset, "Converting image: {} => {}", filename, output );
+			pod::Vector2ui size = { 64, 64 };
+			uf::stl::string filter = "linear";
+			uf::stl::string format = "auto";
+			size = uf::vector::clamp( size, pod::Vector2ui{ 4, 4 }, asset.getDimensions() );
+
+			auto img = asset.scale( size, filter );
+			auto dtex = ext::texconv::convert( img, format );
+			ext::texconv::save( dtex, output );
+		}
+	#endif
+		return true;
+	} );
+	uf::asset::registerLoader<pod::AudioClip>( uf::asset::Type::AUDIO, { "ogg", "wav", "adp" }, []( pod::AudioClip& asset, uf::asset::Payload& payload ) {
+		const uf::stl::string& filename = payload.filename;
+		[[maybe_unused]] const uf::stl::string extension = uf::string::lowercase( uf::io::extension( filename, -1 ) );
+		asset.streamed = payload.metadata["streamed"].as<bool>( asset.streamed );
+		uf::audio::load(asset, filename);
+
+	#if UF_USE_ADP_ENCODER
+		uf::stl::string target = "adp";
+	#if !UF_CONVERSION_TO_CACHE
+		uf::stl::string output = uf::io::replace_extension( filename, target );
+		if ( !uf::vfs::isPhysical( filename ) ) output = "cache://" + output;
+	#else
+		uf::stl::string output = "cache://" + uf::io::replace_extension( filename, target );
+	#endif
+		bool stale = uf::io::exists( output ) ? uf::io::mtime( filename ) > uf::io::mtime( output ) : true;
+		if ( extension != target && stale ) {
+			pod::PCM pcm;
+			uf::stl::vector<uint8_t> encoded;
+			if ( uf::audio::decode( filename, pcm ) ) {
+				encoded = uf::audio::encode( target, pcm );
+			}				
+			if ( !encoded.empty() ) {
+				UF_MSG_DEBUG_IN(Asset, "Converting audio: {} => {}", filename, output);
+				uf::io::write( output, encoded.data(), encoded.size() );
+			}
+		}
+	#endif
+		return true;
+	} );
+	uf::asset::registerLoader<uf::Serializer>( uf::asset::Type::JSON, { "json", "bson", "cbor", "msgpack", "ubjson", "bjdata", "toml" }, []( uf::Serializer& asset, uf::asset::Payload& payload ) {
+		asset.readFromFile( payload.filename );
+		return true;
+	} );
+#if UF_USE_LUA
+	uf::asset::registerLoader<pod::LuaScript>( uf::asset::Type::LUA, { "lua" }, []( pod::LuaScript& asset, uf::asset::Payload& payload ) {
+		// its environment is made where it is run (the Lua state is the main thread's, and this may be the async thread)
+		asset.file = payload.filename;
+		return true;
+	} );
+#endif
+} );
+
 uf::asset::Payload uf::asset::resolveToPayload( const uf::stl::string& uri, const uf::stl::string& mime ) {
 	uf::stl::string extension = uf::string::lowercase( uf::io::extension( uri, -1 ) );
 	uf::stl::string basename = uf::string::lowercase( uf::string::replace( uf::io::filename( uri ), "/.(?:gz|lz4?)$/", "" ) );
 	uf::asset::Payload payload;
 
-	static uf::stl::unordered_map<uf::stl::string,uf::asset::Type> typemap = {
-		{ "jpg", 	uf::asset::Type::IMAGE },
-		{ "jpeg", 	uf::asset::Type::IMAGE },
-		{ "png", 	uf::asset::Type::IMAGE },
-		{ "dtex", 	uf::asset::Type::IMAGE },
-		
-		{ "ogg", 	uf::asset::Type::AUDIO },
-		{ "wav", 	uf::asset::Type::AUDIO },
-		{ "adp", 	uf::asset::Type::AUDIO },
-
-		{ "json", 	uf::asset::Type::JSON },
-		{ "bson", 	uf::asset::Type::JSON },
-		{ "cbor", 	uf::asset::Type::JSON },
-		{ "msgpack",uf::asset::Type::JSON },
-		{ "ubjson", uf::asset::Type::JSON },
-		{ "bjdata", uf::asset::Type::JSON },
-		{ "toml", uf::asset::Type::JSON },
-
-		{ "lua", 	uf::asset::Type::LUA },
-		
-	#if UF_USE_GLTF
-		{ "glb",  	uf::asset::Type::GRAPH },
-		{ "gltf", 	uf::asset::Type::GRAPH },
-	#endif
-		{ "bsp",  	uf::asset::Type::GRAPH },
-		{ "mdl",  	uf::asset::Type::GRAPH },
-		{ "mis",  	uf::asset::Type::GRAPH },
-		{ "town", 	uf::asset::Type::GRAPH },
-	};
 
 	payload.filename = uri;
 	payload.uri = uri;
@@ -271,14 +358,7 @@ uf::asset::Payload uf::asset::resolveToPayload( const uf::stl::string& uri, cons
 		payload.filename = uf::Serializer::resolveFilename( payload.filename );
 	}
 
-	if ( typemap.count( extension ) == 1 ) payload.type = typemap[extension];
-	if ( basename == "graph.json" ) payload.type = uf::asset::Type::GRAPH;
-	else if ( basename == "graph.bson" ) payload.type = uf::asset::Type::GRAPH;
-	else if ( basename == "graph.cbor" ) payload.type = uf::asset::Type::GRAPH;
-	else if ( basename == "graph.msgpack" ) payload.type = uf::asset::Type::GRAPH;
-	else if ( basename == "graph.ubjson" ) payload.type = uf::asset::Type::GRAPH;
-	else if ( basename == "graph.bjdata" ) payload.type = uf::asset::Type::GRAPH;
-	else if ( basename == "graph.toml" ) payload.type = uf::asset::Type::GRAPH;
+	if ( const auto* loader = uf::asset::loaderOf( uri ) ) payload.type = loader->type;
 
 	return payload;
 }
@@ -349,95 +429,11 @@ uf::stl::string uf::asset::load( uf::asset::Payload& payload ) {
 		return "";
 	}
 
-	#define UF_ASSET_REGISTER(type)\
-		type& asset = payload.asComponent && payload.object.pointer ? payload.object.pointer->getComponent<type>() : uf::asset::get<type>( payload );
-
-	//	if ( uf::asset::has( filename ) ) return filename;
-	//	if ( uf::asset::has( payload.filename ) ) return filename;
-
-	switch ( payload.type ) {
-		case uf::asset::Type::IMAGE: {
-			UF_ASSET_REGISTER(uf::Image)
-			asset.open(filename);
-	
-		#if UF_USE_DC_TEXCONV
-			uf::stl::string target = "dtex";
-		#if !UF_CONVERSION_TO_CACHE
-			uf::stl::string output = uf::io::replace_extension( filename, target );
-			if ( !uf::vfs::isPhysical( filename ) ) output = "cache://" + output;
-		#else
-			uf::stl::string output = "cache://" + uf::io::replace_extension( filename, target );
-		#endif
-			bool stale = uf::io::exists( output ) ? uf::io::mtime( filename ) > uf::io::mtime( output ) : true;
-			if ( extension != target && stale ) {
-				UF_MSG_DEBUG_IN(Asset, "Converting image: {} => {}", filename, output );
-				pod::Vector2ui size = { 64, 64 };
-				uf::stl::string filter = "linear";
-				uf::stl::string format = "auto";
-				size = uf::vector::clamp( size, pod::Vector2ui{ 4, 4 }, asset.getDimensions() );
-
-				auto img = asset.scale( size, filter );
-				auto dtex = ext::texconv::convert( img, format );
-				ext::texconv::save( dtex, output );
-			}
-		#endif
-		} break;
-		case uf::asset::Type::AUDIO: {
-			UF_ASSET_REGISTER(pod::AudioClip)
-			asset.streamed = payload.metadata["streamed"].as<bool>( asset.streamed );
-			uf::audio::load(asset, filename);
-
-		#if UF_USE_ADP_ENCODER
-			uf::stl::string target = "adp";
-		#if !UF_CONVERSION_TO_CACHE
-			uf::stl::string output = uf::io::replace_extension( filename, target );
-			if ( !uf::vfs::isPhysical( filename ) ) output = "cache://" + output;
-		#else
-			uf::stl::string output = "cache://" + uf::io::replace_extension( filename, target );
-		#endif
-			bool stale = uf::io::exists( output ) ? uf::io::mtime( filename ) > uf::io::mtime( output ) : true;
-			if ( extension != target && stale ) {
-				pod::PCM pcm;
-				uf::stl::vector<uint8_t> encoded;
-				if ( uf::audio::decode( filename, pcm ) ) {
-					encoded = uf::audio::encode( target, pcm );
-				}				
-				if ( !encoded.empty() ) {
-					UF_MSG_DEBUG_IN(Asset, "Converting audio: {} => {}", filename, output);
-					uf::io::write( output, encoded.data(), encoded.size() );
-				}
-			}
-		#endif
-		} break;
-		case uf::asset::Type::JSON: {
-			UF_ASSET_REGISTER(uf::Serializer)
-			asset.readFromFile(filename);
-		} break;
-	#if UF_USE_LUA
-		case uf::asset::Type::LUA: {
-			UF_ASSET_REGISTER(pod::LuaScript)
-			// its environment is made where it is run (the Lua state is the main thread's, and this may be the async thread)
-			asset.file = filename;
-		} break;
-	#endif
-		case uf::asset::Type::GRAPH: {
-			UF_ASSET_REGISTER(pod::Graph)
-
-			// pre-bind root to object
-
-			uf::graph::load( asset, filename, payload.metadata );
-			uf::graph::process( asset );
-
-		#if !UF_ENV_DREAMCAST
-			if ( asset.metadata["debug"]["print"]["stats"].as<bool>() ) UF_MSG_INFO("{}", uf::graph::stats( asset ));
-			if ( asset.metadata["debug"]["print"]["tree"].as<bool>() ) UF_MSG_INFO("{}", uf::graph::print( asset ));
-		#endif
-			//if ( !asset.metadata["debug"]["no cleanup"].as<bool>() ) uf::graph::cleanup( asset );
-		} break;
-		default: {
-			UF_MSG_ERROR("Failed to parse {}: unimplemented extension: {}", filename, extension );
-		}
-	}
+	// what reads it: by its name or extension, else (a payload that says what it is) the first of its kind
+	const auto* loader = uf::asset::loaderOf( filename );
+	if ( !loader || ( payload.type != uf::asset::Type::UNKNOWN && loader->type != payload.type ) ) loader = uf::asset::loaderOf( payload.type );
+	if ( !loader ) { UF_MSG_ERROR("Failed to parse {}: unimplemented extension: {}", filename, extension ); }
+	else loader->load( payload );
 
 #if UF_ENV_DREAMCAST
 	UF_MSG_DEBUG_IN(Asset, "Loaded {}", filename);

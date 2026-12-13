@@ -24,6 +24,7 @@ namespace uf {
 			uf::stl::string mime = "";
 			uf::stl::string hash = "";
 			uf::stl::string uri = "";
+			uf::stl::string selector = ""; // what of the file it is (`uri#selector`: a part an importer reads alone), "": all of it
 
 			bool initialize = true;
 			bool async = true;

@@ -1,4 +1,7 @@
 #if UF_USE_LGS
+#include <uf/engine/asset/asset.h>
+#include <uf/utils/singletons/pre_main.h>
+#include <uf/utils/image/image.h>
 #include <uf/ext/lgs/common.h>
 #include <uf/ext/lgs/pcx.h>
 
@@ -95,4 +98,14 @@ bool ext::lgs::loadPcx( pod::Image& image, const uf::stl::vector<uint8_t>& buffe
 	image.bpp = 32;
 	return true;
 }
+
+// read alone (uf::asset::load<uf::Image>): with a family's palette when asked for (`file.pcx#<family>`), else its own
+static uf::StaticInitialization lgsImageLoaders( []{
+	uf::asset::registerLoader<uf::Image>( uf::asset::Type::IMAGE, { "pcx" }, []( uf::Image& image, uf::asset::Payload& payload ) {
+		uf::stl::vector<uint8_t> buffer, palette;
+		if ( !uf::io::readAsBuffer( buffer, payload.filename ) ) return false;
+		if ( !payload.selector.empty() ) ext::lgs::loadPalette( payload.selector, palette );
+		return ext::lgs::loadPcx( image, buffer, palette.empty() ? NULL : palette.data() );
+	} );
+} );
 #endif

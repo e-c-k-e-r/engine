@@ -108,6 +108,45 @@ namespace uf {
 			uf::asset::map[url] = uf::pointeredUserdata::create<T>( copy );
 			return uf::asset::get<T>( url );
 		}
+
+		// what reads a kind of file into a T, by its name ("graph.json") or its extension ("png"): the core's and each importer's, registered at static initialization
+		struct UF_API Loader {
+			uf::asset::Type type = uf::asset::Type::UNKNOWN;
+			TYPE_HASH_T kind = {}; // the T
+			std::function<bool( uf::asset::Payload& )> load; // into what the payload is for: its object's component, else the map's entry under its filename
+		};
+		bool UF_API registerLoader( const uf::stl::vector<uf::stl::string>& keys, const uf::asset::Loader& ); // (a key reads as more than one kind: the first registered is what it is, when not asked as a kind)
+		const uf::asset::Loader* UF_API loaderOf( const uf::stl::string& filename ); // NULL: none
+		const uf::asset::Loader* UF_API loaderOf( const uf::stl::string& filename, TYPE_HASH_T kind ); // the one that reads it as that kind
+		const uf::asset::Loader* UF_API loaderOf( uf::asset::Type ); // the first of that kind
+		bool UF_API exists( const uf::stl::string& filename ); // (what the front door asks before it reads: a file that is not there is none, not an assertion)
+		template<typename T>
+		bool registerLoader( uf::asset::Type type, const uf::stl::vector<uf::stl::string>& keys, std::function<bool( T&, uf::asset::Payload& )> load ) {
+			return uf::asset::registerLoader( keys, uf::asset::Loader{ type, TYPE_HASH(T), [load]( uf::asset::Payload& payload ) {
+				// (a part of a file is the map's under its whole URI, `file#selector`)
+				T& asset = payload.asComponent && payload.object.pointer ? payload.object.pointer->getComponent<T>() : uf::asset::get<T>( payload.selector.empty() ? payload.filename : payload.filename + "#" + payload.selector );
+				return load( asset, payload );
+			} } );
+		}
+
+		// the front door: what `uri` is, read as a T now (once: what the map has under it is given again); NULL: no loader reads it as a T, or it failed
+		// `file#selector` is a part of a file its importer reads alone (a Source material's albedo, a model's image...)
+		template<typename T>
+		T* load( const uf::stl::string& uri, const uf::Serializer& metadata = {} ) {
+			const size_t hash = uri.find( '#' );
+			auto payload = uf::asset::resolveToPayload( hash == uf::stl::string::npos ? uri : uri.substr( 0, hash ) );
+			if ( hash != uf::stl::string::npos ) payload.selector = uri.substr( hash + 1 );
+			const auto* loader = uf::asset::loaderOf( payload.filename, TYPE_HASH(T) );
+			if ( !loader ) return NULL;
+			const uf::stl::string key = payload.selector.empty() ? payload.filename : payload.filename + "#" + payload.selector;
+			if ( uf::asset::has( key ) ) return &uf::asset::get<T>( key );
+			if ( !uf::asset::exists( payload.filename ) ) return NULL;
+			payload.type = loader->type;
+			payload.metadata = metadata;
+			payload.async = false;
+			if ( !loader->load( payload ) ) { uf::asset::remove( key ); return NULL; }
+			return &uf::asset::get<T>( key );
+		}
 	}
 }
 
