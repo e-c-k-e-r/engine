@@ -197,6 +197,7 @@ void ext::vulkan::initializeOverlay() {
 	ext::vulkan::addRenderMode( &renderMode, "Gui" );
 }
 void ext::vulkan::destroyOverlay() {
+	ext::vulkan::tickImmediates( true );
 	delete ::immediate; ::immediate = NULL;
 	::drawnVertices.clear(); ::drawnIndices.clear(); ::bound.clear(); ::mesh.clear();
 	for ( auto& batch : ::worldBatches ) batch = WorldBatch{}; // (their graphics are the scene's)
@@ -298,7 +299,9 @@ void ext::vulkan::worldText( const uf::renderer::WorldText& frame ) {
 	}
 
 	auto& scene = uf::scene::getCurrentScene();
-	auto& graphics = scene.getComponent<ext::vulkan::Graphics>();
+	auto* held = ext::vulkan::immediatesOf( uf::graph::getStorage( scene ).scene );
+	if ( !held ) return;
+	auto& graphics = *held;
 	for ( size_t index = 0; index < 4; ++index ) {
 		auto& batch = ::worldBatches[index];
 		if ( vertices[index].empty() && !batch.drawn ) continue;
@@ -352,7 +355,9 @@ void ext::vulkan::worldText( const uf::renderer::WorldText& frame ) {
 void ext::vulkan::debug( const uf::renderer::Debug& frame ) {
 	if ( uf::scene::scenes.empty() ) return;
 	auto& scene = uf::scene::getCurrentScene();
-	auto& graphics = scene.getComponent<ext::vulkan::Graphics>();
+	auto* held = ext::vulkan::immediatesOf( uf::graph::getStorage( scene ).scene );
+	if ( !held ) return;
+	auto& graphics = *held;
 
 	if ( !( frame.lines.empty() && ::debugLinesNone ) ) {
 		::debugLinesNone = frame.lines.empty();
@@ -445,4 +450,31 @@ void ext::vulkan::debug( const uf::renderer::Debug& frame ) {
 		}
 	}
 }
+// the world text's and the debug's graphics: the backend's, a set for each scene whose camera they read; a scene let go of takes its set with it, a few ticks on (frames in flight)
+namespace {
+	uf::stl::unordered_map<uf::renderer::SceneId, ext::vulkan::Graphics> immediates;
+	struct Gone { ext::vulkan::Graphics graphics; uint8_t ticks = 8; };
+	uf::stl::vector<Gone> gone;
+}
+ext::vulkan::Graphics* ext::vulkan::immediatesOf( uf::renderer::SceneId scene ) { return scene ? &::immediates[scene] : NULL; }
+void ext::vulkan::immediateGraphics( uf::stl::vector<ext::vulkan::Graphic*>& out, bool initialized ) {
+	for ( auto& [ scene, graphics ] : ::immediates ) {
+		if ( !ext::vulkan::sceneLive( scene ) ) continue;
+		for ( auto& [ _, graphic ] : graphics ) if ( graphic.initialized == initialized && graphic.process ) out.emplace_back( &graphic );
+	}
+}
+void ext::vulkan::tickImmediates( bool all ) {
+	for ( auto it = ::immediates.begin(); it != ::immediates.end(); ) {
+		if ( !all && ext::vulkan::sceneLive( it->first ) ) { ++it; continue; }
+		::gone.emplace_back( Gone{ std::move( it->second ) } );
+		it = ::immediates.erase( it );
+	}
+	for ( size_t i = 0; i < ::gone.size(); ) {
+		auto& g = ::gone[i];
+		if ( !all && g.ticks-- > 0 ) { ++i; continue; }
+		for ( auto& [ _, graphic ] : g.graphics ) graphic.destroy();
+		g = std::move( ::gone.back() ); ::gone.pop_back();
+	}
+}
+
 #endif

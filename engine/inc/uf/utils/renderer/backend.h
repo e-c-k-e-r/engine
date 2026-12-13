@@ -254,6 +254,8 @@ namespace uf {
 			void (*destroy)() = NULL;
 			uf::Image (*screenshot)( Capture ) = NULL; // empty when nothing capturable is drawn
 			uf::stl::string (*describe)() = NULL; // its passes and state, for the console
+			bool (*lost)() = NULL; // its device was lost (or hung): it draws nothing until it is made again (the engine restarts it)
+			void (*lose)() = NULL; // as if its device were lost, to try the recovery (the console's `renderer lose`)
 			Caps caps = {};
 
 			// textures
@@ -309,6 +311,9 @@ namespace uf {
 		extern UF_API spec::uni::Window* window; // what it draws to (the client's; a null window when headless), taken at initialize
 		bool UF_API registerBackend( const Backend& );
 		bool UF_API select( const uf::stl::string& name ); // the registered one of that name is the one in use; false: none is (it stays)
+		// asks for the renderer to be made again at the next frame's start (named: that one instead, a swap); the engine does it (uf::tick)
+		void UF_API restart( const uf::stl::string& name = "" );
+		bool UF_API restartAsked( uf::stl::string& name ); // and forgets it: true once for each ask
 
 		inline void configure( ext::json::Value& json ) { backend->configure( json ); }
 		inline void initialize() { backend->initialize(); }
@@ -318,6 +323,8 @@ namespace uf {
 		inline void flush() { backend->flush(); }
 		inline void destroy() { backend->destroy(); }
 		inline uf::Image screenshot( Capture capture = Capture::SCENE ) { return backend->screenshot( capture ); }
+		inline bool lost() { return backend->lost && backend->lost(); }
+		inline bool lose() { if ( !backend->lose ) return false; backend->lose(); return true; }
 		inline uf::stl::string describe() { return backend->describe ? backend->describe() : uf::stl::string(); }
 		inline const Caps& caps() { return backend->caps; }
 

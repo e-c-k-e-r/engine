@@ -70,6 +70,9 @@ namespace ext {
 		void UF_API setVisible( uf::renderer::DrawableId, bool );
 		void UF_API drawableGraphics( uf::stl::vector<ext::vulkan::Graphic*>&, bool initialized = true, uf::renderer::SceneId scene = 0 ); // (what the render modes record, with the entities' own graphics; of one scene, or all)
 		void UF_API tickDrawables( bool all = false ); // binds again what a remade array has, destroys the ones given up a while ago (all: every one, at the end)
+		Graphics* UF_API immediatesOf( uf::renderer::SceneId scene ); // the world text's and the debug's graphics of a scene (made as asked for), NULL: no scene
+		void UF_API immediateGraphics( uf::stl::vector<ext::vulkan::Graphic*>&, bool initialized = true ); // (what the render modes record, with the drawables)
+		void UF_API tickImmediates( bool all = false ); // a set of a scene let go of is destroyed a few ticks on (all: every one, at the end)
 		void UF_API rebindDrawables( uf::renderer::SceneId ); // (a scene's, bound again: what they bake into changed)
 		void UF_API releaseRenderModeDrawables( const uf::stl::string& name ); // (every drawable's pipelines and sets for a render mode that is gone)
 

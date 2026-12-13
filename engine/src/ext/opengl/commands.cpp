@@ -346,6 +346,7 @@ void ext::opengl::CommandBuffer::record( const InfoVariant::function_t& lambda )
 void ext::opengl::CommandBuffer::record( const CommandBuffer& commandBuffer ) {
 	infos.insert( infos.end(), commandBuffer.infos.begin(), commandBuffer.infos.end() );
 }
+void ext::opengl::CommandBuffer::forgetState() { ::shadowState = {}; }
 void ext::opengl::CommandBuffer::submit() {
 	if ( infos.empty() ) return;
 	mutex->lock();

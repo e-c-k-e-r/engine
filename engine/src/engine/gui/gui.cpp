@@ -363,6 +363,11 @@ void uf::gui::image( const pod::Vector4f& box, const uf::stl::string& filename, 
 	}
 	::frame.emplace_back( item );
 }
+void uf::gui::lost() {
+	std::lock_guard<std::mutex> lock( ::mutex );
+	::glyphs = 0;
+	for ( auto& [ _, p ] : ::pictures ) { p.texture = 0; if ( p.given.getPixels().empty() ) p.tried = false; }
+}
 pod::Vector2f uf::gui::imageSize( const uf::stl::string& filename ) {
 	const auto* p = ::picture( filename );
 	return p ? p->size : pod::Vector2f{};

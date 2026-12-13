@@ -211,7 +211,7 @@ namespace {
 		if ( !d.draws || !ext::vulkan::settings::invariant::deviceAddressing || !mesh.indirect.count ) return;
 		pod::Instance::Addresses addresses;
 		if ( mesh.vertex.count ) for ( auto& attribute : graphic.descriptor.inputs.vertex.attributes ) {
-			if ( attribute.buffer < 0 ) continue;
+			if ( attribute.buffer < 0 || !graphic.buffers.at( attribute.buffer ).buffer ) continue; // (none made: nothing in it)
 			const auto address = graphic.buffers.at( attribute.buffer ).getAddress();
 			if ( attribute.descriptor.name == "position" ) addresses.position = address;
 			else if ( attribute.descriptor.name == "uv" ) addresses.uv = address;
@@ -222,7 +222,7 @@ namespace {
 			else if ( attribute.descriptor.name == "joints" ) addresses.joints = address;
 			else if ( attribute.descriptor.name == "weights" ) addresses.weights = address;
 		}
-		if ( mesh.index.count ) addresses.index = graphic.buffers.at( graphic.descriptor.inputs.index.attributes.front().buffer ).getAddress();
+		if ( mesh.index.count && graphic.buffers.at( graphic.descriptor.inputs.index.attributes.front().buffer ).buffer ) addresses.index = graphic.buffers.at( graphic.descriptor.inputs.index.attributes.front().buffer ).getAddress();
 		addresses.indirect = graphic.buffers.at( graphic.descriptor.inputs.indirect.attributes.front().buffer ).getAddress();
 		auto& draws = *d.draws;
 		for ( size_t drawID = 0; drawID < mesh.indirect.count && drawID < draws.size(); ++drawID ) {

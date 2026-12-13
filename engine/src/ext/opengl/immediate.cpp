@@ -173,6 +173,7 @@ void ext::opengl::initializeOverlay() {
 	ext::opengl::addRenderMode( &renderMode, "Gui" );
 }
 void ext::opengl::destroyOverlay() {
+	ext::opengl::tickImmediates( true );
 	if ( ::overlaid ) ::commands.destroy();
 	::overlaid = false; ::flatVertices.clear(); ::flatIndices.clear();
 	if ( ::worldOverlaid ) ::worldCommands.destroy();
@@ -332,7 +333,9 @@ void ext::opengl::worldText( const uf::renderer::WorldText& frame ) {
 void ext::opengl::debug( const uf::renderer::Debug& frame ) {
 	if ( uf::scene::scenes.empty() ) return;
 	auto& scene = uf::scene::getCurrentScene();
-	auto& graphics = scene.getComponent<ext::opengl::Graphics>();
+	auto* held = ext::opengl::immediatesOf( uf::graph::getStorage( scene ).scene );
+	if ( !held ) return;
+	auto& graphics = *held;
 
 	if ( !( frame.lines.empty() && ::debugLinesNone ) ) {
 		::debugLinesNone = frame.lines.empty();
@@ -417,4 +420,31 @@ void ext::opengl::debug( const uf::renderer::Debug& frame ) {
 		}
 	}
 }
+// the world text's and the debug's graphics: the backend's, a set for each scene whose camera they read; a scene let go of takes its set with it, a few ticks on (frames in flight)
+namespace {
+	uf::stl::unordered_map<uf::renderer::SceneId, ext::opengl::Graphics> immediates;
+	struct Gone { ext::opengl::Graphics graphics; uint8_t ticks = 8; };
+	uf::stl::vector<Gone> gone;
+}
+ext::opengl::Graphics* ext::opengl::immediatesOf( uf::renderer::SceneId scene ) { return scene ? &::immediates[scene] : NULL; }
+void ext::opengl::immediateGraphics( uf::stl::vector<ext::opengl::Graphic*>& out, bool initialized ) {
+	for ( auto& [ scene, graphics ] : ::immediates ) {
+		if ( !ext::opengl::sceneLive( scene ) ) continue;
+		for ( auto& [ _, graphic ] : graphics ) if ( graphic.initialized == initialized && graphic.process ) out.emplace_back( &graphic );
+	}
+}
+void ext::opengl::tickImmediates( bool all ) {
+	for ( auto it = ::immediates.begin(); it != ::immediates.end(); ) {
+		if ( !all && ext::opengl::sceneLive( it->first ) ) { ++it; continue; }
+		::gone.emplace_back( Gone{ std::move( it->second ) } );
+		it = ::immediates.erase( it );
+	}
+	for ( size_t i = 0; i < ::gone.size(); ) {
+		auto& g = ::gone[i];
+		if ( !all && g.ticks-- > 0 ) { ++i; continue; }
+		for ( auto& [ _, graphic ] : g.graphics ) graphic.destroy();
+		g = std::move( ::gone.back() ); ::gone.pop_back();
+	}
+}
+
 #endif

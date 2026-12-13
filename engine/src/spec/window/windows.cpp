@@ -554,6 +554,34 @@ spec::win32::Window::~Window() {
 	}
 #endif
 }
+// a new HWND for this window, as it was (title, place, icon, grab, fullscreen): one GL set a pixel format on takes no Vulkan swapchain (ERROR_NATIVE_WINDOW_IN_USE_KHR)
+bool spec::win32::Window::remake() {
+	if ( this->m_callback || !this->m_handle ) return false; // (a window it wraps is not its own to make again)
+	const bool fullscreen = fullscreenWindow == (void*) this;
+	if ( fullscreen ) this->toggleFullscreen();
+	const auto size = this->getSize();
+	const auto position = this->getPosition();
+	wchar_t wide[256] = {};
+	GetWindowTextW( this->m_handle, wide, 256 );
+	const std::wstring title( wide );
+	
+	HWND old = this->m_handle;
+	SetWindowLongPtrW( old, GWLP_USERDATA, 0 ); // (its WM_DESTROY is not this window's: no terminate)
+	this->create( size, uf::stl::string( title.begin(), title.end() ) );
+	this->setPosition( position );
+	DestroyWindow( old );
+	--windowCount;
+	
+	if ( this->m_icon ) {
+		SendMessageW( this->m_handle, WM_SETICON, ICON_BIG, (LPARAM) this->m_icon );
+		SendMessageW( this->m_handle, WM_SETICON, ICON_SMALL, (LPARAM) this->m_icon );
+	}
+	this->m_mouseInside = false;
+	if ( this->m_mouseGrabbed ) this->grabMouse( true );
+	if ( fullscreen ) this->toggleFullscreen();
+	SetForegroundWindow( this->m_handle );
+	return true;
+}
 void spec::win32::Window::terminate() {
 	if ( this == (spec::win32::Window*) fullscreenWindow ) {
 		ChangeDisplaySettingsW(NULL, 0);

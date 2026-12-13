@@ -122,6 +122,12 @@ uint32_t ext::vulkan::states::imageIndex = 0;
 uint32_t ext::vulkan::states::frameAccumulate = 0;
 bool ext::vulkan::states::frameAccumulateReset = false;
 uint32_t ext::vulkan::states::frameSkip = 0;
+std::atomic<bool> ext::vulkan::states::lost{ false };
+bool ext::vulkan::deviceLost( VkResult res ) {
+	if ( res != VK_ERROR_DEVICE_LOST && res != VK_TIMEOUT ) return false;
+	if ( !ext::vulkan::states::lost.exchange( true ) ) UF_MSG_ERROR( "Vulkan: the device was lost ({}): the renderer is made again at the next frame", ext::vulkan::errorString( res ) );
+	return true;
+}
 
 uf::ThreadUnique<ext::vulkan::RenderMode*> ext::vulkan::currentRenderMode;
 
@@ -404,7 +410,12 @@ namespace {
 
 void ext::vulkan::initialize( bool soft ) {
 	soft = false;
+	ext::vulkan::states::lost = false;
 //	ext::vulkan::mutex.lock();
+	if ( ext::vulkan::renderModes.empty() ) { ext::vulkan::renderModes.emplace_back( new ext::vulkan::BaseRenderMode ); ++ext::vulkan::renderModeRevision; } // (the swapchain's: made again after a restart, destroy took it)
+#if UF_USE_OPENVR
+	if ( !ext::vulkan::renderModesMap.count( "VR" ) ) ext::vulkan::addRenderMode( new ext::vulkan::VrRenderMode(), "VR" ); // (the eyes': made with the renderer each time, destroy takes it)
+#endif
 	device.window = uf::renderer::window;
 	if ( !soft ) {
 		device.initialize();
@@ -518,6 +529,7 @@ void ext::vulkan::initialize( bool soft ) {
 //	ext::vulkan::mutex.unlock();
 }
 void ext::vulkan::tick() {
+	if ( ext::vulkan::states::lost ) return; // (nothing goes to a lost device: the restart is the engine's, at the next frame)
 //	ext::vulkan::mutex.lock();
 	if ( ext::vulkan::states::resized ) {
 		synchronize(0b11);
@@ -543,17 +555,10 @@ void ext::vulkan::tick() {
 		renderMode->tick();
 	}
 
-	auto& scene = uf::scene::getCurrentScene(); 
-	auto graph = scene.getGraph();
-	for ( auto entity : graph ) {
-		if ( entity->hasComponent<ext::vulkan::Graphics>() ) {
-			auto& graphics = entity->getComponent<ext::vulkan::Graphics>();
-			for ( auto& [ _, graphic ] : graphics ) {
-				if ( graphic.initialized || !graphic.process ) continue;
-				graphic.update();
-				ext::vulkan::states::rebuild = true;
-			}
-		}
+	{
+		uf::stl::vector<ext::vulkan::Graphic*> made;
+		ext::vulkan::immediateGraphics( made, false );
+		for ( auto* graphic : made ) { graphic->update(); ext::vulkan::states::rebuild = true; }
 	}
 	{
 		// (the graph's drawables, the backend's)
@@ -595,6 +600,7 @@ void ext::vulkan::tick() {
 }
 void ext::vulkan::render() {
 	UF_PROFILE_ZONE("renderer render");
+	if ( ext::vulkan::states::lost ) return;
 //	ext::vulkan::mutex.lock();
 	ext::vulkan::flushCommandBuffers();
 
@@ -832,6 +838,7 @@ void ext::vulkan::destroy( bool soft ) {
 	Texture3D::empty.destroy();
 	TextureCube::empty.destroy();
 	for ( auto& s : ext::vulkan::Sampler::samplers ) s.destroy();
+	ext::vulkan::Sampler::samplers.clear(); // (a restart makes its own)
 
 	for ( auto& fence : ::auxFences.graphics ) {
 		vkDestroyFence( device, fence, nullptr);
@@ -1238,6 +1245,8 @@ namespace {
 		auto& configRenderExperimentalJson = configRenderJson["experimental"];
 		auto& configRenderPipelinesJson = configRenderJson["pipelines"];
 
+		// how long a wait for the GPU may take before it is taken for a hang (the device lost): seconds, 0 or none: forever
+		if ( configRenderJson["timeout"].as<double>( 0 ) > 0 ) ext::vulkan::settings::defaultTimeout = (size_t) ( configRenderJson["timeout"].as<double>() * 1.0e9 );
 		ext::vulkan::settings::validation::messages = configRenderJson["validation"]["messages"].as( ext::vulkan::settings::validation::messages );
 		ext::vulkan::settings::validation::checkpoints = configRenderJson["validation"]["checkpoints"].as( ext::vulkan::settings::validation::checkpoints );
 		ext::vulkan::settings::experimental::batchQueueSubmissions = configRenderExperimentalJson["batch queue submissions"].as( ext::vulkan::settings::experimental::batchQueueSubmissions );
@@ -1332,17 +1341,16 @@ namespace {
 		JSON_TO_FORMAT(depth);
 
 	#if UF_USE_OPENVR
-		// VR: its resolution is the window's before the renderer starts, its render mode the eyes'
-		{
+		// VR: its resolution is the window's before the renderer starts; its runtime is started once a process (it stops with the engine), its render mode is made with the renderer (initialize)
+		static bool vrStarted = false;
+		if ( !vrStarted ) {
+			vrStarted = true;
 			auto& configVrJson = uf::config["engine"]["ext"]["vr"];
 			ext::openvr::enabled = configVrJson["enable"].as( ext::openvr::enabled );
 			if ( ext::openvr::enabled && (ext::openvr::enabled = ext::openvr::initialize())) {
 				ext::openvr::recommendedResolution( uf::renderer::settings::width, uf::renderer::settings::height );
 				UF_MSG_DEBUG_IN(Render, "VR Resolution: {}, {}", uf::renderer::settings::width, uf::renderer::settings::height);
 			}
-			// could probably live alongside gui/deferred in the scene
-			static auto* vrRenderMode = new ext::vulkan::VrRenderMode();
-			ext::vulkan::addRenderMode( vrRenderMode, "VR" );
 		}
 	#endif
 	}
@@ -1366,13 +1374,15 @@ namespace {
 		.name = "vulkan",
 		.configure = configure,
 		.initialize = []{ ext::vulkan::initialize(); ext::vulkan::initializeOverlay(); },
-		.tick = []{ ext::vulkan::tickDrawables(); ext::vulkan::tickRayTracing(); ext::vulkan::tickBakes(); ext::vulkan::tick(); ext::vulkan::tickViews(); }, // (drawables bound again to arrays the engine's tick made bigger, the TLAS made of the objects it sent, and the bakes' frames, before anything is recorded)
+		.tick = []{ ext::vulkan::tickDrawables(); ext::vulkan::tickImmediates(); ext::vulkan::tickRayTracing(); ext::vulkan::tickBakes(); ext::vulkan::tick(); ext::vulkan::tickViews(); }, // (drawables bound again to arrays the engine's tick made bigger, the TLAS made of the objects it sent, and the bakes' frames, before anything is recorded)
 		.render = ext::vulkan::render,
 		.synchronize = ext::vulkan::synchronize,
 		.flush = ext::vulkan::flushCommandBuffers,
 		.destroy = []{ ext::vulkan::destroyOverlay(); ext::vulkan::tickBakes( true ); ext::vulkan::tickViews( true ); ext::vulkan::destroy(); },
 		.screenshot = captureFrame,
 		.describe = ext::vulkan::describe,
+		.lost = []{ return ext::vulkan::states::lost.load(); },
+		.lose = []{ ext::vulkan::deviceLost( VK_ERROR_DEVICE_LOST ); },
 		.caps = {
 			.overlayShapes = true,
 			.cubes = true,

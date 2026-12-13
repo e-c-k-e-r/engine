@@ -50,6 +50,9 @@ namespace ext {
 		void UF_API setVisible( uf::renderer::DrawableId, bool );
 		void UF_API drawableGraphics( uf::stl::vector<ext::opengl::Graphic*>&, bool initialized = true ); // (what the render modes record, with the entities' own graphics)
 		void UF_API tickDrawables( bool all = false );
+		Graphics* UF_API immediatesOf( uf::renderer::SceneId scene ); // the world text's and the debug's graphics of a scene (made as asked for), NULL: no scene
+		void UF_API immediateGraphics( uf::stl::vector<ext::opengl::Graphic*>&, bool initialized = true ); // (what the render modes record, with the drawables)
+		void UF_API tickImmediates( bool all = false ); // a set of a scene let go of is destroyed a few ticks on (all: every one, at the end)
 		uint32_t UF_API sceneImagesVersion( uf::renderer::SceneId );
 	}
 }

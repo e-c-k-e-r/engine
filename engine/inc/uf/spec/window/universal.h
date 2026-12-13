@@ -74,6 +74,8 @@ namespace spec {
 				uintptr_t handle = 0; // X11's Window, Win32's HWND
 			};
 			virtual Native UF_API_CALL native() const = 0;
+			// its native window made again for another renderer (a swap) where the last one marked it for good (Win32: a pixel format is a window's once set): false where nothing is needed
+			virtual bool UF_API_CALL remake() { return false; }
 
 			// kept static so existing call sites survive; they forward to the live window's virtuals
 			static bool UF_API_CALL isKeyPressed( const uf::stl::string& key );

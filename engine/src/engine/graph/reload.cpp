@@ -41,6 +41,7 @@
 using namespace graphdetail;
 
 namespace {
+	size_t outstanding = 0; // what reloads asked to be read and has not arrived (its last steps are the main thread's)
 	// image halved `times`, no fewer than 8 texels on the shorter side
 	int detailFor( const pod::Image& image, int wanted ) {
 		int level = std::max( wanted, 0 );
@@ -49,6 +50,7 @@ namespace {
 	}
 }
 
+size_t uf::graph::reading() { return ::outstanding; }
 void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
 	if ( !node.entity || node.object == uf::graph::OBJECT_GIVEN_BACK ) return;
 	auto& scene = uf::scene::getCurrentScene();
@@ -137,7 +139,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 
 	// what a reload asked to be read (mesh draws, buffers, textures) is outstanding until it arrives, nothing is asked again meanwhile
 	// a count, since both kinds of work are in it; a texture only reload used to set a flag that a mesh's came back to clear
-	static size_t outstanding = 0;
+	auto& outstanding = ::outstanding;
 	static double outstandingSince = 0.0;
 	if ( outstanding > 0 ) {
 		if ( uf::time::current - outstandingSince < 15.0 ) return;
@@ -145,7 +147,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 		outstanding = 0;
 	}
 	auto begin = [&]() { if ( outstanding++ == 0 ) outstandingSince = uf::time::current; };
-	auto arrived = []() { if ( outstanding > 0 ) --outstanding; };
+	auto arrived = []() { if ( ::outstanding > 0 ) --::outstanding; };
 
 	struct PendingMeshWork {
 		bool needsFullLoad = false;

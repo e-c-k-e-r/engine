@@ -110,6 +110,7 @@ namespace ext {
 			void start();
 			void end();
 			size_t size() const;
+			static void forgetState(); // a context made (a restart's): the GL state the commands keep track of is as it was at the start, not the last context's
 		protected:
 			pod::Matrix4f bindUniform( const Buffer::Descriptor& descriptor );
 			void drawIndexed( const InfoDraw& );

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <uf/ext/vulkan/vk.h>
 #include <uf/utils/renderer/backend.h>
 #include <uf/ext/vulkan/enums.h>
@@ -83,6 +84,7 @@ namespace ext {
 		extern UF_API PFN_vkGetQueueCheckpointDataNV vkGetQueueCheckpointDataNV;
 
 		uf::stl::string UF_API retrieveCheckpoint( VkQueue queue );
+		bool UF_API deviceLost( VkResult ); // true (and the device marked lost, the renderer made again at the next frame) for ERROR_DEVICE_LOST or a wait that ran out
 		uf::stl::string UF_API errorString( VkResult result );
 		VkSampleCountFlagBits UF_API sampleCount( uint8_t );
 
@@ -181,6 +183,7 @@ namespace ext {
 			extern UF_API uint32_t frameAccumulate;
 			extern UF_API bool frameAccumulateReset;
 			extern UF_API uint32_t frameSkip;
+			extern UF_API std::atomic<bool> lost; // the device was lost: nothing is drawn until the renderer is made again
 		}
 
 		extern UF_API Device device;

@@ -58,17 +58,7 @@ void ext::opengl::RenderMode::createCommandBuffers() {
 	this->execute = true;
 
 	uf::stl::vector<ext::opengl::Graphic*> graphics;
-	auto& scene = uf::scene::getCurrentScene(); 
-	auto graph = scene.getGraph();
-	for ( auto entity : graph ) {
-		if ( entity->hasComponent<ext::opengl::Graphics>() ) {
-			auto& g = entity->getComponent<ext::opengl::Graphics>();
-			for ( auto& [ _, graphic ] : g ) {
-				if ( !graphic.initialized || !graphic.process ) continue;
-				graphics.emplace_back(&graphic);
-			}
-		}
-	}
+	ext::opengl::immediateGraphics( graphics ); // (the debug's, the backend's)
 	ext::opengl::drawableGraphics( graphics ); // (the graph's, the backend's)
 
 	this->synchronize();

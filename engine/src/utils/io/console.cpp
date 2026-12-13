@@ -314,6 +314,15 @@ namespace {
 			return uf::unitTests::execute( trimmed( arguments ) );
 		});
 
+		uf::console::registerCommand( "renderer", "The renderer: `renderer` (which), `renderer restart [name]` (made again at the next frame, as that one if named: a swap), `renderer lose` (as if its device were lost: the watchdog makes it again)", [&]( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+			if ( arguments.empty() || arguments[0].empty() ) return uf::renderer::backend->name;
+			if ( arguments[0] == "lose" ) return uf::renderer::lose() ? FMT_FORMAT( "{}'s device taken for lost", uf::renderer::backend->name ) : FMT_FORMAT( "{} cannot lose its device", uf::renderer::backend->name );
+			if ( arguments[0] != "restart" ) return "error: `renderer restart [name]`";
+			const uf::stl::string name = arguments.size() > 1 ? arguments[1] : "";
+			uf::renderer::restart( name );
+			return FMT_FORMAT( "{} made again as {} at the next frame", uf::renderer::backend->name, name.empty() ? uf::stl::string( uf::renderer::backend->name ) : name );
+		});
+
 		uf::console::registerCommand( "assets", "The asset map: `assets` (how many entries), `assets <text>` (the names that contain it)", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
 			const auto filter = trimmed( arguments );
 			uf::stl::vector<uf::stl::string> names;

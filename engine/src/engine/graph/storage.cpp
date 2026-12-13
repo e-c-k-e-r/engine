@@ -81,6 +81,75 @@ size_t uf::graph::reupload( pod::Graph::Storage& storage ) {
 	}
 	return made;
 }
+namespace {
+	// every scene's storage, and the graphs' own (an icon's), each once
+	void eachStorage( const std::function<void( pod::Graph::Storage& )>& fn ) {
+		uf::stl::vector<pod::Graph::Storage*> seen;
+		const auto visit = [&]( pod::Graph::Storage* storage ) {
+			if ( !storage || std::find( seen.begin(), seen.end(), storage ) != seen.end() ) return;
+			seen.emplace_back( storage );
+			fn( *storage );
+		};
+		for ( auto* scene : uf::scene::scenes ) {
+			if ( !scene ) continue;
+			if ( scene->hasComponent<pod::Graph::Storage>() ) visit( &scene->getComponent<pod::Graph::Storage>() );
+			scene->process( [&]( uf::Entity* entity ) { if ( entity->hasComponent<pod::Graph>() ) visit( entity->getComponent<pod::Graph>().storage ); } );
+		}
+	}
+	void eachDrawable( const std::function<void( uf::Object&, pod::Drawable& )>& fn ) {
+		for ( auto* scene : uf::scene::scenes ) if ( scene ) scene->process( [&]( uf::Entity* entity ) {
+			if ( entity->hasComponent<pod::Drawable>() ) fn( entity->as<uf::Object>(), entity->getComponent<pod::Drawable>() );
+		} );
+	}
+}
+void uf::graph::lost() {
+	::eachDrawable( []( uf::Object&, pod::Drawable& drawable ) {
+		if ( drawable.id ) drawable.lost = true;
+		drawable.id = 0; drawable.mesh = 0;
+	} );
+	::eachStorage( []( pod::Graph::Storage& storage ) {
+		storage.scene = 0;
+		for ( auto& [ key, entry ] : storage.images.map ) entry.texture = 0; // (its detail kept: made again at it)
+		if ( storage.drawLayout.layout ) {
+			auto& layout = *storage.drawLayout.layout;
+			layout.meshIds.clear();
+			layout.uploaded = false; // (its arrays sent whole again)
+		}
+		storage.tickCache.uploadedValid = false;
+		storage.tickCache.jointsSettled = false;
+	#if !UF_ENV_DREAMCAST
+		storage.giStaticDirty = true; // (its grid sent again)
+	#endif
+	} );
+}
+void uf::graph::gained() {
+	::eachStorage( []( pod::Graph::Storage& storage ) {
+		uf::graph::initialize( storage );
+		const size_t made = uf::graph::reupload( storage );
+		UF_MSG_DEBUG_IN(Graph, "renderer gained: {} of {} images made again (the rest are streamed in again)", made, storage.images.keys.size() );
+		uf::graph::touch( storage );
+		storage.stale = true;
+	} );
+	// (a swap: meshes read for the last renderer's caps read again for this one's, before what draws them is made; the static GI's grid made for graphs read under a renderer without it)
+#if !UF_ENV_DREAMCAST
+	uf::stl::vector<pod::Graph::Storage*> withoutGI;
+	::eachStorage( [&]( pod::Graph::Storage& storage ) { if ( !storage.giWorld ) withoutGI.emplace_back( &storage ); } );
+#endif
+	for ( auto* scene : uf::scene::scenes ) if ( scene ) scene->process( [&]( uf::Entity* entity ) {
+		if ( !entity->hasComponent<pod::Graph>() ) return;
+		auto& graph = entity->getComponent<pod::Graph>();
+		uf::graph::readMeshesAgain( graph );
+	#if !UF_ENV_DREAMCAST
+		if ( uf::renderer::caps().gi && std::find( withoutGI.begin(), withoutGI.end(), &uf::graph::getStorage( graph ) ) != withoutGI.end() ) uf::gi::meshChanged( graph );
+	#endif
+	} );
+	::eachDrawable( []( uf::Object& entity, pod::Drawable& drawable ) {
+		if ( !drawable.lost || !drawable.graph || !drawable.source || !drawable.draws ) return;
+		const auto& mesh = *drawable.source;
+		if ( mesh.vertex.attributes.empty() || mesh.vertex.attributes.front().buffer >= mesh.buffers.size() || mesh.buffers[mesh.vertex.attributes.front().buffer].empty() ) return; // (streamed out: made when it is streamed in)
+		uf::graph::initializeGraphics( *drawable.graph, entity, *drawable.source, *drawable.draws, drawable.key );
+	} );
+}
 void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 	forgetPending( storage );
 	storage.drawLayout.layout.reset();

@@ -66,6 +66,14 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 		else { UF_MSG_DEBUG_IN(Scene, "Baking {} lightmaps", metadata.max.layers); }
 	});
 
+	// a restart: a bake drawing went with the renderer, asked for again with the next
+	this->addHook( "renderer:Lost", [&](){
+		if ( !metadata.bake ) return;
+		metadata.bake = 0;
+		metadata.start.asked = false;
+		metadata.start.at = uf::time::current + 2.0;
+	});
+
 	metadata.start.at = uf::time::current + 2.0;
 	metadata.start.settle = metadataJson["baking"]["settle"].as<float>( metadata.start.settle );
 	metadata.start.wait = metadataJson["baking"]["wait"].as<float>( metadata.start.wait );

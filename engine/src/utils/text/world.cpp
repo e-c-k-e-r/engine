@@ -19,6 +19,7 @@ namespace {
 	uf::renderer::TextureId atlas = 0;
 }
 
+void uf::text::lost() { ::atlas = 0; }
 void uf::text::drawWorld( const World& text ) {
 	if ( text.string.empty() || text.size <= 0.0f ) return;
 	::texts.emplace_back( text );

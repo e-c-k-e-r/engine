@@ -269,17 +269,7 @@ ext::vulkan::GraphicDescriptor ext::vulkan::RenderMode::bindGraphicDescriptor( c
 void ext::vulkan::RenderMode::createCommandBuffers() {
 	STATIC_THREAD_LOCAL(uf::stl::vector<ext::vulkan::Graphic*>, graphics);
 	
-	auto& scene = uf::scene::getCurrentScene(); 
-	auto graph = scene.getGraph();
-	for ( auto entity : graph ) {
-		if ( entity->hasComponent<ext::vulkan::Graphics>() ) {
-			auto& g = entity->getComponent<ext::vulkan::Graphics>();
-			for ( auto& [ _, graphic ] : g ) {
-				if ( !graphic.initialized || !graphic.process ) continue;
-				graphics.emplace_back(&graphic);
-			}
-		}
-	}
+	ext::vulkan::immediateGraphics( graphics ); // (the world text's and the debug's, the backend's)
 	ext::vulkan::drawableGraphics( graphics ); // (the graph's, the backend's)
 	for ( auto* graphic : overlays ) if ( graphic->initialized && graphic->process ) graphics.emplace_back( graphic );
 

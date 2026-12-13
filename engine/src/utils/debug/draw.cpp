@@ -250,6 +250,7 @@ void uf::debug::drawTexts( float dt ) {
 		impl::labels.emplace_back( uf::renderer::WorldGlyph{ g.anchor, { g.box.x, g.box.y, g.box.w, g.box.h }, { a.x, a.y, b.x, b.y }, g.color } );
 	}
 }
+void uf::debug::lost() { impl::atlas = 0; }
 void uf::debug::draw( float dt ) {
 	uf::debug::drawLines( dt );
 	uf::debug::drawTexts( dt );

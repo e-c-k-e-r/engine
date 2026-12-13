@@ -130,6 +130,7 @@ void ext::opengl::Device::destroy() {
 		if ( pair.second ) delete pair.second;
 		pair.second = NULL;
 	}
+	this->contexts.container().clear(); // (a restart makes its own)
 	spec::Context::globalCleanup();
 }
 spec::Context& ext::opengl::Device::activateContext() {

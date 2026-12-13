@@ -137,46 +137,25 @@ bool ext::LightBehavior::scheduled( uf::Entity& self ) {
 	if ( due ) ext::LightBehavior::updateViews( self ); // (skipped if we're handling the camera view matrix position ourselves)
 	return due;
 }
-void ext::LightBehavior::initialize( uf::Object& self ) {
-	auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
-	++ext::LightBehavior::revision;
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-	auto& transform = this->getComponent<pod::Transform<>>();
-	auto& camera = this->getComponent<uf::Camera>();
-	auto& scene = uf::scene::getCurrentScene();
-	auto& controller = scene.getController();
-	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
-
-	if ( !sceneMetadataJson["system"]["lights"]["round robin hook bound"].as<bool>() ) {
-		sceneMetadataJson["system"]["lights"]["round robin hook bound"] = true;
-		scene.addHook("game:Frame.Start", [&]( ext::json::Value& payload ){
-			if ( ++::roundRobin.current >= ::roundRobin.lights.size() ) ::roundRobin.current = 0;
-		});
-	}
-
-/*
-	if ( !metadataJson["light"]["bias"]["shader"].is<float>() ) metadataJson["light"]["bias"]["shader"] = 0.000000005f;
-*/
-	if ( !metadataJson["light"]["bias"]["constant"].is<float>() ) metadataJson["light"]["bias"]["constant"] = 0.00005f;
-	if ( !metadataJson["light"]["type"].is<uf::stl::string>() ) metadataJson["light"]["type"] = "point";
-	if ( !ext::json::isArray( metadataJson["light"]["color"] ) ) {
-		metadataJson["light"]["color"][0] = 1; //metadataJson["light"]["color"]["random"].as<bool>() ? (rand() % 100) / 100.0 : 1;
-		metadataJson["light"]["color"][1] = 1; //metadataJson["light"]["color"]["random"].as<bool>() ? (rand() % 100) / 100.0 : 1;
-		metadataJson["light"]["color"][2] = 1; //metadataJson["light"]["color"]["random"].as<bool>() ? (rand() % 100) / 100.0 : 1;
-	}
-	if ( metadataJson["light"]["type"].as<uf::stl::string>() == "point" ) {
-		transform.orientation = uf::quaternion::identity();
-	}
-	if ( !uf::renderer::caps().shadows ) metadataJson["light"]["shadows"] = false; // (a renderer that draws none)
-	if ( !sceneMetadataJson["light"]["shadows"]["enabled"].as<bool>(true) ) {
-		metadataJson["light"]["shadows"] = false;
-	}
-	if ( metadataJson["light"]["shadows"].as<bool>() ) {
+namespace {
+	// its shadow map (the backend's, see uf::renderer::Shadow), when it casts shadows and the renderer draws them: decided at its start and again with another renderer (a swap)
+	void shadowMap( uf::Object& self ) {
+		auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
+		auto& metadataJson = this->getComponent<uf::Serializer>();
+		auto& transform = this->getComponent<pod::Transform<>>();
+		auto& camera = this->getComponent<uf::Camera>();
+		if ( !metadataJson["light"]["shadows"].as<bool>() || !uf::renderer::caps().shadows ) {
+			metadata.map.enabled = false;
+			::roundRobin.lights.erase( std::remove( ::roundRobin.lights.begin(), ::roundRobin.lights.end(), this ), ::roundRobin.lights.end() );
+			::roundRobin.current = 0;
+			return;
+		}
+		if ( metadata.map.enabled ) return;
 		auto& cameraTransform = camera.getTransform();
 		cameraTransform.reference = &transform;
 		camera.setStereoscopic(false);
 		
-		::roundRobin.lights.emplace_back(this);
+		if ( std::find( ::roundRobin.lights.begin(), ::roundRobin.lights.end(), this ) == ::roundRobin.lights.end() ) ::roundRobin.lights.emplace_back(this);
 
 		// its shadow map is the backend's (uf::renderer::Shadow, which the scene gives it each frame), drawn from the light's camera
 		const bool directional = metadataJson["light"]["type"].as<uf::stl::string>() == "directional";
@@ -219,6 +198,44 @@ void ext::LightBehavior::initialize( uf::Object& self ) {
 		metadata.map.slope = bias["slope"].as<float>();
 		metadata.map.clamp = bias["clamp"].as<float>();
 	}
+}
+void ext::LightBehavior::initialize( uf::Object& self ) {
+	auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
+	++ext::LightBehavior::revision;
+	auto& metadataJson = this->getComponent<uf::Serializer>();
+	auto& transform = this->getComponent<pod::Transform<>>();
+	auto& camera = this->getComponent<uf::Camera>();
+	auto& scene = uf::scene::getCurrentScene();
+	// a restart: its map went with the renderer's casters, drawn again by the next
+	this->addHook( "renderer:Lost", [&](){ metadata.drawn = {}; metadata.renderer.rendered = false; });
+	this->addHook( "renderer:Gained", [&](){ ::shadowMap( self ); }); // (another one may draw shadows where the last did not, or not)
+	auto& controller = scene.getController();
+	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
+
+	if ( !sceneMetadataJson["system"]["lights"]["round robin hook bound"].as<bool>() ) {
+		sceneMetadataJson["system"]["lights"]["round robin hook bound"] = true;
+		scene.addHook("game:Frame.Start", [&]( ext::json::Value& payload ){
+			if ( ++::roundRobin.current >= ::roundRobin.lights.size() ) ::roundRobin.current = 0;
+		});
+	}
+
+/*
+	if ( !metadataJson["light"]["bias"]["shader"].is<float>() ) metadataJson["light"]["bias"]["shader"] = 0.000000005f;
+*/
+	if ( !metadataJson["light"]["bias"]["constant"].is<float>() ) metadataJson["light"]["bias"]["constant"] = 0.00005f;
+	if ( !metadataJson["light"]["type"].is<uf::stl::string>() ) metadataJson["light"]["type"] = "point";
+	if ( !ext::json::isArray( metadataJson["light"]["color"] ) ) {
+		metadataJson["light"]["color"][0] = 1; //metadataJson["light"]["color"]["random"].as<bool>() ? (rand() % 100) / 100.0 : 1;
+		metadataJson["light"]["color"][1] = 1; //metadataJson["light"]["color"]["random"].as<bool>() ? (rand() % 100) / 100.0 : 1;
+		metadataJson["light"]["color"][2] = 1; //metadataJson["light"]["color"]["random"].as<bool>() ? (rand() % 100) / 100.0 : 1;
+	}
+	if ( metadataJson["light"]["type"].as<uf::stl::string>() == "point" ) {
+		transform.orientation = uf::quaternion::identity();
+	}
+	if ( !sceneMetadataJson["light"]["shadows"]["enabled"].as<bool>(true) ) {
+		metadataJson["light"]["shadows"] = false;
+	}
+	::shadowMap( self );
 
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
 }

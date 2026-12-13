@@ -28,6 +28,16 @@ bool uf::renderer::select( const uf::stl::string& name ) {
 	for ( auto* table : registered() ) if ( name == table->name ) { uf::renderer::backend = table; return true; }
 	return false;
 }
+namespace {
+	bool asked = false;
+	uf::stl::string askedFor;
+}
+void uf::renderer::restart( const uf::stl::string& name ) { ::asked = true; ::askedFor = name; }
+bool uf::renderer::restartAsked( uf::stl::string& name ) {
+	if ( !::asked ) return false;
+	::asked = false; name = ::askedFor; ::askedFor.clear();
+	return true;
+}
 bool uf::renderer::registerBackend( const Backend& table ) {
 	registered().emplace_back( &table );
 	if ( !uf::renderer::backend ) uf::renderer::backend = &table;

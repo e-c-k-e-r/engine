@@ -114,6 +114,7 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 	uf::renderer::removeDrawable( drawable.id ); // (one made before, for a mesh given up)
 	drawable.mesh = meshId;
 	drawable.id = uf::renderer::addDrawable( storage.scene, meshId, state, &primitives );
+	drawable.graph = &graph; drawable.source = &mesh; drawable.draws = &primitives; drawable.key = key; drawable.lost = false;
 	storage.stale = true;
 }
 

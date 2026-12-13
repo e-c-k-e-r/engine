@@ -25,10 +25,17 @@
 namespace graphdetail { struct Layout; }
 
 namespace pod {
+	struct Graph;
 	// what a node entity of a graph is drawn as: the renderer's (its graphic, pipelines and sets are the backend's), made by the graph and let go with it
 	struct UF_API Drawable {
 		uf::renderer::DrawableId id = 0;
 		uf::renderer::MeshId mesh = 0;
+		// what it was made from (uf::graph::initializeGraphics), to be made again after a restart; lost: it had an id when the renderer went
+		pod::Graph* graph = NULL;
+		uf::Mesh* source = NULL;
+		uf::stl::vector<pod::Primitive>* draws = NULL;
+		uf::stl::string key;
+		bool lost = false;
 	};
 
 	struct UF_API Graph {
@@ -111,6 +118,7 @@ namespace pod {
 				size_t hash = 0;
 				float lastUpdate = 0;
 			} stream;
+			bool minified = false; // a saved graph's meshes read minified (the renderer's caps().minified when it was read)
 		} settings;
 
 		struct StreamRegistry {
@@ -349,7 +357,11 @@ namespace uf {
 		void UF_API destroy( uf::Object&, bool soft = false );
 		void UF_API destroy( pod::Graph::Storage&, bool soft = false );
 		// every image that has its pixels, uploaded again as it was described (`desc`): after a restart, when the renderer's textures are gone with it (one still held is not given back); how many
-		size_t UF_API reupload( pod::Graph::Storage& );
+		size_t UF_API reupload( pod::Graph::Storage& );		// a restart: what the storages and the drawables of every scene hold of the renderer is forgotten (lost, before it goes), then made again with the next (gained)
+		size_t UF_API reading(); // what reloads asked to be read and has not arrived yet (a restart lets it arrive first)
+		void UF_API lost();
+		void UF_API gained();
+		size_t UF_API readMeshesAgain( pod::Graph& ); // a saved graph's meshes read minified, read whole again for a renderer that does not draw them so (a swap); how many
 
 		void UF_API aggregate();
 		void UF_API aggregate( uf::Object&, pod::Graph::Storage& );

@@ -72,6 +72,7 @@ namespace spec {
 			void UF_API_CALL setTracking(bool state);
 			pod::Vector2ui UF_API_CALL getResolution_v();
 			void UF_API_CALL toggleFullscreen( bool borderless = false );
+			bool UF_API_CALL remake();
 			Native UF_API_CALL native() const;
 			static uf::stl::string UF_API_CALL getKey(WPARAM key, LPARAM flags);
 

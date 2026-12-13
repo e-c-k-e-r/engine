@@ -397,6 +397,36 @@ static uf::StaticInitialization graphCacheImageLoader( []{
 		return found && !image.getPixels().empty();
 	} );
 } );
+// a swap: the meshes read minified for the last renderer read whole for one that does not draw them so; one in memory now, one streamed out when it comes in again (its regions are the whole one's)
+size_t uf::graph::readMeshesAgain( pod::Graph& graph ) {
+	if ( !graph.settings.minified || uf::renderer::caps().minified ) return 0;
+	uf::Serializer serializer;
+	serializer.readFromFile( graph.name );
+	uf::stl::string key = graph.metadata["key"].as<uf::stl::string>( "" );
+	if ( key != "" ) key += ":";
+	auto& storage = uf::graph::getStorage( graph );
+	auto& layout = graphdetail::layoutOf( storage );
+	const bool streamed = graph.settings.stream.enabled;
+	size_t read = 0;
+	graph.streams.queue.clear(); // (the load's reads, done long ago: what they wrote into is let go below)
+	ext::json::forEach( serializer["meshes"], [&]( ext::json::Value& value ) {
+		const auto name = key + value["name"].as<uf::stl::string>();
+		auto found = storage.meshes.map.find( name );
+		if ( found == storage.meshes.map.end() ) return;
+		found->second.destroy();
+		found->second = uf::Mesh{};
+		graph.streams.meshes[name] = {};
+		graph.settings.stream.enabled = streamed && layout.meshes.count( name ) > 0; // (not resident: left to be streamed in)
+		decodeMesh( value, graph, name, found->second );
+		++read;
+	} );
+	graph.settings.stream.enabled = streamed;
+	uf::asset::processIO( graph.streams.queue, false, true );
+	graph.streams.queue.clear();
+	graph.settings.minified = false;
+	UF_MSG_DEBUG_IN( Graph, "{}: {} meshes read whole again (they were minified)", graph.name, read );
+	return read;
+}
 namespace {
 void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Serializer& metadata ) {
 	const uf::stl::string directory = uf::io::directory( filename ) + "/";
@@ -656,6 +686,7 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 		storage.meshes.reserve( serializer["meshes"].size() );
 
 		bool preferMinified = uf::renderer::caps().minified;
+		graph.settings.minified = preferMinified;
 
 		ext::json::forEach( serializer["meshes"], [&]( ext::json::Value& value ){
 			auto name = key + value["name"].as<uf::stl::string>();

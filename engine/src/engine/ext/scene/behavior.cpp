@@ -52,6 +52,35 @@ namespace {
 	uf::stl::vector<pod::Component::userdata_t> detachedAudios;
 	// last cursor-visibility we broadcast; hooks are state-change signals, not per-frame pulses
 	bool lastCursorVisible = false;
+
+	// the sky box: its faces (front, back, up, down, right, left: the cube's +x -x +y -y +z -z), flipped, stacked down one image, which the view draws behind everything
+	void skyBox( uf::Object& self, ext::ExtSceneBehavior::Metadata& metadata ) {
+		if ( this->hasComponent<pod::SceneView>() && this->getComponent<pod::SceneView>().id ) {
+			auto& view = this->getComponent<pod::SceneView>();
+			const char* names[6] = { "front", "back", "up", "down", "right", "left" };
+			pod::Image::container_t pixels;
+			pod::Vector2ui size = { 0, 0 };
+			bool whole = true;
+			for ( auto name : names ) {
+				uf::Image image;
+				if ( !image.open( uf::string::replace( this->resolveURI( metadata.sky.box.filename ), "%d", name ) ) ) { whole = false; break; }
+				image.flip();
+				if ( size.x == 0 && size.y == 0 ) size = image.getDimensions();
+				else if ( size != image.getDimensions() ) { UF_MSG_WARNING( "the sky box's faces are not all one size: {}", metadata.sky.box.filename ); whole = false; break; }
+				const auto& p = image.getPixels();
+				pixels.insert( pixels.end(), p.begin(), p.end() );
+			}
+			if ( whole && size.x > 0 && size.y > 0 ) {
+				uf::Image cube;
+				cube.loadFromBuffer( pixels, { size.x, size.y * 6 }, 8, 4 );
+				uf::renderer::TextureDesc desc;
+				desc.kind = uf::renderer::TextureKind::CUBE;
+				desc.layers = 6;
+				view.sky = uf::renderer::createTexture( cube, desc );
+				uf::renderer::setSky( view.id, view.sky );
+			}
+		}
+	}
 }
 
 void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
@@ -129,6 +158,19 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 		if ( !payload.transform.reference ) transform.reference = payload.transform.reference;
 	});
 
+	// a restart: its view and sky box went with the renderer, made again with the next one
+	this->addHook( "renderer:Lost", [&](){
+		if ( !this->hasComponent<pod::SceneView>() ) return;
+		auto& view = this->getComponent<pod::SceneView>();
+		view.lost = view.id != 0;
+		view.id = 0; view.sky = 0;
+	});
+	this->addHook( "renderer:Gained", [&](){
+		if ( !this->hasComponent<pod::SceneView>() || !this->getComponent<pod::SceneView>().lost ) return;
+		this->getComponent<pod::SceneView>().lost = false;
+		this->callHook( "engine:Init3D.%UID%" );
+		::skyBox( self, metadata );
+	});
 	this->addHook( "engine:Init3D.%UID%", [&](){
 		// the renderer's view of the scene (its render mode, an upscaler's scale, VR's eyes and the scene's post passes are the backend's)
 		auto& view = this->getComponent<pod::SceneView>();
@@ -150,32 +192,7 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 		uf::hooks.call("window:Mouse.Lock");
 	}
 
-	// the sky box: its faces (front, back, up, down, right, left: the cube's +x -x +y -y +z -z), flipped, stacked down one image, which the view draws behind everything
-	if ( this->hasComponent<pod::SceneView>() && this->getComponent<pod::SceneView>().id ) {
-		auto& view = this->getComponent<pod::SceneView>();
-		const char* names[6] = { "front", "back", "up", "down", "right", "left" };
-		pod::Image::container_t pixels;
-		pod::Vector2ui size = { 0, 0 };
-		bool whole = true;
-		for ( auto name : names ) {
-			uf::Image image;
-			if ( !image.open( uf::string::replace( this->resolveURI( metadata.sky.box.filename ), "%d", name ) ) ) { whole = false; break; }
-			image.flip();
-			if ( size.x == 0 && size.y == 0 ) size = image.getDimensions();
-			else if ( size != image.getDimensions() ) { UF_MSG_WARNING( "the sky box's faces are not all one size: {}", metadata.sky.box.filename ); whole = false; break; }
-			const auto& p = image.getPixels();
-			pixels.insert( pixels.end(), p.begin(), p.end() );
-		}
-		if ( whole && size.x > 0 && size.y > 0 ) {
-			uf::Image cube;
-			cube.loadFromBuffer( pixels, { size.x, size.y * 6 }, 8, 4 );
-			uf::renderer::TextureDesc desc;
-			desc.kind = uf::renderer::TextureKind::CUBE;
-			desc.layers = 6;
-			view.sky = uf::renderer::createTexture( cube, desc );
-			uf::renderer::setSky( view.id, view.sky );
-		}
-	}
+	::skyBox( self, metadata );
 }
 namespace {
 	// what tick does, a part at a time

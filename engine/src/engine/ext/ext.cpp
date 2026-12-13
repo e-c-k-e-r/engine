@@ -50,6 +50,8 @@
 #include <uf/ext/vall_e/vall_e.h>
 #include <uf/ext/volta/volta.h>
 #include <uf/engine/gui/gui.h>
+#include <uf/utils/debug/draw.h>
+#include <uf/utils/text/world.h>
 #include <uf/ext/valve/vpk.h>
 
 
@@ -412,6 +414,53 @@ void UF_API uf::load( ext::json::Value& json ) {
 #endif
 }
 
+namespace {
+	// the backend's settings from its block of the config (engine.ext.<name>), and the size (at launch: a swap keeps the window's)
+	void configureRenderer( bool size ) {
+		auto& configRenderJson = uf::config["engine"]["ext"][ uf::renderer::backend->name ];
+		uf::renderer::settings::msaa = configRenderJson["framebuffer"]["msaa"].as( uf::renderer::settings::msaa );
+		if ( size && ext::json::isArray( configRenderJson["framebuffer"]["size"] ) ) {
+			uf::renderer::settings::width = configRenderJson["framebuffer"]["size"][0].as(uf::renderer::settings::width);
+			uf::renderer::settings::height = configRenderJson["framebuffer"]["size"][1].as(uf::renderer::settings::height);
+		}
+		uf::renderer::configure( configRenderJson );
+	}
+	// a restart (uf::renderer::restart): what holds the renderer's objects forgets them, it goes, the one asked for (or it again) is made, and they are registered with it again
+	void restartRenderer( uf::stl::string name ) {
+		if ( name.empty() ) name = uf::renderer::backend->name;
+		UF_MSG_INFO( "renderer: {} made again as {}", uf::renderer::backend->name, name );
+		// what streams in arrives first: its last steps (queued for this thread) write into the meshes and images that are let go and read again below
+		{
+			auto& main = uf::thread::get( uf::thread::mainThreadName );
+			const auto until = std::chrono::steady_clock::now() + std::chrono::seconds( 10 );
+			while ( uf::graph::reading() > 0 && std::chrono::steady_clock::now() < until ) { uf::thread::process( main ); std::this_thread::sleep_for( std::chrono::milliseconds( 1 ) ); }
+			if ( uf::graph::reading() > 0 ) UF_MSG_WARNING( "renderer: {} reads still not arrived after 10 s", uf::graph::reading() );
+			uf::thread::process( main );
+		}
+		uf::renderer::flush();
+		uf::renderer::synchronize();
+
+		uf::hooks.call( "renderer:Lost" );
+		uf::graph::lost();
+		uf::gui::lost();
+		uf::debug::lost();
+		uf::text::lost();
+		uf::renderer::destroy();
+
+		const auto* was = uf::renderer::backend;
+		if ( !uf::renderer::select( name ) ) UF_MSG_ERROR( "renderer `{}` is not built in, `{}` made again", name, uf::renderer::backend->name );
+		if ( uf::renderer::backend != was ) {
+			::configureRenderer( false ); // (the same one keeps its settings, a scene's changes too)
+			if ( uf::renderer::window && uf::renderer::window->remake() ) UF_MSG_INFO( "renderer: its window made again for {}", uf::renderer::backend->name );
+		}
+		uf::renderer::initialize();
+
+		uf::graph::gained();
+		uf::hooks.call( "renderer:Gained" );
+		uf::renderer::states::rebuild = true;
+	}
+}
+
 void UF_API uf::initialize() {
 	/* Setup deferred Main thread */ {
 		uf::thread::get(uf::thread::mainThreadName);
@@ -552,16 +601,7 @@ void UF_API uf::initialize() {
 		if ( !uf::renderer::select( name ) && asked ) UF_MSG_ERROR( "renderer `{}` is not built in, using `{}`", name, uf::renderer::backend->name );
 	}
 	// renderer settings: the size is the engine's, the rest its backend's
-	{
-		auto& configRenderJson = uf::config["engine"]["ext"][ uf::renderer::backend->name ];
-
-		uf::renderer::settings::msaa = configRenderJson["framebuffer"]["msaa"].as( uf::renderer::settings::msaa );
-		if ( ext::json::isArray( configRenderJson["framebuffer"]["size"] ) ) {
-			uf::renderer::settings::width = configRenderJson["framebuffer"]["size"][0].as(uf::renderer::settings::width);
-			uf::renderer::settings::height = configRenderJson["framebuffer"]["size"][1].as(uf::renderer::settings::height);
-		}
-		uf::renderer::configure( configRenderJson );
-	}
+	::configureRenderer( true );
 
 	/* Init controllers */ {
 		spec::controller::initialize();
@@ -706,6 +746,21 @@ void UF_API uf::tick() {
 	auto activeStart = std::chrono::high_resolution_clock::now();
 #endif
 	uf::inputs::frame(); // after the window's events (client::tick)
+	// the watchdog: a renderer whose device was lost (or hung) is made again; one lost again and again (three times in a minute) is given up on
+	if ( uf::renderer::lost() ) {
+		static uf::stl::vector<std::chrono::steady_clock::time_point> losses;
+		const auto now = std::chrono::steady_clock::now();
+		losses.erase( std::remove_if( losses.begin(), losses.end(), [&]( const auto& t ) { return now - t > std::chrono::minutes( 1 ); } ), losses.end() );
+		losses.emplace_back( now );
+		if ( losses.size() >= 3 ) UF_EXCEPTION( "renderer: {} lost its device {} times in a minute", uf::renderer::backend->name, losses.size() );
+		uf::renderer::restart();
+	}
+	if ( uf::stl::string name; uf::renderer::restartAsked( name ) ) {
+		const bool dedicated = uf::renderer::settings::experimental::dedicatedThread;
+		uf::renderer::settings::experimental::dedicatedThread = false;
+		::restartRenderer( name );
+		uf::renderer::settings::experimental::dedicatedThread = dedicated;
+	}
 #if UF_USE_VOLTA
 	ext::volta::ready(); // puts its planner in once the model is loaded
 #endif

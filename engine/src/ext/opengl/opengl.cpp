@@ -234,8 +234,10 @@ void ext::opengl::setCurrentRenderMode( ext::opengl::RenderMode* renderMode, uf:
 }
 
 void ext::opengl::initialize() {
+	if ( ext::opengl::renderModes.empty() ) ext::opengl::renderModes.emplace_back( new ext::opengl::BaseRenderMode ); // (the swapchain's: made again after a restart, destroy took it)
 	device.window = uf::renderer::window;
 	device.initialize();
+	ext::opengl::CommandBuffer::forgetState();
 #if UF_USE_OPENGL_FIXED_FUNCTION
 	ext::opengl::bindModules();
 #endif
@@ -303,17 +305,10 @@ void ext::opengl::tick(){
 		renderMode->tick();
 	}
 
-	auto& scene = uf::scene::getCurrentScene(); 
-	auto graph = scene.getGraph();
-	for ( auto entity : graph ) {
-		if ( entity->hasComponent<ext::opengl::Graphics>() ) {
-			auto& graphics = entity->getComponent<ext::opengl::Graphics>();
-			for ( auto& [ _, graphic ] : graphics ) {
-				if ( graphic.initialized || !graphic.process ) continue;
-				graphic.initializePipeline();
-				ext::opengl::states::rebuild = true;
-			}
-		}
+	{
+		uf::stl::vector<ext::opengl::Graphic*> made;
+		ext::opengl::immediateGraphics( made, false );
+		for ( auto* graphic : made ) { graphic->initializePipeline(); ext::opengl::states::rebuild = true; }
 	}
 	{
 		// the graph's drawables, the backend's: as the entities' graphics
@@ -418,8 +413,10 @@ void ext::opengl::destroy() {
 	for ( auto& renderMode : renderModes ) {
 		if ( !renderMode ) continue;
 		renderMode->destroy();
-		renderMode = NULL;
+		delete renderMode; // (what is left is the backend's own: the swapchain's; the Gui's and the views' went before)
 	}
+	renderModes.clear();
+	renderModesMap.clear();
 //	swapchain.destroy();
 	device.destroy();
 	ext::opengl::mutex.unlock();
@@ -674,7 +671,7 @@ namespace {
 		.name = "opengl",
 		.configure = configure,
 		.initialize = []{ ext::opengl::initialize(); ext::opengl::initializeOverlay(); },
-		.tick = []{ ext::opengl::tickDrawables(); ext::opengl::tick(); ext::opengl::tickViews(); }, // (drawables bound again to arrays the engine's tick made bigger before anything is recorded)
+		.tick = []{ ext::opengl::tickDrawables(); ext::opengl::tickImmediates(); ext::opengl::tick(); ext::opengl::tickViews(); }, // (drawables bound again to arrays the engine's tick made bigger before anything is recorded)
 		.render = ext::opengl::render,
 		.synchronize = ext::opengl::synchronize,
 		.flush = []{},
