@@ -49,12 +49,8 @@
 #include <uf/ext/vall_e/vall_e.h>
 #include <uf/ext/volta/volta.h>
 #include <uf/engine/gui/gui.h>
-#include "raytrace/behavior.h"
 #include <uf/ext/valve/vpk.h>
 
-#if UF_USE_OPENVR && UF_USE_VULKAN
-#include <uf/ext/vulkan/rendermodes/vr.h>
-#endif
 
 bool uf::ready = false;
 bool uf::headless = false; // set at launch from --headless (to-do: bind to config as well)
@@ -600,21 +596,6 @@ void UF_API uf::initialize() {
 	}
 #endif
 
-#if UF_USE_OPENVR && UF_USE_VULKAN
-	{	
-		auto& configVrJson = uf::config["engine"]["ext"]["vr"];
-		ext::openvr::enabled = configVrJson["enable"].as( ext::openvr::enabled );
-		if ( ext::openvr::enabled && (ext::openvr::enabled = ext::openvr::initialize())) {
-			ext::openvr::recommendedResolution( uf::renderer::settings::width, uf::renderer::settings::height );
-			UF_MSG_DEBUG_IN(Render, "VR Resolution: {}, {}", uf::renderer::settings::width, uf::renderer::settings::height); 
-		}
-			
-		// could probably live alongside gui/deferred in the scene
-		static auto* vrRenderMode = new uf::renderer::VrRenderMode;
-		uf::renderer::addRenderMode(vrRenderMode, "VR");
-	}
-#endif
-
 #if UF_USE_OPENAL || UF_ENV_DREAMCAST
 	/* Initialize OpenAL */ if ( !uf::audio::muted ) {
 		ext::al::initialize();
@@ -805,13 +786,6 @@ void UF_API uf::tick() {
 		UF_PROFILE_ZONE("scene tick");
 		uf::scene::tick();
 	}
-#if UF_USE_VULKAN
-	/* The TLAS holds the matrices that the graph just made for the objects the frame draws: ticked with the scene it held the ones of the frame before, where a crate that moves is drawn in one place and its shadows are of another */ {
-		UF_PROFILE_ZONE("raytrace tick");
-		auto& scene = uf::scene::getCurrentScene();
-		if ( uf::renderer::settings::pipelines::rt && scene.hasComponent<ext::RayTraceSceneBehavior::Metadata>() ) ext::RayTraceSceneBehavior::tick( scene );
-	}
-#endif
 	/* Start the async physics steps (they run while the renderer ticks) */ {
 		UF_PROFILE_ZONE("physics dispatch");
 		uf::physics::dispatch();

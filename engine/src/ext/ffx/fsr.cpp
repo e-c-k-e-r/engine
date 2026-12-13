@@ -3,6 +3,7 @@
 #include <cfloat>
 
 #include <uf/ext/ffx/fsr.h>
+#include <uf/ext/vulkan/rendermodes/deferred.h>
 #include <uf/engine/graph/graph.h>
 
 #define FFX_FSR_BLOCK_SIZE 8
@@ -321,10 +322,9 @@ namespace {
 		dispatchParameters.renderSize.height = renderSize.y;
 
 		auto& scene = uf::scene::getCurrentScene();
-		auto& storage = uf::graph::getStorage( scene );
 
 		auto& attachmentColor = renderMode.hasAttachment("output") ? renderMode.getAttachment("output") : renderMode.getAttachment("color");
-		auto& attachmentDepth = storage.buffers.depthPyramid;
+		auto& attachmentDepth = ( (uf::renderer::DeferredRenderMode&) renderMode ).depthPyramid; // (the view's)
 	//	auto& attachmentDepth = renderMode.getAttachment("depth"); // using the depth pyramid since it's already a R32_SFLOAT format
 		auto& attachmentMotion = renderMode.getAttachment("motion");
 

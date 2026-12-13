@@ -146,8 +146,10 @@ void ext::vulkan::Texture::initialize( Device& device, size_t width, size_t heig
 	this->depth = depth;
 	this->layers = layers;
 
-	// implicitly set type
-	if ( width > 1 && height == 1 && depth == 1 ) {
+	// implicitly set type (a 3D texture of one slice stays 3D: a bake of one lightmap)
+	if ( this->type == ext::vulkan::enums::Image::TYPE_3D && depth == 1 ) {
+		this->viewType = ext::vulkan::enums::Image::VIEW_TYPE_3D;
+	} else if ( width > 1 && height == 1 && depth == 1 ) {
 		this->type = ext::vulkan::enums::Image::TYPE_1D;
 		this->viewType = layers == 1 ? ext::vulkan::enums::Image::VIEW_TYPE_1D : ext::vulkan::enums::Image::VIEW_TYPE_1D_ARRAY;
 	} else if ( depth == 1 ) {

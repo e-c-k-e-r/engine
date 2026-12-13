@@ -15,7 +15,6 @@
 #include <uf/utils/debug/profile.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/noise/noise.h>
-#include "../../engine/ext/raytrace/behavior.h" // (the ray tracing's state is the scene's until it is the backend's: .agents/RENDERER.md 3.7)
 #include <chrono>
 #include <cstring>
 #include <mutex>
@@ -122,10 +121,10 @@ namespace {
 			} rt;
 
 			struct Proxies {
-				alignas(16) pod::Vector4f center[uf::gi::PROXIES];
-				alignas(16) pod::Vector4f extent[uf::gi::PROXIES];
-				alignas(16) pod::Vector4f rotation[uf::gi::PROXIES];
-				alignas(16) pod::Vector4f albedo[uf::gi::PROXIES];
+				alignas(16) pod::Vector4f center[uf::renderer::ViewGI::PROXIES];
+				alignas(16) pod::Vector4f extent[uf::renderer::ViewGI::PROXIES];
+				alignas(16) pod::Vector4f rotation[uf::renderer::ViewGI::PROXIES];
+				alignas(16) pod::Vector4f albedo[uf::renderer::ViewGI::PROXIES];
 				alignas(4) uint32_t count;
 				alignas(4) uint32_t dynamicFrozen;
 				alignas(4) uint32_t fieldIdle;
@@ -136,20 +135,76 @@ namespace {
 		} settings;
 	};
 
+	// the path tracer's: the scene's `rt`, what it does not have the config's `engine.scenes.rt`
+	struct RtSettings {
+		float maxDistance = 256.0;
+		float lightClearance = 0.75;
+		float tail = 0.0;
+		float extrapolate = 1.0;
+		float field = 0.0;
+		float lagFrom = 14.0;
+		float lagOver = 28.0;
+		float lagKeeps = 3.0;
+		float lightShare = 0.1;
+		float tailGrid = 1.0;
+		uint32_t calibrate = 4;
+		uint32_t split = 1;
+		uint32_t sparse = 2;
+		uint32_t checker = 1;
+		float fireflies = 16.0;
+		float skyLight = 0.0;
+		uint32_t samples = 1; // paths a pixel a frame
+		uint32_t paths = 1; // places a path meets
+		uint32_t temporal = 0;
+		bool bakedGI = true;
+		bool accumulate = false;
+		uint32_t accumulateLimit = 0;
+		bool rebuild = false; // (once: the scene's is set back)
+	};
+	void readRt( RtSettings& settings, ext::json::Value& json ) {
+		auto& rt = json["rt"];
+		const auto& global = uf::config["engine"]["scenes"]["rt"];
+		const auto read = [&]( const char* key, auto& value ) {
+			if ( rt.contains( key ) && !ext::json::isNull( rt[key] ) ) value = rt[key].as( value );
+			else if ( global.contains( key ) ) value = global[key].as( value );
+		};
+		read( "maxDistance", settings.maxDistance ); read( "skyLight", settings.skyLight ); read( "lightClearance", settings.lightClearance ); read( "fireflies", settings.fireflies );
+		read( "checker", settings.checker ); read( "sparse", settings.sparse ); read( "tail", settings.tail ); read( "field", settings.field );
+		read( "extrapolate", settings.extrapolate ); read( "split", settings.split ); read( "lightShare", settings.lightShare ); read( "calibrate", settings.calibrate );
+		read( "tailGrid", settings.tailGrid ); read( "lagFrom", settings.lagFrom ); read( "lagOver", settings.lagOver ); read( "lagKeeps", settings.lagKeeps );
+		read( "samples", settings.samples ); read( "paths", settings.paths ); read( "temporal", settings.temporal ); read( "bakedGI", settings.bakedGI );
+		read( "accumulate", settings.accumulate ); read( "accumulateLimit", settings.accumulateLimit ); read( "rebuild", settings.rebuild );
+	}
+
 	struct View {
+		uf::renderer::ViewId id = 0;
 		ext::vulkan::DeferredRenderMode* mode = NULL;
 		ext::json::Value* metadata = NULL; // the scene's: its bloom and DOF
 		uf::renderer::ViewSettings settings;
 		uf::renderer::Camera camera;
 		UniformDescriptor previous = {}; // what was uploaded when the view last changed (its model matrices are the frame before's)
 		struct { float threshold = -1, smoothness = -1; uint32_t size = 0; } bloom; // as uploaded
-		struct { uint64_t last = 0; size_t skyFrame = 0; float skyScale = 0.0f; } dof;
+		struct { uint64_t last = 0; } dof;
 		uint32_t frameBase = 0; // the frame count the backend last saw the view change at (its textures): the accumulation counts from it
 		uf::renderer::TextureId sky = 0; // (the scene's: setSky)
 		ext::vulkan::Texture3D noise; // what its fog's density is read from
 		uf::renderer::SceneId scene = 0; // what it draws (setScene)
+		uf::renderer::ViewGI gi; // (setGI, each frame)
 		struct Eyes { pod::Matrix4f view[2], projection[2]; bool valid = false; } now, before; // (the frame's and the one before's, for culling against the depth of the one before)
 		size_t eyesFrame = size_t( -1 ), eyesFrames = 0;
+		struct {
+			RtSettings settings;
+			uint32_t epoch = 0; // one more each time its TLAS is made again
+			struct { uint64_t frame = ~0ull, hash = 0; uint32_t count = 0; } accumulation;
+			// what its TLAS was made of
+			uint64_t version = 0;
+			bool built = false, dirty = false;
+			uf::stl::vector<pod::Instance> instances;
+			uf::stl::vector<pod::Matrix4f> models;
+			uf::stl::vector<int32_t> notOpaque;
+			uf::stl::vector<ext::vulkan::Graphic*> graphics;
+			uf::stl::vector<uf::renderer::AccelerationStructure> blases;
+		} rt;
 	};
 	std::mutex viewsMutex;
 	uf::stl::vector<View> views( 1 ); // [0]: none
@@ -222,9 +277,12 @@ namespace {
 		texture.fromBuffers( (void*) pixels.data(), pixels.size(), uf::renderer::enums::Format::R8_UNORM, size.x, size.y, size.z, 1 );
 	}
 
-	// the texture table every pass reads (ext::vulkan::TextureTable): the view's images (setImages), the lights' maps after them (setShadows, in the scene's storage until 3.6), its sky last; where the sky the lighting reads is
-	bool updateTable( View& view, pod::Graph::Storage& storage, size_t& indexSkybox ) {
+	// the texture table every pass reads (ext::vulkan::TextureTable): its scene's images (setImages), the lights' maps after them (setShadows), its sky last; where the sky the lighting reads is
+	bool updateTable( View& view, size_t& indexSkybox ) {
 		static thread_local uf::stl::vector<VkDescriptorImageInfo> flat, cube;
+		static thread_local uf::stl::vector<ext::vulkan::Texture2D> shadowFlat;
+		static thread_local uf::stl::vector<ext::vulkan::TextureCube> shadowCube;
+		ext::vulkan::shadowMaps( view.id, shadowFlat, shadowCube );
 		flat.clear(); cube.clear();
 		const auto infoOf = []( const ext::vulkan::Texture& texture, const ext::vulkan::Texture& missing ) {
 			const auto& from = texture.view != VK_NULL_HANDLE ? texture : missing;
@@ -235,9 +293,9 @@ namespace {
 		int32_t skyPlace = -1;
 		if ( !ext::vulkan::sceneImages( view.scene, flatIds, cubeIds, skyPlace ) ) { flatIds.clear(); cubeIds.clear(); }
 		for ( auto id : flatIds ) flat.emplace_back( ext::vulkan::textureInfo( id, uf::renderer::TextureKind::FLAT ) );
-		for ( auto& texture : storage.shadow2Ds ) flat.emplace_back( infoOf( texture, ext::vulkan::Texture2D::empty ) );
+		for ( auto& texture : shadowFlat ) flat.emplace_back( infoOf( texture, ext::vulkan::Texture2D::empty ) );
 		for ( auto id : cubeIds ) cube.emplace_back( ext::vulkan::textureInfo( id, uf::renderer::TextureKind::CUBE ) );
-		for ( auto& texture : storage.shadowCubes ) cube.emplace_back( infoOf( texture, ext::vulkan::TextureCube::empty ) );
+		for ( auto& texture : shadowCube ) cube.emplace_back( infoOf( texture, ext::vulkan::TextureCube::empty ) );
 		indexSkybox = skyPlace >= 0 && skyPlace < (int32_t) cubeIds.size() ? (size_t) skyPlace : cube.size();
 		cube.emplace_back( ext::vulkan::textureInfo( view.sky, uf::renderer::TextureKind::CUBE ) );
 		return ext::vulkan::textureTable().update( flat, cube );
@@ -246,11 +304,10 @@ namespace {
 	// the deferred pass's uniforms, its bloom's and DOF's, and its textures (the noise; the 2D images and cube maps are the texture table's)
 	void bindBuffers( View& view, ext::vulkan::Graphic& graphic, const uf::stl::string& shaderType, const uf::stl::string& shaderPipeline ) {
 		UF_PROFILE_ZONE("scene: bind buffers"); // (a descriptor rewrite in here is what makes the render mode re-record, see `profile counters`)
-		if ( !graphic.initialized || !view.metadata || uf::scene::scenes.empty() ) return;
-		// (until 3.5-3.7 the graph's storage, the scene's textures and the ray tracing's state are the scene's)
-		auto& scene = uf::scene::getCurrentScene();
-		auto& metadataRt = scene.getComponent<ext::RayTraceSceneBehavior::Metadata>();
+		if ( !graphic.initialized || !view.metadata ) return;
 		auto& json = *view.metadata;
+		if ( ext::vulkan::settings::pipelines::rt ) ::readRt( view.rt.settings, json );
+		const auto& rt = view.rt.settings;
 		const auto& settings = view.settings;
 		const auto& camera = view.camera;
 		const uint32_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<uint32_t>( 4096 );
@@ -327,12 +384,6 @@ namespace {
 				const uint64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now().time_since_epoch() ).count();
 				const float dt = view.dof.last ? std::clamp( float( double( now - view.dof.last ) * 1.0e-9 ), 0.0f, 0.25f ) : 0.0f;
 				view.dof.last = now;
-				// (the scale of the sky's camera, as the camera of the scene is made with it: it does not change, so it is looked for now and then, and the one that was found is kept where it is not found)
-				if ( view.dof.skyFrame == 0 || uf::time::frame - view.dof.skyFrame >= 120 ) {
-					view.dof.skyFrame = std::max<size_t>( uf::time::frame, 1 );
-					if ( auto entity = scene.findByName("sky_camera") ) view.dof.skyScale = entity->getComponent<uf::Serializer>()["valve"]["scale"].as<float>(16.0f);
-					else view.dof.skyScale = 0.0f;
-				}
 				UniformDescriptor uniforms = {
 					.distance = json["light"]["dof"]["distance"].as( 7.5f ),
 					.range = json["light"]["dof"]["range"].as( 40.0f ),
@@ -341,14 +392,13 @@ namespace {
 					.speed = json["light"]["dof"]["speed"].as( 4.0f ),
 					.dt = dt,
 					.autofocus = json["light"]["dof"]["autofocus"].as( true ) ? 1u : 0u,
-					.skyScale = view.dof.skyScale,
+					.skyScale = settings.skyScale,
 				};
 				if ( shader.hasUniform("UBO") ) shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
 			}
 		}
 
 
-		auto& storage = uf::graph::getStorage( scene );
 		// What is bound is the noise, a 3D texture, padded to its maximum with the empty one, in the graphic's own list: a slot is only written when what it should alias is not what it aliases already (view, sampler and layout),
 		// which is also how it is known whether the descriptor sets have to be rewritten (below)
 		auto& bound = graphic.material.textures;
@@ -372,7 +422,7 @@ namespace {
 
 		// the 2D images and the cube maps are the table that every pass reads (ext::vulkan::TextureTable), made of the same wherever it is asked: what is left for the graphic's own list is the noise
 		size_t indexSkybox = 0;
-		const bool tableChanged = ::updateTable( view, storage, indexSkybox );
+		const bool tableChanged = ::updateTable( view, indexSkybox );
 		if ( shaderPipeline == "deferred" ) put( view.noise );
 		while ( slot < maxTextures3D ) put( ext::vulkan::Texture3D::empty );
 		if ( bound.size() > slot ) { bound.erase( bound.begin() + slot, bound.end() ); changed = true; } // (fewer than before)
@@ -412,9 +462,9 @@ namespace {
 				};
 			}
 			uniforms.settings.lengths = UniformDescriptor::Settings::Lengths{
-				.lights = storage.lights.size(), // (every entry of the buffer, which is more than `max` when lights are off: those keep their place, and the ones that are on come after them. It is never more than the 256 a tile lists)
-				.materials = MIN( storage.materials.keys.size(), maxTextures2D ),
-				.textures = MIN( storage.textures.keys.size(), maxTextures2D ),
+				.lights = ext::vulkan::arraySent( view.scene, uf::renderer::SceneArray::LIGHTS ) / sizeof( pod::Light ), // (every entry of the buffer, which is more than `max` when lights are off: those keep their place, and the ones that are on come after them. It is never more than the 256 a tile lists)
+				.materials = MIN( ext::vulkan::arraySent( view.scene, uf::renderer::SceneArray::MATERIALS ) / sizeof( pod::Material ), maxTextures2D ),
+				.textures = MIN( ext::vulkan::arraySent( view.scene, uf::renderer::SceneArray::TEXTURES ) / sizeof( pod::Texture ), maxTextures2D ),
 				.drawCommands = MIN( 0, maxTextures2D ),
 			};
 			uniforms.settings.mode = UniformDescriptor::Settings::Mode{
@@ -458,17 +508,17 @@ namespace {
 			};
 			// (a view that stands still, with the lights where they were and what is traced as it was: what the paths of a frame make is added to what the frames before it made, which is a mean of them, see `rt.accumulate`. Once a frame)
 			uint32_t accumulated = 0xFFFFFFFFu;
-			if ( metadataRt.settings.accumulate ) {
-				auto& state = metadataRt.accumulation;
+			if ( rt.accumulate ) {
+				auto& state = view.rt.accumulation;
 				if ( state.frame != uf::time::frame ) {
 					state.frame = uf::time::frame;
 					uint64_t hash = 0xcbf29ce484222325ull;
 					const auto mix = [&]( const void* data, size_t size ) { const uint8_t* bytes = (const uint8_t*) data; for ( size_t i = 0; i < size; ++i ) hash = ( hash ^ bytes[i] ) * 0x100000001B3ull; };
 					for ( auto i = 0; i < 2; ++i ) { mix( &uniforms.matrices[i].view, sizeof(uniforms.matrices[i].view) ); mix( &uniforms.matrices[i].projection, sizeof(uniforms.matrices[i].projection) ); }
-					if ( !storage.lights.empty() ) mix( storage.lights.data(), storage.lights.size() * sizeof(storage.lights[0]) );
-					mix( &metadataRt.epoch, sizeof(metadataRt.epoch) );
-					{ const uint64_t drawn = uf::gi::dynamicVersion(); mix( &drawn, sizeof(drawn) ); } // (the skinned BLASes are refit by the GPU and nothing here sees it: the pose is what the graph's tick saw change)
-					mix( &metadataRt.settings.samples, sizeof(metadataRt.settings.samples) ); mix( &metadataRt.settings.paths, sizeof(metadataRt.settings.paths) );
+					// (the lights as they were sent, the objects and the poses: the skinned BLASes are refit by the GPU and nothing here sees it, the pose is what was sent)
+					for ( auto array : { uf::renderer::SceneArray::LIGHTS, uf::renderer::SceneArray::OBJECTS, uf::renderer::SceneArray::JOINTS_PREVIOUS } ) { uint64_t version = 0; ext::vulkan::arraySent( view.scene, array, &version ); mix( &version, sizeof(version) ); }
+					mix( &view.rt.epoch, sizeof(view.rt.epoch) );
+					mix( &rt.samples, sizeof(rt.samples) ); mix( &rt.paths, sizeof(rt.paths) );
 					mix( &settings.ambient, sizeof(settings.ambient) ); mix( &indexSkybox, sizeof(indexSkybox) );
 					state.count = hash == state.hash ? state.count + 1 : 0;
 					state.hash = hash;
@@ -476,53 +526,50 @@ namespace {
 				accumulated = state.count;
 			}
 			// (the paths for one pixel in n by n are made by a pass that the renderer has when the light of the paths is kept, the frame is not multisampled and there is one eye: the shading gathers what it made only then)
-			bool sparse = metadataRt.settings.sparse > 1 && metadataRt.settings.temporal > 0 && ext::vulkan::settings::msaa <= 1;
+			bool sparse = rt.sparse > 1 && rt.temporal > 0 && ext::vulkan::settings::msaa <= 1;
 		#if UF_USE_OPENVR
 			if ( ext::openvr::enabled ) sparse = false;
 		#endif
 			uniforms.settings.rt = UniformDescriptor::Settings::RT{
-				.maxDistance = metadataRt.settings.maxDistance,
-				.skyLight = metadataRt.settings.skyLight,
+				.maxDistance = rt.maxDistance,
+				.skyLight = rt.skyLight,
 				.accumulated = accumulated,
-				.accumulateLimit = metadataRt.settings.accumulateLimit,
+				.accumulateLimit = rt.accumulateLimit,
 
-				.samples = metadataRt.settings.samples,
-				.paths = metadataRt.settings.paths,
-				.temporalLength = metadataRt.settings.temporal,
-				.lightmapsHaveGI = metadataRt.settings.bakedGI ? 1u : 0u,
+				.samples = rt.samples,
+				.paths = rt.paths,
+				.temporalLength = rt.temporal,
+				.lightmapsHaveGI = rt.bakedGI ? 1u : 0u,
 
-				.lightClearance = metadataRt.settings.lightClearance,
-				.fireflies = metadataRt.settings.fireflies,
-				.checker = metadataRt.settings.checker,
-				.sparse = sparse ? metadataRt.settings.sparse : 0u,
+				.lightClearance = rt.lightClearance,
+				.fireflies = rt.fireflies,
+				.checker = rt.checker,
+				.sparse = sparse ? rt.sparse : 0u,
 
-				.tail = metadataRt.settings.tail,
-				.field = metadataRt.settings.field,
-				.split = metadataRt.settings.split,
-				.extrapolate = metadataRt.settings.extrapolate,
+				.tail = rt.tail,
+				.field = rt.field,
+				.split = rt.split,
+				.extrapolate = rt.extrapolate,
 
-				.lagFrom = metadataRt.settings.lagFrom,
-				.lagOver = metadataRt.settings.lagOver,
-				.lagKeeps = metadataRt.settings.lagKeeps,
-				.lightShare = metadataRt.settings.lightShare,
-				.calibrate = metadataRt.settings.calibrate,
-				.tailGrid = metadataRt.settings.tailGrid,
+				.lagFrom = rt.lagFrom,
+				.lagOver = rt.lagOver,
+				.lagKeeps = rt.lagKeeps,
+				.lightShare = rt.lightShare,
+				.calibrate = rt.calibrate,
+				.tailGrid = rt.tailGrid,
 			};
-			// (what moves, as the shapes the physics has of it: see uf::gi::gatherProxies)
+			// (what moves, as the shapes the physics has of it, and whether the field and what moves are still: the engine's GI, setGI)
+			const auto& gi = view.gi;
 			uniforms.settings.proxies = {};
-			uniforms.settings.proxies.count = uf::gi::gatherProxies( uniforms.settings.proxies.center, uniforms.settings.proxies.extent, uniforms.settings.proxies.rotation, uniforms.settings.proxies.albedo, uf::gi::PROXIES, camera.position );
-			uniforms.settings.proxies.dynamicFrozen = uf::gi::dynamicFrozen( camera.position, frameTick == 0xFFFFFFFFu ) ? 1u : 0u;
-			uniforms.settings.proxies.lightEpoch = uf::gi::lightMasksOn() ? uf::gi::currentLightEpoch() : 0u;
-			uniforms.settings.proxies.lightTick = uint32_t( uf::time::frame );
-			{
-				// (what the passes that make the field read of the frame beyond the buffers: the shapes of the bodies, and the ambient light that every surface is lit by)
-				uint64_t inputs = uf::gi::proxiesHash( uniforms.settings.proxies.center, uniforms.settings.proxies.extent, uniforms.settings.proxies.rotation, uniforms.settings.proxies.albedo, uniforms.settings.proxies.count );
-				const auto& lighting = uniforms.settings.lighting;
-				const float ambient[3] = { lighting.ambient[0], lighting.ambient[1], lighting.ambient[2] };
-				for ( float value : ambient ) { uint32_t bits; std::memcpy( &bits, &value, sizeof(bits) ); inputs = inputs * 0x100000001B3ull + bits; }
-				inputs = inputs * 0x100000001B3ull + lighting.useLightmaps; inputs = inputs * 0x100000001B3ull + lighting.maxShadows; inputs = inputs * 0x100000001B3ull + lighting.shadowSamples;
-				uniforms.settings.proxies.fieldIdle = uf::gi::fieldIdle( inputs, frameTick == 0xFFFFFFFFu ) ? 1u : 0u;
+			uniforms.settings.proxies.count = std::min( gi.count, uf::renderer::ViewGI::PROXIES );
+			for ( uint32_t i = 0; i < uniforms.settings.proxies.count; ++i ) {
+				uniforms.settings.proxies.center[i] = gi.center[i]; uniforms.settings.proxies.extent[i] = gi.extent[i];
+				uniforms.settings.proxies.rotation[i] = gi.rotation[i]; uniforms.settings.proxies.albedo[i] = gi.albedo[i];
 			}
+			uniforms.settings.proxies.dynamicFrozen = gi.dynamicFrozen ? 1u : 0u;
+			uniforms.settings.proxies.lightEpoch = gi.lightEpoch;
+			uniforms.settings.proxies.lightTick = uint32_t( uf::time::frame );
+			uniforms.settings.proxies.fieldIdle = gi.fieldIdle ? 1u : 0u;
 		}
 
 		// rewrite the descriptor sets only when what they point at changed (a different count, view, sampler or layout in any slot: `changed`, above)
@@ -653,6 +700,7 @@ uf::renderer::ViewId ext::vulkan::createView( const uf::renderer::ViewDesc& desc
 	if ( !::unusedViews.empty() ) { id = ::unusedViews.back(); ::unusedViews.pop_back(); }
 	else { id = (uf::renderer::ViewId) ::views.size(); ::views.emplace_back(); }
 	::views[id] = View{};
+	::views[id].id = id;
 	::views[id].mode = mode;
 	::views[id].metadata = desc.metadata;
 	::views[id].noise = noise;
@@ -675,9 +723,41 @@ void ext::vulkan::setSky( uf::renderer::ViewId id, uf::renderer::TextureId sky )
 	if ( !view ) return;
 	view->sky = sky;
 }
+bool ext::vulkan::setPost( uf::renderer::ViewId id, const uf::stl::string& pass, bool enabled, const ext::json::Value& values ) {
+	std::lock_guard<std::mutex> lock( ::viewsMutex );
+	auto* view = ::viewOf( id );
+	if ( !view ) return false;
+	const auto* post = view->mode->post( pass );
+	if ( !post || !post->usable ) return false;
+	ext::json::forEach( values, [&]( const uf::stl::string& key, const ext::json::Value& value ) { view->mode->postSet( pass, key, value ); } );
+	view->mode->postEnable( pass, enabled );
+	return true;
+}
 void ext::vulkan::setScene( uf::renderer::ViewId id, uf::renderer::SceneId scene ) {
 	std::lock_guard<std::mutex> lock( ::viewsMutex );
-	if ( auto* view = ::viewOf( id ) ) view->scene = scene;
+	auto* view = ::viewOf( id );
+	if ( !view ) return;
+	if ( view->scene != scene ) ext::vulkan::states::rebuild = true; // (its passes are bound to that scene's arrays)
+	view->scene = scene;
+	view->mode->scene = scene;
+}
+void ext::vulkan::setGI( uf::renderer::ViewId id, const uf::renderer::ViewGI& gi ) {
+	std::lock_guard<std::mutex> lock( ::viewsMutex );
+	if ( auto* view = ::viewOf( id ) ) view->gi = gi;
+}
+bool ext::vulkan::viewImageCounts( uf::renderer::ViewId id, uint32_t& flat, uint32_t& cube ) {
+	uf::renderer::SceneId scene = 0;
+	{
+		std::lock_guard<std::mutex> lock( ::viewsMutex );
+		auto* view = ::viewOf( id );
+		if ( !view ) return false;
+		scene = view->scene;
+	}
+	static thread_local uf::stl::vector<uf::renderer::TextureId> flatIds, cubeIds;
+	int32_t sky = -1;
+	if ( !ext::vulkan::sceneImages( scene, flatIds, cubeIds, sky ) ) return false;
+	flat = flatIds.size(); cube = cubeIds.size();
+	return true;
 }
 void ext::vulkan::setScale( uf::renderer::ViewId id, float scale ) {
 	std::lock_guard<std::mutex> lock( ::viewsMutex );
@@ -694,6 +774,54 @@ void ext::vulkan::setCamera( uf::renderer::ViewId id, const uf::renderer::Camera
 	if ( !view ) return;
 	view->camera = camera;
 	::bind( *view );
+}
+// after the engine's tick sent the frame's objects: a view's TLAS holds where they are drawn (made in the scene's tick, a crate that moves is drawn in one place and its shadows are of the frame before's)
+void ext::vulkan::tickRayTracing() {
+	if ( !ext::vulkan::settings::pipelines::rt ) return;
+	UF_PROFILE_ZONE("raytrace tick");
+	static thread_local uf::stl::vector<pod::Instance> instances;
+	static thread_local uf::stl::vector<pod::Matrix4f> models;
+	static thread_local uf::stl::vector<int32_t> notOpaque;
+	static thread_local uf::stl::vector<ext::vulkan::Graphic*> drawn, graphics;
+	static thread_local uf::stl::vector<uf::renderer::AccelerationStructure> blases;
+	const auto differs = []( const auto& a, const auto& b ) { return a.size() != b.size() || ( !a.empty() && std::memcmp( (const void*) a.data(), (const void*) b.data(), a.size() * sizeof( a[0] ) ) != 0 ); };
+	std::lock_guard<std::mutex> lock( ::viewsMutex );
+	for ( auto& view : ::views ) {
+		if ( !view.mode || !view.scene ) continue;
+		auto& rt = view.rt;
+		// what its scene's arrays hold, when they were sent since (the objects are, each tick one moves: what they hold is what tells)
+		if ( ext::vulkan::sceneTraced( view.scene, rt.version, instances, models, notOpaque ) ) {
+			rt.dirty = rt.dirty || differs( instances, rt.instances ) || differs( models, rt.models ) || differs( notOpaque, rt.notOpaque );
+			std::swap( instances, rt.instances ); std::swap( models, rt.models ); std::swap( notOpaque, rt.notOpaque );
+		}
+		if ( rt.instances.empty() || rt.models.empty() ) continue;
+
+		// BLASes are made with the drawables, skinned ones refit by the frame; this tells which are in the scene
+		drawn.clear(); graphics.clear(); blases.clear();
+		ext::vulkan::drawableGraphics( drawn, true, view.scene );
+		for ( auto* graphic : drawn ) {
+			if ( graphic->accelerationStructures.bottoms.empty() ) continue;
+			graphics.emplace_back( graphic );
+			for ( auto& as : graphic->accelerationStructures.bottoms ) blases.emplace_back( as );
+		}
+		if ( graphics.empty() ) continue;
+
+		if ( rt.settings.rebuild ) {
+			rt.dirty = true;
+			rt.settings.rebuild = false;
+			if ( view.metadata ) (*view.metadata)["rt"]["rebuild"] = false;
+		}
+		if ( rt.built && !rt.dirty && !differs( graphics, rt.graphics ) && !differs( blases, rt.blases ) ) continue;
+		view.mode->getBlitter().updateTopAccelerationStructure( graphics, rt.instances, rt.models, rt.notOpaque );
+		rt.built = true;
+		rt.dirty = false;
+		rt.graphics = graphics;
+		rt.blases = blases;
+		++rt.epoch;
+		// (the frames accumulated start again)
+		if ( view.settings.frame != 0xFFFFFFFFu ) view.frameBase = view.settings.frame + 1;
+		ext::vulkan::states::frameAccumulateReset = true;
+	}
 }
 // the given back ones a tick on; at the end, every one
 void ext::vulkan::tickViews( bool all ) {

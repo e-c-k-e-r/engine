@@ -36,7 +36,6 @@
 #include <uf/ext/openvr/openvr.h>
 
 #include "../light/behavior.h"
-#include "../raytrace/behavior.h"
 
 #include <uf/engine/ext.h>
 #include <uf/engine/editor/editor.h>
@@ -479,7 +478,7 @@ namespace {
 		// (a map that has not been drawn and is not about to be is not read: the backend's to say, as it fills in where they are)
 	}
 
-	// the light buffer: every light, and the shadow maps they ended up with (the backend's: it fills in where they are)
+	// the light buffer: every light, and the shadow maps they ended up with (the backend's: it answers where they are)
 	void fillLightBuffer( uf::Object& self, pod::Graph::Storage& storage, SceneLights& lights ) {
 		auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
 		auto& entities = lights.entities;
@@ -568,7 +567,12 @@ namespace {
 
 		// null-terminator
 		storage.lights.emplace_back(pod::Light{});
-		if ( uf::renderer::caps().shadows && this->hasComponent<pod::SceneView>() && this->getComponent<pod::SceneView>().id ) uf::renderer::setShadows( this->getComponent<pod::SceneView>().id, shadows );
+		if ( uf::renderer::caps().shadows && this->hasComponent<pod::SceneView>() && this->getComponent<pod::SceneView>().id ) {
+			uf::renderer::setShadows( this->getComponent<pod::SceneView>().id, shadows );
+			// (the last entry is the terminator)
+			for ( auto& shadow : shadows ) for ( uint32_t i = 0; i < shadow.count && shadow.light + i + 1 < storage.lights.size(); ++i )
+				storage.lights[shadow.light + i].indexMap = shadow.map >= 0 ? shadow.map + ( shadow.typeMap == MODE_SPLIT ? (int32_t) i : 0 ) : -1;
+		}
 
 		uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::LIGHTS, (const void*) storage.lights.data(), storage.lights.size() * sizeof(pod::Light) );
 		// (what the field is lit by: when the lights are not the ones of the frame before, whatever order they came in, it is looked at again, see uf::gi::fieldIdle)
@@ -725,7 +729,35 @@ namespace {
 		// (all ones for a while after the grid of the static world is made, see uf::gi::warmFrames)
 		if ( uf::gi::warmFrames > 0 ) { --uf::gi::warmFrames; settings.frame = 0xFFFFFFFFu; }
 	#endif
+		// (the scale of a map's 3D skybox, its camera's, for the depth of field: it does not change, so it is looked for now and then)
+		{
+			static uf::stl::unordered_map<size_t, std::pair<size_t, float>> skies;
+			auto& sky = skies[this->getUid()];
+			if ( sky.first == 0 || uf::time::frame - sky.first >= 120 ) {
+				sky.first = std::max<size_t>( uf::time::frame, 1 );
+				auto* entity = this->findByName( "sky_camera" );
+				sky.second = entity ? entity->getComponent<uf::Serializer>()["valve"]["scale"].as<float>( 16.0f ) : 0.0f;
+			}
+			settings.skyScale = sky.second;
+		}
 		uf::renderer::setSettings( id, settings );
+	#if !UF_ENV_DREAMCAST
+		// what the GI makes of the frame: what moves as shapes, and whether the field and what moves are still (a warm-up: every pass)
+		if ( uf::renderer::caps().gi ) {
+			static_assert( uf::renderer::ViewGI::PROXIES == uf::gi::PROXIES );
+			const bool warm = settings.frame == 0xFFFFFFFFu;
+			uf::renderer::ViewGI gi;
+			gi.count = uf::gi::gatherProxies( gi.center, gi.extent, gi.rotation, gi.albedo, uf::gi::PROXIES, eyes.position );
+			gi.dynamicFrozen = uf::gi::dynamicFrozen( eyes.position, warm );
+			gi.lightEpoch = uf::gi::lightMasksOn() ? uf::gi::currentLightEpoch() : 0u;
+			// (what the passes that make the field read of the frame beyond the buffers: the shapes of the bodies, and the ambient light that every surface is lit by)
+			uint64_t inputs = uf::gi::proxiesHash( gi.center, gi.extent, gi.rotation, gi.albedo, gi.count );
+			for ( size_t i = 0; i < 3; ++i ) { uint32_t bits; std::memcpy( &bits, &settings.ambient[i], sizeof(bits) ); inputs = inputs * 0x100000001B3ull + bits; }
+			inputs = inputs * 0x100000001B3ull + uint32_t( settings.lightmaps ); inputs = inputs * 0x100000001B3ull + settings.maxShadows; inputs = inputs * 0x100000001B3ull + settings.shadowSamples;
+			gi.fieldIdle = uf::gi::fieldIdle( inputs, warm );
+			uf::renderer::setGI( id, gi );
+		}
+	#endif
 		uf::renderer::setCamera( id, eyes );
 	}
 }

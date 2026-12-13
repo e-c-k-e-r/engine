@@ -47,6 +47,7 @@ namespace uf {
 			bool post = false; // post passes (bloom, DOF, a scene's own)
 			bool upscale = false; // an upscaler (FSR)
 			bool vr = false;
+			bool bake = false; // lightmap baking (bake)
 		};
 
 		// a texture the backend made from an image, 0: none; its own until destroyed (made again when updated)
@@ -166,10 +167,22 @@ namespace uf {
 			uint32_t scalar = 0;
 			pod::Vector4f parameters = {};
 			uint32_t frame = 0; // frames accumulated since the view last changed (all ones: every pass, as a GI warm-up wants)
+			float skyScale = 0.0f; // a map's 3D skybox's scale (its camera's: what the depth of field makes of its depths), 0: none
+		};
+		// what the GI makes of a frame for a view's passes (uf::gi, each frame before setCamera): what moves as shapes, and whether the field and what moves are still
+		struct UF_API ViewGI {
+			static constexpr uint32_t PROXIES = 32;
+			uint32_t count = 0;
+			pod::Vector4f center[PROXIES] = {}, extent[PROXIES] = {}, rotation[PROXIES] = {}, albedo[PROXIES] = {};
+			bool dynamicFrozen = false;
+			bool fieldIdle = false;
+			uint32_t lightEpoch = 0; // what the lights' masks were made for, 0: none
 		};
 		// a scene's arrays, laid out as the shaders read them (pod::Camera::Viewports, pod::DrawCommand, pod::Instance, pod::Material, pod::Texture, pod::Light, ...): the camera's is written by the view that draws it
 		enum class SceneArray : uint8_t {
 			CAMERA, TIME, DRAW_COMMANDS, INSTANCES, ADDRESSES, LOD_METADATA, JOINTS, JOINTS_PREVIOUS, OBJECTS, MATERIALS, TEXTURES, LIGHTS,
+			// the static GI's (uf::gi: its bricks, their pages, radiance, lattice, surface, cascades, the lights' masks, what moves) and the path tracer's emitters
+			GI_PAGES, GI_VOXELS, GI_RADIANCE, GI_LATTICE, GI_SURFACE, GI_CASCADES, GI_LIGHT_MASK, GI_DYN_DRAWS, GI_DYNAMIC, GI_DYN_RADIANCE, PT_EMITTERS,
 			COUNT,
 		};
 		struct UF_API ByteRange {
@@ -177,7 +190,7 @@ namespace uf {
 			size_t length = 0;
 		};
 		// a light's shadow map, the backend's while the scene gives it (setShadows, each frame: one not given is let go), drawn from its views when it is due and read through the light's entries
-		// in LIGHTS, whose indexMap the backend fills in
+		// in LIGHTS, whose indexMap the engine fills in from the backend's answer (`map`)
 		struct UF_API Shadow {
 			uint64_t owner = 0; // its light (an entity's uid): what it is kept by from one frame to the next
 			uint32_t light = 0; // its first entry in LIGHTS
@@ -187,6 +200,7 @@ namespace uf {
 			struct { float constant = 0.0f, slope = 0.0f, clamp = 0.0f; } bias; // the rasterizer's depth bias when it is drawn
 			bool due = true; // drawn this frame
 			uf::stl::vector<Eye> views; // a spot's 1, a point's 6, a sun's cascades
+			int32_t map = -1; // (setShadows' answer) its first place in the texture table, among the 2D maps (typeMap 0: an entry's is this and the entry's number after it; 2) or the cubes (1); -1: none to read (not drawn, nor drawn this frame)
 		};
 		// what a drawable is drawn with: a mesh the backend was given, its draws' state
 		typedef uint32_t MeshId;
@@ -208,6 +222,15 @@ namespace uf {
 			uf::stl::string depth = ""; // (its shadow maps' fragment)
 			uf::stl::string culling = ""; // (compute)
 			uf::stl::string skinning = ""; // (compute)
+		};
+		// lightmaps baked of a scene: its drawables made with `baking` drawn into the texels of their lightmap UVs, lit by its lights and their shadow maps, `frames` times, then read back a layer at a time
+		typedef uint32_t BakeId;
+		struct UF_API BakeDesc {
+			pod::Vector2ui size = { 1024, 1024 };
+			uint32_t layers = 1;
+			uint32_t lights = 0; // the most of its lights it is lit by
+			float exposure = 1.0f, gamma = 1.0f;
+			uint32_t frames = 5;
 		};
 
 		struct UF_API Backend {
@@ -242,13 +265,18 @@ namespace uf {
 			void (*setCamera)( ViewId, const Camera& ) = NULL; // each frame
 			void (*setSettings)( ViewId, const ViewSettings& ) = NULL;
 			void (*setSky)( ViewId, TextureId ) = NULL; // a cube
-			void (*setShadows)( ViewId, const uf::stl::vector<Shadow>& ) = NULL; // each frame
+			void (*setShadows)( ViewId, uf::stl::vector<Shadow>& ) = NULL; // each frame: answers each one's `map`
 			void (*setScene)( ViewId, SceneId ) = NULL; // what it draws
+			bool (*setPost)( ViewId, const uf::stl::string& pass, bool enabled, const ext::json::Value& values ) = NULL; // a post pass's parameters by name (an object of them) and whether it runs; false: the view has no such pass
+			void (*setGI)( ViewId, const ViewGI& ) = NULL; // each frame, before setCamera
 
 			// scenes
 			SceneId (*createScene)() = NULL;
 			void (*destroyScene)( SceneId ) = NULL;
 			bool (*uploadArray)( SceneId, SceneArray, const void* data, size_t bytes, const uf::stl::vector<ByteRange>& changed ) = NULL; // changed empty: all of it; true: made again (bigger), what is bound to it is bound again
+			bool (*downloadArray)( SceneId, SceneArray, void* data, size_t bytes ) = NULL; // what the GPU made of it (the lights' masks, kept in a cache): false, none
+			size_t (*arrayBytes)( SceneId, SceneArray ) = NULL; // how big it is now
+			size_t (*arrayLimit)() = NULL; // the most an array can be (a storage buffer's range): 0, no limit known
 			void (*setImages)( SceneId, const uf::stl::vector<TextureId>& flat, const uf::stl::vector<TextureId>& cubes, int32_t sky ) = NULL; // the order pod::Texture::index counts in; sky: its place among the cubes, -1 the view's own
 
 			// meshes and what draws them
@@ -259,6 +287,12 @@ namespace uf {
 			DrawableId (*addDrawable)( SceneId, MeshId, const DrawState&, uf::stl::vector<pod::Primitive>* draws ) = NULL; // writes each draw's device addresses into its draws (the scene's ADDRESSES rows)
 			void (*removeDrawable)( DrawableId ) = NULL; // freed when the frames in flight are done with it
 			void (*setVisible)( DrawableId, bool ) = NULL;
+
+			// lightmap baking (caps().bake)
+			BakeId (*bake)( SceneId, const BakeDesc& ) = NULL; // starts it, 0: cannot
+			uint32_t (*baked)( BakeId ) = NULL; // the frames drawn into it so far (it stops at its desc's)
+			uf::Image (*bakedLayer)( BakeId, uint32_t layer ) = NULL; // a lightmap, read back
+			void (*destroyBake)( BakeId ) = NULL; // when the frames in flight are done with it
 		};
 
 		extern UF_API const Backend* backend; // the one in use: the first registered
@@ -292,12 +326,17 @@ namespace uf {
 		inline void setCamera( ViewId view, const Camera& camera ) { backend->setCamera( view, camera ); }
 		inline void setSettings( ViewId view, const ViewSettings& settings ) { backend->setSettings( view, settings ); }
 		inline void setSky( ViewId view, TextureId cube ) { backend->setSky( view, cube ); }
-		inline void setShadows( ViewId view, const uf::stl::vector<Shadow>& shadows ) { backend->setShadows( view, shadows ); }
+		inline void setShadows( ViewId view, uf::stl::vector<Shadow>& shadows ) { backend->setShadows( view, shadows ); }
 		inline void setScene( ViewId view, SceneId scene ) { backend->setScene( view, scene ); }
+		inline bool setPost( ViewId view, const uf::stl::string& pass, bool enabled, const ext::json::Value& values ) { return backend->setPost && backend->setPost( view, pass, enabled, values ); }
+		inline void setGI( ViewId view, const ViewGI& gi ) { if ( backend->setGI ) backend->setGI( view, gi ); }
 
 		inline SceneId createScene() { return backend->createScene(); }
 		inline void destroyScene( SceneId scene ) { if ( scene ) backend->destroyScene( scene ); }
 		inline bool uploadArray( SceneId scene, SceneArray array, const void* data, size_t bytes, const uf::stl::vector<ByteRange>& changed = {} ) { return scene && backend->uploadArray( scene, array, data, bytes, changed ); }
+		inline bool downloadArray( SceneId scene, SceneArray array, void* data, size_t bytes ) { return scene && backend->downloadArray && backend->downloadArray( scene, array, data, bytes ); }
+		inline size_t arrayBytes( SceneId scene, SceneArray array ) { return scene && backend->arrayBytes ? backend->arrayBytes( scene, array ) : 0; }
+		inline size_t arrayLimit() { return backend->arrayLimit ? backend->arrayLimit() : 0; }
 		inline void setImages( SceneId scene, const uf::stl::vector<TextureId>& flat, const uf::stl::vector<TextureId>& cubes, int32_t sky = -1 ) { backend->setImages( scene, flat, cubes, sky ); }
 
 		inline MeshId registerMesh( const uf::Mesh& mesh ) { return backend->registerMesh( mesh ); }
@@ -307,5 +346,10 @@ namespace uf {
 		inline DrawableId addDrawable( SceneId scene, MeshId mesh, const DrawState& state, uf::stl::vector<pod::Primitive>* draws = NULL ) { return backend->addDrawable( scene, mesh, state, draws ); }
 		inline void removeDrawable( DrawableId drawable ) { if ( drawable ) backend->removeDrawable( drawable ); }
 		inline void setVisible( DrawableId drawable, bool visible ) { backend->setVisible( drawable, visible ); }
+
+		inline BakeId bake( SceneId scene, const BakeDesc& desc ) { return scene && backend->bake ? backend->bake( scene, desc ) : 0; }
+		inline uint32_t baked( BakeId id ) { return id && backend->baked ? backend->baked( id ) : 0; }
+		inline uf::Image bakedLayer( BakeId id, uint32_t layer ) { return id && backend->bakedLayer ? backend->bakedLayer( id, layer ) : uf::Image(); }
+		inline void destroyBake( BakeId id ) { if ( id && backend->destroyBake ) backend->destroyBake( id ); }
 	}
 }

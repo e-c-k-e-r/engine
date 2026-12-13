@@ -88,7 +88,7 @@ bool uf::gi::stopsLight( pod::Graph::Storage& storage, int32_t materialID ) {
 }
 
 size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID, double budgetMs ) {
-#if UF_USE_VULKAN
+	if ( !uf::renderer::caps().gi ) return 0;
 	if ( !uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) return 0;
 	if ( graph.released ) return 0;
 	auto& storage = uf::graph::getStorage( graph );
@@ -172,13 +172,10 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID, double budgetMs )
 	}
 	if ( rebuilt > 0 ) storage.giStaticDirty = true;
 	return rebuilt;
-#else
-	return 0;
-#endif
 }
 
 size_t uf::gi::follow( pod::Graph& graph, const pod::Vector3f& eye, double budgetMs ) {
-#if UF_USE_VULKAN
+	if ( !uf::renderer::caps().gi ) return 0;
 	const float reach = reachOf();
 	if ( reach <= 0.0f || !uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) || graph.released ) return 0;
 	auto& storage = uf::graph::getStorage( graph );
@@ -196,15 +193,12 @@ size_t uf::gi::follow( pod::Graph& graph, const pod::Vector3f& eye, double budge
 	const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - started ).count();
 	if ( ms > 30.0 ) UF_MSG_INFO( "GI static: the grid was made again for the eye in {:.0f} ms ({} slices): the frame waited for it (a larger slice than the budget)", ms, rebuilt );
 	return rebuilt;
-#else
-	return 0;
-#endif
 }
 
 float uf::gi::reach() { return reachOf(); }
 
 size_t uf::gi::dropSlices( pod::Graph::Storage& storage, uint32_t token, int32_t node ) {
-#if UF_USE_VULKAN
+	if ( !uf::renderer::caps().gi ) return 0;
 	if ( !storage.giWorld || token == 0 ) return 0;
 	const uf::stl::string prefix = node < 0 ? FMT_FORMAT( "{}:", token ) : FMT_FORMAT( "{}:{}:", token, node );
 	std::lock_guard<std::mutex> lock( storage.giWorld->mutex );
@@ -216,34 +210,22 @@ size_t uf::gi::dropSlices( pod::Graph::Storage& storage, uint32_t token, int32_t
 	}
 	if ( dropped > 0 ) storage.giStaticDirty = true;
 	return dropped;
-#else
-	return 0;
-#endif
 }
 
 bool uf::gi::cascadesOn() {
-#if UF_USE_VULKAN
+	if ( !uf::renderer::caps().gi ) return false;
 	return uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && uf::config["engine"]["scenes"]["gi"]["cascades"].as<bool>( false );
-#else
-	return false;
-#endif
 }
 
 uint32_t uf::gi::screenFactor() {
-#if UF_USE_VULKAN
-	if ( !cascadesOn() || ext::vulkan::settings::msaa > 1 ) return 1;
+	if ( !uf::renderer::caps().gi ) return 1;
+	if ( !cascadesOn() || uf::renderer::settings::msaa > 1 ) return 1;
 	return std::clamp( uf::config["engine"]["scenes"]["gi"]["screen"].as<uint32_t>( 2u ), 1u, 8u );
-#else
-	return 1;
-#endif
 }
 bool uf::gi::screenOn() {
-#if UF_USE_VULKAN
+	if ( !uf::renderer::caps().gi ) return false;
 	// the pass makes it, the shading shader no longer carries a gather (msaa still does)
-	return ext::vulkan::settings::msaa <= 1 && uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false );
-#else
-	return false;
-#endif
+	return uf::renderer::settings::msaa <= 1 && uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false );
 }
 
 uint32_t uf::gi::warmFrames = 0;
@@ -310,14 +292,15 @@ namespace {
 }
 
 void uf::gi::maskTick( pod::Graph::Storage& storage ) {
-#if UF_USE_VULKAN && UF_USE_LZ4
+#if UF_USE_LZ4
+	if ( !uf::renderer::caps().gi ) return;
 	if ( storage.giMaskState != 1 || storage.giBrickKeys.size() != storage.giPass.bricks || storage.giLightWords == 0 || !storage.giWorld ) return;
 	if ( ++storage.giMaskTicks < GI_LIGHT_SPREAD * 2 + 60 ) return;
 	const uint32_t epoch = currentLightEpoch();
 	if ( !epoch ) return;
 	storage.giMaskTicks = GI_LIGHT_SPREAD;
 	uf::stl::vector<uint32_t> masks( lightMaskBytes( storage.giPass.bricks, storage.giLightWords ) / sizeof(uint32_t), 0u );
-	if ( !storage.buffers.giLightMask.download( masks.data(), masks.size() * sizeof(uint32_t) ) ) { storage.giMaskState = 0; return; }
+	if ( !uf::renderer::downloadArray( storage.scene, uf::renderer::SceneArray::GI_LIGHT_MASK, masks.data(), masks.size() * sizeof(uint32_t) ) ) { storage.giMaskState = 0; return; }
 	const uint32_t words = storage.giLightWords;
 	size_t made = 0;
 	for ( size_t base = GI_LIGHT_MASK_HEADER; base < masks.size(); base += words + 1 ) made += masks[base] == epoch;
@@ -332,7 +315,7 @@ void uf::gi::maskTick( pod::Graph::Storage& storage ) {
 }
 
 bool uf::gi::upload( pod::Graph::Storage& storage ) {
-#if UF_USE_VULKAN
+	if ( !uf::renderer::caps().gi ) return false;
 	if ( !storage.giStaticDirty || !storage.giWorld ) return false;
 	storage.giStaticDirty = false;
 	// what the shaders read is the slices merged (one grid: a brick two share is one)
@@ -352,7 +335,7 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 		const bool changed = storage.giPass.surface != 0 || storage.giPass.bricks != 0;
 		storage.giPass = {};
 		storage.giLightWords = 0;
-		return storage.buffers.giPages.update( (const void*) nothing, sizeof(nothing) ) || changed;
+		return uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::GI_PAGES, (const void*) nothing, sizeof(nothing) ) || changed;
 	}
 
 	pod::Vector3i lo = { INT_MAX, INT_MAX, INT_MAX }, hi = { INT_MIN, INT_MIN, INT_MIN };
@@ -361,7 +344,7 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	const uint64_t cells = uint64_t( dims.x ) * dims.y * dims.z;
 	const uint64_t voxelBytes = uint64_t( bricks.size() ) * BRICK_VOXELS * sizeof(Voxel);
 	const uint64_t radianceBytes = uint64_t( bricks.size() ) * GI_ENTRIES_PER_BRICK * 8;
-	const uint64_t limit = uf::renderer::device.properties.limits.maxStorageBufferRange;
+	const uint64_t limit = uf::renderer::arrayLimit();
 	// a cell for every lattice point suits a building, go sparse when huge
 	if ( cells > 0x4000000ull || ( cells + GI_HEADER_WORDS + bricks.size() * 3 ) * sizeof(uint32_t) > limit || voxelBytes > limit || radianceBytes > limit ) {
 		UF_MSG_ERROR( "GI static: {} bricks in {} x {} x {} cells ({} MiB of voxels) do not fit the buffers (the largest a shader can read is {} MiB): not uploaded", bricks.size(), dims.x, dims.y, dims.z, voxelBytes >> 20, limit >> 20 );
@@ -417,11 +400,11 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	if ( surface.empty() ) surface.emplace_back( 0 );
 
 	bool rebuild = false;
-	rebuild = storage.buffers.giPages.update( (const void*) pages.data(), pages.size() * sizeof(uint32_t) ) || rebuild;
-	rebuild = storage.buffers.giVoxels.update( (const void*) voxels.data(), voxels.size() * sizeof(Voxel) ) || rebuild;
-	rebuild = storage.buffers.giRadiance.update( (const void*) radiance.data(), radiance.size() * sizeof(uint64_t) ) || rebuild;
-	rebuild = storage.buffers.giLattice.update( (const void*) lattice.data(), lattice.size() * sizeof(uint64_t) ) || rebuild;
-	rebuild = storage.buffers.giSurface.update( (const void*) surface.data(), surface.size() * sizeof(uint32_t) ) || rebuild;
+	rebuild = uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::GI_PAGES, (const void*) pages.data(), pages.size() * sizeof(uint32_t) ) || rebuild;
+	rebuild = uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::GI_VOXELS, (const void*) voxels.data(), voxels.size() * sizeof(Voxel) ) || rebuild;
+	rebuild = uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::GI_RADIANCE, (const void*) radiance.data(), radiance.size() * sizeof(uint64_t) ) || rebuild;
+	rebuild = uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::GI_LATTICE, (const void*) lattice.data(), lattice.size() * sizeof(uint64_t) ) || rebuild;
+	rebuild = uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::GI_SURFACE, (const void*) surface.data(), surface.size() * sizeof(uint32_t) ) || rebuild;
 	{
 		uint32_t words = lightMasksOn() ? lightWordsAsked.load( std::memory_order_relaxed ) : 0u;
 		MaskFile kept;
@@ -452,11 +435,11 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 			UF_MSG_INFO( "GI static: {} of {} bricks have their masks of the lights from the cache (made for the lights' epoch {:08X})", found, bricks.size(), kept.epoch );
 		}
 		masks[0] = words;
-		rebuild = storage.buffers.giLightMask.update( (const void*) masks.data(), masks.size() * sizeof(uint32_t) ) || rebuild;
+		rebuild = uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::GI_LIGHT_MASK, (const void*) masks.data(), masks.size() * sizeof(uint32_t) ) || rebuild;
 	}
 	{
 		uf::stl::vector<uint64_t> cascades( cascadesOn() ? GI_CASCADE_ENTRIES : GI_PROXY_ENTRIES, 0 );
-		rebuild = storage.buffers.giCascades.update( (const void*) cascades.data(), cascades.size() * sizeof(uint64_t) ) || rebuild;
+		rebuild = uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::GI_CASCADES, (const void*) cascades.data(), cascades.size() * sizeof(uint64_t) ) || rebuild;
 	}
 
 	pod::Graph::Storage::GIPass pass;
@@ -467,16 +450,10 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 
 	UF_MSG_INFO( "GI static: {} slices, {} bricks, {} known voxels ({} at the surface), a lattice of {} x {} x {} cells, {:.1f} MiB of voxels and {:.1f} MiB of radiance (merged in {:.0f} ms)", storage.giWorld->slices.size(), bricks.size(), grid.known(), pages[11], dims.x, dims.y, dims.z, voxelBytes / 1048576.0, radianceBytes / 1048576.0, mergeMs );
 	return rebuild;
-#else
-	return false;
-#endif
 }
 bool uf::gi::lightMasksOn() {
-#if UF_USE_VULKAN
+	if ( !uf::renderer::caps().gi ) return false;
 	return uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && uf::config["engine"]["scenes"]["gi"]["lightmasks"].as<bool>( true );
-#else
-	return false;
-#endif
 }
 uint32_t uf::gi::lightWordsMax() {
 	// 256 is what a tile lists, `lights.max` counts only lights that are on
@@ -499,19 +476,16 @@ uint32_t uf::gi::lightWordsToGrow( uint32_t current, uint64_t bricks, uint32_t w
 	return std::max( words, current );
 }
 bool uf::gi::growLightMasks( pod::Graph::Storage& storage ) {
-#if UF_USE_VULKAN
+	if ( !uf::renderer::caps().gi ) return false;
 	if ( storage.giLightWords == 0 || storage.giPass.bricks == 0 ) return false;
-	const uint32_t words = lightWordsToGrow( storage.giLightWords, storage.giPass.bricks, lightWordsAsked.load( std::memory_order_relaxed ), uf::renderer::device.properties.limits.maxStorageBufferRange );
+	const uint32_t words = lightWordsToGrow( storage.giLightWords, storage.giPass.bricks, lightWordsAsked.load( std::memory_order_relaxed ), uf::renderer::arrayLimit() );
 	if ( words == storage.giLightWords ) return false;
 	uf::stl::vector<uint32_t> masks( lightMaskBytes( storage.giPass.bricks, words ) / sizeof(uint32_t), 0u );
 	masks[0] = words;
-	const bool another = storage.buffers.giLightMask.update( (const void*) masks.data(), masks.size() * sizeof(uint32_t) );
+	const bool another = uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::GI_LIGHT_MASK, (const void*) masks.data(), masks.size() * sizeof(uint32_t) );
 	UF_MSG_INFO( "GI static: the masks of the lights have room for {} lights where they had {} ({:.1f} MiB)", words * 32, storage.giLightWords * 32, double( masks.size() * sizeof(uint32_t) ) / ( 1024.0 * 1024.0 ) );
 	storage.giLightWords = words;
 	return another;
-#else
-	return false;
-#endif
 }
 uint32_t uf::gi::lightEpoch( const pod::Light* lights, size_t count ) {
 	uint64_t hash = 0xCBF29CE484222325ull;
@@ -590,7 +564,7 @@ void uf::gi::dynamicTouched() { drawnVersion.fetch_add( 1, std::memory_order_rel
 uint64_t uf::gi::dynamicVersion() { return drawnVersion.load( std::memory_order_relaxed ); }
 void uf::gi::fieldTouched() { litVersion.fetch_add( 1, std::memory_order_relaxed ); }
 bool uf::gi::dynamicFrozen( const pod::Vector3f& eye, bool warm ) {
-#if UF_USE_VULKAN
+	if ( !uf::renderer::caps().gi ) return false;
 	if ( !dynamicOn() || !dynamicActive || !uf::config["engine"]["scenes"]["gi"]["freeze"].as<bool>( true ) ) { still.frames = 0; return false; }
 	if ( stillFrame == uf::time::frame ) return stillNow;
 	stillFrame = uf::time::frame;
@@ -598,9 +572,6 @@ bool uf::gi::dynamicFrozen( const pod::Vector3f& eye, bool warm ) {
 	stillNow = still.update( version != stillSeen, eye, uf::config["engine"]["scenes"]["gi"]["voxel"].as<float>( 0.25f ), warm );
 	stillSeen = version;
 	return stillNow;
-#else
-	return false;
-#endif
 }
 
 bool uf::gi::FieldIdle::update( bool changed, bool warm, uint32_t needed ) {
@@ -630,7 +601,7 @@ uint64_t uf::gi::proxiesHash( const pod::Vector4f* center, const pod::Vector4f* 
 	return sum ^ mix( count );
 }
 bool uf::gi::fieldIdle( uint64_t inputs, bool warm ) {
-#if UF_USE_VULKAN
+	if ( !uf::renderer::caps().gi ) return false;
 	const uint32_t needed = uf::config["engine"]["scenes"]["gi"]["idle"].as<uint32_t>( IDLE_FRAMES );
 	if ( !uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) || needed == 0 ) { idle.frames = 0; return false; }
 	if ( idleFrame == uf::time::frame ) return idleNow;
@@ -639,9 +610,6 @@ bool uf::gi::fieldIdle( uint64_t inputs, bool warm ) {
 	idleNow = idle.update( drawn != idleDrawnSeen || lit != idleLitSeen || inputs != idleInputs, warm, needed );
 	idleDrawnSeen = drawn; idleLitSeen = lit; idleInputs = inputs;
 	return idleNow;
-#else
-	return false;
-#endif
 }
 
 bool uf::gi::dynamicOn() {
@@ -649,7 +617,7 @@ bool uf::gi::dynamicOn() {
 }
 
 bool uf::gi::dynamics( pod::Graph::Storage& storage, const uf::stl::vector<uint32_t>& instances, const uf::stl::vector<uint32_t>& triangles ) {
-#if UF_USE_VULKAN
+	if ( !uf::renderer::caps().gi ) return false;
 	bool rebuild = false;
 	if ( !dynamicOn() ) return false;
 	uf::stl::vector<uint32_t> list( 4, 0 );
@@ -666,20 +634,17 @@ bool uf::gi::dynamics( pod::Graph::Storage& storage, const uf::stl::vector<uint3
 	if ( total != dynamicTriangles ) warmFrames = std::max<uint32_t>( warmFrames, 120 );
 	dynamicActive = 0 < count;
 	dynamicTriangles = total;
-	rebuild = storage.buffers.giDynDraws.update( (const void*) list.data(), list.size() * sizeof(uint32_t) ) || rebuild;
+	rebuild = uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::GI_DYN_DRAWS, (const void*) list.data(), list.size() * sizeof(uint32_t) ) || rebuild;
 	static uf::stl::vector<uint32_t> field;
-	if ( storage.buffers.giDynamic.allocationInfo.size < GI_DYNAMIC_FIELD_WORDS * sizeof(uint32_t) ) {
+	if ( uf::renderer::arrayBytes( storage.scene, uf::renderer::SceneArray::GI_DYNAMIC ) < GI_DYNAMIC_FIELD_WORDS * sizeof(uint32_t) ) {
 		field.assign( GI_DYNAMIC_FIELD_WORDS, 0u );
 		std::fill( field.begin(), field.begin() + GI_DYNAMIC_VOXELS, 0xFFFFFFFFu );
-		rebuild = storage.buffers.giDynamic.update( (const void*) field.data(), field.size() * sizeof(uint32_t) ) || rebuild;
+		rebuild = uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::GI_DYNAMIC, (const void*) field.data(), field.size() * sizeof(uint32_t) ) || rebuild;
 		field.assign( GI_DYNAMIC_RADIANCE * 2u, 0u );
-		rebuild = storage.buffers.giDynRadiance.update( (const void*) field.data(), field.size() * sizeof(uint32_t) ) || rebuild;
+		rebuild = uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::GI_DYN_RADIANCE, (const void*) field.data(), field.size() * sizeof(uint32_t) ) || rebuild;
 		field.clear(); field.shrink_to_fit();
 	}
 	return rebuild;
-#else
-	return false;
-#endif
 }
 
 uint32_t uf::gi::gatherProxies( pod::Vector4f* center, pod::Vector4f* extent, pod::Vector4f* rotation, pod::Vector4f* albedo, uint32_t maxCount, const pod::Vector3f& eye ) {

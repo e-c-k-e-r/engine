@@ -119,15 +119,41 @@ namespace {
 		return out;
 	}
 	// the graph's buffer a post pass's variable names (a storage buffer by its name, a uniform by its type's)
-	ext::vulkan::Buffer* graphBufferOf( pod::Graph::Storage& storage, const uf::stl::string& name ) {
+	ext::vulkan::Buffer* graphBufferOf( uf::renderer::SceneId scene, const uf::stl::string& name ) {
 		using A = uf::renderer::SceneArray;
 		static const struct { const char* name; A array; } known[] = {
 			{ "Camera", A::CAMERA }, { "SceneTime", A::TIME },
 			{ "drawCommands", A::DRAW_COMMANDS }, { "instances", A::INSTANCES }, { "addresses", A::ADDRESSES }, { "objects", A::OBJECTS },
 			{ "materials", A::MATERIALS }, { "textures", A::TEXTURES }, { "lights", A::LIGHTS }, { "joints", A::JOINTS }, { "jointsPrevious", A::JOINTS_PREVIOUS },
 		};
-		for ( const auto& k : known ) if ( name == k.name ) return &ext::vulkan::sceneArray( storage.scene, k.array );
+		for ( const auto& k : known ) if ( name == k.name ) return &ext::vulkan::sceneArray( scene, k.array );
 		return NULL;
+	}
+	// what its passes' shaders read of the frame's scene and of its own (a shader that has the variable is given it): its scene's arrays, the GI's and the path tracer's, its own
+	// frame-sized ones
+	void aliasArrays( ext::vulkan::Shader& shader, ext::vulkan::DeferredRenderMode& mode ) {
+		using A = uf::renderer::SceneArray;
+		struct Plain { A array; const char* name; };
+		static const Plain plain[] = {
+			{ A::DRAW_COMMANDS, "drawCommands" }, { A::INSTANCES, "instance" }, { A::ADDRESSES, "addresses" }, { A::OBJECTS, "object" },
+			{ A::MATERIALS, "material" }, { A::TEXTURES, "texture" }, { A::LIGHTS, "light" },
+		};
+		// (in this order: a shader's storage buffers are bound in the order they are aliased, the scene's and the view's among each other)
+		struct Bound { A array; ext::vulkan::Buffer* own; const char* name; const char* variable; };
+		const Bound bound[] = {
+			{ A::JOINTS, NULL, "joint", "joints" }, { A::JOINTS_PREVIOUS, NULL, "jointPrevious", "jointsPrevious" },
+			{ A::GI_PAGES, NULL, "giPages", "giPages" }, { A::GI_VOXELS, NULL, "giVoxels", "giVoxels" }, { A::GI_RADIANCE, NULL, "giRadiance", "giRadiance" }, { A::GI_LATTICE, NULL, "giLattice", "giLattice" }, { A::GI_SURFACE, NULL, "giSurface", "giSurface" },
+			{ A::GI_CASCADES, NULL, "giCascades", "giCascades" }, { A::GI_DYN_DRAWS, NULL, "giDynDraws", "giDynDraws" }, { A::GI_DYNAMIC, NULL, "giDynamic", "giDynamic" }, { A::GI_DYN_RADIANCE, NULL, "giDynRadiance", "giDynRadiance" },
+			{ A::COUNT, &mode.gi.screen, "giScreen", "giScreen" },
+			{ A::GI_LIGHT_MASK, NULL, "giLightMask", "giLightMask" },
+			{ A::COUNT, &mode.pt.history, "ptHistory", "ptHistory" }, { A::COUNT, &mode.pt.temporal, "ptTemporal", "ptTemporal" }, { A::COUNT, &mode.pt.aux, "ptAux", "ptAux" },
+			{ A::PT_EMITTERS, NULL, "ptEmitters", "ptEmitters" },
+			{ A::COUNT, &mode.pt.sparse, "ptSparse", "ptSparse" }, { A::COUNT, &mode.pt.specular, "ptSpecular", "ptSpecular" },
+		};
+		shader.metadata.aliases.buffers.clear();
+		shader.aliasBuffer( "camera", ext::vulkan::sceneArray( mode.scene, A::CAMERA ) );
+		for ( const auto& a : plain ) shader.aliasBuffer( a.name, ext::vulkan::sceneArray( mode.scene, a.array ) );
+		for ( const auto& a : bound ) if ( shader.hasStorage( a.variable ) ) shader.aliasBuffer( a.name, a.own ? *a.own : ext::vulkan::sceneArray( mode.scene, a.array ) );
 	}
 	// a shader's bindings of the first set as its sets are written (in this order, each kind from its own list), with the names of their variables
 	struct Binding { VkDescriptorType type; uf::stl::string name; };
@@ -176,6 +202,13 @@ ext::vulkan::RenderTarget& ext::vulkan::DeferredRenderMode::getRenderTarget( siz
 
 void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 	ext::vulkan::RenderMode::initialize( device );
+	{
+		// its frame-sized buffers: nothing until the frame's size asks for them (a few zeros: what reads them reads none)
+		static const uint32_t nothing[32] = {};
+		for ( auto* buffer : { &this->gi.screen, &this->pt.history, &this->pt.temporal, &this->pt.filter, &this->pt.aux, &this->pt.sparse, &this->pt.specular } ) {
+			if ( !buffer->buffer ) buffer->initialize( (const void*) nothing, sizeof( nothing ), uf::renderer::enums::Buffer::STORAGE );
+		}
+	}
 	
 	uint32_t width = this->width > 0 ? this->width : (ext::vulkan::settings::width * this->scale);
 	uint32_t height = this->height > 0 ? this->height : (ext::vulkan::settings::height * this->scale);
@@ -784,10 +817,10 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 
 			shader.textures.clear();
 
-			storage.buffers.depthPyramid.destroy(true);
-			storage.buffers.depthPyramid.fromBuffers( NULL, 0, VK_FORMAT_R32_SFLOAT, width, height, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_LAYOUT_GENERAL );
+			this->depthPyramid.destroy(true);
+			this->depthPyramid.fromBuffers( NULL, 0, VK_FORMAT_R32_SFLOAT, width, height, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_LAYOUT_GENERAL );
 
-			ext::vulkan::Texture2D& source = storage.buffers.depthPyramid;
+			ext::vulkan::Texture2D& source = this->depthPyramid;
 			source.sampler.descriptor.reduction.enabled = true;
 			source.sampler.descriptor.reduction.mode = VK_SAMPLER_REDUCTION_MODE_MIN;
 			::buildMippedViews( shader, source, this->postprocesses.depthPyramid.views, mips );
@@ -797,15 +830,15 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 	if ( blitter.material.hasShader("compute", "pt-filter") ) {
 		auto& shader = blitter.material.getShader("compute", "pt-filter");
 		shader.metadata.aliases.buffers.clear();
-		shader.aliasBuffer( "ptTemporal", storage.buffers.ptTemporal );
-		shader.aliasBuffer( "ptFilter", storage.buffers.ptFilter );
-		shader.aliasBuffer( "ptAux", storage.buffers.ptAux );
+		shader.aliasBuffer( "ptTemporal", this->pt.temporal );
+		shader.aliasBuffer( "ptFilter", this->pt.filter );
+		shader.aliasBuffer( "ptAux", this->pt.aux );
 	}
 
 	for ( const char* shaderName : { "deferred", "deferred-gi", "gi", "pt-paths" } ) if ( blitter.material.hasShader("compute", shaderName) ) {
 		auto& shader = blitter.material.getShader("compute", shaderName);
 
-		uf::graph::aliasBuffers( shader, storage, true );
+		::aliasArrays( shader, *this );
 	}
 
 	// a post pass's buffers: the graph's it names, its own uniforms (each in its place, the sets take them in order)
@@ -816,7 +849,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		for ( const auto& binding : ::bindingsOf( shader ) ) {
 			const bool uniform = binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 			if ( !uniform && binding.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && binding.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC ) continue;
-			if ( auto* buffer = ::graphBufferOf( storage, binding.name ) ) shader.aliasBuffer( binding.name, *buffer );
+			if ( auto* buffer = ::graphBufferOf( this->scene, binding.name ) ) shader.aliasBuffer( binding.name, *buffer );
 			else if ( uniform && shader.hasUniform( binding.name ) ) shader.aliasBuffer( binding.name, shader.getUniformBuffer( binding.name ) );
 			else { UF_MSG_ERROR( "post {}: {} is no buffer it can be given", post.name, binding.name ); post.usable = false; break; }
 		}
@@ -981,30 +1014,27 @@ void ext::vulkan::DeferredRenderMode::tick() {
 	uint32_t height = this->height > 0 ? this->height : (ext::vulkan::settings::height * this->scale);
 	auto mips = uf::vector::mips( pod::Vector2ui{ width, height } );
 
-	auto& scene = uf::scene::getCurrentScene();
-	auto& storage = uf::graph::getStorage( scene );
-
 	// grid light is made for one pixel in four, 16 bytes each; a larger frame is a new buffer and rebinds
-	if ( uf::gi::screenOn() && storage.buffers.giScreen.buffer ) {
-		if ( storage.buffers.giScreen.update( nullptr, VkDeviceSize( ( width + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) * VkDeviceSize( ( height + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) * 16 ) ) rebuild = true;
+	if ( uf::gi::screenOn() && this->gi.screen.buffer ) {
+		if ( this->gi.screen.update( nullptr, VkDeviceSize( ( width + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) * VkDeviceSize( ( height + uf::gi::screenFactor() - 1 ) / uf::gi::screenFactor() ) * 16 ) ) rebuild = true;
 	}
 
 	// path history of a still view (`rt.accumulate`): a float per channel per pixel kept across frames, a buffer not an image since render target images are cleared each frame
 	// a larger frame is a new buffer, shaders are bound again
-	if ( uf::renderer::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && storage.buffers.ptHistory.buffer && uf::config["engine"]["scenes"]["rt"]["accumulate"].as<bool>( false ) ) {
-		if ( storage.buffers.ptHistory.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
+	if ( uf::renderer::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && this->pt.history.buffer && uf::config["engine"]["scenes"]["rt"]["accumulate"].as<bool>( false ) ) {
+		if ( this->pt.history.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
 	}
 
-	if ( uf::renderer::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && storage.buffers.ptTemporal.buffer && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 ) {
-		if ( storage.buffers.ptTemporal.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 32 ) ) rebuild = true;
-		if ( storage.buffers.ptFilter.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
-		if ( storage.buffers.ptAux.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 4 ) ) rebuild = true;
-		if ( storage.buffers.ptSpecular.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
+	if ( uf::renderer::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && this->pt.temporal.buffer && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 ) {
+		if ( this->pt.temporal.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 32 ) ) rebuild = true;
+		if ( this->pt.filter.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
+		if ( this->pt.aux.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 4 ) ) rebuild = true;
+		if ( this->pt.specular.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
 		// the pass that makes paths for some pixels: 16 bytes for each of the n by n of the frame
 		const size_t screen = std::clamp<size_t>( uf::config["engine"]["scenes"]["rt"]["sparse"].as<size_t>( 1 ), 1, 4 );
 		if ( screen > 1 ) {
 			const VkDeviceSize cellsX = ( width + screen - 1 ) / screen, cellsY = ( height + screen - 1 ) / screen;
-			if ( storage.buffers.ptSparse.update( nullptr, ( cellsX * cellsY + ( ( cellsX + 15 ) / 16 ) * ( ( cellsY + 15 ) / 16 ) ) * 16 ) ) rebuild = true;
+			if ( this->pt.sparse.update( nullptr, ( cellsX * cellsY + ( ( cellsX + 15 ) / 16 ) * ( ( cellsY + 15 ) / 16 ) ) * 16 ) ) rebuild = true;
 		}
 	}
 
@@ -1035,7 +1065,7 @@ void ext::vulkan::DeferredRenderMode::tick() {
 		if ( !post.usable || !post.enabled || post.writes == 0 ) continue;
 		auto& shader = blitter.material.getShader( "compute", "post-" + post.name );
 		for ( const auto& [ name, definition ] : shader.metadata.definitions.uniforms ) {
-			if ( ::graphBufferOf( storage, name ) ) continue;
+			if ( ::graphBufferOf( this->scene, name ) ) continue;
 			uf::stl::vector<uint8_t> bytes( definition.size, 0 );
 			::pack( definition, post.params, bytes );
 			shader.updateBuffer( (const void*) bytes.data(), bytes.size(), shader.getUniformBuffer( name ) );
@@ -1095,6 +1125,8 @@ void ext::vulkan::DeferredRenderMode::destroy() {
 	// cleanup
 	this->postprocesses.depthPyramid.atomicCounter.destroy(false);
 	this->postprocesses.dof.focus.destroy(false);
+	for ( auto* buffer : { &this->gi.screen, &this->pt.history, &this->pt.temporal, &this->pt.filter, &this->pt.aux, &this->pt.sparse, &this->pt.specular } ) buffer->destroy(false);
+	this->depthPyramid.destroy(false);
 
 	for ( auto* views : { &this->postprocesses.bloom.viewsUp, &this->postprocesses.dof.viewsUp } ) {
 		for ( auto& view : *views ) {

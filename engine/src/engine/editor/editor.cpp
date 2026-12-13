@@ -19,9 +19,7 @@
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/graph/spawn.h>
 #include <uf/engine/ext.h>
-#if UF_USE_VULKAN
-	#include <uf/ext/vulkan/rendermodes/deferred.h>
-#endif
+#include <uf/engine/scene/view.h>
 
 #include <atomic>
 #include <cmath>
@@ -563,33 +561,23 @@ namespace {
 	size_t outlined = 0;
 	// the line round what is selected, if it is drawn with objects and the renderer has the pass; how many objects it is round
 	size_t outline( uf::Object* chosen ) {
-	#if UF_USE_VULKAN
-		if ( !uf::renderer::hasRenderMode( "", true ) || uf::renderer::getRenderMode( "", true ).getType() != "Deferred" ) return 0;
-		auto& mode = (uf::renderer::DeferredRenderMode&) uf::renderer::getRenderMode( "", true );
-		const auto* post = mode.post( "outline" );
-		if ( !post || !post->usable ) return 0;
+		auto& scene = uf::scene::getCurrentScene();
+		if ( !scene.hasComponent<pod::SceneView>() ) return 0;
 		uf::stl::vector<uint32_t> objects;
 		if ( chosen && ::look != Look::SHAPE ) ::objectsOf( *chosen, objects );
+		ext::json::Value values;
 		if ( !objects.empty() ) {
-			ext::json::Value selected, count, scale, exposure, gamma;
-			for ( auto object : objects ) selected.emplace_back( object );
-			count = (uint64_t) objects.size();
-			scale = uf::gui::scale();
+			for ( auto object : objects ) values["selected"].emplace_back( object );
+			values["count"] = (uint64_t) objects.size();
+			values["scale"] = uf::gui::scale();
 			// (it is drawn before the tonemap and the gamma: its colour is undone through them)
-			auto& light = uf::scene::getCurrentScene().getComponent<uf::Serializer>()["light"];
-			exposure = light["exposure"].as<float>( 1.0f );
-			gamma = light["gamma"].as<float>( 1.0f );
-			mode.postSet( "outline", "selected", selected );
-			mode.postSet( "outline", "count", count );
-			mode.postSet( "outline", "scale", scale );
-			mode.postSet( "outline", "exposure", exposure );
-			mode.postSet( "outline", "gamma", gamma );
+			auto& light = scene.getComponent<uf::Serializer>()["light"];
+			values["exposure"] = light["exposure"].as<float>( 1.0f );
+			values["gamma"] = light["gamma"].as<float>( 1.0f );
 		}
-		mode.postEnable( "outline", !objects.empty() );
+		// (a renderer whose view has no such pass draws no line: the shape is drawn instead)
+		if ( !uf::renderer::setPost( scene.getComponent<pod::SceneView>().id, "outline", !objects.empty(), values ) ) return 0;
 		return objects.size();
-	#else
-		return 0;
-	#endif
 	}
 
 	// the bodiless things' marks, and what is selected: its shape (a body's, its meshes' boxes, a bigger mark) unless a line is round it

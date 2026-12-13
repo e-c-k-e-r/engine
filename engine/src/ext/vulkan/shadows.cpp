@@ -2,13 +2,14 @@
 #include <uf/ext/vulkan/vulkan.h>
 #include "backend.h"
 #include <uf/ext/vulkan/rendermodes/rendertarget.h>
-#include <uf/engine/scene/scene.h>
-#include <uf/engine/graph/graph.h>
 #include <uf/utils/camera/camera.h>
+#include <uf/utils/memory/unordered_set.h>
+#include <uf/utils/memory/unordered_map.h>
 #include <uf/utils/io/fmt.h>
 #include <mutex>
 
-// lights' shadow maps: a depth render mode each, a view's while the scene gives its light (setShadows, each frame), drawn when it is due and read through the light's entries in the light buffer
+// lights' shadow maps: a depth render mode each, a view's while the scene gives its light (setShadows, each frame), drawn when it is due and read through the light's entries in the light buffer,
+// at the places in the view's texture table it answers (after the scene's images)
 namespace {
 	struct Caster {
 		uf::renderer::ViewId view = 0;
@@ -24,6 +25,9 @@ namespace {
 	std::mutex castersMutex;
 	uf::stl::vector<Caster> casters;
 	uf::stl::unordered_set<const ext::vulkan::RenderMode*> modes; // (the render loop asks)
+	// a view's maps that are read this frame, in the order of their places in its table
+	struct Maps { uf::stl::vector<ext::vulkan::Texture2D> flat; uf::stl::vector<ext::vulkan::TextureCube> cube; };
+	uf::stl::unordered_map<uf::renderer::ViewId, Maps> maps;
 	// let go of: no longer registered at once, destroyed a tick on (the frames in flight done with it)
 	struct Retired { ext::vulkan::RenderTargetRenderMode* mode = NULL; uint8_t ticks = 1; };
 	uf::stl::vector<Retired> retired;
@@ -63,22 +67,18 @@ bool ext::vulkan::isShadowCaster( const ext::vulkan::RenderMode* mode ) {
 	std::lock_guard<std::mutex> lock( ::castersMutex );
 	return ::modes.count( mode ) > 0;
 }
-// every shadow the view keeps, each frame
-void ext::vulkan::setShadows( uf::renderer::ViewId view, const uf::stl::vector<uf::renderer::Shadow>& shadows ) {
+// every shadow the view keeps, each frame: where each is read answered in its `map`
+void ext::vulkan::setShadows( uf::renderer::ViewId view, uf::stl::vector<uf::renderer::Shadow>& shadows ) {
 	constexpr uint32_t MODE_SPLIT = 0, MODE_CUBEMAP = 1, MODE_SEPARATE_2DS = 2;
+	// (the maps come after the images of the view's scene in its table)
+	uint32_t flatOffset = 0, cubeOffset = 0;
+	ext::vulkan::viewImageCounts( view, flatOffset, cubeOffset );
 	std::lock_guard<std::mutex> lock( ::castersMutex );
 	static uint64_t calls = 0;
 	const uint64_t call = ++calls;
-	// the maps join the texture table, after the graph's images, and the light buffer is filled in where it is read, both in the scene's graph storage until they are the backend's (.agents/RENDERER.md 3.5, 3.6)
-	auto& storage = uf::graph::getStorage( uf::scene::getCurrentScene() );
-	storage.shadow2Ds.clear();
-	storage.shadowCubes.clear();
-	uint32_t flatOffset = 0, cubeOffset = 0;
-	for ( auto& key : storage.images.keys ) {
-		const auto kind = storage.images.map[key].kind;
-		if ( kind == uf::renderer::TextureKind::CUBE ) ++cubeOffset;
-		else if ( kind == uf::renderer::TextureKind::FLAT ) ++flatOffset;
-	}
+	auto& read = ::maps[view];
+	read.flat.clear();
+	read.cube.clear();
 
 	for ( auto& shadow : shadows ) {
 		Caster* caster = NULL;
@@ -100,7 +100,8 @@ void ext::vulkan::setShadows( uf::renderer::ViewId view, const uf::stl::vector<u
 		if ( caster->owed ) mode.executed = false;
 		for ( size_t i = 0; i < shadow.views.size() && i < uf::camera::maxViews; ++i ) caster->viewports.matrices[i] = { shadow.views[i].view, shadow.views[i].projection };
 
-		if ( shadow.count == 0 || shadow.light + shadow.count >= storage.lights.size() ) continue; // (not read: the last is the buffer's terminator)
+		shadow.map = -1;
+		if ( shadow.count == 0 ) continue; // (not read)
 		// a map that has not been drawn, and is not about to be (its pass comes before the lighting in the frame it is), is not read: what it holds is whatever the memory had
 		const bool readable = caster->drawn || mode.execute;
 		// its views as 2D maps (an entry each, or one entry for a point light's 6: typeMap 2, deprecated), or a point light's as a cube
@@ -109,20 +110,20 @@ void ext::vulkan::setShadows( uf::renderer::ViewId view, const uf::stl::vector<u
 			if ( !( attachment.descriptor.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT ) ) continue;
 			if ( attachment.descriptor.layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR ) continue;
 			if ( shadow.typeMap == MODE_CUBEMAP ) {
-				index = cubeOffset + storage.shadowCubes.size();
-				storage.shadowCubes.emplace_back().aliasAttachment( attachment );
+				index = cubeOffset + read.cube.size();
+				read.cube.emplace_back().aliasAttachment( attachment );
 			} else {
 				if ( shadow.typeMap == MODE_SEPARATE_2DS ) UF_MSG_WARNING("deprecated feature used: separate Texture2Ds for shadow maps");
-				index = flatOffset + storage.shadow2Ds.size();
-				for ( size_t v = 0; v < mode.renderTarget.views; ++v ) storage.shadow2Ds.emplace_back().aliasAttachment( attachment, v );
+				index = flatOffset + read.flat.size();
+				for ( size_t v = 0; v < mode.renderTarget.views; ++v ) read.flat.emplace_back().aliasAttachment( attachment, v );
 			}
 			break;
 		}
 		// (no attachment yet: it is made in the renderer's tick, after this, and drawn then, but the table the lighting reads is made now)
-		for ( uint32_t i = 0; i < shadow.count; ++i ) storage.lights[shadow.light + i].indexMap = readable && index >= 0 ? index + ( shadow.typeMap == MODE_SPLIT ? (int32_t) i : 0 ) : -1;
+		shadow.map = readable && index >= 0 ? index : -1;
 	}
-	for ( auto& texture : storage.shadowCubes ) texture.sampler.descriptor.filter.min = texture.sampler.descriptor.filter.mag = VK_FILTER_LINEAR;
-	for ( auto& texture : storage.shadow2Ds ) texture.sampler.descriptor.filter.min = texture.sampler.descriptor.filter.mag = VK_FILTER_LINEAR;
+	for ( auto& texture : read.cube ) texture.sampler.descriptor.filter.min = texture.sampler.descriptor.filter.mag = VK_FILTER_LINEAR;
+	for ( auto& texture : read.flat ) texture.sampler.descriptor.filter.min = texture.sampler.descriptor.filter.mag = VK_FILTER_LINEAR;
 	// the view's that were not given: their lights are gone, or cast none now
 	for ( auto& caster : ::casters ) if ( caster.view == view && caster.mode && caster.given != call ) ::retire( caster );
 }
@@ -130,6 +131,16 @@ void ext::vulkan::setShadows( uf::renderer::ViewId view, const uf::stl::vector<u
 void ext::vulkan::releaseShadows( uf::renderer::ViewId view ) {
 	std::lock_guard<std::mutex> lock( ::castersMutex );
 	for ( auto& caster : ::casters ) if ( caster.view == view ) ::retire( caster );
+	::maps.erase( view );
+}
+// the maps a view reads this frame, in the order of their places in its table (after its scene's images)
+void ext::vulkan::shadowMaps( uf::renderer::ViewId view, uf::stl::vector<ext::vulkan::Texture2D>& flat, uf::stl::vector<ext::vulkan::TextureCube>& cube ) {
+	std::lock_guard<std::mutex> lock( ::castersMutex );
+	flat.clear(); cube.clear();
+	auto it = ::maps.find( view );
+	if ( it == ::maps.end() ) return;
+	flat = it->second.flat;
+	cube = it->second.cube;
 }
 // after the renderer's tick (the maps made this frame are initialized by then): the cameras of the ones drawn this frame; the ones let go of a tick ago destroyed; at the end, every one
 void ext::vulkan::tickShadows( bool all ) {
@@ -142,7 +153,7 @@ void ext::vulkan::tickShadows( bool all ) {
 	}
 	if ( all ) {
 		for ( auto& caster : ::casters ) if ( caster.mode ) { ext::vulkan::removeRenderMode( caster.mode, true ); caster.mode = NULL; }
-		::casters.clear(); ::modes.clear();
+		::casters.clear(); ::modes.clear(); ::maps.clear();
 		return;
 	}
 	for ( auto& caster : ::casters ) {

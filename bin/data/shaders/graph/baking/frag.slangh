@@ -105,8 +105,7 @@ void main( FragmentInput input, uint primitiveID : SV_PrimitiveID ) {
 
 //	if ( instanceID != ubo.currentID ) discard;
 
-	surface.fragment = float4(0);
-	surface.light = float4(0);
+	surface = {}; // (a static is undefined until written: what the lighting reads and this does not set is none)
 
 	surface.uv.xy = wrap(input.inUv.xy);
 	surface.uv.z = 0;
@@ -123,6 +122,7 @@ void main( FragmentInput input, uint primitiveID : SV_PrimitiveID ) {
 
 	const float2 st = input.inSt.xy * float2(imageSizeXYZ(outAlbedos).xy);
 	const int3 uvw = int3(int(st.x), int(st.y), int(surface.instance.auxID));
+	surface.pixel = st; // (what the shadow taps turn by: the lightmap's texel)
 
 	surface.material.albedo = float4(1); // set to 1 for additive lightmapping // material.colorBase;
 	surface.material.metallic = material.factorMetallic;

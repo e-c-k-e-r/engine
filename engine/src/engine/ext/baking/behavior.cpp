@@ -1,41 +1,29 @@
 #include <uf/config.h>
-#if UF_USE_VULKAN
 #include "behavior.h"
 
 #include <uf/utils/renderer/renderer.h>
-
-#include <uf/utils/math/transform.h>
-#include <uf/utils/math/physics.h>
-#include <uf/utils/camera/camera.h>
-#include <uf/ext/gltf/gltf.h>
-#include <uf/engine/asset/asset.h>
-#include <uf/utils/graphic/graphic.h>
-#include <uf/ext/xatlas/xatlas.h>
+#include <uf/utils/window/window.h>
+#include <uf/utils/thread/thread.h>
+#include <uf/engine/graph/graph.h>
 #include <uf/ext/texconv/texconv.h>
 
-#include "../light/behavior.h"
 #include "../scene/behavior.h"
-#include "../../../ext/vulkan/backend.h" // (textureOf: baking is the backend's at .agents/RENDERER.md 3.7)
 
 #define UF_BAKER_SAVE_MULTITHREAD 0 // really slow
 
-namespace {
-	bool accumulated = false;
-	uint8_t frames = 5;
-}
-
+// a graph's lightmaps baked: the renderer draws them (uf::renderer::bake), with the scene's shadows limited to what it is lit by meanwhile; when they are drawn (and the trigger says), they are written as images and the scene goes on (or quits)
 UF_BEHAVIOR_REGISTER_CPP(ext::BakingBehavior)
 UF_BEHAVIOR_TRAITS_CPP(ext::BakingBehavior, ticks = true, renders = false, thread = "")
 #define this (&self)
 void ext::BakingBehavior::initialize( uf::Object& self ) {
-#if UF_USE_VULKAN
 	auto& metadataJson = this->getComponent<uf::Serializer>();
 	auto& metadata = this->getComponent<ext::BakingBehavior::Metadata>();
+	if ( !uf::renderer::caps().bake ) {
+		UF_MSG_WARNING( "lightmap baking: the renderer cannot bake" );
+		return;
+	}
 	auto& scene = uf::scene::getCurrentScene();
-	auto& storage = uf::graph::getStorage( scene );
 	auto& sceneMetadata = scene.getComponent<ext::ExtSceneBehavior::Metadata>();
-	auto& controller = scene.getController();
-	auto& controllerTransform = controller.getComponent<pod::Transform<>>();
 
 	metadata.previous.lights = sceneMetadata.light.max;
 	metadata.previous.shadows = sceneMetadata.shadow.max;
@@ -46,16 +34,10 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 	sceneMetadata.shadow.update = metadata.max.shadows;
 	UF_MSG_DEBUG_IN(Scene, "Temporarily altering shadow limits...");
 
-	{
-		metadata.uniforms.lights = MIN(sceneMetadata.light.max, metadata.max.shadows);
-		metadata.uniforms.gamma = sceneMetadata.light.gamma;
-		metadata.uniforms.exposure = sceneMetadata.light.exposure;
-		metadata.buffers.uniforms.initialize( (const void*) &metadata.uniforms, sizeof(metadata.uniforms), uf::renderer::enums::Buffer::UNIFORM );
-	}
-
 	this->addHook( "entity:PostInitialization.%UID%", [&](){
+		auto& scene = uf::scene::getCurrentScene();
+		auto& sceneMetadata = scene.getComponent<ext::ExtSceneBehavior::Metadata>();
 		metadata.output = this->resolveURI( metadataJson["baking"]["output"].as<uf::stl::string>(), metadataJson["baking"]["root"].as<uf::stl::string>() );
-		metadata.renderModeName = FMT_FORMAT("B:{}", this->getUid());
 
 		metadata.trigger.mode = metadataJson["baking"]["trigger"]["mode"].as( metadata.trigger.mode );
 		metadata.trigger.value = metadataJson["baking"]["trigger"]["value"].as( metadata.trigger.value );
@@ -65,114 +47,60 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 			metadata.size = { metadataJson["baking"]["resolution"].as<size_t>(), metadataJson["baking"]["resolution"].as<size_t>() };
 
 		metadata.max.shadows = metadataJson["baking"]["shadows"].as<size_t>(metadata.max.shadows);
-		metadata.max.layers = std::max( metadataJson["baking"]["layers"].as<size_t>(metadata.max.layers), (size_t) 1 );
+		metadata.max.layers = std::max<size_t>( metadataJson["baking"]["layers"].as<size_t>(metadata.max.layers), 1 );
+		metadata.frames = std::max<uint32_t>( metadataJson["baking"]["frames"].as<uint32_t>(metadata.frames), 1 );
 
 		metadata.cull = metadataJson["baking"]["cull"].as<bool>();
 
-		auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
-
-		renderMode.execute = false;
-		renderMode.metadata.type = "depth"; // "single";
-		renderMode.metadata.pipeline = "baking";
-		renderMode.metadata.samples = 1;
-	//	renderMode.metadata.views = metadata.max.layers; // gl_Layer doesn't work
-		renderMode.metadata.json["descriptor"]["cull mode"] = "none";
-
-		renderMode.width = metadata.size.x;
-		renderMode.height = metadata.size.y;
-		renderMode.blitter.process = false;
-		
-		UF_MSG_DEBUG_IN(Scene, "Binding...");
-
-		uf::stl::vector<uf::renderer::Texture2D> textures2D;
-		uf::stl::vector<uf::renderer::TextureCube> texturesCube;
-		// bind scene textures
-		for ( auto& key : storage.images.keys ) {
-			auto& texture = textures2D.emplace_back();
-			if ( !ext::vulkan::textureOf( storage.images.map[key].texture, texture ) ) texture.aliasTexture( uf::renderer::Texture2D::empty );
-		}
-		// bind shadow maps
-		for ( auto& texture : storage.shadow2Ds ) textures2D.emplace_back().aliasTexture(texture);
-		for ( auto& texture : storage.shadowCubes ) texturesCube.emplace_back().aliasTexture(texture);
-
-	//	::totalIDs = storage.primitives.keys.size();
-
-		metadata.buffers.baked.mips = 0;
-		metadata.buffers.baked.fromBuffers( NULL, 0, uf::renderer::enums::Format::R8G8B8A8_UNORM, metadata.size.x, metadata.size.y, metadata.max.layers, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_LAYOUT_GENERAL );
-
-		uf::stl::vector<uf::Graphic*> drawn;
-		ext::vulkan::drawableGraphics( drawn ); // (the graph's drawables: the backend's)
-		for ( auto* pointer : drawn ) {
-			auto& graphic = *pointer;
-			if ( !graphic.material.hasShader("fragment", "baking") ) continue;
-
-			auto& shader = graphic.material.getShader("fragment", "baking");
-
-			for ( auto& t : textures2D ) shader.textures.emplace_back().aliasTexture( t );
-			for ( auto& t : texturesCube ) shader.textures.emplace_back().aliasTexture( t );
-
-			shader.textures.emplace_back().aliasTexture( metadata.buffers.baked );
-
-			shader.buffers.insert( shader.buffers.begin(), metadata.buffers.uniforms.alias() );
-		}
-		renderMode.metadata.name = metadata.renderModeName;
-		if ( uf::renderer::settings::experimental::registerRenderMode ) uf::renderer::addRenderMode( &renderMode, metadata.renderModeName );
-		uf::renderer::states::rebuild = true;
-		UF_MSG_DEBUG_IN(Scene, "Finished initialiation.");
+		uf::renderer::BakeDesc desc;
+		desc.size = metadata.size;
+		desc.layers = metadata.max.layers;
+		desc.lights = MIN( sceneMetadata.light.max, metadata.max.shadows );
+		desc.gamma = sceneMetadata.light.gamma;
+		desc.exposure = sceneMetadata.light.exposure;
+		desc.frames = metadata.frames;
+		metadata.bake = uf::renderer::bake( uf::graph::getStorage( scene ).scene, desc );
+		if ( !metadata.bake ) { UF_MSG_WARNING( "lightmap baking: the renderer did not start it" ); }
+		else { UF_MSG_DEBUG_IN(Scene, "Baking {} lightmaps", metadata.max.layers); }
 	});
 
 	this->queueHook( "entity:PostInitialization.%UID%", 2.0f );
-#endif
 }
 void ext::BakingBehavior::tick( uf::Object& self ) {
+	auto& metadata = this->getComponent<ext::BakingBehavior::Metadata>();
+	if ( !metadata.bake || metadata.initialized.map ) return;
 	auto& scene = uf::scene::getCurrentScene();
 	auto& sceneMetadata = scene.getComponent<ext::ExtSceneBehavior::Metadata>();
-	
-#if UF_USE_VULKAN
-	if ( !this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) return;
-	auto& metadata = this->getComponent<ext::BakingBehavior::Metadata>();
-	auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
-	
-	vkDeviceWaitIdle( ext::vulkan::device );
-	if ( renderMode.executed && !metadata.initialized.renderMode ) goto PREPARE;
-	else if ( renderMode.executed && !metadata.initialized.map ) {
-		sceneMetadata.shadow.update = metadata.previous.update;
-		if ( --::frames == 0 && !accumulated ) {
-			accumulated = true;
-			renderMode.execute = false;
-			UF_MSG_DEBUG_IN(Scene, "Finished accumulating lightmaps");
-		}
-		TIMER(1.0, accumulated && (metadata.trigger.mode == "rendered" || (metadata.trigger.mode == "key" && uf::Window::isKeyPressed(metadata.trigger.value))) ) {
-			goto SAVE;
-		}
+
+	// (drawing: the shadows are made as often as they were)
+	const uint32_t drawn = uf::renderer::baked( metadata.bake );
+	if ( drawn == 0 ) return;
+	sceneMetadata.shadow.update = metadata.previous.update;
+	if ( drawn < metadata.frames ) return;
+	if ( !metadata.accumulated ) {
+		metadata.accumulated = true;
+		UF_MSG_DEBUG_IN(Scene, "Finished accumulating lightmaps");
 	}
-	return;
-PREPARE: {
-	UF_MSG_DEBUG_IN(Scene, "Preparing graphics to bake...");
+	bool save = false;
+	TIMER(1.0, metadata.trigger.mode == "rendered" || (metadata.trigger.mode == "key" && uf::Window::isKeyPressed(metadata.trigger.value)) ) {
+		save = true;
+	}
+	if ( !save ) return;
 
-	uf::renderer::settings::defaultCommandBufferImmediate = true;
-	metadata.initialized.renderMode = true;
-	renderMode.execute = true;
-	renderMode.setTarget("");
-	uf::renderer::states::rebuild = true;
-
-	UF_MSG_DEBUG_IN(Scene, "Graphic configured, ready to bake {} lightmaps", metadata.max.layers);
-	return;
-}
-SAVE: {
-	renderMode.execute = false;
 	UF_MSG_DEBUG_IN(Scene, "Baking...");
-
+	uf::stl::vector<uf::Image> images;
+	for ( size_t i = 0; i < metadata.max.layers; ++i ) images.emplace_back( uf::renderer::bakedLayer( metadata.bake, i ) );
+	uf::renderer::destroyBake( metadata.bake );
+	metadata.bake = 0;
 
 #if UF_BAKER_SAVE_MULTITHREAD
 	auto tasks = uf::thread::schedule(true);
 #else
 	auto tasks = uf::thread::schedule(false);
 #endif
-	// nothing should render to 0
-	for ( size_t i = 0; i < metadata.max.layers; ++i ) {
+	for ( size_t i = 0; i < images.size(); ++i ) {
 		tasks.queue([&, i]{
-			auto image = metadata.buffers.baked.screenshot(i);
+			auto& image = images[i];
 			uf::stl::string filename = uf::string::replace( metadata.output, "%i", TO_STRING(i) );
 			bool status = image.save(filename);
 			UF_MSG_DEBUG_IN(Scene, "Writing to {}: {}", filename, status);
@@ -212,9 +140,8 @@ SAVE: {
 		});
 	}
 	uf::thread::execute( tasks );
-	
+
 	UF_MSG_DEBUG_IN(Scene, "Baked.");
-//	ext::vulkan::states::frameSkip = false;
 	metadata.initialized.map = true;
 
 	sceneMetadata.light.max = metadata.previous.lights;
@@ -231,21 +158,13 @@ SAVE: {
 		payload["message"] = "Termination after lightmap baking requested.";
 		uf::scene::getCurrentScene().queueHook("system:Quit", payload);
 	}
-	return;
-}
-#endif
 }
 void ext::BakingBehavior::render( uf::Object& self ){}
 void ext::BakingBehavior::destroy( uf::Object& self ){
-/*
-	if ( this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
-		auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
-		uf::renderer::removeRenderMode( &renderMode, false );
-	//	this->deleteComponent<uf::renderer::RenderTargetRenderMode>();
-	}
-*/
+	auto& metadata = this->getComponent<ext::BakingBehavior::Metadata>();
+	uf::renderer::destroyBake( metadata.bake );
+	metadata.bake = 0;
 }
 void ext::BakingBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {}
 void ext::BakingBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {}
 #undef this
-#endif

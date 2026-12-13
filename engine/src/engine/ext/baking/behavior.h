@@ -5,7 +5,7 @@
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/math/vector.h>
-#include <uf/utils/renderer/renderer.h>
+#include <uf/utils/renderer/backend.h>
 
 namespace ext {
 	namespace BakingBehavior {
@@ -16,28 +16,11 @@ namespace ext {
 			pod::Vector2ui size = {};
 
 			uf::stl::string output = "./lightmap.png";
-			uf::stl::string renderModeName = "Baker";
-			
-			struct {
-				size_t instance = 0;
-				size_t material = 0;
-				size_t texture = 0;
-				size_t light = 0;
+			uf::renderer::BakeId bake = 0; // the renderer's (uf::renderer::bake)
+			uint32_t frames = 5; // drawn this many times
+			bool accumulated = false;
 
-				uf::renderer::Texture3D baked;
-				uf::renderer::Buffer uniforms;
-			} buffers;
-			struct UBO {
-				alignas(4) uint32_t lights = 0;
-				alignas(4) uint32_t padding = 0;
-				alignas(4) float exposure = 1.0f;
-				alignas(4) float gamma = 1.0f;
-			} uniforms;
 			struct {
-				size_t textures2D = 1024;
-				size_t texturesCube = 512;
-				size_t textures3D = 1;
-				size_t lights = 1024;
 				size_t shadows = 1024;
 				size_t layers = 1;
 			} max;
@@ -52,7 +35,6 @@ namespace ext {
 				bool quits = true;
 			} trigger;
 			struct {
-				bool renderMode = false;
 				bool map = false;
 			} initialized;
 			bool cull = false;

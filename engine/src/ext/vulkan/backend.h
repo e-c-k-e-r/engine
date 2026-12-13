@@ -30,23 +30,33 @@ namespace ext {
 		uf::renderer::ViewId UF_API createView( const uf::renderer::ViewDesc& );
 		void UF_API destroyView( uf::renderer::ViewId );
 		void UF_API tickViews( bool all = false ); // destroys the views given back a tick ago (all: every view, at the end)
+		void UF_API tickRayTracing(); // a view's TLAS, made again when what its scene's drawables and arrays hold changed (before the frame is recorded)
 		void UF_API setScale( uf::renderer::ViewId, float );
 		void UF_API setCamera( uf::renderer::ViewId, const uf::renderer::Camera& );
 		void UF_API setSettings( uf::renderer::ViewId, const uf::renderer::ViewSettings& );
 		void UF_API setSky( uf::renderer::ViewId, uf::renderer::TextureId );
-		void UF_API setShadows( uf::renderer::ViewId, const uf::stl::vector<uf::renderer::Shadow>& );
+		void UF_API setShadows( uf::renderer::ViewId, uf::stl::vector<uf::renderer::Shadow>& );
 		void UF_API setScene( uf::renderer::ViewId, uf::renderer::SceneId );
+		bool UF_API setPost( uf::renderer::ViewId, const uf::stl::string& pass, bool enabled, const ext::json::Value& values );
+		void UF_API setGI( uf::renderer::ViewId, const uf::renderer::ViewGI& );
+		bool UF_API viewImageCounts( uf::renderer::ViewId, uint32_t& flat, uint32_t& cube ); // (its scene's images: what its table has before the shadow maps)
 
 		uf::renderer::SceneId UF_API createScene();
 		void UF_API destroyScene( uf::renderer::SceneId );
 		bool UF_API uploadArray( uf::renderer::SceneId, uf::renderer::SceneArray, const void* data, size_t bytes, const uf::stl::vector<uf::renderer::ByteRange>& changed );
 		void UF_API setImages( uf::renderer::SceneId, const uf::stl::vector<uf::renderer::TextureId>& flat, const uf::stl::vector<uf::renderer::TextureId>& cubes, int32_t sky );
+		bool UF_API downloadArray( uf::renderer::SceneId, uf::renderer::SceneArray, void* data, size_t bytes );
+		size_t UF_API arrayBytes( uf::renderer::SceneId, uf::renderer::SceneArray );
+		size_t UF_API arrayLimit();
 		bool UF_API sceneImages( uf::renderer::SceneId, uf::stl::vector<uf::renderer::TextureId>& flat, uf::stl::vector<uf::renderer::TextureId>& cubes, int32_t& sky ); // (what its view's table is made of)
 		bool UF_API sceneLive( uf::renderer::SceneId );
+		size_t UF_API arraySent( uf::renderer::SceneId, uf::renderer::SceneArray, uint64_t* version = NULL ); // (the bytes it was last sent; a version that is one more each time it is, LIGHTS with ray tracing on each time it differs)
+		bool UF_API sceneTraced( uf::renderer::SceneId, uint64_t& version, uf::stl::vector<pod::Instance>&, uf::stl::vector<pod::Matrix4f>& models, uf::stl::vector<int32_t>& notOpaque ); // (what its TLAS is made of: false when none of it was sent since `version`)
 		void UF_API tickScenes( bool all = false ); // frees the ones let go of a tick ago (all: every one, at the end)
 		void UF_API releaseShadows( uf::renderer::ViewId ); // (a view's, when it is given back)
 		void UF_API tickShadows( bool all = false ); // their cameras, after the renderer's tick; destroys the ones let go of a tick ago (all: every one, at the end)
 		bool UF_API isShadowCaster( const ext::vulkan::RenderMode* ); // (its camera is its own: the scene's render is not run for it)
+		void UF_API shadowMaps( uf::renderer::ViewId, uf::stl::vector<ext::vulkan::Texture2D>& flat, uf::stl::vector<ext::vulkan::TextureCube>& cube ); // (the ones it reads this frame, in the order of their places)
 
 		uf::renderer::MeshId UF_API registerMesh( const uf::Mesh& );
 		bool UF_API updateMesh( uf::renderer::MeshId, const uf::Mesh& );
@@ -55,7 +65,16 @@ namespace ext {
 		uf::renderer::DrawableId UF_API addDrawable( uf::renderer::SceneId, uf::renderer::MeshId, const uf::renderer::DrawState&, uf::stl::vector<pod::Primitive>* draws );
 		void UF_API removeDrawable( uf::renderer::DrawableId );
 		void UF_API setVisible( uf::renderer::DrawableId, bool );
-		void UF_API drawableGraphics( uf::stl::vector<ext::vulkan::Graphic*>&, bool initialized = true ); // (what the render modes record, with the entities' own graphics)
+		void UF_API drawableGraphics( uf::stl::vector<ext::vulkan::Graphic*>&, bool initialized = true, uf::renderer::SceneId scene = 0 ); // (what the render modes record, with the entities' own graphics; of one scene, or all)
 		void UF_API tickDrawables( bool all = false ); // binds again what a remade array has, destroys the ones given up a while ago (all: every one, at the end)
+		void UF_API rebindDrawables( uf::renderer::SceneId ); // (a scene's, bound again: what they bake into changed)
+		void UF_API releaseRenderModeDrawables( const uf::stl::string& name ); // (every drawable's pipelines and sets for a render mode that is gone)
+
+		uf::renderer::BakeId UF_API bake( uf::renderer::SceneId, const uf::renderer::BakeDesc& );
+		uint32_t UF_API baked( uf::renderer::BakeId );
+		uf::Image UF_API bakedLayer( uf::renderer::BakeId, uint32_t layer );
+		void UF_API destroyBake( uf::renderer::BakeId );
+		bool UF_API bakeBindings( uf::renderer::SceneId, const ext::vulkan::Buffer*& uniforms, const ext::vulkan::Texture3D*& image ); // (what a scene's drawables bake with: false, none)
+		void UF_API tickBakes( bool all = false ); // starts drawing what is ready, counts what is drawn, destroys the ones given back a tick ago (all: every one, at the end)
 	}
 }

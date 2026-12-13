@@ -2,6 +2,7 @@
 #include <uf/ext/vulkan/vulkan.h>
 #include "backend.h"
 #include <uf/ext/vulkan/graphic.h>
+#include <uf/ext/vulkan/rendermodes/deferred.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/debug/profile.h>
@@ -166,7 +167,8 @@ namespace {
 			shader.aliasBuffer( "instance", ::arrayOf( d, A::INSTANCES ) );
 			shader.aliasBuffer( "object", ::arrayOf( d, A::OBJECTS ) );
 			shader.textures.clear();
-			if ( ext::vulkan::settings::pipelines::occlusion ) shader.textures.emplace_back().aliasTexture( uf::graph::getStorage( uf::scene::getCurrentScene() ).buffers.depthPyramid );
+			// (the depth of the frame before, the view's: the one there is, until a drawable is drawn by more than one)
+			if ( ext::vulkan::settings::pipelines::occlusion && ext::vulkan::hasRenderMode( "", true ) ) shader.textures.emplace_back().aliasTexture( ( (ext::vulkan::DeferredRenderMode&) ext::vulkan::getRenderMode( "", true ) ).depthPyramid );
 		}
 		if ( graphic.material.hasShader("vertex", "baking") ) {
 			{
@@ -179,8 +181,16 @@ namespace {
 				shader.aliasBuffer( "joint", ::arrayOf( d, A::JOINTS ) );
 			}
 			{
+				// (a bake of its scene's: its uniforms first, its image the one the shader writes; the scene's images and shadow maps are the texture table's)
 				auto& shader = graphic.material.getShader("fragment", "baking");
 				::resetBuffers( shader );
+				shader.textures.clear();
+				const ext::vulkan::Buffer* uniforms = NULL;
+				const ext::vulkan::Texture3D* image = NULL;
+				if ( ext::vulkan::bakeBindings( d.scene, uniforms, image ) ) {
+					shader.aliasBuffer( *uniforms );
+					shader.textures.emplace_back().aliasTexture( *image );
+				}
 				shader.aliasBuffer( "drawCommands", ::arrayOf( d, A::DRAW_COMMANDS ) );
 				shader.aliasBuffer( "instance", ::arrayOf( d, A::INSTANCES ) );
 				shader.aliasBuffer( "addresses", ::arrayOf( d, A::ADDRESSES ) );
@@ -322,12 +332,26 @@ void ext::vulkan::updateDraws( uf::renderer::MeshId meshId, const uf::Mesh& mesh
 	}
 }
 // the render modes' graphics: the drawables shown (ready: initialized, or not yet, for the tick to make their pipelines)
-void ext::vulkan::drawableGraphics( uf::stl::vector<ext::vulkan::Graphic*>& out, bool initialized ) {
+void ext::vulkan::drawableGraphics( uf::stl::vector<ext::vulkan::Graphic*>& out, bool initialized, uf::renderer::SceneId scene ) {
 	std::lock_guard<std::mutex> lock( ::drawablesMutex );
 	for ( auto* d : ::drawables ) {
-		if ( !d || !d->visible || !d->graphic.process || d->graphic.initialized != initialized || !ext::vulkan::sceneLive( d->scene ) || !::meshOf( d->mesh ) ) continue; // (a scene or a mesh let go of: its drawables go with its entities, a frame on)
+		if ( !d || !d->visible || !d->graphic.process || d->graphic.initialized != initialized || ( scene && d->scene != scene ) || !ext::vulkan::sceneLive( d->scene ) || !::meshOf( d->mesh ) ) continue; // (a scene or a mesh let go of: its drawables go with its entities, a frame on)
 		out.emplace_back( &d->graphic );
 	}
+}
+// a scene's drawables bound again (what they bake into changed)
+void ext::vulkan::rebindDrawables( uf::renderer::SceneId scene ) {
+	std::lock_guard<std::mutex> lock( ::drawablesMutex );
+	for ( auto* d : ::drawables ) {
+		if ( !d || d->scene != scene || !d->graphic.initialized || !::meshOf( d->mesh ) ) continue;
+		::bindBuffers( *d, *::meshOf( d->mesh )->mesh );
+		d->graphic.updateAllDescriptorSets();
+	}
+}
+// a render mode that is gone (a bake's): every drawable's pipelines and sets for it dropped
+void ext::vulkan::releaseRenderModeDrawables( const uf::stl::string& name ) {
+	std::lock_guard<std::mutex> lock( ::drawablesMutex );
+	for ( auto* d : ::drawables ) if ( d ) d->graphic.releaseRenderMode( name );
 }
 // each tick: a drawable whose scene's arrays were made again (bigger) is bound to them again; the ones given up long enough ago are destroyed; at the end, every one
 void ext::vulkan::tickDrawables( bool all ) {

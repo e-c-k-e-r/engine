@@ -241,10 +241,6 @@ uf::Scene& uf::scene::loadScene( const uf::stl::string& name, const uf::stl::str
 	auto& metadataJson = scene->getComponent<uf::Serializer>();
 	metadataJson["system"]["scene"] = name;
 
-
-#if UF_USE_VULKAN
-	if ( uf::renderer::settings::pipelines::rt ) uf::instantiator::bind( "RayTraceSceneBehavior", *scene );
-#endif
 	scene->initialize();
 
 	return *scene;
@@ -256,9 +252,6 @@ uf::Scene& uf::scene::loadScene( const uf::stl::string& name, const uf::Serializ
 
 	auto& metadataJson = scene->getComponent<uf::Serializer>();
 	metadataJson["system"]["scene"] = name;
-#if UF_USE_VULKAN
-	if ( uf::renderer::settings::pipelines::rt ) uf::instantiator::bind( "RayTraceSceneBehavior", *scene );
-#endif
 	scene->initialize();
 
 	return *scene;

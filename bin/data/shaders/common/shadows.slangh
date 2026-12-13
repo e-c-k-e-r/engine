@@ -32,6 +32,9 @@ float2 shadowTap( int i, float2 rotation ) {
 	return float2( p.x * rotation.x - p.y * rotation.y, p.x * rotation.y + p.y * rotation.x );
 }
 
+// a shadow map has one level: read at it (a fragment shader's derivatives, in a divergent loop or a lightmap's raster, say nothing)
+#define SHADOW_SAMPLE(TEXTURE, UV) TEXTURE.SampleLevel(UV, 0)
+
 #ifndef SHADOW_SAMPLES
 	#define SHADOW_SAMPLES ubo.settings.lighting.shadowSamples
 #endif
@@ -111,14 +114,14 @@ float omniShadowMap( Light light, float def ) {
 	// cubemap point light
 	if ( light.typeMap == 1 ) {
 		if ( samples < 1 ) {
-			sampled = SAMPLE_IMPLICIT_LOD(samplerCubemaps[NONUNIFORM(light.indexMap)], D).r ;
+			sampled = SHADOW_SAMPLE(samplerCubemaps[NONUNIFORM(light.indexMap)], D).r ;
 		} else {
 			const float2 rotation = shadowRotation();
 			const float3 T = normalize( cross( D, abs(D.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0) ) );
 			const float3 B = cross( D, T );
 			for ( int i = 0; i < samples; ++i ) {
 				const float2 poisson = shadowTap( i, rotation ) * ( 2.0 / float(cubeWidth) );
-				sampled = SAMPLE_IMPLICIT_LOD(samplerCubemaps[NONUNIFORM(light.indexMap)], D + T * poisson.x + B * poisson.y).r ;
+				sampled = SHADOW_SAMPLE(samplerCubemaps[NONUNIFORM(light.indexMap)], D + T * poisson.x + B * poisson.y).r ;
 				if ( eyeDepth < sampled - bias ) factor -= 1.0 / samples;
 			}
 			return factor;
@@ -127,11 +130,11 @@ float omniShadowMap( Light light, float def ) {
 	} else if ( light.typeMap == 2 ) {
 		const float2 uv = positionClip.xy * 0.5 + 0.5;
 		if ( samples < 1 ) {
-			sampled = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap + index)], uv).r ;
+			sampled = SHADOW_SAMPLE(samplerTextures[NONUNIFORM(light.indexMap + index)], uv).r ;
 		} else {
 			const float2 rotation = shadowRotation();
 			for ( int i = 0; i < samples; ++i ) {
-				sampled = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap + index)], uv + shadowTap( i, rotation ) / 700.0).r ;
+				sampled = SHADOW_SAMPLE(samplerTextures[NONUNIFORM(light.indexMap + index)], uv + shadowTap( i, rotation ) / 700.0).r ;
 				if ( eyeDepth < sampled - bias ) factor -= 1.0 / samples;
 			}
 			return factor;
@@ -199,10 +202,10 @@ float shadowFactor( Light light, float def ) {
 		const float texelWorld = 2.0 / ( abs(light.projection[0][0]) * float(shadowWidth) );
 		filterTexels = clamp( 4.0 * tan( 0.5 * light.spread ) / texelWorld, 1.0, 6.0 );
 	}
-	if ( samples < 1 ) return eyeDepth < SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap)], uv).r - bias ? 0.0 : factor;
+	if ( samples < 1 ) return eyeDepth < SHADOW_SAMPLE(samplerTextures[NONUNIFORM(light.indexMap)], uv).r - bias ? 0.0 : factor;
 	const float2 rotation = shadowRotation();
 	for ( int i = 0; i < samples; ++i ) {
-		const float lightDepth = SAMPLE_IMPLICIT_LOD(samplerTextures[NONUNIFORM(light.indexMap)], uv + shadowTap( i, rotation ) * invResolution * filterTexels).r;
+		const float lightDepth = SHADOW_SAMPLE(samplerTextures[NONUNIFORM(light.indexMap)], uv + shadowTap( i, rotation ) * invResolution * filterTexels).r;
 		if ( eyeDepth < lightDepth - bias ) factor -= 1.0 / samples;
 	}
 	return factor;

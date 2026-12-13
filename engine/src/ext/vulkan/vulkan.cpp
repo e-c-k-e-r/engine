@@ -15,6 +15,9 @@
 #include <uf/utils/io/fmt.h>
 
 #include <uf/ext/openvr/openvr.h>
+#if UF_USE_OPENVR
+#include <uf/ext/vulkan/rendermodes/vr.h>
+#endif
 #include <uf/ext/ffx/fsr.h>
 
 #include <ostream>
@@ -1342,6 +1345,21 @@ namespace {
 
 		JSON_TO_FORMAT(color);
 		JSON_TO_FORMAT(depth);
+
+	#if UF_USE_OPENVR
+		// VR: its resolution is the window's before the renderer starts, its render mode the eyes'
+		{
+			auto& configVrJson = uf::config["engine"]["ext"]["vr"];
+			ext::openvr::enabled = configVrJson["enable"].as( ext::openvr::enabled );
+			if ( ext::openvr::enabled && (ext::openvr::enabled = ext::openvr::initialize())) {
+				ext::openvr::recommendedResolution( uf::renderer::settings::width, uf::renderer::settings::height );
+				UF_MSG_DEBUG_IN(Render, "VR Resolution: {}, {}", uf::renderer::settings::width, uf::renderer::settings::height);
+			}
+			// could probably live alongside gui/deferred in the scene
+			static auto* vrRenderMode = new ext::vulkan::VrRenderMode();
+			ext::vulkan::addRenderMode( vrRenderMode, "VR" );
+		}
+	#endif
 	}
 
 	uf::Image captureFrame( uf::renderer::Capture capture ) {
@@ -1362,11 +1380,11 @@ namespace {
 		.name = "vulkan",
 		.configure = configure,
 		.initialize = []{ ext::vulkan::initialize(); ext::vulkan::initializeOverlay(); },
-		.tick = []{ ext::vulkan::tickDrawables(); ext::vulkan::tick(); ext::vulkan::tickViews(); }, // (drawables bound again to arrays the engine's tick made bigger before anything is recorded)
+		.tick = []{ ext::vulkan::tickDrawables(); ext::vulkan::tickRayTracing(); ext::vulkan::tickBakes(); ext::vulkan::tick(); ext::vulkan::tickViews(); }, // (drawables bound again to arrays the engine's tick made bigger, the TLAS made of the objects it sent, and the bakes' frames, before anything is recorded)
 		.render = ext::vulkan::render,
 		.synchronize = ext::vulkan::synchronize,
 		.flush = ext::vulkan::flushCommandBuffers,
-		.destroy = []{ ext::vulkan::destroyOverlay(); ext::vulkan::tickViews( true ); ext::vulkan::destroy(); },
+		.destroy = []{ ext::vulkan::destroyOverlay(); ext::vulkan::tickBakes( true ); ext::vulkan::tickViews( true ); ext::vulkan::destroy(); },
 		.screenshot = captureFrame,
 		.caps = {
 			.overlayShapes = true,
@@ -1382,6 +1400,7 @@ namespace {
 		#if UF_USE_OPENVR
 			.vr = true,
 		#endif
+			.bake = true,
 		},
 		.createTexture = ext::vulkan::createTexture,
 		.updateTexture = ext::vulkan::updateTexture,
@@ -1398,9 +1417,14 @@ namespace {
 		.setSky = ext::vulkan::setSky,
 		.setShadows = ext::vulkan::setShadows,
 		.setScene = ext::vulkan::setScene,
+		.setPost = ext::vulkan::setPost,
+		.setGI = ext::vulkan::setGI,
 		.createScene = ext::vulkan::createScene,
 		.destroyScene = ext::vulkan::destroyScene,
 		.uploadArray = ext::vulkan::uploadArray,
+		.downloadArray = ext::vulkan::downloadArray,
+		.arrayBytes = ext::vulkan::arrayBytes,
+		.arrayLimit = ext::vulkan::arrayLimit,
 		.setImages = ext::vulkan::setImages,
 		.registerMesh = ext::vulkan::registerMesh,
 		.updateMesh = ext::vulkan::updateMesh,
@@ -1409,6 +1433,10 @@ namespace {
 		.addDrawable = ext::vulkan::addDrawable,
 		.removeDrawable = ext::vulkan::removeDrawable,
 		.setVisible = ext::vulkan::setVisible,
+		.bake = ext::vulkan::bake,
+		.baked = ext::vulkan::baked,
+		.bakedLayer = ext::vulkan::bakedLayer,
+		.destroyBake = ext::vulkan::destroyBake,
 	};
 	[[maybe_unused]] const bool registered = uf::renderer::registerBackend( backend );
 }

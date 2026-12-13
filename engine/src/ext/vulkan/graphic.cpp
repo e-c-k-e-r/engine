@@ -573,6 +573,28 @@ size_t ext::vulkan::Graphic::updateAllDescriptorSets() {
 	for ( auto& key : keys ) getDescriptorSet( key ).update( *this, key );
 	return keys.size();
 }
+// the pipelines (shared, aliased) and sets (the pool's) a render mode that is gone drew this with: dropped, and what records them in flight stays valid
+size_t ext::vulkan::Graphic::releaseRenderMode( const uf::stl::string& name ) {
+	size_t dropped = 0;
+	{
+		std::unique_lock<std::shared_mutex> lock( graphicdetail::pipelineMapMutex );
+		for ( auto it = pipelines.begin(); it != pipelines.end(); ) {
+			if ( it->first.renderMode != name ) { ++it; continue; }
+			it->second.destroy();
+			it = pipelines.erase( it );
+			++dropped;
+		}
+	}
+	{
+		std::unique_lock<std::shared_mutex> lock( graphicdetail::descriptorSetMapMutex );
+		for ( auto it = descriptorSets.begin(); it != descriptorSets.end(); ) {
+			if ( it->first.renderMode != name ) { ++it; continue; }
+			it->second.destroy();
+			it = descriptorSets.erase( it );
+		}
+	}
+	return dropped;
+}
 void ext::vulkan::Graphic::record( VkCommandBuffer commandBuffer, size_t pass, size_t draw, size_t offset ) const {
 	return this->record( commandBuffer, descriptor, pass, draw, offset );
 }

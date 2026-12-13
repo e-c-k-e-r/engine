@@ -30,7 +30,7 @@ namespace ext {
 		void UF_API setCamera( uf::renderer::ViewId, const uf::renderer::Camera& );
 		void UF_API setSettings( uf::renderer::ViewId, const uf::renderer::ViewSettings& );
 		void UF_API setSky( uf::renderer::ViewId, uf::renderer::TextureId );
-		void UF_API setShadows( uf::renderer::ViewId, const uf::stl::vector<uf::renderer::Shadow>& );
+		void UF_API setShadows( uf::renderer::ViewId, uf::stl::vector<uf::renderer::Shadow>& );
 		void UF_API setScene( uf::renderer::ViewId, uf::renderer::SceneId );
 
 		uf::renderer::SceneId UF_API createScene();

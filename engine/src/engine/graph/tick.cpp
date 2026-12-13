@@ -54,11 +54,11 @@ static uf::stl::vector<uint8_t> emittersOf( const uf::stl::vector<pod::Instance>
 	return bytes;
 }
 static bool updateEmitters( pod::Graph::Storage& storage, graphdetail::Layout& layout, const uf::stl::vector<pod::Material>& materials, const uf::stl::vector<pod::Instance::Object>& objects ) {
-	return graphdetail::sendDifferences( storage.buffers.ptEmitters, layout.emitters, emittersOf( layout.instances, layout.emitterTriangles, materials, objects ), layout.uploaded );
+	return graphdetail::sendDifferences( storage, uf::renderer::SceneArray::PT_EMITTERS, layout.emitters, emittersOf( layout.instances, layout.emitterTriangles, materials, objects ), layout.uploaded );
 }
 static bool updateEmitters( pod::Graph::Storage& storage, const uf::stl::vector<pod::Instance>& instances, const uf::stl::vector<uint32_t>& triangles, const uf::stl::vector<pod::Material>& materials, const uf::stl::vector<pod::Instance::Object>& objects ) {
 	const auto bytes = emittersOf( instances, triangles, materials, objects );
-	return storage.buffers.ptEmitters.update( (const void*) bytes.data(), bytes.size() );
+	return uf::renderer::uploadArray( storage.scene, uf::renderer::SceneArray::PT_EMITTERS, (const void*) bytes.data(), bytes.size() );
 }
 #endif
 
@@ -294,21 +294,10 @@ namespace {
 		return rebuild;
 	}
 
-	// renderer rebinds what it draws with, shaders get the storage's buffers again
+	// renderer rebinds what it draws with (what is bound to the scene's arrays made again: the renderer's, see its views and drawables)
 	void requestRebuild( pod::Graph::Storage& storage ) {
 		UF_MSG_DEBUG_IN(Graph, "Graph buffers requesting renderer update");
 		uf::renderer::states::rebuild = true;
-
-	#if UF_USE_VULKAN
-		if ( uf::renderer::hasRenderMode("", true) ) {
-			auto& renderMode = uf::renderer::getRenderMode("", true);
-			auto& blitter = renderMode.getBlitter();
-			for ( const char* shaderName : { "deferred", "deferred-gi", "gi", "pt-paths" } ) if ( blitter.material.hasShader("compute", shaderName) || blitter.material.hasShader("fragment", shaderName) ) {
-				auto& shader = blitter.material.getShader(blitter.material.hasShader("compute", shaderName) ? "compute" : "fragment", shaderName);
-				uf::graph::aliasBuffers( shader, storage, false );
-			}
-		}
-	#endif
 	}
 }
 
