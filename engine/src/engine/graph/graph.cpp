@@ -104,25 +104,7 @@ void uf::graph::tick() {
 	followEye( scene );
 #endif
 
-	// tick only one graph if scene/global
-	switch ( uf::graph::storageMode ) {
-		case pod::Graph::Storage::GLOBAL: {
-			auto& storage = uf::graph::globalStorage;
-			storage.shouldRebind = uf::graph::tick( storage );
-			if ( storage.shouldRebind ) ::wakeGraphs( storage );
-			return;
-		} break;
-		case pod::Graph::Storage::SCENE:{
-			return uf::graph::tick( scene );
-		} break;
-	}
-
-	// tick per entity
-	auto graph = scene.getGraph();
-	for ( auto entity : graph ) {
-		if ( !entity->hasComponent<pod::Graph>() ) continue;
-		uf::graph::tick( *entity );
-	}
+	return uf::graph::tick( scene ); // (the scene's storage, the one there is)
 }
 void uf::graph::tick( uf::Object& object ) {
 	auto& storage = uf::graph::getStorage( object );
@@ -131,110 +113,12 @@ void uf::graph::tick( uf::Object& object ) {
 	if ( storage.shouldRebind ) ::wakeGraphs( storage );
 }
 
-void uf::graph::render() {
-	auto& scene = uf::scene::getCurrentScene();
-
-	// render only one graph if scene/global
-	switch ( uf::graph::storageMode ) {
-		case pod::Graph::Storage::GLOBAL: {
-			auto& storage = uf::graph::globalStorage;
-			uf::graph::render( storage );
-			return;
-		} break;
-		case pod::Graph::Storage::SCENE: {
-			return uf::graph::render( scene );
-		} break;
-	}
-
-	// render per entity
-	auto graph = scene.getGraph();
-	for ( auto entity : graph ) {
-		if ( !entity->hasComponent<pod::Graph>() ) continue;
-		uf::graph::render( *entity );
-	}
-}
-void uf::graph::render( uf::Object& object ) {
-	auto& storage = uf::graph::getStorage( object );
-	return uf::graph::render( storage );
-}
-void uf::graph::render( pod::Graph::Storage& storage ) {	
-	auto* renderMode = uf::renderer::getCurrentRenderMode();
-
-	if ( renderMode->getName() == "Gui" ) return;
-
-	auto& scene = uf::scene::getCurrentScene();
-	auto& controller = scene.getController();
-	auto& camera = scene.getCamera( controller );
-
-	auto viewport = camera.data().viewport;
-#if UF_USE_FFX_FSR || UF_USE_FFX_SDK
-	if ( ext::fsr::initialized && renderMode->getType() == "Deferred" ) {
-		auto jitter = ext::fsr::getJitterMatrix();
-		for ( auto i = 0; i < uf::camera::maxViews; ++i ) {
-			viewport.matrices[i].projection = jitter * viewport.matrices[i].projection;
-		}
-	}
-#endif
-
-#if UF_USE_VULKAN
-	// previous frame's eye in the fifth view, for culling against its depth, none on the first frames and cuts
-	if ( renderMode->getType() == "Deferred" ) {
-		struct Eyes { pod::Matrix4f view[2], projection[2]; bool valid = false; };
-		static Eyes now, before;
-		static size_t frame = size_t( -1 ), frames = 0;
-		if ( frame != uf::time::frame ) {
-			frame = uf::time::frame; before = now;
-			for ( size_t eye = 0; eye < 2; ++eye ) { now.view[eye] = viewport.matrices[eye].view; now.projection[eye] = viewport.matrices[eye].projection; }
-			now.valid = true;
-			frames = before.valid ? frames + 1 : 0;
-			if ( frames > 0 ) {
-				const auto place = [&]( const pod::Matrix4f& view ) { return uf::matrix::multiply( uf::matrix::inverse( view ), pod::Vector3f{ 0, 0, 0 }, 1.0f ); };
-				const auto ahead = [&]( const pod::Matrix4f& view ) { return uf::matrix::multiply( uf::matrix::inverse( view ), pod::Vector3f{ 0, 0, 1 }, 0.0f ); };
-				const bool jumped = uf::vector::magnitude( place( now.view[0] ) - place( before.view[0] ) ) > 2.0f || uf::vector::dot( uf::vector::normalize( ahead( now.view[0] ) ), uf::vector::normalize( ahead( before.view[0] ) ) ) < 0.94f;
-				if ( jumped ) frames = 0;
-			}
-		}
-		for ( size_t eye = 0; eye < 2; ++eye ) {
-			auto& slot = viewport.matrices[4 + eye];
-			if ( frames > 1 ) { slot.view = before.view[eye]; slot.projection = before.projection[eye]; }
-			else { slot.view = pod::Matrix4f{}; slot.projection = pod::Matrix4f{}; } // all zeros: the shader takes it for none
-		}
-	}
-	{ const float time[4] = { float( uf::physics::time::current ), uf::physics::time::delta, float( uf::time::frame & 0xFFFFFF ), 0.0f }; if ( storage.buffers.time.buffer ) storage.buffers.time.update( (const void*) time, sizeof(time) ); }
-	if ( renderMode->hasBuffer("camera") ) {
-		auto& buffer = renderMode->getBuffer("camera");
-		buffer.update( (const void*) &viewport, sizeof(pod::Camera::Viewports) );
-	} else
-#endif
-		storage.buffers.camera.update( (const void*) &viewport, sizeof(pod::Camera::Viewports) );
-}
-
 void uf::graph::update( pod::Graph& graph ) {
 	return update( graph, uf::physics::time::delta );
 }
 void uf::graph::update( pod::Graph& graph, float delta ) {
 	auto& scene = uf::scene::getCurrentScene();
 	auto& storage = uf::graph::getStorage( graph );
-
-	// rebuild
-	if ( storage.shouldRebind ) {
-		for ( auto& node : graph.nodes ) {
-			if ( !(0 <= node.mesh && node.mesh < graph.meshes.size()) ) continue;
-			if ( !node.entity ) continue;
-
-			auto& entity = node.entity->as<uf::Object>();
-
-			if ( !entity.hasComponent<uf::renderer::Graphic>() ) continue;
-
-			auto& graphic = entity.getComponent<uf::renderer::Graphic>();
-			auto& mesh = storage.meshes.map[graph.meshes[node.mesh]];
-			auto& primitives = storage.primitives.map[graph.primitives[node.mesh]];
-
-			bindBuffers( graph, graphic, mesh );
-			bindAddresses( graph, graphic, mesh, primitives );
-		}
-		//storage.shouldRebind = false;
-	}
 
 	// get last update time
 	if ( graph.settings.stream.enabled && graph.settings.stream.hash != 0 && uf::time::current - graph.settings.stream.lastUpdate > graph.settings.stream.every ) {

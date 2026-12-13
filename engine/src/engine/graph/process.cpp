@@ -37,46 +37,31 @@
 
 using namespace graphdetail;
 
-void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives ) {
-	auto& scene = uf::scene::getCurrentScene();
-	auto& sceneTextures = scene.getComponent<pod::SceneTextures>();
-	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
+void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives, const uf::stl::string& key ) {
 	auto& storage = uf::graph::getStorage( graph );
-	
 	auto& graphMetadataJson = graph.metadata;
-
-	auto& graphic = entity.getComponent<uf::renderer::Graphic>();
-	graphic.initialize();
-	graphic.initializeMesh( mesh );
-
-	graphic.device = &uf::renderer::device;
-	graphic.material.device = &uf::renderer::device;
-	graphic.descriptor.frontFace = graphMetadataJson["renderer"]["invert"].as<bool>(true) ? uf::renderer::enums::Face::CW : uf::renderer::enums::Face::CCW;
-	graphic.descriptor.cullMode = uf::renderer::enums::CullMode::BACK;
-	
 	auto& entityName = entity.getName();
 	auto& metadataJson = entity.getComponent<uf::Serializer>();
 	auto& metadataValve = metadataJson["valve"];
-	if ( entityName == "skybox" || metadataValve["skyboxed"].as<bool>(false) ) {
-		graphic.descriptor.aux = 1; // to-do: some global enums for this shit
-	}
-	if ( entityName == "worldspawn" || metadataJson["gi"]["static"].as<bool>(false) ) graphic.material.metadata.json["gi"]["static"] = true;
+
+	// how it is drawn: faces, culling, the sky's, blended (the forward pass), part of the static GI
+	uf::renderer::DrawState state;
+	state.clockwise = graphMetadataJson["renderer"]["invert"].as<bool>(true);
+	state.cull = uf::renderer::Cull::BACK;
+	state.sky = entityName == "skybox" || metadataValve["skyboxed"].as<bool>(false);
+	state.giStatic = entityName == "worldspawn" || metadataJson["gi"]["static"].as<bool>(false);
 
 	auto tag = metadataJson["graph"];
 	if ( !ext::json::isObject( tag ) ) {
 		tag["renderer"] = graphMetadataJson["renderer"];
 	}
-
 	if ( tag["renderer"]["front face"].is<uf::stl::string>() ) {
 		const auto mode = uf::string::lowercase( tag["renderer"]["front face"].as<uf::stl::string>() );
-		if ( mode == "cw" ) graphic.descriptor.frontFace = uf::renderer::enums::Face::CW;
-		else if ( mode == "ccw" ) graphic.descriptor.frontFace = uf::renderer::enums::Face::CCW;
-		else if ( mode == "auto" ) {
-			graphic.descriptor.frontFace = graphMetadataJson["renderer"]["invert"].as<bool>(true) ? uf::renderer::enums::Face::CW : uf::renderer::enums::Face::CCW;
-		}
+		if ( mode == "cw" ) state.clockwise = true;
+		else if ( mode == "ccw" ) state.clockwise = false;
+		else if ( mode == "auto" ) state.clockwise = graphMetadataJson["renderer"]["invert"].as<bool>(true);
 		else UF_MSG_WARNING("Invalid Face enum string specified: {}", mode);
 	}
-	
 	// query materials if culling needs to be disabled
 	if ( entityName != "worldspawn" ) {
 		for ( auto& primitive : primitives ) {
@@ -89,28 +74,46 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 					tag["renderer"]["cull mode"] = "none";
 				}
 				// forward tests the world's depth, sky is seen through the sky camera
-				if ( material.modeAlpha == pod::Material::AlphaMode::BLEND && graphic.descriptor.aux != 1 ) {
-					graphic.descriptor.renderTarget = 1;
-				}
+				if ( material.modeAlpha == pod::Material::AlphaMode::BLEND && !state.sky ) state.forward = true;
 			}
 		}
 	}
-
 	if ( tag["renderer"]["cull mode"].is<uf::stl::string>() ) {
 		const auto mode = uf::string::lowercase( tag["renderer"]["cull mode"].as<uf::stl::string>() );
-		if ( mode == "back" ) graphic.descriptor.cullMode = uf::renderer::enums::CullMode::BACK;
-		else if ( mode == "front" ) graphic.descriptor.cullMode = uf::renderer::enums::CullMode::FRONT;
-		else if ( mode == "none" ) graphic.descriptor.cullMode = uf::renderer::enums::CullMode::NONE;
-		else if ( mode == "both" ) graphic.descriptor.cullMode = uf::renderer::enums::CullMode::BOTH;
+		if ( mode == "back" ) state.cull = uf::renderer::Cull::BACK;
+		else if ( mode == "front" ) state.cull = uf::renderer::Cull::FRONT;
+		else if ( mode == "none" ) state.cull = uf::renderer::Cull::NONE;
+		else if ( mode == "both" ) state.cull = uf::renderer::Cull::BOTH;
 		else UF_MSG_WARNING("Invalid CullMode enum string specified: {}", mode);
 	}
+	state.skinned = graphMetadataJson["renderer"]["skinned"].as<bool>();
+	state.instanced = !graphMetadataJson["renderer"]["separate"].as<bool>();
+	state.baking = graphMetadataJson["baking"]["enabled"].as<bool>();
 
-	bindTextures( graph, graphic );
-	bindShaders( graph, entity, mesh, primitives );
-	bindBuffers( graph, graphic, mesh );
-	bindAddresses( graph, graphic, mesh, primitives );
+	// its shaders, as the graph and the entity name them (the backend's own passes, its shadow maps', culling, skinning, have theirs here too)
+	{
+		const uf::stl::string root = uf::io::directory( graph.name );
+		uf::stl::string vertex = graphMetadataJson["shaders"]["vertex"].as<uf::stl::string>( "/graph/base//vert.spv" );
+		if ( state.skinned ) vertex = uf::string::replace( vertex, "vert", "skinned.vert" );
+		if ( state.instanced ) vertex = uf::string::replace( vertex, "vert", "instanced.vert" );
+		state.vertex = entity.resolveURI( vertex, root );
+		const uf::stl::string geometry = graphMetadataJson["shaders"]["geometry"].as<uf::stl::string>( "" );
+		if ( geometry != "" ) state.geometry = entity.resolveURI( geometry, root );
+		const uf::stl::string dir = state.forward ? "/base/graph/" : "/graph/base/";
+		state.fragment = entity.resolveURI( tag["shaders"]["fragment"].as<uf::stl::string>( graphMetadataJson["shaders"]["fragment"].as<uf::stl::string>( FMT_FORMAT( "{}/{}", dir, "frag.spv" ) ) ), root );
+		state.depth = entity.resolveURI( graphMetadataJson["shaders"]["depth"]["fragmment"].as<uf::stl::string>( "/graph/depth/frag.spv" ), root );
+	#if UF_USE_VULKAN
+		state.culling = entity.resolveURI( graphMetadataJson["shaders"][uf::renderer::settings::pipelines::names::culling]["compute"].as<uf::stl::string>( uf::renderer::settings::pipelines::occlusion ? "/graph/cull/occlusion.comp.spv" : "/graph/cull/comp.spv" ), root );
+	#endif
+		state.skinning = entity.resolveURI( graphMetadataJson["shaders"]["skinning"]["compute"].as<uf::stl::string>( "/graph/skinning/skinning.comp.spv" ), root );
+	}
 
-	graphic.process = true;
+	auto& meshId = graphdetail::layoutOf( storage ).meshIds[key];
+	if ( !meshId ) meshId = uf::renderer::registerMesh( mesh );
+	auto& drawable = entity.getComponent<pod::Drawable>();
+	uf::renderer::removeDrawable( drawable.id ); // (one made before, for a mesh given up)
+	drawable.mesh = meshId;
+	drawable.id = uf::renderer::addDrawable( storage.scene, meshId, state, &primitives );
 	storage.stale = true;
 }
 
@@ -337,44 +340,35 @@ void uf::graph::process( pod::Graph& graph ) {
 
 	UF_DEBUG_TIMER_MULTITRACE("Processing images...");
 	for ( auto& key : graph.images ) {
-		auto& image = storage.images[key].data;
-		auto& texture = storage.images[key].handle;
-		if ( !texture.generated() ) {
-			// set as null
-			if ( graph.settings.stream.textures ) {
-				texture.aliasTexture(uf::renderer::Texture2D::empty);
-				continue;
-			}
-			if ( image.getPixels().empty() || image.size.x == 0 || image.size.y == 0 ) {
-				UF_MSG_WARNING("Image has no pixels, using the empty texture: {}", key);
-				texture.aliasTexture(uf::renderer::Texture2D::empty);
-				continue;
-			}
-
-			auto filter = uf::renderer::enums::Filter::LINEAR;
-			auto& tag = (graph.metadata["tags"][key] = ext::json::find( key, graphMetadataJson["tags"] ));
-			if ( !ext::json::isObject( tag ) ) {
-				tag["renderer"] = graphMetadataJson["renderer"];
-			}
-			if ( tag["renderer"]["filter"].is<uf::stl::string>() ) {
-				const auto mode = uf::string::lowercase( tag["renderer"]["filter"].as<uf::stl::string>("linear") );
-				if ( mode == "linear" ) filter = uf::renderer::enums::Filter::LINEAR;
-				else if ( mode == "nearest" ) filter = uf::renderer::enums::Filter::NEAREST;
-				else UF_MSG_WARNING("Invalid Filter enum string specified: {}", mode);
-			}
-
-			texture.sampler.descriptor.filter.min = filter;
-			texture.sampler.descriptor.filter.mag = filter;
-			texture.layers = textureDescriptors[key].layers;
-			texture.srgb = textureDescriptors[key].srgb;
-
-			image.size.y /= texture.layers;
-
-			texture.loadFromImage( image );
-		#if UF_ENV_DREAMCAST
-			if ( storage.lightLayers.atlases.count( key ) == 0 ) image.clear();
-		#endif
+		auto& entry = storage.images[key];
+		auto& image = entry.data;
+		if ( entry.texture ) continue;
+		// what it is drawn as is known before it is drawn: a streamed or pixel-less one keeps its slot among its kind (the backend's empty one of it until it is there)
+		entry.kind = textureDescriptors[key].layers == 6 ? uf::renderer::TextureKind::CUBE : uf::renderer::TextureKind::FLAT;
+		if ( graph.settings.stream.textures ) continue;
+		if ( image.getPixels().empty() || image.size.x == 0 || image.size.y == 0 ) {
+			UF_MSG_WARNING("Image has no pixels, using the empty texture: {}", key);
+			continue;
 		}
+
+		uf::renderer::TextureDesc desc;
+		desc.kind = entry.kind;
+		desc.layers = textureDescriptors[key].layers; // (stacked down the image)
+		desc.srgb = textureDescriptors[key].srgb;
+		auto& tag = (graph.metadata["tags"][key] = ext::json::find( key, graphMetadataJson["tags"] ));
+		if ( !ext::json::isObject( tag ) ) {
+			tag["renderer"] = graphMetadataJson["renderer"];
+		}
+		if ( tag["renderer"]["filter"].is<uf::stl::string>() ) {
+			const auto mode = uf::string::lowercase( tag["renderer"]["filter"].as<uf::stl::string>("linear") );
+			if ( mode == "linear" ) desc.filter = uf::renderer::TextureFilter::LINEAR;
+			else if ( mode == "nearest" ) desc.filter = uf::renderer::TextureFilter::NEAREST;
+			else UF_MSG_WARNING("Invalid Filter enum string specified: {}", mode);
+		}
+		entry.texture = uf::renderer::createTexture( image, desc );
+	#if UF_ENV_DREAMCAST
+		if ( storage.lightLayers.atlases.count( key ) == 0 ) image.clear();
+	#endif
 	}
 	
 	// process nodes
@@ -519,14 +513,14 @@ void uf::graph::process( pod::Graph& graph ) {
 	int32_t countCube = 0;
 	for ( size_t i = 0; i < storage.images.keys.size(); ++i ) {
 		auto& key = storage.images.keys[i];
-		auto& image = storage.images.map[key].handle;
+		const auto kind = storage.images.map[key].kind;
 
-		if ( image.viewType == uf::renderer::enums::Image::VIEW_TYPE_CUBE ) {
+		if ( kind == uf::renderer::TextureKind::CUBE ) {
 			gpuIndexCube[i] = countCube++;
-		} else if ( image.viewType == uf::renderer::enums::Image::VIEW_TYPE_2D ) {
+		} else if ( kind == uf::renderer::TextureKind::FLAT ) {
 			gpuIndex2D[i] = count2D++;
 		} else {
-			UF_MSG_DEBUG_IN(Graph, "Invalid view type 0x{:x} for: {}", image.viewType, key );
+			UF_MSG_DEBUG_IN(Graph, "Invalid kind {} for: {}", (int) kind, key );
 		}
 	}
 
@@ -540,8 +534,7 @@ void uf::graph::process( pod::Graph& graph ) {
 		auto& needle = graph.images[texture.index];
 		int32_t storageImageIndex = indices[needle];
 
-		auto& image = storage.images.map[keys[storageImageIndex]].handle;
-		if ( image.viewType == uf::renderer::enums::Image::VIEW_TYPE_CUBE ) {
+		if ( storage.images.map[keys[storageImageIndex]].kind == uf::renderer::TextureKind::CUBE ) {
 			texture.index = gpuIndexCube[storageImageIndex];
 		} else {
 			texture.index = gpuIndex2D[storageImageIndex];

@@ -82,23 +82,12 @@ void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
 	}
 
 	if ( graphicOwner ) {
-		bool exists = entity.hasComponent<uf::renderer::Graphic>();
+		const bool exists = entity.hasComponent<pod::Drawable>() && entity.getComponent<pod::Drawable>().id;
 		if ( exists ) {
-			auto& graphic = entity.getComponent<uf::renderer::Graphic>();
-			bool rebuild = graphic.updateMesh( mesh );
-			if ( bindTextures( graph, graphic ) ) {
-				rebuild = true;
-			}
-			if ( rebuild ) {
-			#if !UF_USE_OPENGL
-				bindBuffers( graph, graphic, mesh );
-				bindAddresses( graph, graphic, mesh, primitives );
-			#endif
-				uf::renderer::states::rebuild = true;
-				rewriteSets( graph, node );
-			}
+			// (its buffers again: the renderer binds again what was made again, its sets and its draws' addresses)
+			uf::renderer::updateMesh( entity.getComponent<pod::Drawable>().mesh, mesh );
 		} else {
-			uf::graph::initializeGraphics( graph, entity, mesh, primitives );
+			uf::graph::initializeGraphics( graph, entity, mesh, primitives, meshName );
 		}
 		uf::graph::touch( storage, graph.primitives[node.mesh] );
 	}
@@ -210,7 +199,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 		desc.srgb = isSRGB;
 		desc.references += visible ? 1 : 0;
 		if ( visible ) desc.level = (uint8_t) std::min<int>( desc.level, drawLevel );
-		desc.layers = found->second.handle.layers;
+		desc.layers = found->second.kind == uf::renderer::TextureKind::CUBE ? 6 : 1;
 		desc.cube = desc.cube || cube;
 		textureDeps[imageKey].emplace_back(nodeIndex);
 	};
@@ -243,7 +232,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 
 		const bool streamed = node.index == graph.settings.stream.world && !meshStream.buffers.empty() && !primitives.empty() && graph.settings.stream.draws.size() == primitives.size();
 
-		bool needsGraphicBinding = !entity.hasComponent<uf::renderer::Graphic>();
+		bool needsGraphicBinding = !entity.hasComponent<pod::Drawable>() || !entity.getComponent<pod::Drawable>().id;
 		auto& work = pendingMeshes[node.mesh];
 		work.dependentNodes.emplace_back(node.index);
 		if ( work.queuedLODs.empty() && primitives.size() > 0 ) {
@@ -313,11 +302,12 @@ void uf::graph::reload( pod::Graph& graph ) {
 		uf::stl::string formatHint;
 		uf::stl::vector<int32_t> deps;
 		pod::Image image;
+		uf::renderer::TextureDesc desc;
 		int detail = 0;
 	};
 
-	auto setUpTexture = [&]( uf::renderer::Texture2D& texture, const uf::stl::string& key, const graphdetail::TextureDescriptor& descriptor ) {
-			auto filter = uf::renderer::enums::Filter::LINEAR;
+	auto describeTexture = [&]( const pod::ImageTexture& entry, const uf::stl::string& key, const graphdetail::TextureDescriptor& descriptor ) {
+			uf::renderer::TextureDesc desc;
 			auto& tag = graphMetadataJson["tags"][key];
 			if ( !ext::json::isObject( tag ) ) {
 				tag["renderer"] = graphMetadataJson["renderer"];
@@ -326,22 +316,21 @@ void uf::graph::reload( pod::Graph& graph ) {
 			if ( tag["renderer"]["filter"].is<uf::stl::string>() ) {
 				auto mode = uf::string::lowercase( tag["renderer"]["filter"].as<uf::stl::string>("linear") );
 				if ( mode == "nearest" ) {
-					filter = uf::renderer::enums::Filter::NEAREST;
+					desc.filter = uf::renderer::TextureFilter::NEAREST;
 				}
 			}
 
-			texture.layers = descriptor.layers;
-			texture.srgb = descriptor.srgb;
-			texture.sampler.descriptor.filter.min = filter;
-			texture.sampler.descriptor.filter.mag = filter;
+			desc.kind = entry.kind;
+			desc.layers = descriptor.layers;
+			desc.srgb = descriptor.srgb;
+			return desc;
 	};
 
-	uf::stl::vector<int32_t> evictedUsers;
 	const int32_t loadBudget = graph.settings.stream.texturesPerReload;
 	int32_t startedLoads = 0, detailsMade = 0;
 	for ( auto& [ key, descriptor ] : textureDescriptors ) {
-		auto& image = storage.images[key].data;
-		auto& texture = storage.images[key].handle;
+		auto& entry = storage.images[key];
+		auto& image = entry.data;
 		bool visible = descriptor.references > 0;
 		auto ctx = std::make_shared<LoadTextureContext>();
 		int target = 0;
@@ -349,7 +338,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 		if ( graph.settings.stream.detail && !descriptor.cube && descriptor.layers <= 1 && descriptor.level != 255 ) target = std::min<int>( descriptor.level, 2 );
 	#endif
 
-		if ( visible && (!texture.generated() || texture.aliased) ) {
+		if ( visible && !entry.texture ) {
 			if ( !image.getPixels().empty() ) continue;
 			if ( loadBudget > 0 && startedLoads++ >= loadBudget ) continue; // the next reload asks for the rest
 
@@ -357,8 +346,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 			size_t readLen = imgStream.buffer.length > 0 ? imgStream.buffer.length : uf::io::size(imgStream.buffer.filename);
 			if ( readLen <= 0 ) continue;
 
-			setUpTexture( texture, key, descriptor );
-
+			ctx->desc = describeTexture( entry, key, descriptor );
 			ctx->key = key;
 			ctx->detail = target;
 			ctx->formatHint = uf::io::extension(image.getFilename());
@@ -379,69 +367,31 @@ void uf::graph::reload( pod::Graph& graph ) {
 					arrived();
 					auto& storage = uf::graph::getStorage( graph );
 					auto key = ctx->key;
-					auto& texture = storage.images[key].handle;
 					storage.images[key].data = std::move(ctx->image);
 
 					auto& entry = storage.images[key];
 					const int level = detailFor( entry.data, ctx->detail );
-					if ( level > 0 ) texture.loadFromImage( halvedTimes( entry.data, level ) ); else texture.loadFromImage( entry.data );
+					const auto give = [&]( const uf::Image& made ) { if ( entry.texture ) uf::renderer::updateTexture( entry.texture, made ); else entry.texture = uf::renderer::createTexture( made, ctx->desc ); };
+					if ( level > 0 ) give( halvedTimes( entry.data, level ) ); else give( entry.data );
 					entry.detail = (uint8_t) level;
-
-					for ( int32_t nodeID : ctx->deps ) {
-						auto& node = graph.nodes[nodeID];
-						if ( node.entity && node.entity->hasComponent<uf::renderer::Graphic>() ) {
-							if ( bindTextures( graph, node.entity->getComponent<uf::renderer::Graphic>() ) ) {
-								uf::renderer::states::rebuild = true;
-								storage.stale = true;
-								rewriteSets( graph, node );
-							}
-						}
-					}
+					// (what draws with it: Vulkan's table is the view's, made of the scene's images each frame; GL's drawables are bound to the scene's images again when they change)
 
 				#if UF_ENV_DREAMCAST
 					storage.images[key].data.clear();
 				#endif
 				});
 			});
-		} else if ( visible && texture.generated() && !texture.aliased && target != storage.images[key].detail && !image.getPixels().empty() && detailsMade < graph.settings.stream.detailPerReload ) {
+		} else if ( visible && entry.texture && target != entry.detail && !image.getPixels().empty() && detailsMade < graph.settings.stream.detailPerReload ) {
 			const int level = detailFor( image, target );
-			if ( level == storage.images[key].detail ) continue;
+			if ( level == entry.detail ) continue;
 			++detailsMade;
-			texture.destroy( true );
-			texture.aliasTexture( uf::renderer::Texture2D::empty );
-			setUpTexture( texture, key, descriptor );
-			if ( level > 0 ) texture.loadFromImage( halvedTimes( image, level ) ); else texture.loadFromImage( image );
-			storage.images[key].detail = (uint8_t) level;
-			for ( int32_t nodeID : textureDeps[key] ) {
-				auto& node = graph.nodes[nodeID];
-				if ( node.entity && node.entity->hasComponent<uf::renderer::Graphic>() && bindTextures( graph, node.entity->getComponent<uf::renderer::Graphic>() ) ) {
-					uf::renderer::states::rebuild = true;
-					storage.stale = true;
-					rewriteSets( graph, node );
-				}
-			}
-		} else if ( !visible && (texture.generated() && !texture.aliased) && !descriptor.cube && descriptor.layers <= 1 ) {
-			// plain 2D only, aliasing a cube map or array to the empty 2D texture shifts every slot after it
+			if ( level > 0 ) uf::renderer::updateTexture( entry.texture, halvedTimes( image, level ) ); else uf::renderer::updateTexture( entry.texture, image ); // (made again as it was described)
+			entry.detail = (uint8_t) level;
+		} else if ( !visible && entry.texture && !descriptor.cube && descriptor.layers <= 1 ) {
+			// plain 2D only (as it was when an evicted cube map took the 2D empty texture's place and shifted every slot after it: a cube keeps its kind now)
 			image.clear();
-			texture.destroy( true );
-			texture.aliasTexture( uf::renderer::Texture2D::empty );
-			for ( int32_t nodeID : textureDeps[key] ) evictedUsers.emplace_back( nodeID );
-		}
-	}
-	if ( !evictedUsers.empty() ) {
-		std::sort( evictedUsers.begin(), evictedUsers.end() );
-		evictedUsers.erase( std::unique( evictedUsers.begin(), evictedUsers.end() ), evictedUsers.end() );
-		bool changed = false;
-		for ( int32_t nodeID : evictedUsers ) {
-			auto& node = graph.nodes[nodeID];
-			if ( node.entity && node.entity->hasComponent<uf::renderer::Graphic>() && bindTextures( graph, node.entity->getComponent<uf::renderer::Graphic>() ) ) {
-				changed = true;
-				rewriteSets( graph, node );
-			}
-		}
-		if ( changed ) {
-			uf::renderer::states::rebuild = true;
-			storage.stale = true;
+			uf::renderer::destroyTexture( entry.texture );
+			entry.texture = 0;
 		}
 	}
 
@@ -771,14 +721,5 @@ void uf::graph::reload( pod::Graph& graph ) {
 }
 
 void uf::graph::reload() {
-	switch ( uf::graph::storageMode ) {
-		case pod::Graph::Storage::SCENE: {
-			auto& storage = uf::scene::getCurrentScene().getComponent<pod::Graph::Storage>();
-			storage.stale = true;
-		}
-		case pod::Graph::Storage::GLOBAL:
-		default: {
-			uf::graph::globalStorage.stale = true;
-		}
-	}
+	uf::scene::getCurrentScene().getComponent<pod::Graph::Storage>().stale = true;
 }

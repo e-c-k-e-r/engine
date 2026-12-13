@@ -807,8 +807,9 @@ namespace {
 				for ( auto& key : storage.images.keys ) {
 					auto found = storage.images.map.find( key );
 					if ( found == storage.images.map.end() ) continue;
-					auto& handle = found->second.handle;
-					list << place++ << " view=" << (int) handle.viewType << " gen=" << handle.generated() << " alias=" << handle.aliased << " " << handle.width << "x" << handle.height << "x" << handle.layers << " " << key << "\n";
+					auto& image = found->second;
+					const auto size = image.data.getDimensions();
+					list << place++ << " kind=" << (int) image.kind << " texture=" << image.texture << " detail=" << (int) image.detail << " " << size.x << "x" << size.y << " " << key << "\n";
 				}
 				return list.str();
 			}
@@ -880,12 +881,13 @@ namespace {
 				const auto found = state.find( key );
 				const uint8_t use = found == state.end() ? 0 : found->second;
 				const size_t pixels = image->second.data.getPixels().size();
-				auto& handle = image->second.handle;
+				// (on the GPU: its pixels at the detail it was made at, a third more for its mips; the empty one of its kind while it has none)
+				const bool resident = image->second.texture != 0;
 				size_t onGpu = 0;
-				if ( handle.generated() && !handle.aliased ) { onGpu = (size_t) handle.width * handle.height * std::max<uint32_t>( 1, handle.layers ) * 4; if ( handle.mips > 1 ) onGpu += onGpu / 3; ++resident2D; }
-				else if ( handle.aliased ) ++aliased;
+				if ( resident ) { const auto size = image->second.data.getDimensions(); onGpu = ( (size_t) size.x * size.y * 4 >> ( 2 * image->second.detail ) ); onGpu += onGpu / 3; ++resident2D; }
+				else ++aliased;
 				cpu += pixels; gpu += onGpu;
-				if ( use == 2 && ( !handle.generated() || handle.aliased ) ) { ++missing; if ( missingNames.size() < 240 ) missingNames += " " + key; }
+				if ( use == 2 && !resident ) { ++missing; if ( missingNames.size() < 240 ) missingNames += " " + key; }
 				if ( use == 1 ) { ++onlyOut; onlyOutCpu += pixels; onlyOutGpu += onGpu; }
 			}
 			std::ostringstream out;
@@ -922,7 +924,7 @@ namespace {
 				uf::stl::string set;
 				for ( auto& behavior : entity.getBehaviors() ) { const auto name = behavior.type.name(); const uf::stl::string full( name.begin(), name.end() ); set += full.substr( 0, full.find( "::Metadata" ) ) + " "; }
 				++sets[set];
-				withBody += entity.hasComponent<pod::PhysicsBody>(); withGraphic += entity.hasComponent<uf::renderer::Graphic>(); withLights += graph->nodes[node].name.rfind( "light", 0 ) == 0;
+				withBody += entity.hasComponent<pod::PhysicsBody>(); withGraphic += entity.hasComponent<pod::Drawable>() && entity.getComponent<pod::Drawable>().id; withLights += graph->nodes[node].name.rfind( "light", 0 ) == 0;
 				++namesBy[graph->nodes[node].name.substr( 0, graph->nodes[node].name.find( '_' ) )];
 			}
 			out << "entities=" << entities << " with_body=" << withBody << " with_graphic=" << withGraphic << " light_nodes=" << withLights << "\n";

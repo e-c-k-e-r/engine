@@ -1,5 +1,6 @@
 #if UF_USE_VULKAN
 #include <uf/ext/vulkan/vulkan.h>
+#include "backend.h"
 #include <uf/ext/vulkan/graphic.h>
 #include <uf/ext/vulkan/rendermodes/rendertarget.h>
 #include <uf/utils/mesh/mesh.h>
@@ -30,11 +31,36 @@ UF_VERTEX_DESCRIPTOR(ImmediateVertex,
 )
 
 namespace {
-	struct Entry { ext::vulkan::Texture2D texture; uint32_t version = 0; bool live = false; };
+	struct Entry { ext::vulkan::Texture2D texture; uf::renderer::TextureDesc desc; uint32_t version = 0; bool live = false; };
 	std::mutex texturesMutex;
 	uf::stl::vector<Entry> textures( 1 ); // [0]: none
 	uf::stl::vector<uf::renderer::TextureId> unused;
 	bool valid( uf::renderer::TextureId id ) { return id > 0 && id < ::textures.size() && ::textures[id].live; }
+	// what it is made of, as its description has it (its layers, a cube's 6 faces, stacked down the image)
+	void load( Entry& entry, const uf::Image& image ) {
+		const auto& desc = entry.desc;
+		entry.texture = ext::vulkan::Texture2D{};
+		const auto filter = desc.filter == uf::renderer::TextureFilter::NEAREST ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+		const auto address = desc.address == uf::renderer::TextureAddress::CLAMP_TO_EDGE ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : desc.address == uf::renderer::TextureAddress::MIRRORED_REPEAT ? VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT : VK_SAMPLER_ADDRESS_MODE_REPEAT;
+		entry.texture.sampler.descriptor.filter.min = entry.texture.sampler.descriptor.filter.mag = filter;
+		entry.texture.sampler.descriptor.addressMode.u = entry.texture.sampler.descriptor.addressMode.v = entry.texture.sampler.descriptor.addressMode.w = address;
+		entry.texture.srgb = desc.srgb;
+		if ( !desc.mips ) entry.texture.mips = 0;
+		const auto size = image.getDimensions();
+		if ( desc.kind == uf::renderer::TextureKind::FLAT && desc.layers <= 1 && size.x > 1 && size.y == 1 ) {
+			// (one row high an image is made 1D, which the table's 2D slots cannot hold: the row twice is the same texture as 2D)
+			auto pixels = image.getPixels();
+			pixels.insert( pixels.end(), image.getPixels().begin(), image.getPixels().end() );
+			uf::Image twice;
+			twice.loadFromBuffer( pixels, { size.x, 2 }, image.getBpp() / std::max<size_t>( 1, image.getChannels() ), image.getChannels() );
+			return entry.texture.loadFromImage( twice );
+		}
+		if ( desc.layers <= 1 || size.y % desc.layers != 0 ) return entry.texture.loadFromImage( image );
+		uf::Image layered; // (its pixels, a layer high: the texture is made of as many as it says, 6 a cube)
+		layered.loadFromBuffer( image.getPixels(), { size.x, size.y / desc.layers }, image.getBpp() / std::max<size_t>( 1, image.getChannels() ), image.getChannels() );
+		entry.texture.layers = desc.layers;
+		entry.texture.loadFromImage( layered );
+	}
 
 	ext::vulkan::RenderTargetRenderMode* gui = NULL;
 	ext::vulkan::Graphic* immediate = NULL;
@@ -103,14 +129,33 @@ namespace {
 	std::pair<uf::renderer::TextureId, uint32_t> debugBound = {};
 }
 
-uf::renderer::TextureId ext::vulkan::createTexture( const uf::Image& image, uf::renderer::TextureUsage ) {
+VkDescriptorImageInfo ext::vulkan::textureInfo( uf::renderer::TextureId id, uf::renderer::TextureKind kind ) {
+	std::lock_guard<std::mutex> lock( ::texturesMutex );
+	const bool cube = kind == uf::renderer::TextureKind::CUBE;
+	const ext::vulkan::Texture* texture = cube ? (const ext::vulkan::Texture*) &ext::vulkan::TextureCube::empty : (const ext::vulkan::Texture*) &ext::vulkan::Texture2D::empty;
+	if ( ::valid( id ) ) {
+		const auto& entry = ::textures[id].texture;
+		const auto wanted = cube ? ext::vulkan::enums::Image::VIEW_TYPE_CUBE : ext::vulkan::enums::Image::VIEW_TYPE_2D;
+		if ( entry.view != VK_NULL_HANDLE && entry.viewType == wanted ) texture = &entry;
+	}
+	VkDescriptorImageInfo info = {};
+	info.sampler = texture->sampler.sampler; info.imageView = texture->view; info.imageLayout = texture->layout;
+	return info;
+}
+bool ext::vulkan::textureOf( uf::renderer::TextureId id, ext::vulkan::Texture& alias ) {
+	std::lock_guard<std::mutex> lock( ::texturesMutex );
+	if ( !::valid( id ) || !::textures[id].texture.generated() ) return false;
+	alias.aliasTexture( ::textures[id].texture );
+	return true;
+}
+uf::renderer::TextureId ext::vulkan::createTexture( const uf::Image& image, const uf::renderer::TextureDesc& desc ) {
 	std::lock_guard<std::mutex> lock( ::texturesMutex );
 	uf::renderer::TextureId id;
 	if ( !::unused.empty() ) { id = ::unused.back(); ::unused.pop_back(); }
 	else { id = (uf::renderer::TextureId) ::textures.size(); ::textures.emplace_back(); }
 	auto& entry = ::textures[id];
-	entry.texture = ext::vulkan::Texture2D{};
-	entry.texture.loadFromImage( image );
+	entry.desc = desc;
+	::load( entry, image );
 	entry.live = true;
 	++entry.version;
 	return id;
@@ -120,9 +165,13 @@ void ext::vulkan::updateTexture( uf::renderer::TextureId id, const uf::Image& im
 	if ( !::valid( id ) ) return;
 	auto& entry = ::textures[id];
 	entry.texture.destroy( true ); // (a frame in flight may still sample it)
-	entry.texture = ext::vulkan::Texture2D{};
-	entry.texture.loadFromImage( image );
+	::load( entry, image );
 	++entry.version;
+}
+void ext::vulkan::updateTextureRegion( uf::renderer::TextureId id, const uf::Image& image, const pod::Vector4ui& rect, uint32_t layer ) {
+	std::lock_guard<std::mutex> lock( ::texturesMutex );
+	if ( !::valid( id ) || !::textures[id].texture.generated() ) return;
+	::textures[id].texture.updateRegion( image.getPixelsPtr(), image.getPixels().size(), rect.x, rect.y, rect.z, rect.w, layer ); // (in place: the same view, nothing to bind again)
 }
 void ext::vulkan::destroyTexture( uf::renderer::TextureId id ) {
 	std::lock_guard<std::mutex> lock( ::texturesMutex );
@@ -130,6 +179,7 @@ void ext::vulkan::destroyTexture( uf::renderer::TextureId id ) {
 	auto& entry = ::textures[id];
 	entry.texture.destroy( true );
 	entry.texture = ext::vulkan::Texture2D{};
+	entry.desc = {};
 	entry.live = false;
 	++entry.version;
 	::unused.emplace_back( id );
@@ -199,7 +249,6 @@ void ext::vulkan::overlay( const uf::renderer::Overlay& frame ) {
 		if ( none ) return;
 		if ( !::gui->device || ::gui->renderTarget.passes.empty() ) return; // (its render mode is made on the renderer's first tick: something drawn from the first frame, the start menu, waits for it)
 		graphic.device = &ext::vulkan::device;
-		graphic.staged = false;
 		graphic.material.device = &ext::vulkan::device;
 		graphic.descriptor.depth.test = false;
 		graphic.descriptor.depth.write = false;
@@ -267,7 +316,6 @@ void ext::vulkan::worldText( const uf::renderer::WorldText& frame ) {
 		if ( !graphic.initialized ) {
 			if ( vertices[index].empty() ) continue;
 			graphic.device = &ext::vulkan::device;
-			graphic.staged = false;
 			graphic.material.device = &ext::vulkan::device;
 			graphic.descriptor.depth.test = depth;
 			graphic.descriptor.depth.write = false;
@@ -281,7 +329,7 @@ void ext::vulkan::worldText( const uf::renderer::WorldText& frame ) {
 			graphic.material.metadata.autoInitializeUniformBuffers = true;
 			{
 				auto& shader = graphic.material.getShader( "vertex" );
-				shader.aliasBuffer( "camera", uf::graph::getStorage( scene ).buffers.camera );
+				shader.aliasBuffer( "camera", ext::vulkan::sceneArray( uf::graph::getStorage( scene ).scene, uf::renderer::SceneArray::CAMERA ) );
 				shader.setSpecializationConstants({ { "PASSES", (uint32_t) 6 }, { "SCREEN", (uint32_t) ( screenSize ? 1 : 0 ) } });
 			}
 			graphic.material.textures.emplace_back().aliasTexture( texture );
@@ -320,7 +368,6 @@ void ext::vulkan::debug( const uf::renderer::Debug& frame ) {
 		auto& graphic = graphics["immediate:lines"];
 		if ( !graphic.initialized ) {
 			graphic.device = &ext::vulkan::device;
-			graphic.staged = false;
 			graphic.material.device = &ext::vulkan::device;
 			// to-do: bin by descriptor instead of one global set
 			graphic.descriptor.depth.test = frame.depth;
@@ -335,7 +382,7 @@ void ext::vulkan::debug( const uf::renderer::Debug& frame ) {
 			graphic.material.metadata.autoInitializeUniformBuffers = true;
 			{
 				auto& shader = graphic.material.getShader( "vertex" );
-				shader.aliasBuffer( "camera", uf::graph::getStorage( scene ).buffers.camera );
+				shader.aliasBuffer( "camera", ext::vulkan::sceneArray( uf::graph::getStorage( scene ).scene, uf::renderer::SceneArray::CAMERA ) );
 				shader.setSpecializationConstants({ { "PASSES", (uint32_t) 6 } });
 			}
 			graphic.initialize();
@@ -368,7 +415,6 @@ void ext::vulkan::debug( const uf::renderer::Debug& frame ) {
 		const auto& texture = ::valid( frame.atlas ) ? ::textures[frame.atlas].texture : ext::vulkan::Texture2D::empty;
 		if ( !graphic.initialized ) {
 			graphic.device = &ext::vulkan::device;
-			graphic.staged = false;
 			graphic.material.device = &ext::vulkan::device;
 			graphic.descriptor.depth.test = frame.depth;
 			graphic.descriptor.depth.write = false;
@@ -381,7 +427,7 @@ void ext::vulkan::debug( const uf::renderer::Debug& frame ) {
 			graphic.material.metadata.autoInitializeUniformBuffers = true;
 			{
 				auto& shader = graphic.material.getShader( "vertex" );
-				shader.aliasBuffer( "camera", uf::graph::getStorage( scene ).buffers.camera );
+				shader.aliasBuffer( "camera", ext::vulkan::sceneArray( uf::graph::getStorage( scene ).scene, uf::renderer::SceneArray::CAMERA ) );
 				shader.setSpecializationConstants({ { "PASSES", (uint32_t) 6 } });
 			}
 			graphic.material.textures.emplace_back().aliasTexture( texture );

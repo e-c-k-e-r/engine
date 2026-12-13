@@ -6,6 +6,7 @@ namespace {
 	std::mutex checkpointMutex;
 }
 #include <uf/ext/vulkan/vulkan.h>
+#include "backend.h"
 #include <uf/ext/vulkan/device.h>
 #include <uf/ext/vulkan/async.h>
 #include <uf/ext/vulkan/graphic.h>

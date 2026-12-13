@@ -120,13 +120,13 @@ namespace {
 	}
 	// the graph's buffer a post pass's variable names (a storage buffer by its name, a uniform by its type's)
 	ext::vulkan::Buffer* graphBufferOf( pod::Graph::Storage& storage, const uf::stl::string& name ) {
-		using B = decltype( storage.buffers );
-		static const struct { const char* name; ext::vulkan::Buffer B::* buffer; } known[] = {
-			{ "Camera", &B::camera }, { "SceneTime", &B::time },
-			{ "drawCommands", &B::drawCommands }, { "instances", &B::instance }, { "addresses", &B::addresses }, { "objects", &B::object },
-			{ "materials", &B::material }, { "textures", &B::texture }, { "lights", &B::light }, { "joints", &B::joint }, { "jointsPrevious", &B::jointPrevious },
+		using A = uf::renderer::SceneArray;
+		static const struct { const char* name; A array; } known[] = {
+			{ "Camera", A::CAMERA }, { "SceneTime", A::TIME },
+			{ "drawCommands", A::DRAW_COMMANDS }, { "instances", A::INSTANCES }, { "addresses", A::ADDRESSES }, { "objects", A::OBJECTS },
+			{ "materials", A::MATERIALS }, { "textures", A::TEXTURES }, { "lights", A::LIGHTS }, { "joints", A::JOINTS }, { "jointsPrevious", A::JOINTS_PREVIOUS },
 		};
-		for ( const auto& k : known ) if ( name == k.name ) return &( storage.buffers.*k.buffer );
+		for ( const auto& k : known ) if ( name == k.name ) return &ext::vulkan::sceneArray( storage.scene, k.array );
 		return NULL;
 	}
 	// a shader's bindings of the first set as its sets are written (in this order, each kind from its own list), with the names of their variables

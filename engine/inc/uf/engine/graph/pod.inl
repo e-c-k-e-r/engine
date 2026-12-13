@@ -145,12 +145,14 @@ namespace pod {
 		uf::Image data;
 		uf::renderer::Texture2D handle;
 		uint8_t detail = 0;
+		uf::renderer::TextureKind kind = uf::renderer::TextureKind::FLAT; // what it is drawn as, decided before it is uploaded
+		uf::renderer::TextureId texture = 0; // the backend's
 	};
 
 	// how a texture asks to be sampled (glTF's), the same whichever backend draws it
 	struct UF_API TextureSampler {
-		enum class Filter : uint8_t { NEAREST, LINEAR };
-		enum class Address : uint8_t { REPEAT, MIRRORED_REPEAT, CLAMP_TO_EDGE };
+		using Filter = uf::renderer::TextureFilter;
+		using Address = uf::renderer::TextureAddress;
 
 		Filter min = Filter::LINEAR;
 		Filter mag = Filter::LINEAR;

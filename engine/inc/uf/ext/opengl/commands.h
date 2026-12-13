@@ -92,10 +92,10 @@ namespace ext {
 			typedef std::function<void()> function_t;
 			static size_t preallocate;
 
-			Device* device;
+			Device* device = NULL;
 			size_t state = 0;
 			uf::stl::vector<CommandBuffer::userdata_t> infos;
-			std::mutex* mutex;
+			std::mutex* mutex = NULL; // (made by initialize when null)
 			
 			void initialize( Device& device );
 			void destroy();

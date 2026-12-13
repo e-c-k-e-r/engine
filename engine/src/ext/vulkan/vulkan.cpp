@@ -2,6 +2,7 @@
 
 #include <uf/utils/debug/profile.h>
 #include <uf/ext/vulkan/vulkan.h>
+#include "backend.h"
 #include <uf/utils/renderer/backend.h>
 #include <uf/engine/ext.h>
 #include <uf/ext/vulkan/texturetable.h>
@@ -568,6 +569,12 @@ void ext::vulkan::tick() {
 			ext::vulkan::states::rebuild = true;
 		}
 	}
+	{
+		// (the graph's drawables, the backend's)
+		uf::stl::vector<ext::vulkan::Graphic*> made;
+		ext::vulkan::drawableGraphics( made, false );
+		for ( auto* graphic : made ) { graphic->update(); ext::vulkan::states::rebuild = true; }
+	}
 
 	auto tasks = uf::thread::schedule( settings::invariant::multithreadedRecording );
 	for ( auto& renderMode : renderModes ) { if ( !renderMode || (renderMode->executed && !renderMode->execute) ) continue;
@@ -658,7 +665,7 @@ void ext::vulkan::render() {
 			renderMode->executed = true;
 
 			ext::vulkan::setCurrentRenderMode(renderMode);
-			if ( renderMode->getType() != "Swapchain" ) {
+			if ( renderMode->getType() != "Swapchain" && !ext::vulkan::isShadowCaster( renderMode ) ) {
 				uf::scene::render();
 			}
 			ext::vulkan::setCurrentRenderMode(NULL);
@@ -667,7 +674,7 @@ void ext::vulkan::render() {
 		for ( auto renderMode : specialRenderModes ) {
 			if ( renderMode == swapchainRenderMode ) continue;
 			ext::vulkan::setCurrentRenderMode(renderMode);
-			if ( renderMode->getType() != "Swapchain" ) {
+			if ( renderMode->getType() != "Swapchain" && !ext::vulkan::isShadowCaster( renderMode ) ) {
 				uf::scene::render();
 			}
 			ext::vulkan::setCurrentRenderMode(NULL);
@@ -735,7 +742,7 @@ void ext::vulkan::render() {
 
 
 			ext::vulkan::setCurrentRenderMode(renderMode);
-			if ( renderMode->getType() != "Swapchain" ) {
+			if ( renderMode->getType() != "Swapchain" && !ext::vulkan::isShadowCaster( renderMode ) ) {
 				uf::scene::render();
 			}
 			renderMode->render();
@@ -1355,19 +1362,53 @@ namespace {
 		.name = "vulkan",
 		.configure = configure,
 		.initialize = []{ ext::vulkan::initialize(); ext::vulkan::initializeOverlay(); },
-		.tick = ext::vulkan::tick,
+		.tick = []{ ext::vulkan::tickDrawables(); ext::vulkan::tick(); ext::vulkan::tickViews(); }, // (drawables bound again to arrays the engine's tick made bigger before anything is recorded)
 		.render = ext::vulkan::render,
 		.synchronize = ext::vulkan::synchronize,
 		.flush = ext::vulkan::flushCommandBuffers,
-		.destroy = []{ ext::vulkan::destroyOverlay(); ext::vulkan::destroy(); },
+		.destroy = []{ ext::vulkan::destroyOverlay(); ext::vulkan::tickViews( true ); ext::vulkan::destroy(); },
 		.screenshot = captureFrame,
-		.caps = { .overlayShapes = true },
+		.caps = {
+			.overlayShapes = true,
+			.cubes = true,
+			.shadows = true,
+			.lights = 1024,
+			.rt = true,
+			.gi = true,
+			.post = true,
+		#if UF_USE_FFX_FSR || UF_USE_FFX_SDK
+			.upscale = true,
+		#endif
+		#if UF_USE_OPENVR
+			.vr = true,
+		#endif
+		},
 		.createTexture = ext::vulkan::createTexture,
 		.updateTexture = ext::vulkan::updateTexture,
+		.updateTextureRegion = ext::vulkan::updateTextureRegion,
 		.destroyTexture = ext::vulkan::destroyTexture,
 		.overlay = ext::vulkan::overlay,
 		.worldText = ext::vulkan::worldText,
 		.debug = ext::vulkan::debug,
+		.createView = ext::vulkan::createView,
+		.destroyView = ext::vulkan::destroyView,
+		.setScale = ext::vulkan::setScale,
+		.setCamera = ext::vulkan::setCamera,
+		.setSettings = ext::vulkan::setSettings,
+		.setSky = ext::vulkan::setSky,
+		.setShadows = ext::vulkan::setShadows,
+		.setScene = ext::vulkan::setScene,
+		.createScene = ext::vulkan::createScene,
+		.destroyScene = ext::vulkan::destroyScene,
+		.uploadArray = ext::vulkan::uploadArray,
+		.setImages = ext::vulkan::setImages,
+		.registerMesh = ext::vulkan::registerMesh,
+		.updateMesh = ext::vulkan::updateMesh,
+		.updateDraws = ext::vulkan::updateDraws,
+		.destroyMesh = ext::vulkan::destroyMesh,
+		.addDrawable = ext::vulkan::addDrawable,
+		.removeDrawable = ext::vulkan::removeDrawable,
+		.setVisible = ext::vulkan::setVisible,
 	};
 	[[maybe_unused]] const bool registered = uf::renderer::registerBackend( backend );
 }

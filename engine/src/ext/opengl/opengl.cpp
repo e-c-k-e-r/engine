@@ -1,6 +1,7 @@
 #if UF_USE_OPENGL
 
 #include <uf/ext/opengl/opengl.h>
+#include "backend.h"
 #include <uf/utils/renderer/backend.h>
 #include <uf/ext/opengl/initializers.h>
 #include <uf/ext/opengl/graphic.h>
@@ -335,6 +336,17 @@ void ext::opengl::tick(){
 			if ( graphic.initialized && graphic.process ) for ( const auto& shader : graphic.material.shaders ) if ( shader.module ) { UF_PROFILE_ZONE("gl cpu shader"); shader.execute( graphic ); }
 		#endif
 		}
+	}
+	{
+		// the graph's drawables, the backend's: as the entities' graphics
+		uf::stl::vector<ext::opengl::Graphic*> made;
+		ext::opengl::drawableGraphics( made, false );
+		for ( auto* graphic : made ) { graphic->initializePipeline(); ext::opengl::states::rebuild = true; }
+	#if UF_USE_OPENGL_FIXED_FUNCTION
+		made.clear();
+		ext::opengl::drawableGraphics( made, true );
+		for ( auto* graphic : made ) for ( const auto& shader : graphic->material.shaders ) if ( shader.module ) { UF_PROFILE_ZONE("gl cpu shader"); shader.execute( *graphic ); }
+	#endif
 	}
 
 	auto tasks = uf::thread::schedule( settings::invariant::multithreadedRecording );
@@ -692,19 +704,37 @@ namespace {
 		.name = "opengl",
 		.configure = configure,
 		.initialize = []{ ext::opengl::initialize(); ext::opengl::initializeOverlay(); },
-		.tick = ext::opengl::tick,
+		.tick = []{ ext::opengl::tickDrawables(); ext::opengl::tick(); ext::opengl::tickViews(); }, // (drawables bound again to arrays the engine's tick made bigger before anything is recorded)
 		.render = ext::opengl::render,
 		.synchronize = ext::opengl::synchronize,
 		.flush = []{},
-		.destroy = []{ ext::opengl::destroyOverlay(); ext::opengl::destroy(); },
+		.destroy = []{ ext::opengl::destroyOverlay(); ext::opengl::tickViews( true ); ext::opengl::destroy(); },
 		.screenshot = []( uf::renderer::Capture ) { return ext::opengl::screenshot(); }, // one framebuffer: the Gui's layer is not apart from the scene's
-		.caps = { .overlayShapes = false },
+		.caps = {}, // (fixed function: none of them yet)
 		.createTexture = ext::opengl::createTexture,
 		.updateTexture = ext::opengl::updateTexture,
 		.destroyTexture = ext::opengl::destroyTexture,
 		.overlay = ext::opengl::overlay,
 		.worldText = ext::opengl::worldText,
 		.debug = ext::opengl::debug,
+		.createView = ext::opengl::createView,
+		.destroyView = ext::opengl::destroyView,
+		.setScale = ext::opengl::setScale,
+		.setCamera = ext::opengl::setCamera,
+		.setSettings = ext::opengl::setSettings,
+		.setSky = ext::opengl::setSky,
+		.setScene = ext::opengl::setScene,
+		.createScene = ext::opengl::createScene,
+		.destroyScene = ext::opengl::destroyScene,
+		.uploadArray = ext::opengl::uploadArray,
+		.setImages = ext::opengl::setImages,
+		.registerMesh = ext::opengl::registerMesh,
+		.updateMesh = ext::opengl::updateMesh,
+		.updateDraws = ext::opengl::updateDraws,
+		.destroyMesh = ext::opengl::destroyMesh,
+		.addDrawable = ext::opengl::addDrawable,
+		.removeDrawable = ext::opengl::removeDrawable,
+		.setVisible = ext::opengl::setVisible,
 	};
 	[[maybe_unused]] const bool registered = uf::renderer::registerBackend( backend );
 }

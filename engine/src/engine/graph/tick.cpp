@@ -150,7 +150,7 @@ namespace {
 		auto& tickCache = storage.tickCache;
 		bool rebuild = false;
 		if ( !joints.empty() ) {
-			rebuild = storage.buffers.joint.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
+			rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::JOINTS, (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
 
 		#if UF_USE_VULKAN
 			// previous ones are the tick before's, given when they differ and once more after they stop
@@ -158,12 +158,12 @@ namespace {
 			const bool same = last.size() == joints.size() && std::memcmp( last.data(), joints.data(), joints.size() * sizeof(pod::Matrix4f) ) == 0;
 			if ( !same ) {
 				const auto& previous = last.size() == joints.size() ? last : joints;
-				rebuild = storage.buffers.jointPrevious.update( (const void*) previous.data(), previous.size() * sizeof(pod::Matrix4f) ) || rebuild;
+				rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::JOINTS_PREVIOUS, (const void*) previous.data(), previous.size() * sizeof(pod::Matrix4f) ) || rebuild;
 				last = joints;
 				tickCache.jointsSettled = false;
 				jointsChanged = true;
 			} else if ( !tickCache.jointsSettled ) {
-				rebuild = storage.buffers.jointPrevious.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
+				rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::JOINTS_PREVIOUS, (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
 				tickCache.jointsSettled = true;
 				jointsChanged = true;
 			}
@@ -177,7 +177,7 @@ namespace {
 			storage.changed.spheres.emplace_back( pod::Vector4f{ world.x, world.y, world.z, local.w * 2.0f + 1.0f } );
 		}
 		if ( uploadObjects ) {
-			rebuild = storage.buffers.object.update( (const void*) tickCache.objects.data(), tickCache.objects.size() * sizeof(pod::Instance::Object) ) || rebuild;
+			rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::OBJECTS, (const void*) tickCache.objects.data(), tickCache.objects.size() * sizeof(pod::Instance::Object) ) || rebuild;
 			tickCache.uploadedValid = true;
 		}
 		return rebuild;
@@ -260,7 +260,7 @@ namespace {
 #if UF_USE_VULKAN
 		{
 			static size_t told = 0;
-			const size_t slots = graphdetail::imageSlots( storage, uf::renderer::enums::Image::VIEW_TYPE_2D );
+			const size_t slots = graphdetail::imageSlots( storage, uf::renderer::TextureKind::FLAT );
 			const size_t limit = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>( 4096 );
 			if ( slots > limit && slots != told ) {
 				told = slots;
@@ -272,8 +272,8 @@ namespace {
 		rebuild = sendLayout( storage, layout ) || rebuild;
 		for ( auto& key : storage.textures.keys ) textures.emplace_back( storage.textures.map[key] );
 		for ( auto& key : storage.materials.keys ) materials.emplace_back( storage.materials.map[key] );
-		rebuild = sendDifferences( storage.buffers.texture, layout.textures, textures, layout.uploaded ) || rebuild;
-		rebuild = sendDifferences( storage.buffers.material, layout.materials, materials, layout.uploaded ) || rebuild;
+		rebuild = sendDifferences( storage, uf::renderer::SceneArray::TEXTURES, layout.textures, textures, layout.uploaded ) || rebuild;
+		rebuild = sendDifferences( storage, uf::renderer::SceneArray::MATERIALS, layout.materials, materials, layout.uploaded ) || rebuild;
 #if UF_USE_VULKAN && !UF_ENV_DREAMCAST
 		rebuild = updateEmitters( storage, layout, materials, tickCache.objects ) || rebuild;
 #endif
@@ -314,11 +314,8 @@ namespace {
 
 bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	::handOverPending( storage ); // before the lock: it makes graphics
-	::sweepGraveyard( storage );
 	std::lock_guard<std::mutex> lock(*storage.mutex);
 	bool rebuild = false;
-	::rewriteSets( storage );
-	rebuild = ::rebindBuffers( storage ) || rebuild;
 
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Matrix4f>, joints);
 	STATIC_THREAD_LOCAL(uf::stl::vector<pod::Material>, materials);
@@ -356,7 +353,6 @@ bool uf::graph::tick( pod::Graph::Storage& storage ) {
 	rebuild = uf::gi::growLightMasks( storage ) || rebuild;
 #endif
 
-	rebuild = ::rebindBuffers( storage ) || rebuild; // and the ones this tick made bigger
 #if !UF_ENV_DREAMCAST
 	uf::gi::maskTick( storage );
 #endif
@@ -435,13 +431,13 @@ void uf::graph::aggregate( uf::Object& object, pod::Graph::Storage& storage ) {
 	}
 
 	bool rebuild = false;
-	rebuild = storage.buffers.instance.update( (const void*) instances.data(), instances.size() * sizeof(pod::Instance) ) || rebuild;
-	rebuild = storage.buffers.addresses.update( (const void*) addresses.data(), addresses.size() * sizeof(pod::Instance::Addresses) ) || rebuild;
-	rebuild = storage.buffers.drawCommands.update( (const void*) drawCommands.data(), drawCommands.size() * sizeof(pod::DrawCommand) ) || rebuild;
-	rebuild = storage.buffers.lodMetadata.update( (const void*) lodMetadata.data(), lodMetadata.size() * sizeof(pod::LODMetadata) ) || rebuild;
-	rebuild = storage.buffers.material.update( (const void*) materials.data(), materials.size() * sizeof(pod::Material) ) || rebuild;
-	rebuild = storage.buffers.texture.update( (const void*) textures.data(), textures.size() * sizeof(pod::Texture) ) || rebuild;
-	rebuild = storage.buffers.object.update( (const void*) objects.data(), objects.size() * sizeof(pod::Instance::Object) ) || rebuild;
+	rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::INSTANCES, (const void*) instances.data(), instances.size() * sizeof(pod::Instance) ) || rebuild;
+	rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::ADDRESSES, (const void*) addresses.data(), addresses.size() * sizeof(pod::Instance::Addresses) ) || rebuild;
+	rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::DRAW_COMMANDS, (const void*) drawCommands.data(), drawCommands.size() * sizeof(pod::DrawCommand) ) || rebuild;
+	rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::LOD_METADATA, (const void*) lodMetadata.data(), lodMetadata.size() * sizeof(pod::LODMetadata) ) || rebuild;
+	rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::MATERIALS, (const void*) materials.data(), materials.size() * sizeof(pod::Material) ) || rebuild;
+	rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::TEXTURES, (const void*) textures.data(), textures.size() * sizeof(pod::Texture) ) || rebuild;
+	rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::OBJECTS, (const void*) objects.data(), objects.size() * sizeof(pod::Instance::Object) ) || rebuild;
 #if UF_USE_VULKAN && !UF_ENV_DREAMCAST
 	rebuild = updateEmitters( storage, instances, emitterTriangles, materials, objects ) || rebuild;
 #endif
@@ -449,9 +445,9 @@ void uf::graph::aggregate( uf::Object& object, pod::Graph::Storage& storage ) {
 	storage.drawLayout.layout.reset();
 
 	if ( !joints.empty() ) {
-		rebuild = storage.buffers.joint.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
+		rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::JOINTS, (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild;
 	#if UF_USE_VULKAN
-		rebuild = storage.buffers.jointPrevious.update( (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild; // nothing moved yet
+		rebuild = graphdetail::upload( storage, uf::renderer::SceneArray::JOINTS_PREVIOUS, (const void*) joints.data(), joints.size() * sizeof(pod::Matrix4f) ) || rebuild; // nothing moved yet
 		storage.tickCache.joints = joints;
 		storage.tickCache.jointsSettled = true;
 	#endif

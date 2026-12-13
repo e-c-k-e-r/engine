@@ -15,6 +15,7 @@
 
 #include "../light/behavior.h"
 #include "../scene/behavior.h"
+#include "../../../ext/vulkan/backend.h" // (drawableGraphics: the ray tracing is the backend's at .agents/RENDERER.md 3.7)
 
 UF_BEHAVIOR_REGISTER_CPP(ext::RayTraceSceneBehavior)
 // ticked by the frame after the scene (ext::tick), not with the scene's behaviors, which tick before the graph makes the object matrices the TLAS needs
@@ -67,6 +68,16 @@ void ext::RayTraceSceneBehavior::tick( uf::Object& self ) {
 		graphics.emplace_back(&graphic);
 		
 		for ( auto& as : graphic.accelerationStructures.bottoms ) blases.emplace_back(as);
+	}
+	{
+		// the graph's drawables (the backend's: the ray tracing is too at .agents/RENDERER.md 3.7)
+		uf::stl::vector<uf::Graphic*> drawn;
+		ext::vulkan::drawableGraphics( drawn );
+		for ( auto* graphic : drawn ) {
+			if ( graphic->accelerationStructures.bottoms.empty() ) continue;
+			graphics.emplace_back( graphic );
+			for ( auto& as : graphic->accelerationStructures.bottoms ) blases.emplace_back( as );
+		}
 	}
 	if ( graphics.empty() ) return;
 	

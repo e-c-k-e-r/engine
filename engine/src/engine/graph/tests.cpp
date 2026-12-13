@@ -702,12 +702,12 @@ TEST(GraphRelease_AGraphGivesBackTheSlicesOfTheStaticGridThatAreItsOwnAndANodeTh
 // What a texture's index is: its place among the images of its own kind (`test GraphPlace`)
 TEST(GraphPlace_AnImageIsPlacedAmongTheImagesOfItsOwnKindThatAreBeforeIt, {
 	pod::Graph::Storage storage;
-	const auto flat = uf::renderer::enums::Image::VIEW_TYPE_2D, cube = uf::renderer::enums::Image::VIEW_TYPE_CUBE;
-	storage.images["a"].handle.viewType = flat;
-	storage.images["b"].handle.viewType = cube;
-	storage.images["c"].handle.viewType = flat;
-	storage.images["d"].handle.viewType = cube;
-	storage.images["e"].handle.viewType = flat;
+	const auto flat = uf::renderer::TextureKind::FLAT, cube = uf::renderer::TextureKind::CUBE;
+	storage.images["a"].kind = flat;
+	storage.images["b"].kind = cube;
+	storage.images["c"].kind = flat;
+	storage.images["d"].kind = cube;
+	storage.images["e"].kind = flat;
 	EXPECT_EQ( graphdetail::placeAmongKind( storage, "a" ), 0 );
 	EXPECT_EQ( graphdetail::placeAmongKind( storage, "c" ), 1 );
 	EXPECT_EQ( graphdetail::placeAmongKind( storage, "e" ), 2 ); // not 4, its place among all of them
@@ -716,7 +716,7 @@ TEST(GraphPlace_AnImageIsPlacedAmongTheImagesOfItsOwnKindThatAreBeforeIt, {
 	EXPECT_EQ( graphdetail::placeAmongKind( storage, "nothing" ), -1 );
 	// an image that was given back is the empty texture of its kind, and keeps its place in it
 	pod::ImageTexture hole;
-	hole.handle.viewType = flat;
+	hole.kind = flat;
 	storage.images.erase( "c", hole );
 	EXPECT_EQ( graphdetail::placeAmongKind( storage, "e" ), 2 );
 	EXPECT_EQ( graphdetail::placeAmongKind( storage, "d" ), 1 );
@@ -724,28 +724,24 @@ TEST(GraphPlace_AnImageIsPlacedAmongTheImagesOfItsOwnKindThatAreBeforeIt, {
 
 TEST(GraphPlace_ANewImageTakesAPlaceThatWasGivenBackWhenItIsOfItsKindAndTheSlotsOfAKindAreCounted, {
 	pod::Graph::Storage storage;
-	const auto flat = uf::renderer::enums::Image::VIEW_TYPE_2D, cube = uf::renderer::enums::Image::VIEW_TYPE_CUBE;
-	storage.images["a"].handle.viewType = flat;
-	storage.images["b"].handle.viewType = cube;
-	storage.images["c"].handle.viewType = flat;
+	const auto flat = uf::renderer::TextureKind::FLAT, cube = uf::renderer::TextureKind::CUBE;
+	storage.images["a"].kind = flat;
+	storage.images["b"].kind = cube;
+	storage.images["c"].kind = flat;
 	pod::ImageTexture hole;
-	hole.handle.viewType = flat;
+	hole.kind = flat;
 	storage.images.erase( "a", hole );
 	EXPECT_EQ( graphdetail::imageSlots( storage, flat ), size_t(2) );
 	EXPECT_EQ( graphdetail::imageSlots( storage, cube ), size_t(1) );
 	// a flat image goes where the flat one was, and what is after keeps its place among its kind
-	uf::renderer::Texture2D texture;
-	texture.viewType = flat;
-	graphdetail::putImage( storage, "d", texture ).handle.viewType = flat;
+	EXPECT_TRUE( graphdetail::putImage( storage, "d", flat ).kind == flat );
 	EXPECT_EQ( storage.images.indices["d"], size_t(0) );
 	EXPECT_EQ( graphdetail::placeAmongKind( storage, "d" ), 0 );
 	EXPECT_EQ( graphdetail::placeAmongKind( storage, "c" ), 1 );
 	EXPECT_EQ( storage.images.keys.size(), size_t(3) );
 	// a cube map is not put in the place of a flat one: after the last
 	storage.images.erase( "d", hole );
-	uf::renderer::Texture2D cubeTexture;
-	cubeTexture.viewType = cube;
-	graphdetail::putImage( storage, "e", cubeTexture ).handle.viewType = cube;
+	EXPECT_TRUE( graphdetail::putImage( storage, "e", cube ).kind == cube );
 	EXPECT_EQ( storage.images.indices["e"], size_t(3) );
 	EXPECT_TRUE( storage.images.isHole( 0 ) );
 	EXPECT_EQ( graphdetail::imageSlots( storage, flat ), size_t(2) );
@@ -1389,23 +1385,12 @@ TEST(GraphResidency_ShowingTheDrawsOfAnEvictedMeshAsksForItAndTheyAreShownWhenIt
 	EXPECT_FALSE( uf::graph::canEvictMesh( graph, 0 ) );
 })
 
-TEST(GraphResidency_TheGraphicThatDrewAGivenUpMeshIsKeptForSomeFramesAndThenDestroyed, {
+TEST(GraphResidency_AGivenUpMeshLetsGoOfItsDrawables, {
 	Fixture f; pod::Graph graph;
 	evictable( f, graph, 2 );
 	auto& owner = f.entities.front();
-	owner.addComponent<uf::renderer::Graphic>();
+	owner.getComponent<pod::Drawable>() = { 0x7FFFFFFFu, 0 }; // (none the renderer has: it keeps a given up one until the frames that may draw it are done)
 	hideAll( graph );
-	const size_t frame = uf::time::frame;
-	uf::time::frame = 100;
 	EXPECT_TRUE( uf::graph::evictMesh( graph, 0 ) );
-	EXPECT_FALSE( owner.hasComponent<uf::renderer::Graphic>() );
-	auto& layout = graphdetail::layoutOf( f.storage );
-	EXPECT_EQ( layout.graveyard.size(), size_t(1) );
-	uf::time::frame = 100 + uf::graph::graveyardFrames - 1;
-	graphdetail::sweepGraveyard( f.storage );
-	EXPECT_EQ( layout.graveyard.size(), size_t(1) ); // a frame in flight may still use it
-	uf::time::frame = 100 + uf::graph::graveyardFrames;
-	graphdetail::sweepGraveyard( f.storage );
-	EXPECT_EQ( layout.graveyard.size(), size_t(0) );
-	uf::time::frame = frame;
+	EXPECT_TRUE( owner.getComponent<pod::Drawable>().id == 0 );
 })

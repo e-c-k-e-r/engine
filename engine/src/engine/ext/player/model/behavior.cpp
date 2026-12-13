@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/graph/graph.h>
 
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/hook/hook.h>
@@ -45,17 +46,11 @@ void ext::PlayerModelBehavior::tick( uf::Object& self ) {
 
 	if ( !metadata.hide || metadata.set || this->getChildren().size() != 1 ) return;
 	auto& metadataJson = this->getComponent<uf::Serializer>();
-#if !UF_USE_OPENGL
 	this->process([&](uf::Entity* entity){
-		if ( !entity->hasComponent<uf::Graphic>() ) return;
-		auto& graphic = entity->getComponent<uf::Graphic>();
-		if ( !graphic.initialized ) return;
-		auto& descriptorSet = graphic.getDescriptorSet();
-		descriptorSet.metadata.process = !metadata.hide;
+		if ( !entity->hasComponent<pod::Drawable>() || !entity->getComponent<pod::Drawable>().id ) return;
+		uf::renderer::setVisible( entity->getComponent<pod::Drawable>().id, !metadata.hide );
 		metadata.set = true;
-		uf::renderer::states::rebuild = true;
 	});
-#endif
 }
 
 void ext::PlayerModelBehavior::render( uf::Object& self ){}

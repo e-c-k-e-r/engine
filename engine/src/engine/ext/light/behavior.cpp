@@ -32,10 +32,7 @@ namespace {
 	// sun cascades: a box about the eye as wide as the reach, snapped to shadow map texels so shadows don't crawl
 	void updateCascades( const uf::stl::vector<float>& cascades, uf::Camera& camera, const pod::Transform<>& lightTransform, size_t resolution ) {
 		auto& scene = uf::scene::getCurrentScene();
-		auto& controller = scene.getController();
-		// while a light's shadow map is drawn the controller is that light, leave the cascades
-		if ( controller.hasComponent<ext::LightBehavior::Metadata>() ) return;
-		const pod::Vector3f eye = uf::transform::flatten( scene.getCamera( controller ).getTransform() ).position;
+		const pod::Vector3f eye = uf::transform::flatten( scene.getCamera( scene.getController() ).getTransform() ).position;
 		const pod::Quaternion<> orientation = uf::transform::flatten( lightTransform ).orientation;
 		const pod::Vector3f forward = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 0, 0, 1 } ) );
 		const pod::Vector3f right = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 1, 0, 0 } ) );
@@ -107,18 +104,15 @@ UF_BEHAVIOR_TRAITS_CPP(ext::LightBehavior, ticks = true, renders = false, thread
 #define this (&self)
 // views of the shadow map: a sun's cascades about the eye, a point's six faces
 void ext::LightBehavior::updateViews( uf::Entity& self ) {
-#if UF_USE_VULKAN
-	if ( !this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) return;
 	auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
-	if ( metadata.renderer.external ) return;
-	auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
+	if ( !metadata.map.enabled || metadata.renderer.external ) return;
 	auto& camera = this->getComponent<uf::Camera>();
 	auto& pod = camera.data();
 	pod.views = 6;
 	// a sun
 	if ( metadata.shadows && std::abs(metadata.type) == 4 ) {
 		pod.views = metadata.cascades.size();
-		::updateCascades( metadata.cascades, camera, this->getComponent<pod::Transform<>>(), renderMode.width );
+		::updateCascades( metadata.cascades, camera, this->getComponent<pod::Transform<>>(), metadata.map.size.x );
 	// omni light
 	} else if ( metadata.shadows && std::abs(metadata.type) == 1 ) {
 		auto transform = camera.getTransform();
@@ -128,7 +122,23 @@ void ext::LightBehavior::updateViews( uf::Entity& self ) {
 			camera.setView( uf::matrix::inverse( model ), i );
 		}
 	}
-#endif
+}
+bool ext::LightBehavior::scheduled( uf::Entity& self ) {
+	auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
+	bool due = false;
+	// round robin: when it is the light's turn
+	if ( metadata.renderer.mode == "round robin" ) {
+		due = ::roundRobin.current < ::roundRobin.lights.size() && ::roundRobin.lights[::roundRobin.current] == this;
+	// only if the light is used
+	} else if ( metadata.renderer.mode == "occlusion" ) {
+		due = metadata.renderer.rendered;
+	// light baking, but sadly re-bakes every time the command buffer is recorded
+	} else if ( metadata.renderer.mode == "once" ) {
+		due = !metadata.renderer.rendered;
+		metadata.renderer.rendered = true;
+	}
+	if ( due ) ext::LightBehavior::updateViews( self ); // (skipped if we're handling the camera view matrix position ourselves)
+	return due;
 }
 void ext::LightBehavior::initialize( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
@@ -160,9 +170,7 @@ void ext::LightBehavior::initialize( uf::Object& self ) {
 	if ( metadataJson["light"]["type"].as<uf::stl::string>() == "point" ) {
 		transform.orientation = uf::quaternion::identity();
 	}
-#if UF_USE_OPENGL
-	metadataJson["light"]["shadows"] = false;
-#endif
+	if ( !uf::renderer::caps().shadows ) metadataJson["light"]["shadows"] = false; // (a renderer that draws none)
 	if ( !sceneMetadataJson["light"]["shadows"]["enabled"].as<bool>(true) ) {
 		metadataJson["light"]["shadows"] = false;
 	}
@@ -173,24 +181,17 @@ void ext::LightBehavior::initialize( uf::Object& self ) {
 		
 		::roundRobin.lights.emplace_back(this);
 
-		auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
-		renderMode.metadata.type = "depth";
-		renderMode.metadata.pipeline = "depth";
-		if ( uf::renderer::settings::pipelines::culling ) {
-			renderMode.metadata.pipelines.emplace_back("culling");
-		}
-		renderMode.metadata.json["descriptor"]["depth bias"] = metadataJson["light"]["bias"];
-		renderMode.metadata.json["descriptor"]["renderMode"] = metadataJson["renderMode"];
-
+		// its shadow map is the backend's (uf::renderer::Shadow, which the scene gives it each frame), drawn from the light's camera
 		const bool directional = metadataJson["light"]["type"].as<uf::stl::string>() == "directional";
+		size_t views = 1;
 		if ( metadataJson["light"]["type"].as<uf::stl::string>() == "point" ) {
 			metadataJson["light"]["fov"] = 90.0f;
-			renderMode.metadata.views = 6;
+			views = 6;
 		} else if ( directional ) {
 			// a shadow map for each cascade, their cameras are made as the eye moves (updateCascades)
 			size_t cascades = 4;
 			if ( ext::json::isArray( metadataJson["light"]["cascades"] ) ) cascades = metadataJson["light"]["cascades"].size();
-			renderMode.metadata.views = std::clamp<size_t>( cascades, 1, uf::camera::maxViews );
+			views = std::clamp<size_t>( cascades, 1, uf::camera::maxViews );
 		}
 
 		float fov = metadataJson["light"]["fov"].as<float>(90) * (3.14159265358f / 180.0f);
@@ -206,59 +207,27 @@ void ext::LightBehavior::initialize( uf::Object& self ) {
 			size = pod::Vector2ui{ uf::renderer::settings::width, uf::renderer::settings::height };
 		}
 		if ( directional ) {
-			camera.data().views = renderMode.metadata.views;
-			for ( size_t i = 0; i < renderMode.metadata.views; ++i ) camera.setProjection( ::orthographicBox( 10.0f, 100.0f ), i );
+			camera.data().views = views;
+			for ( size_t i = 0; i < views; ++i ) camera.setProjection( ::orthographicBox( 10.0f, 100.0f ), i );
 		} else {
 			camera.setProjection( uf::matrix::perspective( fov, (float) size.x / (float) size.y, radius.x, radius.y ) );
 			camera.update();
 		}
-		
-		uf::stl::string name = FMT_FORMAT("RT:{}", this->getUid());
-		renderMode.blitter.process = false;
-		renderMode.execute = false;
-		renderMode.width = size.x;
-		renderMode.height = size.y;
-		renderMode.metadata.name = name;
-		if ( uf::renderer::settings::experimental::registerRenderMode ) uf::renderer::addRenderMode( &renderMode, name );
+
+		auto bias = metadataJson["light"]["bias"]; // (a copy: what it does not say is not written into it)
+		metadata.map.enabled = true;
+		metadata.map.views = views;
+		metadata.map.size = size;
+		metadata.map.constant = bias["constant"].as<float>();
+		metadata.map.slope = bias["slope"].as<float>();
+		metadata.map.clamp = bias["clamp"].as<float>();
 	}
 
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
 }
 void ext::LightBehavior::tick( uf::Object& self ) {
-#if !UF_USE_OPENGL
-	const uint32_t token = this->wakeToken();
-	auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-	// limit updating our shadow map
-#if UF_USE_VULKAN
-	if ( this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) {
-		auto& renderMode = this->getComponent<uf::renderer::RenderTargetRenderMode>();
-		// round robin, enable if it's the light's current turn
-		if ( metadata.renderer.mode == "round robin" ) {
-			if ( ::roundRobin.current < ::roundRobin.lights.size() ) {
-				renderMode.execute = ::roundRobin.lights[::roundRobin.current] == this;
-				renderMode.metadata.limiter.execute = ::roundRobin.lights[::roundRobin.current] == this;
-			}
-		// render only if the light is used
-		} else if ( metadata.renderer.mode == "occlusion" ) {
-			renderMode.execute = metadata.renderer.rendered;
-			renderMode.metadata.limiter.execute = metadata.renderer.rendered;
-		// light baking, but sadly re-bakes every time the command buffer is recorded
-		} else if ( metadata.renderer.mode == "once" ) {
-			renderMode.execute = !metadata.renderer.rendered;
-			renderMode.metadata.limiter.execute = !metadata.renderer.rendered;
-			
-			metadata.renderer.rendered = true;
-		} else if ( metadata.renderer.mode == "in-range" ) {
-			metadata.renderer.rendered = false;
-		}
-		// skip if we're handling the camera view matrix position ourselves
-		if ( /*renderMode.execute*/ renderMode.metadata.limiter.execute && !metadata.renderer.external ) ext::LightBehavior::updateViews( self );
-	}
-#endif
-	// no shadow map, asleep until woken
-	if ( !this->hasComponent<uf::renderer::RenderTargetRenderMode>() ) this->sleepAt( uf::scene::SLEEP_LIGHT, token ); else this->stayAwake( uf::scene::SLEEP_LIGHT );
-#endif
+	// nothing a frame: its shadow map is drawn when the scene says (ext::LightBehavior::scheduled, and the scene's choice of the ones in range), asleep until woken
+	this->sleepAt( uf::scene::SLEEP_LIGHT, this->wakeToken() );
 }
 static uf::StaticInitialization LightBehaviorSleeper( []{ uf::scene::registerSleeper( &ext::LightBehavior::tick, uf::scene::SLEEP_LIGHT ); } );
 void ext::LightBehavior::render( uf::Object& self ){}

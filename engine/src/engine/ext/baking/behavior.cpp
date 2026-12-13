@@ -15,6 +15,7 @@
 
 #include "../light/behavior.h"
 #include "../scene/behavior.h"
+#include "../../../ext/vulkan/backend.h" // (textureOf: baking is the backend's at .agents/RENDERER.md 3.7)
 
 #define UF_BAKER_SAVE_MULTITHREAD 0 // really slow
 
@@ -86,7 +87,10 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 		uf::stl::vector<uf::renderer::Texture2D> textures2D;
 		uf::stl::vector<uf::renderer::TextureCube> texturesCube;
 		// bind scene textures
-		for ( auto& key : storage.images.keys ) textures2D.emplace_back().aliasTexture( storage.images.map[key].handle );
+		for ( auto& key : storage.images.keys ) {
+			auto& texture = textures2D.emplace_back();
+			if ( !ext::vulkan::textureOf( storage.images.map[key].texture, texture ) ) texture.aliasTexture( uf::renderer::Texture2D::empty );
+		}
 		// bind shadow maps
 		for ( auto& texture : storage.shadow2Ds ) textures2D.emplace_back().aliasTexture(texture);
 		for ( auto& texture : storage.shadowCubes ) texturesCube.emplace_back().aliasTexture(texture);
@@ -96,10 +100,11 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 		metadata.buffers.baked.mips = 0;
 		metadata.buffers.baked.fromBuffers( NULL, 0, uf::renderer::enums::Format::R8G8B8A8_UNORM, metadata.size.x, metadata.size.y, metadata.max.layers, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_LAYOUT_GENERAL );
 
-		scene.process([&]( uf::Entity* entity ) {
-			if ( !entity->hasComponent<uf::Graphic>() ) return;
-			auto& graphic = entity->getComponent<uf::Graphic>();
-			if ( !graphic.material.hasShader("fragment", "baking") ) return;
+		uf::stl::vector<uf::Graphic*> drawn;
+		ext::vulkan::drawableGraphics( drawn ); // (the graph's drawables: the backend's)
+		for ( auto* pointer : drawn ) {
+			auto& graphic = *pointer;
+			if ( !graphic.material.hasShader("fragment", "baking") ) continue;
 
 			auto& shader = graphic.material.getShader("fragment", "baking");
 
@@ -109,7 +114,7 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 			shader.textures.emplace_back().aliasTexture( metadata.buffers.baked );
 
 			shader.buffers.insert( shader.buffers.begin(), metadata.buffers.uniforms.alias() );
-		});
+		}
 		renderMode.metadata.name = metadata.renderModeName;
 		if ( uf::renderer::settings::experimental::registerRenderMode ) uf::renderer::addRenderMode( &renderMode, metadata.renderModeName );
 		uf::renderer::states::rebuild = true;

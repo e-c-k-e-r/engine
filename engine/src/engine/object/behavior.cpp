@@ -244,6 +244,11 @@ void uf::ObjectBehavior::destroy( uf::Object& self ) {
 		audio.cleanup(true);
 	//	this->deleteComponent<uf::AudioEmitter>();
 	}
+	if ( this->hasComponent<pod::Drawable>() ) {
+		auto& drawable = this->getComponent<pod::Drawable>();
+		uf::renderer::removeDrawable( drawable.id ); // (the renderer frees it when the frames that may draw it are done)
+		drawable = {};
+	}
 	if ( this->hasComponent<uf::Graphic>() ) {
 		auto& graphic = this->getComponent<uf::Graphic>();
 		graphic.destroy();

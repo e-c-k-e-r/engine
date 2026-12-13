@@ -1,6 +1,7 @@
 #if UF_USE_VULKAN
 
 #include <uf/ext/vulkan/vulkan.h>
+#include "../backend.h"
 #include <uf/ext/vulkan/rendermodes/base.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/utils/window/window.h>
@@ -213,6 +214,7 @@ void ext::vulkan::BaseRenderMode::_record() {
 				graphics.emplace_back(&graphic);
 			}
 		}
+		ext::vulkan::drawableGraphics( graphics ); // (the graph's, the backend's)
 
 		size_t frame = states::currentBuffer;
 		auto windowSize = device->window->getSize();

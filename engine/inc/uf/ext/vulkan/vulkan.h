@@ -25,6 +25,7 @@
 #define VK_UNREGISTER_HANDLE( X ) {};
 #endif
 
+namespace uf { namespace renderer { typedef uint32_t SceneId; enum class SceneArray : uint8_t; } } // (uf/utils/renderer/backend.h's)
 namespace ext {
 	namespace vulkan {
 		template<typename T>
@@ -203,6 +204,8 @@ namespace ext {
 		void UF_API removeRenderMode( RenderMode*, bool = true );
 		// out of what is drawn and found by name, not destroyed: one freed later (an unloaded scene's: the GC frees it a frame on, after the next scene's is made)
 		void UF_API unregisterRenderMode( RenderMode* );
+		// a renderer scene's array (uf::renderer::uploadArray), which the engine's graph graphics alias until they are the backend's (.agents/RENDERER.md 3.6c)
+		Buffer& UF_API sceneArray( uf::renderer::SceneId, uf::renderer::SceneArray );
 		RenderMode* UF_API getCurrentRenderMode();
 		RenderMode* UF_API getCurrentRenderMode( uf::thread::id_t );
 		void UF_API setCurrentRenderMode( RenderMode* renderMode );
@@ -217,19 +220,6 @@ namespace ext {
 		// until the frames that were submitted together (the render modes that are batched have these fences, and not their own) are done
 		void UF_API synchronizeBatched();
 		void UF_API flushCommandBuffers();
-
-		uf::stl::vector<uf::stl::string> UF_API surfaceExtensions( const uf::Window::Native&, bool validation );
-		void UF_API createSurface( VkInstance, const uf::Window::Native&, VkSurfaceKHR& );
-
-		// textures the engine asks for by id, and the 2D layer over everything (immediate.cpp)
-		uf::renderer::TextureId UF_API createTexture( const uf::Image&, uf::renderer::TextureUsage );
-		void UF_API updateTexture( uf::renderer::TextureId, const uf::Image& );
-		void UF_API destroyTexture( uf::renderer::TextureId );
-		void UF_API initializeOverlay(); // the Gui's render mode
-		void UF_API overlay( const uf::renderer::Overlay& );
-		void UF_API worldText( const uf::renderer::WorldText& );
-		void UF_API debug( const uf::renderer::Debug& );
-		void UF_API destroyOverlay();
 
 		uf::stl::string UF_API allocatorStats();
 		ext::vulkan::enums::Format::type_t UF_API formatFromString( const uf::stl::string& );

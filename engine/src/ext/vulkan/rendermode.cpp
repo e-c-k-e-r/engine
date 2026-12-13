@@ -1,6 +1,7 @@
 #if UF_USE_VULKAN
 
 #include <uf/ext/vulkan/vulkan.h>
+#include "backend.h"
 #include <uf/ext/vulkan/rendermode.h>
 #include <uf/utils/debug/profile.h>
 #include <mutex>
@@ -284,6 +285,7 @@ void ext::vulkan::RenderMode::createCommandBuffers() {
 			graphics.emplace_back(&graphic);
 		}
 	}
+	ext::vulkan::drawableGraphics( graphics ); // (the graph's, the backend's)
 	for ( auto* graphic : overlays ) if ( graphic->initialized && graphic->process ) graphics.emplace_back( graphic );
 
 //	this->synchronize();
@@ -402,6 +404,7 @@ void ext::vulkan::RenderMode::bindPipelines() {
 	//	if ( graphic.descriptor.renderMode != "" && graphic.descriptor.renderMode != this->getName() ) continue;
 		graphics.emplace_back(&graphic);
 	}
+	ext::vulkan::drawableGraphics( graphics );
 	//this->synchronize();
 	this->bindPipelines( graphics );
 	this->execute = true;

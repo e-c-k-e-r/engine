@@ -31,11 +31,15 @@ namespace {
 			auto& graph = this->getComponent<pod::Graph>();
 			const auto key = graph.metadata["town"]["sky"].as<uf::stl::string>( "" );
 			auto& storage = uf::graph::getStorage( graph );
-			if ( !key.empty() && storage.images.map.count( key ) && storage.images.map[key].handle.generated() ) {
+			if ( !key.empty() && storage.images.map.count( key ) && storage.images.map[key].texture ) {
 				uf::stl::vector<uint8_t> pixels;
 				uf::procgen::paintSky( SIZE, sky, pixels );
 				const size_t layer = (size_t) SIZE * SIZE * 4;
-				for ( uint32_t i = 0; i < 6; ++i ) storage.images.map[key].handle.update( pixels.data() + layer * i, layer, i );
+				uf::Image face;
+				for ( uint32_t i = 0; i < 6; ++i ) {
+					face.loadFromBuffer( pod::Image::container_t( pixels.begin() + layer * i, pixels.begin() + layer * ( i + 1 ) ), { SIZE, SIZE }, 8, 4 );
+					uf::renderer::updateTextureRegion( storage.images.map[key].texture, face, { 0, 0, SIZE, SIZE }, i );
+				}
 			} else complete = false;
 		}
 	#endif

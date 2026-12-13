@@ -43,6 +43,13 @@ namespace ext {
 				uint64_t key = 0;
 				bool dirty = true;
 			} drawn;
+			// its shadow map, if it has one (made at its start when the scene and the renderer cast shadows; the backend's, see uf::renderer::Shadow): its views, size, and the rasterizer's depth bias
+			struct {
+				bool enabled = false;
+				uint32_t views = 1;
+				pod::Vector2ui size = {};
+				float constant = 0.0f, slope = 0.0f, clamp = 0.0f;
+			} map;
 		);
 		// draw never-drawn maps first, then changed ones starved `starve` frames, then the rest nearest first, up to `budget`
 		struct ShadowCandidate {
@@ -51,8 +58,10 @@ namespace ext {
 			bool dirty = false;
 			uint64_t drawn = 0; // when it was (a frame)
 		};
-		// makes the views of the light's shadow map (see the tick)
+		// makes the views of the light's shadow map
 		void updateViews( uf::Entity& light );
+		// whether the map of a light that is not drawn as it comes in range (its renderer mode: round robin, occlusion, once) is drawn this frame, its views made when it is
+		bool scheduled( uf::Entity& light );
 		uf::stl::vector<size_t> chooseRedraws( const uf::stl::vector<ShadowCandidate>& candidates, size_t budget, uint64_t now, uint64_t starve );
 		// where a sun's cascades are for an eye, snapped to map texels: same key within a texel
 		uint64_t cascadeKey( const uf::stl::vector<float>& cascades, const pod::Quaternion<>& orientation, const pod::Vector3f& eye, size_t resolution );

@@ -25,16 +25,12 @@ namespace graphdetail {
 	size_t allocateObjectID( pod::Graph::Storage& storage );
 	size_t allocateJointID( pod::Graph::Storage& storage, const uf::stl::string& name );
 	void resetBuffers( uf::renderer::Shader& shader );
-	bool bindTextures( pod::Graph& graph, uf::renderer::Graphic& graphic );
-	void bindShaders( pod::Graph& graph, uf::Object& entity, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives );
-	void bindBuffers( pod::Graph& graph, uf::renderer::Graphic& graphic, uf::Mesh& mesh );
-	void bindAddresses( pod::Graph& graph, uf::renderer::Graphic& graphic, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives );
 
 	// place of an image among its own kind (2D or cube), which is a texture's `index`
 	int32_t placeAmongKind( pod::Graph::Storage& storage, const uf::stl::string& image );
-	size_t imageSlots( pod::Graph::Storage& storage, uint32_t viewType );
+	size_t imageSlots( pod::Graph::Storage& storage, uf::renderer::TextureKind kind );
 	// where a new image goes: a given-back place of its kind, else after the last
-	pod::ImageTexture& putImage( pod::Graph::Storage& storage, const uf::stl::string& name, const uf::renderer::Texture& kind );
+	pod::ImageTexture& putImage( pod::Graph::Storage& storage, const uf::stl::string& name, uf::renderer::TextureKind kind );
 
 	void widenIndices( uf::Mesh& mesh );
 
@@ -87,22 +83,14 @@ namespace graphdetail {
 		// plus objects asked to be shown while their mesh wasn't, shown when it is
 		uf::stl::unordered_map<uf::stl::string, uint8_t> meshes;
 		uf::stl::unordered_set<uint32_t> wanted;
-		// graphics of evicted meshes, kept until the frames that may use them are done
-		struct Buried { uint64_t frame = 0; pod::PointeredUserdata graphic; };
-		uf::stl::vector<Buried> graveyard;
+		// each mesh key's renderer mesh (registered once: its drawables, one an owner, draw it)
+		uf::stl::unordered_map<uf::stl::string, uf::renderer::MeshId> meshIds;
 		~Layout();
 	};
 	void meshArrived( pod::Graph& graph, int32_t meshID );
-	// destroys graphics given up `graveyardFrames` ago or more (all when `all`)
-	void sweepGraveyard( pod::Graph::Storage& storage, bool all = false );
 
 	Layout& layoutOf( pod::Graph::Storage& storage ); // made when it is first asked for
 	void touchKey( Layout& layout, const uf::stl::string& key );
-	void rewriteSets( pod::Graph& graph, const pod::Node& node );
-	void rewriteSets( pod::Graph::Storage& storage );
-	// shaders that alias a storage buffer remade for more are given the new one and their sets written again
-	// true if one was remade since the last look (the first look is of every graphic and says false)
-	bool rebindBuffers( pod::Graph::Storage& storage );
 	// lays out changed draws: arrays, flattened primitives, draw commands; storage is locked
 	void refreshLayout( pod::Graph::Storage& storage, Layout& layout );
 	bool sendLayout( pod::Graph::Storage& storage, Layout& layout );
@@ -110,9 +98,18 @@ namespace graphdetail {
 	void sendIndirect( pod::Graph::Storage& storage, Layout& layout );
 	// send only what differs from `held`, or all when `known` is false or the size changed
 	bool sendDifferences( uf::renderer::Buffer& buffer, const void* held, size_t heldBytes, const void* fresh, size_t bytes, bool known );
+	// into the storage's renderer scene: all of it, or the ranges (offset, length) that changed; true: the array was made again (what is bound to it is bound again)
+	bool upload( pod::Graph::Storage& storage, uf::renderer::SceneArray array, const void* data, size_t bytes, const uf::stl::vector<std::pair<size_t, size_t>>* ranges = NULL );
+	bool sendDifferences( pod::Graph::Storage& storage, uf::renderer::SceneArray array, const void* held, size_t heldBytes, const void* fresh, size_t bytes, bool known );
 	template<typename T>
 	bool sendDifferences( uf::renderer::Buffer& buffer, uf::stl::vector<T>& held, const uf::stl::vector<T>& fresh, bool known ) {
 		const bool made = sendDifferences( buffer, held.data(), held.size() * sizeof(T), fresh.data(), fresh.size() * sizeof(T), known );
+		held = fresh;
+		return made;
+	}
+	template<typename T>
+	bool sendDifferences( pod::Graph::Storage& storage, uf::renderer::SceneArray array, uf::stl::vector<T>& held, const uf::stl::vector<T>& fresh, bool known ) {
+		const bool made = sendDifferences( storage, array, held.data(), held.size() * sizeof(T), fresh.data(), fresh.size() * sizeof(T), known );
 		held = fresh;
 		return made;
 	}

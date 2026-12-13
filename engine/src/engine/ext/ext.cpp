@@ -177,15 +177,11 @@ void UF_API uf::load( ext::json::Value& json ) {
 	// Graph settings
 	{
 		uf::graph::initialBufferElements = configEngineGraphJson["initial buffer elements"].as(uf::graph::initialBufferElements);
-		if ( configEngineGraphJson["storage mode"].is<uf::stl::string>()  ) {
-			auto mode = uf::string::lowercase( configEngineGraphJson["storage mode"].as<uf::stl::string>() );
-			if ( mode == "object" ) uf::graph::storageMode = pod::Graph::Storage::OBJECT;
-			else if ( mode == "graph" ) uf::graph::storageMode = pod::Graph::Storage::GRAPH;
-			else if ( mode == "scene" ) uf::graph::storageMode = pod::Graph::Storage::SCENE;
-			else if ( mode == "global" ) uf::graph::storageMode = pod::Graph::Storage::GLOBAL;
-		} else if ( configEngineGraphJson["storage mode"].is<uint32_t>()  ) {
-			uf::graph::storageMode = configEngineGraphJson["storage mode"].as(uf::graph::storageMode);
+		// a graph's storage is its scene's: the object/graph/global modes are retired (the renderer owns what is on the GPU: .agents/RENDERER.md 3.6)
+		if ( configEngineGraphJson["storage mode"].is<uf::stl::string>() && uf::string::lowercase( configEngineGraphJson["storage mode"].as<uf::stl::string>() ) != "scene" ) {
+			UF_MSG_WARNING( "engine.graph.storage mode {} is retired: a graph's storage is its scene's", configEngineGraphJson["storage mode"].as<uf::stl::string>() );
 		}
+		uf::graph::storageMode = pod::Graph::Storage::SCENE;
 	}
 
 	// Various debug settings

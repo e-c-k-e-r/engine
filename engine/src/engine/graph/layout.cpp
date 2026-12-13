@@ -176,31 +176,6 @@ void graphdetail::touchKey( Layout& layout, const uf::stl::string& key ) {
 	layout.touched.insert( key );
 }
 
-void graphdetail::rewriteSets( pod::Graph& graph, const pod::Node& node ) {
-	if ( node.object < 0 ) return;
-	auto& layout = graphdetail::layoutOf( uf::graph::getStorage( graph ) );
-	std::lock_guard<std::mutex> lock( layoutMutex );
-	layout.rewrite.insert( (uint32_t) node.object );
-}
-void graphdetail::rewriteSets( pod::Graph::Storage& storage ) {
-	auto& layout = graphdetail::layoutOf( storage );
-	uf::stl::unordered_set<uint32_t> objects;
-	{
-		std::lock_guard<std::mutex> lock( layoutMutex );
-		if ( layout.rewrite.empty() ) return;
-		objects.swap( layout.rewrite );
-	}
-#if UF_USE_VULKAN
-	size_t written = 0;
-	for ( uint32_t object : objects ) {
-		auto found = storage.entities.map.find( graphdetail::keyedID( object ) );
-		if ( found == storage.entities.map.end() || !found->second || !found->second->hasComponent<uf::renderer::Graphic>() ) continue;
-		written += found->second->getComponent<uf::renderer::Graphic>().updateAllDescriptorSets();
-	}
-	uf::profile::count( "graph descriptor sets written", int64_t( written ) );
-#endif
-}
-
 void uf::graph::touch( pod::Graph::Storage& storage, const uf::stl::string& key ) {
 	graphdetail::touchKey( graphdetail::layoutOf( storage ), key );
 	storage.stale = true;
@@ -287,24 +262,25 @@ void graphdetail::refreshLayout( pod::Graph::Storage& storage, Layout& layout ) 
 }
 
 bool graphdetail::sendLayout( pod::Graph::Storage& storage, Layout& layout ) {
-	const auto send = [&]( uf::renderer::Buffer& buffer, const auto& list, Spans& spans ) {
+	using A = uf::renderer::SceneArray;
+	const auto send = [&]( A array, const auto& list, Spans& spans ) {
 		using T = typename std::decay_t<decltype( list )>::value_type;
 		bool made = false;
 		if ( !list.empty() ) {
-			if ( !layout.uploaded ) made = buffer.update( (const void*) list.data(), list.size() * sizeof(T) );
+			if ( !layout.uploaded ) made = graphdetail::upload( storage, array, (const void*) list.data(), list.size() * sizeof(T) );
 			else if ( !spans.empty() ) {
 				spans.join( 256 );
-				made = buffer.updateRanges( (const void*) list.data(), list.size() * sizeof(T), spans.list );
+				made = graphdetail::upload( storage, array, (const void*) list.data(), list.size() * sizeof(T), &spans.list );
 			}
 		}
 		spans.clear();
 		return made;
 	};
 	bool rebuild = false;
-	rebuild = send( storage.buffers.instance, layout.instances, layout.instanceSpans ) || rebuild;
-	rebuild = send( storage.buffers.addresses, layout.addresses, layout.addressSpans ) || rebuild;
-	rebuild = send( storage.buffers.drawCommands, layout.drawCommands, layout.commandSpans ) || rebuild;
-	rebuild = send( storage.buffers.lodMetadata, layout.lodMetadata, layout.lodSpans ) || rebuild;
+	rebuild = send( A::INSTANCES, layout.instances, layout.instanceSpans ) || rebuild;
+	rebuild = send( A::ADDRESSES, layout.addresses, layout.addressSpans ) || rebuild;
+	rebuild = send( A::DRAW_COMMANDS, layout.drawCommands, layout.commandSpans ) || rebuild;
+	rebuild = send( A::LOD_METADATA, layout.lodMetadata, layout.lodSpans ) || rebuild;
 	return rebuild;
 }
 
@@ -317,29 +293,35 @@ void graphdetail::sendIndirect( pod::Graph::Storage& storage, Layout& layout ) {
 		if ( meshIt == storage.meshes.map.end() || groupedIt == storage.instances.map.end() || groupedIt->second.empty() ) continue;
 		auto& mesh = meshIt->second;
 		if ( mesh.indirect.count == 0 || mesh.indirect.attributes.empty() ) continue;
-		const auto& attribute = mesh.indirect.attributes.front();
-
-		uf::stl::unordered_set<uf::Entity*> done;
-		for ( auto& instance : groupedIt->second ) {
-			auto entityIt = storage.entities.map.find( keyedID( instance.objectID ) );
-			if ( entityIt == storage.entities.map.end() || !entityIt->second ) continue;
-			auto& entity = *entityIt->second;
-			if ( !entity.hasComponent<uf::renderer::Graphic>() ) continue;
-			if ( !done.insert( &entity ).second ) continue;
-			auto& graphic = entity.getComponent<uf::renderer::Graphic>();
-		#if UF_USE_VULKAN
-			graphic.updateBuffer( (const void*) attribute.pointer, attribute.length, graphic.metadata.buffers["indirect[" + attribute.descriptor.name + "]"] );
-		#else
-			// GL draws from the mesh's own arrays (which may have moved) and makes its draws of them when it records: pointed at them, recorded again
-			graphic.updateMesh( mesh );
-			uf::renderer::states::rebuild = true;
-		#endif
-		}
+		auto id = layout.meshIds.find( key );
+		if ( id != layout.meshIds.end() ) uf::renderer::updateDraws( id->second, mesh ); // (each drawable of it: Vulkan its indirect buffer, GL records again)
 	}
 	uf::profile::count( "graph indirect sent", int64_t( layout.sendIndirect.size() ) );
 	layout.sendIndirect.clear();
 }
 
+bool graphdetail::upload( pod::Graph::Storage& storage, uf::renderer::SceneArray array, const void* data, size_t bytes, const uf::stl::vector<std::pair<size_t, size_t>>* ranges ) {
+	if ( !ranges ) return uf::renderer::uploadArray( storage.scene, array, data, bytes );
+	static thread_local uf::stl::vector<uf::renderer::ByteRange> changed;
+	changed.clear();
+	for ( auto& range : *ranges ) changed.emplace_back( uf::renderer::ByteRange{ range.first, range.second } );
+	return uf::renderer::uploadArray( storage.scene, array, data, bytes, changed );
+}
+bool graphdetail::sendDifferences( pod::Graph::Storage& storage, uf::renderer::SceneArray array, const void* held, size_t heldBytes, const void* fresh, size_t bytes, bool known ) {
+	if ( !bytes ) return false;
+	if ( !known || heldBytes != bytes ) return graphdetail::upload( storage, array, fresh, bytes );
+	constexpr size_t block = 64;
+	const auto* a = static_cast<const uint8_t*>( held );
+	const auto* b = static_cast<const uint8_t*>( fresh );
+	Spans spans;
+	for ( size_t at = 0; at < bytes; at += block ) {
+		const size_t length = std::min( block, bytes - at );
+		if ( std::memcmp( a + at, b + at, length ) != 0 ) spans.add( at, length );
+	}
+	if ( spans.empty() ) return false;
+	spans.join( 256 );
+	return graphdetail::upload( storage, array, fresh, bytes, &spans.list );
+}
 bool graphdetail::sendDifferences( uf::renderer::Buffer& buffer, const void* held, size_t heldBytes, const void* fresh, size_t bytes, bool known ) {
 	if ( !bytes ) return false;
 	if ( !known || heldBytes != bytes ) return buffer.update( fresh, bytes );

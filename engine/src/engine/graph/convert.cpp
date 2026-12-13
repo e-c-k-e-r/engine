@@ -64,12 +64,12 @@ namespace {
 				uf::stl::string subName = FMT_FORMAT("{}[{}]", keyName, sub++);
 				auto& material = storage.materials[graph.materials.emplace_back(subName)];
 				auto& texture = storage.textures[graph.textures.emplace_back(subName)];
-				auto& texture2D = graphdetail::putImage( storage, graph.images.emplace_back(subName), t ).handle;
+				// (a graphic's own texture is the backend's, with no id: its slot is kept, the empty texture of its kind)
+				graphdetail::putImage( storage, graph.images.emplace_back(subName), t.viewType == uf::renderer::enums::Image::VIEW_TYPE_CUBE ? uf::renderer::TextureKind::CUBE : uf::renderer::TextureKind::FLAT );
 
 				material.indexAlbedo = textureID;
 				material.colorBase = {1, 1, 1, 1};
 				texture.index = texture2DID;
-				texture2D.aliasTexture(t);
 			}
 
 			if ( object.hasComponent<uf::Mesh>() ) {
@@ -141,7 +141,7 @@ namespace {
 					primitive.lod.levels[0].vertices = drawCommand.vertices;
 				}
 
-				uf::graph::initializeGraphics( graph, object, mesh, primitives );
+				uf::graph::initializeGraphics( graph, object, mesh, primitives, keyName );
 			}
 		}
 
@@ -405,7 +405,7 @@ void uf::graph::postprocess( pod::Graph& graph ) {
 	}
 
 	// migrate (unless it keeps a storage of its own: `storage.own`, an icon's)
-	if ( graph.storage && uf::graph::storageMode != pod::Graph::Storage::GRAPH && !graph.metadata["storage"]["own"].as<bool>( false ) ) {
+	if ( graph.storage && !graph.metadata["storage"]["own"].as<bool>( false ) ) {
 		auto* pointer = graph.storage;
 		graph.storage = NULL;
 		auto& storage = *pointer;
@@ -429,19 +429,19 @@ size_t uf::graph::releaseReplacedImages( pod::Graph::Storage& target, pod::Graph
 	for ( auto& key : storage.images.keys ) {
 		auto found = target.images.map.find( key );
 		if ( found == target.images.map.end() ) continue;
-		auto& previous = found->second.handle;
+		auto& previous = found->second.texture;
 		auto& incoming = storage.images.map.at( key );
-		if ( !previous.generated() || previous.image == incoming.handle.image ) continue;
+		if ( !previous || previous == incoming.texture ) continue;
 		// only the same pixels are shared, glTF image names are just their number
 		const auto& was = found->second.data;
 		const auto& is = incoming.data;
-		if ( !incoming.handle.generated() && !is.getPixels().empty() && was.getDimensions() == is.getDimensions() && was.getChannels() == is.getChannels() && was.getBpp() == is.getBpp() && was.getPixels().size() == is.getPixels().size() && std::memcmp( was.getPixels().data(), is.getPixels().data(), is.getPixels().size() ) == 0 ) {
-			incoming.handle = previous;
+		if ( !incoming.texture && !is.getPixels().empty() && was.getDimensions() == is.getDimensions() && was.getChannels() == is.getChannels() && was.getBpp() == is.getBpp() && was.getPixels().size() == is.getPixels().size() && std::memcmp( was.getPixels().data(), is.getPixels().data(), is.getPixels().size() ) == 0 ) {
+			incoming.texture = previous;
 			if ( shared ) ++*shared;
 			continue;
 		}
-		previous.destroy( true );
-		previous = std::decay_t<decltype( previous )>();
+		uf::renderer::destroyTexture( previous );
+		previous = 0;
 		++released;
 	}
 	return released;

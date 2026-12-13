@@ -1,0 +1,127 @@
+#if UF_USE_VULKAN
+#include <uf/ext/vulkan/vulkan.h>
+#include "backend.h"
+#include <uf/engine/graph/graph.h>
+#include <uf/utils/camera/camera.h>
+#include <mutex>
+
+// a scene's GPU arrays (what its graph's draws read): the renderer's, made with it, freed a tick after it is let go (the frames in flight done with them)
+namespace {
+	constexpr size_t ARRAYS = (size_t) uf::renderer::SceneArray::COUNT;
+	struct Scene {
+		bool live = false;
+		ext::vulkan::Buffer arrays[ARRAYS];
+		uf::stl::vector<uf::renderer::TextureId> flat, cubes; // its images (setImages)
+		int32_t skyPlace = -1;
+	};
+	std::mutex scenesMutex;
+	uf::stl::vector<Scene> scenes( 1 ); // [0]: none
+	uf::stl::vector<uf::renderer::SceneId> unused;
+	struct Retired { ext::vulkan::Buffer arrays[ARRAYS]; uint8_t ticks = 1; };
+	uf::stl::vector<Retired> retired;
+	ext::vulkan::Buffer none; // (what a scene that is not there has: nothing bound reads it)
+
+	// an id is its slot and the slot's generation (one more each time a scene there is let go): an id of one let go is no other's
+	constexpr uint32_t SLOT_BITS = 20, SLOT_MASK = ( 1u << SLOT_BITS ) - 1;
+	uf::stl::vector<uint32_t> generations( 1, 1 );
+	Scene* sceneOf( uf::renderer::SceneId id ) {
+		const uint32_t slot = id & SLOT_MASK;
+		return slot && slot < ::scenes.size() && ::scenes[slot].live && ::generations[slot] == ( id >> SLOT_BITS ) ? &::scenes[slot] : NULL;
+	}
+	// what each is made as: the camera and the time are uniforms, the rest storage buffers of a first few elements
+	void make( ext::vulkan::Buffer& buffer, uf::renderer::SceneArray array ) {
+		using A = uf::renderer::SceneArray;
+		const size_t elements = uf::graph::initialBufferElements;
+		size_t bytes = 0;
+		switch ( array ) {
+			case A::CAMERA: bytes = sizeof( pod::Camera::Viewports ); break;
+			case A::TIME: bytes = sizeof( float ) * 4; break;
+			case A::DRAW_COMMANDS: bytes = sizeof( pod::DrawCommand ) * elements; break;
+			case A::INSTANCES: bytes = sizeof( pod::Instance ) * elements; break;
+			case A::ADDRESSES: bytes = sizeof( pod::Instance::Addresses ) * elements; break;
+			case A::LOD_METADATA: bytes = sizeof( pod::LODMetadata ) * elements; break;
+			case A::JOINTS: case A::JOINTS_PREVIOUS: bytes = sizeof( pod::Matrix4f ) * elements; break;
+			case A::OBJECTS: bytes = sizeof( pod::Instance::Object ) * elements; break;
+			case A::MATERIALS: bytes = sizeof( pod::Material ) * elements; break;
+			case A::TEXTURES: bytes = sizeof( pod::Texture ) * elements; break;
+			case A::LIGHTS: bytes = sizeof( pod::Light ) * elements; break;
+			default: break;
+		}
+		const bool uniform = array == A::CAMERA || array == A::TIME;
+		buffer.initialize( (const void*) nullptr, bytes, uniform ? uf::renderer::enums::Buffer::UNIFORM : uf::renderer::enums::Buffer::STORAGE );
+	}
+}
+
+uf::renderer::SceneId ext::vulkan::createScene() {
+	std::lock_guard<std::mutex> lock( ::scenesMutex );
+	uint32_t slot;
+	if ( !::unused.empty() ) { slot = ::unused.back(); ::unused.pop_back(); }
+	else { slot = (uint32_t) ::scenes.size(); ::scenes.emplace_back(); ::generations.emplace_back( 1 ); }
+	const uf::renderer::SceneId id = ( ::generations[slot] << SLOT_BITS ) | slot;
+	auto& scene = ::scenes[slot];
+	scene = Scene{};
+	for ( size_t i = 0; i < ARRAYS; ++i ) ::make( scene.arrays[i], (uf::renderer::SceneArray) i );
+	scene.live = true;
+	return id;
+}
+void ext::vulkan::destroyScene( uf::renderer::SceneId id ) {
+	std::lock_guard<std::mutex> lock( ::scenesMutex );
+	auto* scene = ::sceneOf( id );
+	if ( !scene ) return;
+	auto& r = ::retired.emplace_back();
+	for ( size_t i = 0; i < ARRAYS; ++i ) r.arrays[i] = scene->arrays[i];
+	*scene = Scene{};
+	const uint32_t slot = id & SLOT_MASK;
+	::generations[slot] = ( ::generations[slot] + 1 ) & ( ~0u >> SLOT_BITS ) ? ( ::generations[slot] + 1 ) & ( ~0u >> SLOT_BITS ) : 1;
+	::unused.emplace_back( slot );
+}
+bool ext::vulkan::uploadArray( uf::renderer::SceneId id, uf::renderer::SceneArray array, const void* data, size_t bytes, const uf::stl::vector<uf::renderer::ByteRange>& changed ) {
+	std::lock_guard<std::mutex> lock( ::scenesMutex );
+	auto* scene = ::sceneOf( id );
+	if ( !scene || (size_t) array >= ARRAYS ) return false;
+	auto& buffer = scene->arrays[(size_t) array];
+	if ( changed.empty() ) return buffer.update( data, bytes );
+	static thread_local uf::stl::vector<std::pair<size_t, size_t>> ranges;
+	ranges.clear();
+	for ( auto& range : changed ) ranges.emplace_back( range.offset, range.length );
+	return buffer.updateRanges( data, bytes, ranges );
+}
+void ext::vulkan::setImages( uf::renderer::SceneId id, const uf::stl::vector<uf::renderer::TextureId>& flat, const uf::stl::vector<uf::renderer::TextureId>& cubes, int32_t sky ) {
+	std::lock_guard<std::mutex> lock( ::scenesMutex );
+	auto* scene = ::sceneOf( id );
+	if ( !scene ) return;
+	scene->flat = flat;
+	scene->cubes = cubes;
+	scene->skyPlace = sky;
+}
+bool ext::vulkan::sceneImages( uf::renderer::SceneId id, uf::stl::vector<uf::renderer::TextureId>& flat, uf::stl::vector<uf::renderer::TextureId>& cubes, int32_t& sky ) {
+	std::lock_guard<std::mutex> lock( ::scenesMutex );
+	auto* scene = ::sceneOf( id );
+	if ( !scene ) return false;
+	flat = scene->flat; cubes = scene->cubes; sky = scene->skyPlace;
+	return true;
+}
+bool ext::vulkan::sceneLive( uf::renderer::SceneId id ) {
+	std::lock_guard<std::mutex> lock( ::scenesMutex );
+	return ::sceneOf( id ) != NULL;
+}
+ext::vulkan::Buffer& ext::vulkan::sceneArray( uf::renderer::SceneId id, uf::renderer::SceneArray array ) {
+	std::lock_guard<std::mutex> lock( ::scenesMutex );
+	auto* scene = ::sceneOf( id );
+	if ( !scene || (size_t) array >= ARRAYS ) return ::none;
+	return scene->arrays[(size_t) array];
+}
+// the ones let go of a tick ago; at the end, every one
+void ext::vulkan::tickScenes( bool all ) {
+	std::lock_guard<std::mutex> lock( ::scenesMutex );
+	for ( size_t i = 0; i < ::retired.size(); ) {
+		auto& r = ::retired[i];
+		if ( !all && r.ticks-- > 0 ) { ++i; continue; }
+		for ( auto& buffer : r.arrays ) buffer.destroy( !all );
+		r = ::retired.back(); ::retired.pop_back();
+	}
+	if ( !all ) return;
+	for ( auto& scene : ::scenes ) if ( scene.live ) for ( auto& buffer : scene.arrays ) buffer.destroy( false );
+	::scenes.clear(); ::scenes.resize( 1 ); ::unused.clear(); ::generations.assign( 1, 1 );
+}
+#endif

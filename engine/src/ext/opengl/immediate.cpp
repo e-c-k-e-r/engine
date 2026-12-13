@@ -1,5 +1,6 @@
 #if UF_USE_OPENGL
 #include <uf/ext/opengl/opengl.h>
+#include "backend.h"
 #include <uf/ext/opengl/rendermodes/rendertarget.h>
 #include <uf/ext/opengl/commands.h>
 #include <uf/utils/mesh/mesh.h>
@@ -12,14 +13,36 @@
 // textures the engine asks for by id, and the 2D layer over everything (the Gui's render mode, made with the renderer)
 // GL draws it with no shader: every vertex is a colour modulating a texture, the glyphs' (solids on its white tile) or an image's
 namespace {
-	struct Entry { ext::opengl::Texture2D texture; uf::renderer::TextureUsage usage = uf::renderer::TextureUsage::COLOR; bool live = false; };
+	struct Entry {
+		ext::opengl::Texture2D texture;
+		uf::stl::vector<ext::opengl::Texture2D> layers; // (a layered one's, a cube's faces: GL samples no cube map, they are drawn as textures of their own)
+		uf::renderer::TextureDesc desc;
+		bool live = false;
+	};
 	std::mutex texturesMutex;
 	uf::stl::vector<Entry> textures( 1 ); // [0]: none
 	uf::stl::vector<uf::renderer::TextureId> unused;
 	bool valid( uf::renderer::TextureId id ) { return id > 0 && id < ::textures.size() && ::textures[id].live; }
+	void unload( Entry& entry ) {
+		entry.texture.destroy( false );
+		for ( auto& layer : entry.layers ) layer.destroy( false );
+		entry.layers.clear();
+	}
 	void load( Entry& entry, const uf::Image& image ) {
 		entry.texture = ext::opengl::Texture2D{};
-		if ( entry.usage != uf::renderer::TextureUsage::COVERAGE ) return entry.texture.loadFromImage( image );
+		const auto size = image.getDimensions();
+		if ( entry.desc.layers > 1 && size.y % entry.desc.layers == 0 ) {
+			// (its layers stacked down the image)
+			const size_t channels = std::max<size_t>( 1, image.getChannels() ), height = size.y / entry.desc.layers, bytes = (size_t) size.x * height * image.getBpp() / 8;
+			const auto& pixels = image.getPixels();
+			for ( uint32_t i = 0; i < entry.desc.layers && bytes * ( i + 1 ) <= pixels.size(); ++i ) {
+				uf::Image layer;
+				layer.loadFromBuffer( pod::Image::container_t( pixels.begin() + bytes * i, pixels.begin() + bytes * ( i + 1 ) ), { size.x, (uint32_t) height }, image.getBpp() / channels, channels );
+				entry.layers.emplace_back().loadFromImage( layer );
+			}
+			return;
+		}
+		if ( entry.desc.usage != uf::renderer::TextureUsage::COVERAGE ) return entry.texture.loadFromImage( image );
 		// white with its coverage (red: a glyph's signed distances are only that) in alpha, drawn modulated by the vertices' colour
 		const auto& in = image.getPixels();
 		const size_t channels = std::max<size_t>( 1, image.getChannels() ), count = (size_t) image.getDimensions().x * image.getDimensions().y;
@@ -78,30 +101,52 @@ namespace {
 	uf::renderer::TextureId debugBound = 0;
 }
 
-uf::renderer::TextureId ext::opengl::createTexture( const uf::Image& image, uf::renderer::TextureUsage usage ) {
+uf::renderer::TextureId ext::opengl::createTexture( const uf::Image& image, const uf::renderer::TextureDesc& desc ) {
 	std::lock_guard<std::mutex> lock( ::texturesMutex );
 	uf::renderer::TextureId id;
 	if ( !::unused.empty() ) { id = ::unused.back(); ::unused.pop_back(); }
 	else { id = (uf::renderer::TextureId) ::textures.size(); ::textures.emplace_back(); }
 	auto& entry = ::textures[id];
-	entry.usage = usage;
+	entry.desc = desc;
 	::load( entry, image );
 	entry.live = true;
 	return id;
+}
+bool ext::opengl::textureOf( uf::renderer::TextureId id, ext::opengl::Texture& alias ) {
+	std::lock_guard<std::mutex> lock( ::texturesMutex );
+	if ( !::valid( id ) || !::textures[id].layers.empty() || !::textures[id].texture.generated() ) return false; // (a layered one, a cube, is not drawn by fixed function)
+	alias.aliasTexture( ::textures[id].texture );
+	return true;
+}
+bool ext::opengl::textureOf( uf::renderer::TextureId id, uint32_t layer, ext::opengl::Texture::Descriptor& descriptor ) {
+	std::lock_guard<std::mutex> lock( ::texturesMutex );
+	if ( !::valid( id ) ) return false;
+	const auto& entry = ::textures[id];
+	const auto* texture = entry.layers.empty() ? ( layer == 0 ? &entry.texture : NULL ) : layer < entry.layers.size() ? &entry.layers[layer] : NULL;
+	if ( !texture || !texture->generated() ) return false;
+	descriptor = texture->descriptor;
+	return true;
 }
 void ext::opengl::updateTexture( uf::renderer::TextureId id, const uf::Image& image ) {
 	std::lock_guard<std::mutex> lock( ::texturesMutex );
 	if ( !::valid( id ) ) return;
 	auto& entry = ::textures[id];
-	entry.texture.destroy( false ); // (the frame's draws are recorded again before they run)
+	// the same size and kind: in place, as what is bound to it (a graph's graphics) keeps its name
+	const auto size = image.getDimensions();
+	if ( entry.layers.empty() && entry.desc.usage == uf::renderer::TextureUsage::COLOR && entry.texture.generated() && entry.texture.width == size.x && entry.texture.height == size.y ) {
+		auto& pixels = const_cast<uf::Image&>( image );
+		return entry.texture.update( pixels );
+	}
+	::unload( entry ); // (the frame's draws are recorded again before they run)
 	::load( entry, image );
 }
 void ext::opengl::destroyTexture( uf::renderer::TextureId id ) {
 	std::lock_guard<std::mutex> lock( ::texturesMutex );
 	if ( !::valid( id ) ) return;
 	auto& entry = ::textures[id];
-	entry.texture.destroy( false );
+	::unload( entry );
 	entry.texture = ext::opengl::Texture2D{};
+	entry.desc = {};
 	entry.live = false;
 	::unused.emplace_back( id );
 }
@@ -125,7 +170,7 @@ void ext::opengl::destroyOverlay() {
 	::debugLines.clear(); ::debugLabels.clear(); ::debugLinesNone = false; ::debugLabelsNone = true; ::debugBound = 0;
 	{
 		std::lock_guard<std::mutex> lock( ::texturesMutex );
-		for ( auto& entry : ::textures ) if ( entry.live ) entry.texture.destroy( false );
+		for ( auto& entry : ::textures ) if ( entry.live ) ::unload( entry );
 		::textures.clear(); ::textures.resize( 1 ); ::unused.clear();
 	}
 	if ( ::gui ) ext::opengl::removeRenderMode( ::gui, true );
@@ -303,7 +348,7 @@ void ext::opengl::debug( const uf::renderer::Debug& frame ) {
 			graphic.material.attachShader( uf::io::resolveURI( uf::io::root + "/shaders/base/line/vert.spv" ), ext::opengl::enums::Shader::VERTEX );
 			graphic.material.attachShader( uf::io::resolveURI( uf::io::root + "/shaders/base/line/frag.spv" ), ext::opengl::enums::Shader::FRAGMENT );
 			graphic.material.metadata.autoInitializeUniformBuffers = true;
-			graphic.material.getShader( "vertex" ).aliasBuffer( "camera", uf::graph::getStorage( scene ).buffers.camera );
+			graphic.material.getShader( "vertex" ).aliasBuffer( "camera", ext::opengl::sceneArray( uf::graph::getStorage( scene ).scene, uf::renderer::SceneArray::CAMERA ) );
 			graphic.initialize();
 			graphic.initializeMesh( ::debugLines );
 		} else if ( graphic.updateMesh( ::debugLines ) ) ext::opengl::states::rebuild = true;
@@ -344,7 +389,7 @@ void ext::opengl::debug( const uf::renderer::Debug& frame ) {
 			graphic.material.attachShader( uf::io::resolveURI( uf::io::root + "/shaders/base/textured/vert.spv" ), ext::opengl::enums::Shader::VERTEX );
 			graphic.material.attachShader( uf::io::resolveURI( uf::io::root + "/shaders/base/textured/frag.spv" ), ext::opengl::enums::Shader::FRAGMENT );
 			graphic.material.metadata.autoInitializeUniformBuffers = true;
-			graphic.material.getShader( "vertex" ).aliasBuffer( "camera", uf::graph::getStorage( scene ).buffers.camera );
+			graphic.material.getShader( "vertex" ).aliasBuffer( "camera", ext::opengl::sceneArray( uf::graph::getStorage( scene ).scene, uf::renderer::SceneArray::CAMERA ) );
 			graphic.material.textures.emplace_back().aliasTexture( texture );
 			graphic.initialize();
 			graphic.initializeMesh( ::debugLabels );

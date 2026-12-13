@@ -735,7 +735,7 @@ namespace impl {
 			impl::addMaterial( graph, matName, textureID );
 
 			auto& image = storage.images[matName].data;
-			auto& texture = storage.images[matName].handle;
+			storage.images[matName].kind = uf::renderer::TextureKind::CUBE;
 			if ( ext::valve::loadVtf( image, vtfPath ) ) {
 				context.cubemapIDs.emplace_back( storage.materials[matName].indexCubemap = textureID );
 			}
@@ -762,7 +762,7 @@ namespace impl {
 			graph.metadata["cubemaps"].emplace_back( key );
 			graph.metadata["sky"]["image"] = key;
 			storage.images[key].data.loadFromBuffer( pixels, { size, size * 6 }, 8, 4 );
-			storage.images[key].handle.viewType = uf::renderer::enums::Image::VIEW_TYPE_CUBE;
+			storage.images[key].kind = uf::renderer::TextureKind::CUBE;
 		};
 
 		// GMod `painted` is driven by env_skypaint, made as a gradient cube map; curve and sun size are guesses
@@ -1989,8 +1989,7 @@ namespace impl {
 					graph.metadata["cubemaps"].emplace_back( matName );
 					
 					auto& image = storage.images[matName].data;
-					auto& texture = storage.images[matName].handle;
-					texture.viewType = uf::renderer::enums::Image::VIEW_TYPE_CUBE;
+					storage.images[matName].kind = uf::renderer::TextureKind::CUBE;
 					
 					if ( ext::valve::loadVtf( image, vtfPath ) ) {
 						material.indexCubemap = textureID;

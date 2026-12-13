@@ -1,0 +1,61 @@
+#pragma once
+
+// the backend's own: what its files share, kept out of its public header (which much of the engine includes)
+#include <uf/ext/vulkan/vulkan.h>
+#include <uf/utils/renderer/backend.h>
+
+namespace ext {
+	namespace vulkan {
+		// the surface it draws to, from what the window is (surface.cpp)
+		uf::stl::vector<uf::stl::string> UF_API surfaceExtensions( const uf::Window::Native&, bool validation );
+		void UF_API createSurface( VkInstance, const uf::Window::Native&, VkSurfaceKHR& );
+
+		// its uf::renderer::Backend table's entries (backend.cpp-like: vulkan.cpp registers them), declared here so a step that adds one rebuilds only this backend
+		uf::stl::string UF_API describe();
+
+		uf::renderer::TextureId UF_API createTexture( const uf::Image&, const uf::renderer::TextureDesc& );
+		void UF_API updateTexture( uf::renderer::TextureId, const uf::Image& );
+		void UF_API updateTextureRegion( uf::renderer::TextureId, const uf::Image&, const pod::Vector4ui& rect, uint32_t layer );
+		void UF_API destroyTexture( uf::renderer::TextureId );
+		uf::renderer::TextureId UF_API placeholder( uf::renderer::TextureKind );
+		bool UF_API textureOf( uf::renderer::TextureId, ext::vulkan::Texture& alias ); // (an alias of what it is: none, false)
+		VkDescriptorImageInfo UF_API textureInfo( uf::renderer::TextureId, uf::renderer::TextureKind ); // (what a table slot of that kind holds for it: the empty one of its kind if it is not one)
+
+		void UF_API initializeOverlay(); // the Gui's render mode
+		void UF_API overlay( const uf::renderer::Overlay& );
+		void UF_API destroyOverlay();
+		void UF_API worldText( const uf::renderer::WorldText& );
+		void UF_API debug( const uf::renderer::Debug& );
+
+		uf::renderer::ViewId UF_API createView( const uf::renderer::ViewDesc& );
+		void UF_API destroyView( uf::renderer::ViewId );
+		void UF_API tickViews( bool all = false ); // destroys the views given back a tick ago (all: every view, at the end)
+		void UF_API setScale( uf::renderer::ViewId, float );
+		void UF_API setCamera( uf::renderer::ViewId, const uf::renderer::Camera& );
+		void UF_API setSettings( uf::renderer::ViewId, const uf::renderer::ViewSettings& );
+		void UF_API setSky( uf::renderer::ViewId, uf::renderer::TextureId );
+		void UF_API setShadows( uf::renderer::ViewId, const uf::stl::vector<uf::renderer::Shadow>& );
+		void UF_API setScene( uf::renderer::ViewId, uf::renderer::SceneId );
+
+		uf::renderer::SceneId UF_API createScene();
+		void UF_API destroyScene( uf::renderer::SceneId );
+		bool UF_API uploadArray( uf::renderer::SceneId, uf::renderer::SceneArray, const void* data, size_t bytes, const uf::stl::vector<uf::renderer::ByteRange>& changed );
+		void UF_API setImages( uf::renderer::SceneId, const uf::stl::vector<uf::renderer::TextureId>& flat, const uf::stl::vector<uf::renderer::TextureId>& cubes, int32_t sky );
+		bool UF_API sceneImages( uf::renderer::SceneId, uf::stl::vector<uf::renderer::TextureId>& flat, uf::stl::vector<uf::renderer::TextureId>& cubes, int32_t& sky ); // (what its view's table is made of)
+		bool UF_API sceneLive( uf::renderer::SceneId );
+		void UF_API tickScenes( bool all = false ); // frees the ones let go of a tick ago (all: every one, at the end)
+		void UF_API releaseShadows( uf::renderer::ViewId ); // (a view's, when it is given back)
+		void UF_API tickShadows( bool all = false ); // their cameras, after the renderer's tick; destroys the ones let go of a tick ago (all: every one, at the end)
+		bool UF_API isShadowCaster( const ext::vulkan::RenderMode* ); // (its camera is its own: the scene's render is not run for it)
+
+		uf::renderer::MeshId UF_API registerMesh( const uf::Mesh& );
+		bool UF_API updateMesh( uf::renderer::MeshId, const uf::Mesh& );
+		void UF_API updateDraws( uf::renderer::MeshId, const uf::Mesh& );
+		void UF_API destroyMesh( uf::renderer::MeshId );
+		uf::renderer::DrawableId UF_API addDrawable( uf::renderer::SceneId, uf::renderer::MeshId, const uf::renderer::DrawState&, uf::stl::vector<pod::Primitive>* draws );
+		void UF_API removeDrawable( uf::renderer::DrawableId );
+		void UF_API setVisible( uf::renderer::DrawableId, bool );
+		void UF_API drawableGraphics( uf::stl::vector<ext::vulkan::Graphic*>&, bool initialized = true ); // (what the render modes record, with the entities' own graphics)
+		void UF_API tickDrawables( bool all = false ); // binds again what a remade array has, destroys the ones given up a while ago (all: every one, at the end)
+	}
+}

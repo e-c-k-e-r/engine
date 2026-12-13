@@ -6,9 +6,14 @@
 #include <uf/utils/math/vector.h>
 #include <uf/utils/math/matrix.h>
 #include <uf/utils/memory/vector.h>
+#include <uf/utils/memory/string.h>
 #include <cstdint>
 
+namespace uf { struct Mesh; }
+namespace pod { struct Primitive; }
+
 // the renderer the engine talks to: a table its backend fills (as a VFS mount does), which the free functions call through (.agents/RENDERER.md)
+// an entry a backend has not made yet is NULL, and nothing calls it until it has
 namespace uf {
 	namespace renderer {
 		enum class Capture : uint8_t {
@@ -31,9 +36,17 @@ namespace uf {
 			extern UF_API bool resized;
 		}
 
-		// what a backend draws itself, where the engine would otherwise lower it to plain triangles
+		// what a backend can do, where the engine would otherwise do without or lower it itself
 		struct UF_API Caps {
 			bool overlayShapes = false; // the overlay's signed-distance glyphs, their outlines and round boxes
+			bool cubes = false; // cube textures sampled as such (else a cube's faces are six of their own)
+			bool shadows = false; // lights' shadows (setShadows)
+			uint32_t lights = 0; // how many dynamic lights it lights with, 0: none
+			bool rt = false; // ray tracing (the path tracer, ray-traced shadows)
+			bool gi = false; // the GI volume
+			bool post = false; // post passes (bloom, DOF, a scene's own)
+			bool upscale = false; // an upscaler (FSR)
+			bool vr = false;
 		};
 
 		// a texture the backend made from an image, 0: none; its own until destroyed (made again when updated)
@@ -41,6 +54,23 @@ namespace uf {
 		enum class TextureUsage : uint8_t {
 			COLOR,
 			COVERAGE, // glyphs: their coverage in red and alpha (a backend that only modulates draws white with it in alpha)
+		};
+		enum class TextureKind : uint8_t {
+			FLAT,
+			CUBE, // six faces, stacked down the image
+			VOLUME, // `layers` slices, stacked down the image
+			ARRAY, // `layers` of the same size, stacked down the image
+		};
+		enum class TextureFilter : uint8_t { NEAREST, LINEAR };
+		enum class TextureAddress : uint8_t { REPEAT, MIRRORED_REPEAT, CLAMP_TO_EDGE };
+		struct UF_API TextureDesc {
+			TextureKind kind = TextureKind::FLAT;
+			TextureUsage usage = TextureUsage::COLOR;
+			TextureFilter filter = TextureFilter::LINEAR;
+			TextureAddress address = TextureAddress::REPEAT;
+			uint32_t layers = 1; // (a cube's 6)
+			bool srgb = false;
+			bool mips = true;
 		};
 
 		// the 2D layer over everything (the Gui's), a frame's worth
@@ -86,6 +116,100 @@ namespace uf {
 			float width = 1.0f; // the lines', in pixels
 		};
 
+		// what a scene's graph draws from on the GPU: its arrays and images (later its materials, instances and drawables); the renderer's, so it lives as long as the frames that read it
+		// (destroyScene lets it go, the backend frees it when they are done), 0: none
+		typedef uint32_t SceneId;
+		// a scene as it is drawn into the window (its render mode, its camera and settings, its shadows), drawing a SceneId (setScene), 0: none
+		typedef uint32_t ViewId;
+		struct UF_API ViewDesc {
+			float scale = 1.0f; // of the window's size (an upscaler's)
+			uint8_t eyes = 1; // 2: stereo
+			ext::json::Value* metadata = NULL; // the scene's: what a backend reads of its own from it (post passes, ray tracing, GI)
+		};
+		// what an eye sees, in the engine's clip space
+		struct UF_API Eye {
+			pod::Matrix4f view;
+			pod::Matrix4f projection;
+		};
+		struct UF_API Camera {
+			Eye eyes[2];
+			uint8_t count = 1;
+			pod::Matrix4f sky[2]; // each eye's view of the sky (a map's 3D skybox's camera)
+			pod::Vector3f position;
+		};
+		// how a view is shaded, set when it changes
+		struct UF_API ViewSettings {
+			pod::Vector3f ambient = {};
+			float exposure = 1.0f;
+			float gamma = 2.2f;
+			struct {
+				pod::Vector3f color = {};
+				pod::Vector3f offset = {};
+				pod::Vector2f range = {};
+				float stepScale = 0.0f;
+				float densityScale = 0.0f;
+				float densityThreshold = 0.0f;
+				float densityMultiplier = 0.0f;
+				float absorption = 0.0f;
+			} fog;
+			// the water the eye is under: what the whole view is seen through
+			struct {
+				bool under = false;
+				float surface = 0.0f; // its height
+				pod::Vector3f color = {}; // at `end` metres down
+				float end = 0.0f;
+			} water;
+			uint32_t maxShadows = 0;
+			uint32_t shadowSamples = 0;
+			bool lightmaps = true;
+			uint32_t mode = 0; // a shading mode to look at, and its parameters
+			uint32_t scalar = 0;
+			pod::Vector4f parameters = {};
+			uint32_t frame = 0; // frames accumulated since the view last changed (all ones: every pass, as a GI warm-up wants)
+		};
+		// a scene's arrays, laid out as the shaders read them (pod::Camera::Viewports, pod::DrawCommand, pod::Instance, pod::Material, pod::Texture, pod::Light, ...): the camera's is written by the view that draws it
+		enum class SceneArray : uint8_t {
+			CAMERA, TIME, DRAW_COMMANDS, INSTANCES, ADDRESSES, LOD_METADATA, JOINTS, JOINTS_PREVIOUS, OBJECTS, MATERIALS, TEXTURES, LIGHTS,
+			COUNT,
+		};
+		struct UF_API ByteRange {
+			size_t offset = 0;
+			size_t length = 0;
+		};
+		// a light's shadow map, the backend's while the scene gives it (setShadows, each frame: one not given is let go), drawn from its views when it is due and read through the light's entries
+		// in LIGHTS, whose indexMap the backend fills in
+		struct UF_API Shadow {
+			uint64_t owner = 0; // its light (an entity's uid): what it is kept by from one frame to the next
+			uint32_t light = 0; // its first entry in LIGHTS
+			uint32_t count = 0; // its entries there (0: not read this frame)
+			uint32_t typeMap = 0; // how they read it (pod::Light::typeMap): 0 an entry a view, its 2D map; 1 one entry, a point light's 6 views as a cube; 2 one entry, its 6 views' 2D maps
+			pod::Vector2ui size = { 512, 512 };
+			struct { float constant = 0.0f, slope = 0.0f, clamp = 0.0f; } bias; // the rasterizer's depth bias when it is drawn
+			bool due = true; // drawn this frame
+			uf::stl::vector<Eye> views; // a spot's 1, a point's 6, a sun's cascades
+		};
+		// what a drawable is drawn with: a mesh the backend was given, its draws' state
+		typedef uint32_t MeshId;
+		typedef uint32_t DrawableId;
+		enum class Cull : uint8_t { NONE, BACK, FRONT, BOTH };
+		struct UF_API DrawState {
+			Cull cull = Cull::BACK;
+			bool clockwise = true; // its front faces wind clockwise
+			bool sky = false; // a map's sky geometry: drawn behind everything
+			bool forward = false; // blended: the forward pass
+			bool giStatic = false; // part of the static GI volume
+			bool skinned = false;
+			bool instanced = false;
+			bool baking = false; // drawn into baked lightmaps too
+			// its shaders as the engine resolved them (a graph's metadata, an entity's): a backend maps them to its own (Vulkan's shaders, GL's CPU modules); empty: its default
+			uf::stl::string vertex = "";
+			uf::stl::string fragment = "";
+			uf::stl::string geometry = "";
+			uf::stl::string depth = ""; // (its shadow maps' fragment)
+			uf::stl::string culling = ""; // (compute)
+			uf::stl::string skinning = ""; // (compute)
+		};
+
 		struct UF_API Backend {
 			const char* name = ""; // also the key of its settings under engine.ext
 			void (*configure)( ext::json::Value& ) = NULL; // reads its own settings, before initialize
@@ -96,14 +220,45 @@ namespace uf {
 			void (*flush)() = NULL; // waits out the transient command buffers in flight
 			void (*destroy)() = NULL;
 			uf::Image (*screenshot)( Capture ) = NULL; // empty when nothing capturable is drawn
+			uf::stl::string (*describe)() = NULL; // its passes and state, for the console
 			Caps caps = {};
 
-			TextureId (*createTexture)( const uf::Image&, TextureUsage ) = NULL;
-			void (*updateTexture)( TextureId, const uf::Image& ) = NULL;
+			// textures
+			TextureId (*createTexture)( const uf::Image&, const TextureDesc& ) = NULL;
+			void (*updateTexture)( TextureId, const uf::Image& ) = NULL; // all of it, made again
+			void (*updateTextureRegion)( TextureId, const uf::Image&, const pod::Vector4ui& rect, uint32_t layer ) = NULL; // the image into the rect (x, y, w, h) of a layer (a cube's face)
 			void (*destroyTexture)( TextureId ) = NULL; // when the frames in flight are done with it
-			void (*overlay)( const Overlay& ) = NULL; // each frame, nothing to draw included
-			void (*worldText)( const WorldText& ) = NULL; // each frame, nothing to draw included
-			void (*debug)( const Debug& ) = NULL; // each frame, nothing to draw included
+			TextureId (*placeholder)( TextureKind ) = NULL; // what is drawn for a texture that is not there (its own: not destroyed)
+
+			// a frame's immediate drawing, each frame, nothing to draw included
+			void (*overlay)( const Overlay& ) = NULL;
+			void (*worldText)( const WorldText& ) = NULL;
+			void (*debug)( const Debug& ) = NULL;
+
+			// views
+			ViewId (*createView)( const ViewDesc& ) = NULL;
+			void (*destroyView)( ViewId ) = NULL;
+			void (*setScale)( ViewId, float ) = NULL;
+			void (*setCamera)( ViewId, const Camera& ) = NULL; // each frame
+			void (*setSettings)( ViewId, const ViewSettings& ) = NULL;
+			void (*setSky)( ViewId, TextureId ) = NULL; // a cube
+			void (*setShadows)( ViewId, const uf::stl::vector<Shadow>& ) = NULL; // each frame
+			void (*setScene)( ViewId, SceneId ) = NULL; // what it draws
+
+			// scenes
+			SceneId (*createScene)() = NULL;
+			void (*destroyScene)( SceneId ) = NULL;
+			bool (*uploadArray)( SceneId, SceneArray, const void* data, size_t bytes, const uf::stl::vector<ByteRange>& changed ) = NULL; // changed empty: all of it; true: made again (bigger), what is bound to it is bound again
+			void (*setImages)( SceneId, const uf::stl::vector<TextureId>& flat, const uf::stl::vector<TextureId>& cubes, int32_t sky ) = NULL; // the order pod::Texture::index counts in; sky: its place among the cubes, -1 the view's own
+
+			// meshes and what draws them
+			MeshId (*registerMesh)( const uf::Mesh& ) = NULL; // kept by reference: the engine's, alive and as it was given until updateMesh or destroyMesh (GL draws from its arrays)
+			bool (*updateMesh)( MeshId, const uf::Mesh& ) = NULL; // its buffers again, for each drawable of it: true when their draws are recorded again
+			void (*updateDraws)( MeshId, const uf::Mesh& ) = NULL; // its draw commands only (what instances they draw changed)
+			void (*destroyMesh)( MeshId ) = NULL; // when the frames in flight are done with it
+			DrawableId (*addDrawable)( SceneId, MeshId, const DrawState&, uf::stl::vector<pod::Primitive>* draws ) = NULL; // writes each draw's device addresses into its draws (the scene's ADDRESSES rows)
+			void (*removeDrawable)( DrawableId ) = NULL; // freed when the frames in flight are done with it
+			void (*setVisible)( DrawableId, bool ) = NULL;
 		};
 
 		extern UF_API const Backend* backend; // the one in use: the first registered
@@ -117,12 +272,40 @@ namespace uf {
 		inline void flush() { backend->flush(); }
 		inline void destroy() { backend->destroy(); }
 		inline uf::Image screenshot( Capture capture = Capture::SCENE ) { return backend->screenshot( capture ); }
+		inline uf::stl::string describe() { return backend->describe ? backend->describe() : uf::stl::string(); }
 		inline const Caps& caps() { return backend->caps; }
-		inline TextureId createTexture( const uf::Image& image, TextureUsage usage = TextureUsage::COLOR ) { return backend->createTexture( image, usage ); }
+
+		inline TextureId createTexture( const uf::Image& image, const TextureDesc& desc ) { return backend->createTexture( image, desc ); }
+		inline TextureId createTexture( const uf::Image& image, TextureUsage usage = TextureUsage::COLOR ) { TextureDesc desc; desc.usage = usage; return backend->createTexture( image, desc ); }
 		inline void updateTexture( TextureId texture, const uf::Image& image ) { backend->updateTexture( texture, image ); }
+		inline void updateTextureRegion( TextureId texture, const uf::Image& image, const pod::Vector4ui& rect, uint32_t layer = 0 ) { backend->updateTextureRegion( texture, image, rect, layer ); }
 		inline void destroyTexture( TextureId texture ) { if ( texture ) backend->destroyTexture( texture ); }
+		inline TextureId placeholder( TextureKind kind = TextureKind::FLAT ) { return backend->placeholder( kind ); }
+
 		inline void overlay( const Overlay& frame ) { backend->overlay( frame ); }
 		inline void worldText( const WorldText& frame ) { backend->worldText( frame ); }
 		inline void debug( const Debug& frame ) { backend->debug( frame ); }
+
+		inline ViewId createView( const ViewDesc& desc ) { return backend->createView( desc ); }
+		inline void destroyView( ViewId view ) { if ( view ) backend->destroyView( view ); }
+		inline void setScale( ViewId view, float scale ) { backend->setScale( view, scale ); }
+		inline void setCamera( ViewId view, const Camera& camera ) { backend->setCamera( view, camera ); }
+		inline void setSettings( ViewId view, const ViewSettings& settings ) { backend->setSettings( view, settings ); }
+		inline void setSky( ViewId view, TextureId cube ) { backend->setSky( view, cube ); }
+		inline void setShadows( ViewId view, const uf::stl::vector<Shadow>& shadows ) { backend->setShadows( view, shadows ); }
+		inline void setScene( ViewId view, SceneId scene ) { backend->setScene( view, scene ); }
+
+		inline SceneId createScene() { return backend->createScene(); }
+		inline void destroyScene( SceneId scene ) { if ( scene ) backend->destroyScene( scene ); }
+		inline bool uploadArray( SceneId scene, SceneArray array, const void* data, size_t bytes, const uf::stl::vector<ByteRange>& changed = {} ) { return scene && backend->uploadArray( scene, array, data, bytes, changed ); }
+		inline void setImages( SceneId scene, const uf::stl::vector<TextureId>& flat, const uf::stl::vector<TextureId>& cubes, int32_t sky = -1 ) { backend->setImages( scene, flat, cubes, sky ); }
+
+		inline MeshId registerMesh( const uf::Mesh& mesh ) { return backend->registerMesh( mesh ); }
+		inline bool updateMesh( MeshId id, const uf::Mesh& mesh ) { return backend->updateMesh( id, mesh ); }
+		inline void updateDraws( MeshId id, const uf::Mesh& mesh ) { backend->updateDraws( id, mesh ); }
+		inline void destroyMesh( MeshId id ) { if ( id ) backend->destroyMesh( id ); }
+		inline DrawableId addDrawable( SceneId scene, MeshId mesh, const DrawState& state, uf::stl::vector<pod::Primitive>* draws = NULL ) { return backend->addDrawable( scene, mesh, state, draws ); }
+		inline void removeDrawable( DrawableId drawable ) { if ( drawable ) backend->removeDrawable( drawable ); }
+		inline void setVisible( DrawableId drawable, bool visible ) { backend->setVisible( drawable, visible ); }
 	}
 }

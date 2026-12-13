@@ -1,3 +1,4 @@
+#include <uf/engine/scene/view.h>
 #include <uf/engine/scene/awake.h>
 #include <uf/utils/time/time.h>
 #include <uf/engine/scene/scene.h>
@@ -87,24 +88,6 @@ namespace {
 #endif
 
 uf::Entity& uf::Scene::getController() {
-#if !UF_SCENE_GLOBAL_GRAPH
-	auto& metadata = this->getComponent<uf::SceneBehavior::Metadata>();
-#endif
-	// a render target's camera looks from itself, even while editing
-	auto currentRenderMode = uf::renderer::getCurrentRenderMode();
-	if ( currentRenderMode && currentRenderMode->getName().rfind("RT:", 0) == 0 ) {
-		std::lock_guard<std::mutex> lock( controllerCacheMutex );
-		auto& cache = metadata.cache.controllers;
-		auto& name = currentRenderMode->getName();
-		if ( auto it = cache.find(name); it != cache.end() && uf::Entity::alive( it->second.first, it->second.second ) ) {
-			return *(it->second.first);
-		}
-		auto uid = std::stoi(name.substr(3));
-		if ( auto controller = this->findByUid(uid); controller && controller->isValid() ) {
-			cache[name] = { controller, controller->getUid() };
-			return *controller;
-		}
-	}
 	if ( auto* camera = uf::editor::camera() ) return *camera;
 	return this->getPlayer();
 }
@@ -283,8 +266,12 @@ uf::Scene& uf::scene::loadScene( const uf::stl::string& name, const uf::Serializ
 void uf::scene::unloadScene() {
 	uf::Scene* current = uf::scene::scenes.back();
 	current->queueDeletion();
-	// its render mode is not drawn from now (it is destroyed when the scene is freed, a frame on): the next scene makes its own, and finds none
-	if ( current->hasComponent<uf::renderer::DeferredRenderMode>() ) uf::renderer::unregisterRenderMode( &current->getComponent<uf::renderer::DeferredRenderMode>() );
+	// its view is not drawn from now (the renderer destroys it a frame on): the next scene makes its own, and finds none
+	if ( current->hasComponent<pod::SceneView>() ) {
+		auto& view = current->getComponent<pod::SceneView>();
+		uf::renderer::destroyView( view.id );
+		view.id = 0;
+	}
 
 	{
 		auto& metadataScene = current->getComponent<uf::SceneBehavior::Metadata>();
@@ -431,7 +418,6 @@ void uf::scene::render() {
 	auto& scene = uf::scene::getCurrentScene();
 	auto graph = scene.getGraph();
 	{ UF_PROFILE_ZONE("scene render"); auto cache = graphCache.snapshot(); for ( auto entity : std::views::reverse( cache->render ) ) entity->render(); }
-	{ UF_PROFILE_ZONE("graph render"); uf::graph::render(); }
 }
 void uf::scene::destroy() {
 	while ( !scenes.empty() ) unloadScene();

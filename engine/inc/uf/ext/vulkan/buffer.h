@@ -23,7 +23,7 @@ namespace ext {
 			mutable size_t address = {};
 			mutable bool written = false; // could technically be deduced with the address being set
 			int32_t count = 1;
-			bool staged = false;
+			bool staged = VK_DEFAULT_STAGE_BUFFERS; // (initialize( device, ... ) sets it too: one made without it is staged all the same)
 			bool aliased = false;
 
 			VkBufferUsageFlags usage = 0;

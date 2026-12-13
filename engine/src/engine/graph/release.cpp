@@ -143,7 +143,11 @@ bool uf::graph::release( pod::Graph& graph ) {
 		giveBack( storage.samplers, graph.samplers );
 		giveBack( storage.skins, graph.skins );
 		giveBack( storage.animations, graph.animations );
-		giveBack( storage.meshes, graph.meshes, [&]( const uf::stl::string& name, uf::Mesh& mesh ) { mesh.destroy(); storage.bvhs.erase( name ); return uf::Mesh{}; } );
+		giveBack( storage.meshes, graph.meshes, [&]( const uf::stl::string& name, uf::Mesh& mesh ) {
+			auto& meshIds = graphdetail::layoutOf( storage ).meshIds;
+			if ( auto id = meshIds.find( name ); id != meshIds.end() ) { uf::renderer::destroyMesh( id->second ); meshIds.erase( id ); } // (its drawables went with their entities)
+			mesh.destroy(); storage.bvhs.erase( name ); return uf::Mesh{};
+		} );
 		giveBack( storage.primitives, graph.primitives );
 		for ( auto& name : graph.primitives ) {
 			auto found = storage.instances.map.find( name );
@@ -151,15 +155,10 @@ bool uf::graph::release( pod::Graph& graph ) {
 		}
 		// a removed image leaves the empty texture of its kind, so later slots keep their place
 		giveBack( storage.images, graph.images, [&]( const uf::stl::string&, pod::ImageTexture& image ) {
-			const auto viewType = image.handle.viewType;
-			image.handle.destroy();
+			uf::renderer::destroyTexture( image.texture );
 			image.data.clear();
 			pod::ImageTexture hole;
-		#if UF_USE_VULKAN
-			if ( viewType == uf::renderer::enums::Image::VIEW_TYPE_CUBE ) hole.handle.aliasTexture( uf::renderer::TextureCube::empty );
-			else
-		#endif
-				hole.handle.aliasTexture( uf::renderer::Texture2D::empty );
+			hole.kind = image.kind;
 			return hole;
 		} );
 		size_t layered = 0;

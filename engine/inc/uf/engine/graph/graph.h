@@ -26,6 +26,12 @@
 namespace graphdetail { struct Layout; }
 
 namespace pod {
+	// what a node entity of a graph is drawn as: the renderer's (its graphic, pipelines and sets are the backend's), made by the graph and let go with it
+	struct UF_API Drawable {
+		uf::renderer::DrawableId id = 0;
+		uf::renderer::MeshId mesh = 0;
+	};
+
 	struct UF_API Graph {
 		uf::stl::string name = "";
 		uf::Serializer metadata;
@@ -126,6 +132,8 @@ namespace pod {
 				SCENE,
 				GLOBAL,
 			};
+
+			uf::renderer::SceneId scene = 0; // what it is on the GPU: the renderer's (uf::graph::initialize makes it, destroy lets it go)
 
 			uf::stl::KeyMap<uf::stl::vector<pod::Primitive>> primitives;
 			uf::stl::KeyMap<uf::stl::vector<pod::Instance>> instances;
@@ -305,7 +313,8 @@ namespace uf {
 		const pod::Graph::Storage& UF_API getStorage( const uf::Object& );
 
 	//	void UF_API process( uf::Object& entity );
-		void UF_API initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& );
+		// a node's drawable (pod::Drawable): the renderer's, made of its mesh (registered once per key) and its draws (their device addresses are written into them)
+		void UF_API initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>&, const uf::stl::string& key );
 		void UF_API process( pod::Graph& graph );
 		void UF_API process( pod::Graph& graph, int32_t, uf::Object& parent );
 		void UF_API reload( pod::Graph& );

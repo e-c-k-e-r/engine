@@ -2,6 +2,7 @@
 
 #include <uf/ext/opengl/ogl.h>
 #include <uf/ext/opengl/opengl.h>
+#include "backend.h"
 #include <uf/ext/opengl/rendermode.h>
 #include <uf/ext/opengl/initializers.h>
 #include <uf/ext/opengl/graphic.h>
@@ -73,6 +74,7 @@ void ext::opengl::RenderMode::createCommandBuffers() {
 			graphics.emplace_back(&graphic);
 		}
 	}
+	ext::opengl::drawableGraphics( graphics ); // (the graph's, the backend's)
 
 	this->synchronize();
 //	bindPipelines( graphics );
@@ -115,6 +117,7 @@ void ext::opengl::RenderMode::bindPipelines() {
 		if ( !graphic.initialized || !graphic.process ) continue;
 		graphics.emplace_back(&graphic);
 	}
+	ext::opengl::drawableGraphics( graphics );
 
 	this->synchronize();
 	this->bindPipelines( graphics );

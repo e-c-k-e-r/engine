@@ -17,8 +17,8 @@
 using namespace graphdetail;
 
 graphdetail::Layout::~Layout() {
-	for ( auto& buried : graveyard ) uf::pointeredUserdata::destroy( uf::component::memoryPool, buried.graphic );
-	graveyard.clear();
+	for ( auto& [ key, id ] : meshIds ) uf::renderer::destroyMesh( id );
+	meshIds.clear();
 }
 
 namespace {
@@ -118,15 +118,19 @@ bool uf::graph::evictMesh( pod::Graph& graph, int32_t meshID ) {
 	const auto& key = graph.meshes[meshID];
 	auto& mesh = storage.meshes.map[key];
 
-	// frames in flight may use the graphics, so they aren't destroyed yet; a detached one is in no new command buffer
+	// its drawables are let go (the renderer keeps them until the frames that may use them are done), and its renderer mesh with them: made again when it is asked for
 	size_t graphics = 0;
 	auto rows = storage.instances.map.find( graph.primitives[meshID] );
 	if ( rows != storage.instances.map.end() ) for ( auto& row : rows->second ) {
 		auto entityIt = storage.entities.map.find( keyedID( row.objectID ) );
-		if ( entityIt == storage.entities.map.end() || !entityIt->second || !entityIt->second->hasComponent<uf::renderer::Graphic>() ) continue;
-		layout.graveyard.push_back( Layout::Buried{ (uint64_t) uf::time::frame, entityIt->second->detachComponent<uf::renderer::Graphic>() } );
+		if ( entityIt == storage.entities.map.end() || !entityIt->second || !entityIt->second->hasComponent<pod::Drawable>() ) continue;
+		auto& drawable = entityIt->second->getComponent<pod::Drawable>();
+		if ( !drawable.id ) continue;
+		uf::renderer::removeDrawable( drawable.id );
+		drawable = {};
 		++graphics;
 	}
+	if ( auto id = layout.meshIds.find( key ); id != layout.meshIds.end() ) { uf::renderer::destroyMesh( id->second ); layout.meshIds.erase( id ); }
 	dataBuffers( mesh, [&]( size_t buffer ) { mesh.buffers[buffer].clear(); mesh.buffers[buffer].shrink_to_fit(); } );
 	mesh.updateDescriptor();
 
@@ -171,9 +175,9 @@ uf::graph::TextureSlots uf::graph::textureSlots( pod::Graph::Storage& storage ) 
 	for ( auto& key : storage.images.keys ) {
 		auto found = storage.images.map.find( key );
 		if ( found == storage.images.map.end() ) continue;
-		const auto type = found->second.handle.viewType;
-		if ( type == uf::renderer::enums::Image::VIEW_TYPE_CUBE ) slots.cube.emplace_back( key );
-		else if ( type == uf::renderer::enums::Image::VIEW_TYPE_2D ) slots.flat.emplace_back( key );
+		const auto kind = found->second.kind;
+		if ( kind == uf::renderer::TextureKind::CUBE ) slots.cube.emplace_back( key );
+		else if ( kind == uf::renderer::TextureKind::FLAT ) slots.flat.emplace_back( key );
 	}
 	return slots;
 }
@@ -207,19 +211,6 @@ void graphdetail::meshArrived( pod::Graph& graph, int32_t meshID ) {
 		if ( layout.wanted.erase( row.objectID ) > 0 ) layout.hidden.erase( row.objectID );
 	}
 	uf::graph::touch( storage, graph.primitives[meshID] );
-}
-
-void graphdetail::sweepGraveyard( pod::Graph::Storage& storage, bool all ) {
-	if ( !storage.drawLayout.layout ) return;
-	auto& layout = *storage.drawLayout.layout;
-	if ( layout.graveyard.empty() ) return;
-	const uint64_t now = uf::time::frame;
-	size_t kept = 0;
-	for ( auto& buried : layout.graveyard ) {
-		if ( !all && now < buried.frame + uf::graph::graveyardFrames ) { layout.graveyard[kept++] = buried; continue; }
-		uf::pointeredUserdata::destroy( uf::component::memoryPool, buried.graphic );
-	}
-	layout.graveyard.resize( kept );
 }
 
 namespace {

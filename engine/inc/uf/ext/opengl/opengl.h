@@ -9,6 +9,7 @@
 
 #include <uf/engine/scene/scene.h>
 
+namespace uf { namespace renderer { typedef uint32_t SceneId; enum class SceneArray : uint8_t; } } // (uf/utils/renderer/backend.h's)
 namespace ext {
 	namespace opengl {
 		namespace settings {
@@ -97,6 +98,8 @@ namespace ext {
 		void UF_API removeRenderMode( RenderMode*, bool = true );
 		// out of what is drawn and found by name, not destroyed: one freed later (an unloaded scene's: the GC frees it a frame on, after the next scene's is made)
 		void UF_API unregisterRenderMode( RenderMode* );
+		// a renderer scene's array (uf::renderer::uploadArray), which the engine's graph graphics alias until they are the backend's (.agents/RENDERER.md 3.6c)
+		Buffer& UF_API sceneArray( uf::renderer::SceneId, uf::renderer::SceneArray );
 		RenderMode* UF_API getCurrentRenderMode();
 		RenderMode* UF_API getCurrentRenderMode( uf::thread::id_t );
 		void UF_API setCurrentRenderMode( RenderMode* renderMode );
@@ -110,16 +113,6 @@ namespace ext {
 		uf::stl::string UF_API allocatorStats();
 		// a frame, drawn and swapped in now (the scene and the GUI share the one framebuffer); empty on GLdc
 		uf::Image UF_API screenshot();
-
-		// textures the engine asks for by id, and the 2D layer over everything (immediate.cpp)
-		uf::renderer::TextureId UF_API createTexture( const uf::Image&, uf::renderer::TextureUsage );
-		void UF_API updateTexture( uf::renderer::TextureId, const uf::Image& );
-		void UF_API destroyTexture( uf::renderer::TextureId );
-		void UF_API initializeOverlay(); // the Gui's render mode
-		void UF_API overlay( const uf::renderer::Overlay& );
-		void UF_API worldText( const uf::renderer::WorldText& );
-		void UF_API debug( const uf::renderer::Debug& );
-		void UF_API destroyOverlay();
 
 		ext::opengl::enums::Format::type_t UF_API formatFromString( const uf::stl::string& );
 

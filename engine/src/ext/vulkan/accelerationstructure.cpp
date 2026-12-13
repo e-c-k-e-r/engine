@@ -47,13 +47,10 @@ void ext::vulkan::Graphic::initializeTopAccelerationStructure( size_t capacity )
 			index = this->metadata.buffers[name];
 			device.retire( VK_NULL_HANDLE, &this->buffers[index] );
 			this->buffers[index].alignment = alignment;
-			this->buffers[index].staged = false;
 			this->buffers[index].initialize( NULL, size, usage );
 		} else {
 			this->requestedAlignment = alignment;
-			this->staged = false;
 			index = this->initializeBuffer( NULL, size, usage );
-			this->staged = true;
 			this->requestedAlignment = 0;
 			this->metadata.buffers[name] = index;
 		}
