@@ -101,6 +101,13 @@ namespace {
 	uf::renderer::TextureId debugBound = 0;
 }
 
+// what GL draws of an image: a lightmap's RGBE as colour (fixed function does not decode it), the image itself otherwise
+static const uf::Image& drawnOf( const uf::renderer::TextureDesc& desc, const uf::Image& image, uf::Image& converted ) {
+	if ( !desc.rgbe ) return image;
+	converted = image;
+	uf::image::decodeRGBE( converted );
+	return converted;
+}
 uf::renderer::TextureId ext::opengl::createTexture( const uf::Image& image, const uf::renderer::TextureDesc& desc ) {
 	std::lock_guard<std::mutex> lock( ::texturesMutex );
 	uf::renderer::TextureId id;
@@ -108,7 +115,8 @@ uf::renderer::TextureId ext::opengl::createTexture( const uf::Image& image, cons
 	else { id = (uf::renderer::TextureId) ::textures.size(); ::textures.emplace_back(); }
 	auto& entry = ::textures[id];
 	entry.desc = desc;
-	::load( entry, image );
+	uf::Image converted;
+	::load( entry, ::drawnOf( desc, image, converted ) );
 	entry.live = true;
 	return id;
 }
@@ -131,14 +139,16 @@ void ext::opengl::updateTexture( uf::renderer::TextureId id, const uf::Image& im
 	std::lock_guard<std::mutex> lock( ::texturesMutex );
 	if ( !::valid( id ) ) return;
 	auto& entry = ::textures[id];
+	uf::Image converted;
+	const auto& drawn = ::drawnOf( entry.desc, image, converted );
 	// the same size and kind: in place, as what is bound to it (a graph's graphics) keeps its name
-	const auto size = image.getDimensions();
+	const auto size = drawn.getDimensions();
 	if ( entry.layers.empty() && entry.desc.usage == uf::renderer::TextureUsage::COLOR && entry.texture.generated() && entry.texture.width == size.x && entry.texture.height == size.y ) {
-		auto& pixels = const_cast<uf::Image&>( image );
+		auto& pixels = const_cast<uf::Image&>( drawn );
 		return entry.texture.update( pixels );
 	}
 	::unload( entry ); // (the frame's draws are recorded again before they run)
-	::load( entry, image );
+	::load( entry, drawn );
 }
 void ext::opengl::destroyTexture( uf::renderer::TextureId id ) {
 	std::lock_guard<std::mutex> lock( ::texturesMutex );

@@ -33,7 +33,7 @@
 		uf::unitTests::tests[#name] = { true, 0, {}, TOKEN_PASTE(UNIT_TEST_, name) };\
 	});\
 
-// one that runs only when `condition` holds as the tests run (what the renderer in use can do), skipped otherwise
+// one that runs only when `condition` holds as the tests run (what the renderer in use can do, data that is there), skipped otherwise
 #define TEST_WHEN(name, condition, ...) \
 	void TOKEN_PASTE(UNIT_TEST_, name)(){\
 		__VA_ARGS__;\

@@ -52,7 +52,6 @@ namespace uf {
 			bool bake = false; // lightmap baking (bake)
 			// what the engine does for it
 			bool motion = false; // last frame's joints (JOINTS_PREVIOUS): what moved, and how
-			bool rgbe = false; // decodes RGBE lightmaps itself (else they are made linear when loaded)
 			bool regions = false; // updateTextureRegion (else a texture is updated whole)
 			bool streams = false; // a graph's "stream": "auto" streams it
 			bool minified = false; // a graph's minified meshes are preferred
@@ -81,6 +80,7 @@ namespace uf {
 			uint32_t layers = 1; // (a cube's 6)
 			bool srgb = false;
 			bool mips = true;
+			bool rgbe = false; // its pixels are RGBE (a lightmap): a backend that does not decode it as it draws converts its own copy
 		};
 
 		// the 2D layer over everything (the Gui's), a frame's worth

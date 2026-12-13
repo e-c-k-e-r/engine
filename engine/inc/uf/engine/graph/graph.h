@@ -348,6 +348,8 @@ namespace uf {
 		void UF_API render( pod::Graph::Storage& );
 		void UF_API destroy( uf::Object&, bool soft = false );
 		void UF_API destroy( pod::Graph::Storage&, bool soft = false );
+		// every image that has its pixels, uploaded again as it was described (`desc`): after a restart, when the renderer's textures are gone with it (one still held is not given back); how many
+		size_t UF_API reupload( pod::Graph::Storage& );
 
 		void UF_API aggregate();
 		void UF_API aggregate( uf::Object&, pod::Graph::Storage& );

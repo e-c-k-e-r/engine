@@ -164,13 +164,14 @@ namespace {
 
 	// images as they are: a texture each, made the first time one is drawn; those of a frame are the overlay's after the glyphs, a slot each (Vulkan's shader's IMAGES)
 	constexpr size_t IMAGE_SLOTS = 256; // (a spawn menu's icons: the array is partially bound, as every pipeline's)
-	struct Picture { uf::renderer::TextureId texture = 0; pod::Vector2f size = {}; bool tried = false; };
+	struct Picture { uf::renderer::TextureId texture = 0; pod::Vector2f size = {}; bool tried = false; uf::Image given; }; // given: its pixels when they were handed over, not a file's (what it is made again from)
 	uf::stl::unordered_map<uf::stl::string, Picture> pictures;
 	uf::stl::vector<uf::stl::string> framed; // this frame's, slot = index + 1
 	Picture* picture( const uf::stl::string& filename ) {
 		if ( filename.empty() ) return NULL;
 		auto& p = ::pictures[filename];
-		if ( !p.tried ) {
+		if ( !p.texture && !p.given.getPixels().empty() ) p.texture = uf::renderer::createTexture( p.given );
+		else if ( !p.tried ) {
 			p.tried = true;
 			uf::Image image;
 			if ( image.open( uf::io::resolveURI( filename ), false ) ) {
@@ -369,10 +370,9 @@ pod::Vector2f uf::gui::imageSize( const uf::stl::string& filename ) {
 void uf::gui::image( const uf::stl::string& name, const uint8_t* rgba, const pod::Vector2ui& size ) {
 	if ( name.empty() || !rgba || size.x == 0 || size.y == 0 ) return;
 	auto& p = ::pictures[name];
-	uf::Image image;
-	image.loadFromBuffer( rgba, size, 8, 4 );
-	if ( p.texture ) uf::renderer::updateTexture( p.texture, image ); // (a frame in flight keeps the one it draws)
-	else p.texture = uf::renderer::createTexture( image );
+	p.given.loadFromBuffer( rgba, size, 8, 4 );
+	if ( p.texture ) uf::renderer::updateTexture( p.texture, p.given ); // (a frame in flight keeps the one it draws)
+	else p.texture = uf::renderer::createTexture( p.given );
 	p.size = { (float) size.x, (float) size.y };
 	p.tried = true;
 }

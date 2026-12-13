@@ -62,6 +62,25 @@ void uf::graph::destroy( uf::Object& object, bool soft ) {
 	auto& storage = uf::graph::getStorage( object );
 	return uf::graph::destroy( storage, soft );
 }
+uf::Image graphdetail::halvedTimes( const uf::Image& image, int times ) {
+	uf::Image out;
+	static_cast<pod::Image&>( out ) = image;
+	for ( int i = 0; i < times; ++i ) static_cast<pod::Image&>( out ) = uf::image::halve( out );
+	return out;
+}
+size_t uf::graph::reupload( pod::Graph::Storage& storage ) {
+	size_t made = 0;
+	for ( auto& key : storage.images.keys ) {
+		auto& entry = storage.images.map[key];
+		entry.texture = 0; // (the renderer's, gone with it)
+		const auto& image = entry.data;
+		if ( image.getPixels().empty() || image.size.x == 0 || image.size.y == 0 ) { entry.detail = 0; continue; } // (streamed in again, or the empty one of its kind until then)
+		entry.desc.kind = entry.kind;
+		entry.texture = uf::renderer::createTexture( entry.detail > 0 ? graphdetail::halvedTimes( image, entry.detail ) : image, entry.desc ); // (at the detail it was streamed at)
+		++made;
+	}
+	return made;
+}
 void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 	forgetPending( storage );
 	storage.drawLayout.layout.reset();

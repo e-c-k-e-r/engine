@@ -47,12 +47,6 @@ namespace {
 		while ( level > 0 && ( std::min( image.size.x, image.size.y ) >> level ) < 8 ) --level;
 		return level;
 	}
-	uf::Image halvedTimes( const uf::Image& image, int times ) {
-		uf::Image out;
-		static_cast<pod::Image&>( out ) = image;
-		for ( int i = 0; i < times; ++i ) static_cast<pod::Image&>( out ) = uf::image::halve( out );
-		return out;
-	}
 }
 
 void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
@@ -307,25 +301,6 @@ void uf::graph::reload( pod::Graph& graph ) {
 		int detail = 0;
 	};
 
-	auto describeTexture = [&]( const pod::ImageTexture& entry, const uf::stl::string& key, const graphdetail::TextureDescriptor& descriptor ) {
-			uf::renderer::TextureDesc desc;
-			auto& tag = graphMetadataJson["tags"][key];
-			if ( !ext::json::isObject( tag ) ) {
-				tag["renderer"] = graphMetadataJson["renderer"];
-			}
-
-			if ( tag["renderer"]["filter"].is<uf::stl::string>() ) {
-				auto mode = uf::string::lowercase( tag["renderer"]["filter"].as<uf::stl::string>("linear") );
-				if ( mode == "nearest" ) {
-					desc.filter = uf::renderer::TextureFilter::NEAREST;
-				}
-			}
-
-			desc.kind = entry.kind;
-			desc.layers = descriptor.layers;
-			desc.srgb = descriptor.srgb;
-			return desc;
-	};
 
 	const int32_t loadBudget = graph.settings.stream.texturesPerReload;
 	int32_t startedLoads = 0, detailsMade = 0;
@@ -347,7 +322,8 @@ void uf::graph::reload( pod::Graph& graph ) {
 			size_t readLen = imgStream.buffer.length > 0 ? imgStream.buffer.length : uf::io::size(imgStream.buffer.filename);
 			if ( readLen <= 0 ) continue;
 
-			ctx->desc = describeTexture( entry, key, descriptor );
+			ctx->desc = entry.desc; // (decided at process: a cube's srgb as process has it, where this pass had it linear)
+			ctx->desc.kind = entry.kind;
 			ctx->key = key;
 			ctx->detail = target;
 			ctx->formatHint = uf::io::extension(image.getFilename());
@@ -360,9 +336,6 @@ void uf::graph::reload( pod::Graph& graph ) {
 				auto key = ctx->key;
 
 				uf::image::open( ctx->image, buffer, ctx->formatHint, false );
-			#if !UF_ENV_DREAMCAST
-				if ( !uf::renderer::caps().rgbe && key.starts_with("lightmap") ) convertLightmap( ctx->image );
-			#endif
 
 				uf::thread::queue( uf::thread::mainThreadName, [ctx, &graph, arrived]() mutable {
 					arrived();

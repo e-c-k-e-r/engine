@@ -433,6 +433,7 @@ size_t uf::graph::releaseReplacedImages( pod::Graph::Storage& target, pod::Graph
 		const auto& is = incoming.data;
 		if ( !incoming.texture && !is.getPixels().empty() && was.getDimensions() == is.getDimensions() && was.getChannels() == is.getChannels() && was.getBpp() == is.getBpp() && was.getPixels().size() == is.getPixels().size() && std::memcmp( was.getPixels().data(), is.getPixels().data(), is.getPixels().size() ) == 0 ) {
 			incoming.texture = previous;
+			incoming.kind = found->second.kind; incoming.desc = found->second.desc; // (how it was uploaded: the incoming one replaces it and is not processed, it has a texture)
 			if ( shared ) ++*shared;
 			continue;
 		}

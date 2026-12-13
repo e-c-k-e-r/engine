@@ -1,4 +1,5 @@
 #if UF_USE_LGS
+#include <uf/engine/asset/asset.h>
 #include "mis_internal.h"
 #include <uf/utils/singletons/pre_main.h>
 
@@ -383,6 +384,91 @@ namespace impl {
 	}
 }
 
+namespace {
+	std::mutex darkGameMutex;
+	std::weak_ptr<impl::DarkGame> darkGameKept;
+	// a mission's: its game, and its texture families (read alone as `mission.mis#texture/<name>`)
+	struct DarkMission {
+		std::shared_ptr<impl::DarkGame> game;
+		uf::stl::vector<uf::stl::string> families;
+	};
+	std::mutex missionsMutex;
+	uf::stl::unordered_map<uf::stl::string, std::weak_ptr<DarkMission>> missions;
+}
+std::shared_ptr<impl::DarkGame> impl::darkGame() {
+	std::lock_guard<std::mutex> lock( ::darkGameMutex );
+	if ( auto shared = ::darkGameKept.lock() ) return shared;
+	auto game = std::make_shared<impl::DarkGame>();
+	// (a mount's handle is copied into the game's; the one returned is let go without unmounting)
+	const auto keep = []( uf::vfs::Mount& into, uf::vfs::Mount made ) { into = made; made.temp = false; };
+	keep( game->fam, uf::vfs::mount(ext::zlib::createZipMount("FAM://", "game://Data/res/FAM.CRF", 1000), true) );
+	keep( game->msh, uf::vfs::mount(ext::zlib::createZipMount("OBJ://", "game://Data/res/MESH.CRF", 1000), true) );
+	keep( game->bmp, uf::vfs::mount(ext::zlib::createZipMount("OBJ://", "game://Data/res/BITMAP.CRF", 1000), true) );
+	keep( game->obj, uf::vfs::mount(ext::zlib::createZipMount("OBJ://", "game://Data/res/OBJ.CRF", 1000), true) );
+	keep( game->mot, uf::vfs::mount(ext::zlib::createZipMount("MOT://", "game://Data/res/MOTIONS.CRF", 1000), true) ); // the poses of the creatures
+
+	auto sndMount = uf::vfs::mount(ext::zlib::createZipMount("SND://", "game://Data/res/SND.CRF", 1000)); // not temp
+	auto snd2Mount = uf::vfs::mount(ext::zlib::createZipMount("SND://", "game://Data/res/SND2.CRF", 1000)); // not temp
+	auto songMount = uf::vfs::mount(ext::zlib::createZipMount("SND://", "game://Data/res/SONG.CRF", 1000)); // not temp
+
+	// the names in them: a sound or a texture by its file name, a texture also by its family
+	{
+		auto wavs = uf::vfs::list( "SND://", ".wav", true );
+		uf::stl::vector<uf::stl::string> imgExts = { ".png", ".dds", ".tga", ".pcx", ".gif", ".bmp" };
+		uf::stl::vector<uf::stl::string> texMounts = { "FAM://", "OBJ://" };
+
+		for ( const auto& path : wavs ) {
+			uf::stl::string filename = path;
+
+			size_t slashPos = filename.find_last_of('/');
+			if (slashPos != uf::stl::string::npos) filename = filename.substr(slashPos + 1);
+
+			std::transform(filename.begin(), filename.end(), filename.begin(), ::tolower);
+
+			uf::stl::string absolutePath = path;
+			if ( !absolutePath.starts_with("SND://") && !absolutePath.starts_with("snd://") ) {
+				if ( absolutePath.starts_with("/") ) absolutePath = "SND:/" + absolutePath;
+				else absolutePath = "SND://" + absolutePath;
+			}
+
+			game->fileDatabase[filename] = absolutePath;
+		}
+
+
+		for ( const auto& mount : texMounts ) {
+			for ( const auto& ext : imgExts ) {
+				auto files = uf::vfs::list(mount, ext, true);
+				for ( const auto& path : files ) {
+					uf::stl::string lowerPath = path;
+					std::transform(lowerPath.begin(), lowerPath.end(), lowerPath.begin(), ::tolower);
+
+					uf::stl::string filename = lowerPath;
+					size_t slashPos = filename.find_last_of('/');
+					if (slashPos != uf::stl::string::npos) filename = filename.substr(slashPos + 1);
+					uf::stl::string baseName = filename.substr(0, filename.find_last_of('.'));
+
+					if (game->fileDatabase.count(baseName) == 0) {
+						game->fileDatabase[baseName] = path;
+					}
+					// also by whole name, how a creature model asks: CORPSE.gif and CORPSE.pcx share a base name
+					if (game->fileDatabase.count(filename) == 0) {
+						game->fileDatabase[filename] = path;
+					}
+
+					if (lowerPath.starts_with("fam://")) {
+						size_t famEnd = lowerPath.find('/', 6);
+						if (famEnd != uf::stl::string::npos) {
+							uf::stl::string family = lowerPath.substr(6, famEnd - 6);
+							game->fileDatabase[family + "/" + baseName] = path;
+						}
+					}
+				}
+			}
+		}
+	}
+	::darkGameKept = game;
+	return game;
+}
 void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, const uf::Serializer& metadata ) {
 	impl::DarkContext ctx;
 	auto& buffer = ctx.buffer;
@@ -408,72 +494,9 @@ void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, cons
 	uf::graph::preprocess( graph, metadata, filename );
 	auto& storage = uf::graph::getStorage( graph );
 
-	// mount files
-	auto famMount = uf::vfs::mount(ext::zlib::createZipMount("FAM://", "game://Data/res/FAM.CRF", 1000), true);
-	auto mshMount = uf::vfs::mount(ext::zlib::createZipMount("OBJ://", "game://Data/res/MESH.CRF", 1000), true);
-	auto bmpMount = uf::vfs::mount(ext::zlib::createZipMount("OBJ://", "game://Data/res/BITMAP.CRF", 1000), true);
-	auto objMount = uf::vfs::mount(ext::zlib::createZipMount("OBJ://", "game://Data/res/OBJ.CRF", 1000), true);
-	auto motMount = uf::vfs::mount(ext::zlib::createZipMount("MOT://", "game://Data/res/MOTIONS.CRF", 1000), true); // the poses of the creatures
-
-	auto sndMount = uf::vfs::mount(ext::zlib::createZipMount("SND://", "game://Data/res/SND.CRF", 1000)); // not temp
-	auto snd2Mount = uf::vfs::mount(ext::zlib::createZipMount("SND://", "game://Data/res/SND2.CRF", 1000)); // not temp
-	auto songMount = uf::vfs::mount(ext::zlib::createZipMount("SND://", "game://Data/res/SONG.CRF", 1000)); // not temp
-
-	//
-	{
-		auto wavs = uf::vfs::list( "SND://", ".wav", true );
-		uf::stl::vector<uf::stl::string> imgExts = { ".png", ".dds", ".tga", ".pcx", ".gif", ".bmp" };
-		uf::stl::vector<uf::stl::string> texMounts = { "FAM://", "OBJ://" };
-
-		for ( const auto& path : wavs ) {
-			uf::stl::string filename = path;
-
-			size_t slashPos = filename.find_last_of('/');
-			if (slashPos != uf::stl::string::npos) filename = filename.substr(slashPos + 1);
-
-			std::transform(filename.begin(), filename.end(), filename.begin(), ::tolower);
-
-			uf::stl::string absolutePath = path;
-			if ( !absolutePath.starts_with("SND://") && !absolutePath.starts_with("snd://") ) {
-				if ( absolutePath.starts_with("/") ) absolutePath = "SND:/" + absolutePath;
-				else absolutePath = "SND://" + absolutePath;
-			}
-
-			ctx.fileDatabase[filename] = absolutePath;
-		}
-
-
-		for ( const auto& mount : texMounts ) {
-			for ( const auto& ext : imgExts ) {
-				auto files = uf::vfs::list(mount, ext, true);
-				for ( const auto& path : files ) {
-					uf::stl::string lowerPath = path;
-					std::transform(lowerPath.begin(), lowerPath.end(), lowerPath.begin(), ::tolower);
-
-					uf::stl::string filename = lowerPath;
-					size_t slashPos = filename.find_last_of('/');
-					if (slashPos != uf::stl::string::npos) filename = filename.substr(slashPos + 1);
-					uf::stl::string baseName = filename.substr(0, filename.find_last_of('.'));
-
-					if (ctx.fileDatabase.count(baseName) == 0) {
-						ctx.fileDatabase[baseName] = path;
-					}
-					// also by whole name, how a creature model asks: CORPSE.gif and CORPSE.pcx share a base name
-					if (ctx.fileDatabase.count(filename) == 0) {
-						ctx.fileDatabase[filename] = path;
-					}
-
-					if (lowerPath.starts_with("fam://")) {
-						size_t famEnd = lowerPath.find('/', 6);
-						if (famEnd != uf::stl::string::npos) {
-							uf::stl::string family = lowerPath.substr(6, famEnd - 6);
-							ctx.fileDatabase[family + "/" + baseName] = path;
-						}
-					}
-				}
-			}
-		}
-	}
+	// the game's archives and the names in them: mounted with the first mission, kept while a graph of one is (the sounds' stay mounted)
+	auto game = impl::darkGame();
+	ctx.fileDatabase = game->fileDatabase;
 
 	// load initial data
 	impl::loadGam( ctx, /*metadata["game"].as<uf::stl::string>*/("game://Data/SHOCK2.GAM") ); // to-do: deduce path from metadata
@@ -505,6 +528,14 @@ void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, cons
 
 	graph.metadata["dark"]["_"] = true;
 
+	// kept while a graph of the mission is: the game's archives, and the mission's families (its textures read alone again)
+	{
+		auto mission = std::make_shared<::DarkMission>( ::DarkMission{ game, ctx.families } );
+		graph.source = mission;
+		std::lock_guard<std::mutex> lock( ::missionsMutex );
+		::missions[filename] = mission;
+	}
+
 	// disable postprocessing flags
 	if ( filename.starts_with("game://") ) graph.metadata["exporter"]["enabled"] = false; // disable exporting if loaded from a VPK
 	graph.metadata["exporter"]["unwrap"] = false; // do not unwrap UVs for baking (we already have those)
@@ -515,4 +546,18 @@ void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, cons
 }
 // read as a graph by uf::graph::load and the asset system
 static uf::StaticInitialization misGraphReader( []{ uf::graph::registerReader( { "mis" }, ext::lgs::loadMis ); } );
+// a loaded mission's texture alone (uf::asset::load<uf::Image>): `mission.mis#texture/<name>`, as its materials have it (registered after the reader: a mission is a graph when not asked as an image)
+static uf::StaticInitialization misTextureLoader( []{
+	uf::asset::registerLoader<uf::Image>( uf::asset::Type::IMAGE, { "mis" }, []( uf::Image& image, uf::asset::Payload& payload ) {
+		if ( !payload.selector.starts_with( "texture/" ) ) return false;
+		std::shared_ptr<::DarkMission> mission;
+		{
+			std::lock_guard<std::mutex> lock( ::missionsMutex );
+			if ( auto it = ::missions.find( payload.filename ); it != ::missions.end() ) mission = it->second.lock();
+		}
+		if ( !mission || !mission->game ) return false; // (not loaded: its game's archives are not mounted)
+		std::lock_guard<std::mutex> lock( mission->game->mutex );
+		return impl::readTexture( mission->game->fileDatabase, mission->families, mission->game->palettes, payload.selector.substr( 8 ), image );
+	} );
+} );
 #endif

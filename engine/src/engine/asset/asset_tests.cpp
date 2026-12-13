@@ -4,6 +4,7 @@
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/image/image.h>
 #include <uf/utils/io/file.h>
+#include <uf/engine/scene/scene.h>
 #include <uf/utils/tests/tests.h>
 
 TEST(Asset_AKindIsFoundByItsNameThenItsExtension, {
@@ -95,3 +96,24 @@ TEST_WHEN(Asset_ASavedGraphsImageIsReadAloneByName, uf::asset::exists( uf::io::r
 	EXPECT_TRUE( uf::asset::loaderOf( graph ) && uf::asset::loaderOf( graph )->kind == TYPE_HASH(pod::Graph) ); // (a saved graph is a graph when not asked as an image)
 	if ( !had ) uf::asset::remove( uri );
 })
+
+#if UF_USE_LGS
+namespace {
+	// a graph of System Shock 2's MEDSCI1 in the scene (loaded by the dark scene)
+	bool medsciLoaded() {
+		if ( uf::scene::scenes.empty() ) return false;
+		for ( auto* entity : uf::scene::getCurrentScene().getGraph() ) if ( entity->hasComponent<pod::Graph>() && uf::string::lowercase( entity->getComponent<pod::Graph>().name ).ends_with( "medsci1.mis" ) ) return true;
+		return false;
+	}
+}
+// (when the mission is loaded: its game's archives are mounted while a graph of it is)
+TEST_WHEN(Asset_ALoadedMissionsTextureIsReadAlone, ::medsciLoaded(), {
+	const uf::stl::string uri = "game://Data/MEDSCI1.MIS#texture/medsci_2/white";
+	const bool had = uf::asset::has( uri );
+	auto* image = uf::asset::load<uf::Image>( uri );
+	EXPECT_TRUE( image != NULL );
+	if ( image ) EXPECT_GT( image->getDimensions().x, 0u );
+	EXPECT_TRUE( uf::asset::load<uf::Image>( "game://Data/MEDSCI1.MIS#texture/nothing/here" ) == NULL );
+	if ( !had ) uf::asset::remove( uri );
+})
+#endif

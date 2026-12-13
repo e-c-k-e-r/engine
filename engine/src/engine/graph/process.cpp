@@ -187,11 +187,10 @@ void uf::graph::process( pod::Graph& graph ) {
 	if ( storage.textures.map.count("lightmap_atlas") > 0 ) {
 		graphMetadataJson["baking"]["enabled"] = false;
 		textureDescriptors["lightmap_atlas"].srgb = false;
-		if ( sceneMetadataJson["light"]["lightmaps"].as<bool>(true) ) {
-		#if !UF_ENV_DREAMCAST
-			if ( !uf::renderer::caps().rgbe ) convertLightmap( storage.images["lightmap_atlas"].data );
-		#endif
-		} else {
+	#if !UF_ENV_DREAMCAST
+		textureDescriptors["lightmap_atlas"].rgbe = true; // (a backend that does not decode it as it draws converts its copy; the Dreamcast's were made its own when exported)
+	#endif
+		if ( !sceneMetadataJson["light"]["lightmaps"].as<bool>(true) ) {
 			for ( auto& name : graph.primitives ) {
 				auto& primitives = storage.primitives[name];
 				for ( auto& primitive : primitives ) {
@@ -207,7 +206,7 @@ void uf::graph::process( pod::Graph& graph ) {
 			ext::json::forEach( graphMetadataJson["lightmaps"], [&]( const uf::stl::string& key, const ext::json::Value& value ) {
 				textureDescriptors[key].srgb = false;
 			#if !UF_ENV_DREAMCAST
-				if ( !uf::renderer::caps().rgbe ) convertLightmap( storage.images[key].data );
+				textureDescriptors[key].rgbe = true;
 			#endif
 			});
 		} else {
@@ -295,6 +294,9 @@ void uf::graph::process( pod::Graph& graph ) {
 				graphMetadataJson["baking"]["enabled"] = false;
 
 				textureDescriptors[f].srgb = false;
+			#if !UF_ENV_DREAMCAST
+				textureDescriptors[f].rgbe = true; // (as the baker writes them)
+			#endif
 			}
 		}
 				
@@ -345,16 +347,14 @@ void uf::graph::process( pod::Graph& graph ) {
 		if ( entry.texture ) continue;
 		// what it is drawn as is known before it is drawn: a streamed or pixel-less one keeps its slot among its kind (the backend's empty one of it until it is there)
 		entry.kind = textureDescriptors[key].layers == 6 ? uf::renderer::TextureKind::CUBE : uf::renderer::TextureKind::FLAT;
-		if ( graph.settings.stream.textures ) continue;
-		if ( image.getPixels().empty() || image.size.x == 0 || image.size.y == 0 ) {
-			UF_MSG_WARNING("Image has no pixels, using the empty texture: {}", key);
-			continue;
-		}
 
-		uf::renderer::TextureDesc desc;
+		// how it is uploaded, now or when it is streamed in
+		auto& desc = entry.desc;
+		desc = {};
 		desc.kind = entry.kind;
 		desc.layers = textureDescriptors[key].layers; // (stacked down the image)
 		desc.srgb = textureDescriptors[key].srgb;
+		desc.rgbe = textureDescriptors[key].rgbe;
 		auto& tag = (graph.metadata["tags"][key] = ext::json::find( key, graphMetadataJson["tags"] ));
 		if ( !ext::json::isObject( tag ) ) {
 			tag["renderer"] = graphMetadataJson["renderer"];
@@ -364,6 +364,12 @@ void uf::graph::process( pod::Graph& graph ) {
 			if ( mode == "linear" ) desc.filter = uf::renderer::TextureFilter::LINEAR;
 			else if ( mode == "nearest" ) desc.filter = uf::renderer::TextureFilter::NEAREST;
 			else UF_MSG_WARNING("Invalid Filter enum string specified: {}", mode);
+		}
+
+		if ( graph.settings.stream.textures ) continue;
+		if ( image.getPixels().empty() || image.size.x == 0 || image.size.y == 0 ) {
+			UF_MSG_WARNING("Image has no pixels, using the empty texture: {}", key);
+			continue;
 		}
 		entry.texture = uf::renderer::createTexture( image, desc );
 	#if UF_ENV_DREAMCAST

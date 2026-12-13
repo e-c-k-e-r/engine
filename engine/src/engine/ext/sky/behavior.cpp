@@ -33,6 +33,8 @@ namespace {
 			if ( !key.empty() && storage.images.map.count( key ) && storage.images.map[key].texture ) {
 				uf::stl::vector<uint8_t> pixels;
 				uf::procgen::paintSky( SIZE, sky, pixels );
+				auto& kept = storage.images.map[key].data.getPixels(); // (what an upload again is made from)
+				if ( kept.size() == pixels.size() ) kept.assign( pixels.begin(), pixels.end() );
 				const size_t layer = (size_t) SIZE * SIZE * 4;
 				uf::Image face;
 				for ( uint32_t i = 0; i < 6; ++i ) {

@@ -13,6 +13,9 @@
 #include <uf/utils/mesh/grid.h>
 #include <uf/utils/memory/unordered_set.h>
 #include <uf/utils/memory/reader.h>
+#include <uf/utils/io/vfs.h>
+#include <mutex>
+#include <memory>
 
 namespace impl {
 #pragma pack(push, 1)
@@ -588,6 +591,18 @@ namespace impl {
 	void parseSchemas( impl::DarkContext& ctx );
 	bool parseSong( const uf::stl::vector<uint8_t>& buffer, impl::Song& outSong );
 	void loadMaterials( pod::Graph& graph, impl::DarkContext& ctx );
+	typedef uf::stl::unordered_map<uf::stl::string, uf::stl::string> FileDatabase;
+	typedef uf::stl::unordered_map<uf::stl::string, uf::stl::vector<uint8_t>> Palettes;
+	// a material's texture by its name (`family/texture`, `texture`, a model's `name@how`), where the game's files have it: false, not found
+	bool readTexture( const FileDatabase& fileDatabase, const uf::stl::vector<uf::stl::string>& families, Palettes& palettes, const uf::stl::string& name, uf::Image& image, uf::stl::string* path = NULL ); // (path: where it was found, read or not)
+	// the game's archives a mission's parts are in (FAM, MESH, BITMAP, OBJ, MOTIONS; the sounds' stay mounted) and the names in them: mounted with the first mission, kept while a graph of one is (pod::Graph::source)
+	struct DarkGame {
+		uf::vfs::Mount fam, msh, bmp, obj, mot;
+		FileDatabase fileDatabase;
+		Palettes palettes;
+		std::mutex mutex; // (what reads a texture alone uses the palettes too)
+	};
+	std::shared_ptr<DarkGame> darkGame();
 	void processMaterials( pod::Graph& graph, impl::DarkContext& ctx );
 	void parseWorld( pod::Graph& graph, impl::DarkContext& ctx, const impl::DarkDBInvItem& item );
 	void loadObjects( pod::Graph& graph, impl::DarkContext& ctx );

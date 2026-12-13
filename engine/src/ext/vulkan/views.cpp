@@ -242,8 +242,9 @@ namespace {
 			ext::vulkan::enums::AddressMode::MIRRORED_REPEAT
 		};
 
+		static const unsigned seed = (unsigned) rand(); // one a process: a view made again (a restart) has the same fog
 		uf::PerlinNoise noiseGenerator;
-		noiseGenerator.seed(rand());
+		noiseGenerator.seed( json["seed"].as<unsigned>( seed ) );
 
 		float high = std::numeric_limits<float>::min();
 		float low = std::numeric_limits<float>::max();

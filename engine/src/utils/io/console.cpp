@@ -7,6 +7,7 @@
 
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
+#include <uf/engine/asset/asset.h>
 #include <uf/engine/demo/demo.h>
 #include <uf/utils/debug/profile.h>
 #include <uf/utils/tests/tests.h>
@@ -311,6 +312,21 @@ namespace {
 
 		uf::console::registerCommand( "test", "Runs the unit tests whose name contains the argument (all when empty) and reports the failures", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
 			return uf::unitTests::execute( trimmed( arguments ) );
+		});
+
+		uf::console::registerCommand( "assets", "The asset map: `assets` (how many entries), `assets <text>` (the names that contain it)", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+			const auto filter = trimmed( arguments );
+			uf::stl::vector<uf::stl::string> names;
+			size_t count = 0;
+			{
+				std::lock_guard<std::recursive_mutex> lock( uf::asset::mutex );
+				count = uf::asset::map.size();
+				if ( !filter.empty() ) for ( const auto& [ name, _ ] : uf::asset::map ) if ( name.find( filter ) != uf::stl::string::npos ) names.emplace_back( name );
+			}
+			std::sort( names.begin(), names.end() );
+			if ( names.size() > 200 ) names.resize( 200 );
+			names.insert( names.begin(), FMT_FORMAT( "{} assets", count ) );
+			return uf::string::join( names, "\n" );
 		});
 
 		uf::console::registerCommand( "profile", "In-engine profiler: profile start|stop|reset|summary|counters|allocations|behaviors|frames|dump [path]", [&]( const uf::stl::string& arguments ) -> uf::stl::string {

@@ -1389,7 +1389,6 @@ namespace {
 		#endif
 			.bake = true,
 			.motion = true,
-			.rgbe = true,
 			.regions = true,
 		},
 		.createTexture = ext::vulkan::createTexture,

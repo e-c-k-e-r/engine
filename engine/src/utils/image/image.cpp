@@ -692,3 +692,32 @@ uf::Image uf::Image::subImage( const pod::Vector2ui& start, const pod::Vector2ui
 uf::Image uf::Image::scale( const pod::Vector2ui& newSize, const uf::stl::string& filter ) const {
 	return uf::image::scale( *this, newSize, filter );
 }
+
+void uf::image::decodeRGBE( pod::Image& image ) {
+	if ( image.channels != 4 || image.pixels.size() != (size_t) image.size.x * image.size.y * 4 ) return; // (a byte a channel: a compressed one is made its own when exported; `bpp` is a pixel's bits or a channel's, as it was loaded)
+	auto* pixels = (pod::Vector4ub*) image.pixels.data();
+	auto& size = image.size;
+	for ( auto p = 0; p < size.x * size.y; ++p ) {
+		auto& pixel = pixels[p];
+		if ( pixel.w == 0 ) {
+			pixel = {0,0,0,255};
+			continue;
+		}
+
+		// decode
+		float exp = (float) pixel.w - 128.0f;
+		float mult = std::exp2(exp);
+
+		const float gamma = 1.0f / 2.2f;
+		auto linear = pod::Vector3f{ pixel.x, pixel.y, pixel.z } * mult / 255.0f;
+		// tone-map
+		FOR_EACH( 3, {
+			linear[i] = linear[i] / ( 1 + linear[i] );
+		});
+		// gamma correct
+		linear = uf::vector::pow( uf::vector::clamp( linear, 0.0f, 1.0f ), gamma );
+		// 0-1 => 0-255
+		linear *= 255.0f;
+		pixel = { (uint8_t)(linear.x), (uint8_t)(linear.y), (uint8_t)(linear.z), 255 };
+	}
+}

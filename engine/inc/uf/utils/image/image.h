@@ -47,6 +47,7 @@ namespace uf {
 		pod::Image UF_API scale( const pod::Image&, const pod::Vector2ui& size, const uf::stl::string& = "nearest" );
 		// halve each side (min 1), 2x2 mean, 8 bit channels only
 		pod::Image UF_API halve( const pod::Image& );
+		void UF_API decodeRGBE( pod::Image& ); // a lightmap's RGBE (4 channels of a byte) as colour to show: tone-mapped and gamma'd, in place
 	}
 }
 

@@ -47,7 +47,8 @@ TEST(Image_AnImageOfTheSamePixelsIsTheOneThatIsThereForBoth, {
 	uf::stl::vector<uint8_t> pixels( 4 * 4 * 4, 7 ), other( 4 * 4 * 4, 9 );
 	for ( const char* name : { "same", "different" } ) {
 		target.images[name].data.loadFromBuffer( pixels, { 4, 4 }, 8, 4 );
-		target.images[name].texture = uf::renderer::createTexture( target.images[name].data, uf::renderer::TextureDesc{} );
+		target.images[name].desc.srgb = true;
+		target.images[name].texture = uf::renderer::createTexture( target.images[name].data, target.images[name].desc );
 	}
 	incoming.images["same"].data.loadFromBuffer( pixels, { 4, 4 }, 8, 4 ); // a model that is in the scene twice
 	incoming.images["different"].data.loadFromBuffer( other, { 4, 4 }, 8, 4 ); // another picture of that name
@@ -57,8 +58,55 @@ TEST(Image_AnImageOfTheSamePixelsIsTheOneThatIsThereForBoth, {
 	EXPECT_EQ( shared, (size_t) 1 ); // ...and the same one is not made again
 	EXPECT_TRUE( incoming.images["same"].texture != 0 );
 	EXPECT_TRUE( incoming.images["same"].texture == target.images["same"].texture );
+	EXPECT_TRUE( incoming.images["same"].desc.srgb ); // (how it was uploaded goes with it: the merge puts the incoming one in its place)
 	EXPECT_TRUE( incoming.images["different"].texture == 0 );
 	EXPECT_TRUE( target.images["different"].texture == 0 );
 
 	uf::renderer::destroyTexture( target.images["same"].texture ); // the incoming one is the same
+})
+
+TEST(Image_AStoragesImagesAreUploadedAgainAsTheyWereDescribed, {
+	if ( !uf::renderer::backend ) return;
+
+	pod::Graph::Storage storage;
+	storage.images["flat"].data.loadFromBuffer( pod::Image::container_t( 4 * 4 * 4, 3 ), { 4, 4 }, 8, 4 );
+	storage.images["flat"].desc.srgb = true;
+	storage.images["flat"].desc.filter = uf::renderer::TextureFilter::NEAREST;
+	storage.images["cube"].kind = uf::renderer::TextureKind::CUBE; // six faces stacked down the image
+	storage.images["cube"].desc.layers = 6;
+	storage.images["cube"].data.loadFromBuffer( pod::Image::container_t( 4 * 24 * 4, 5 ), { 4, 24 }, 8, 4 );
+	storage.images["streamed"].texture = 77; // (pixels not here yet: what it had is gone with the renderer)
+	storage.images["streamed"].detail = 2;
+
+	EXPECT_EQ( uf::graph::reupload( storage ), (size_t) 2 );
+	EXPECT_TRUE( storage.images["flat"].texture != 0 );
+	EXPECT_TRUE( storage.images["cube"].texture != 0 );
+	EXPECT_TRUE( storage.images["cube"].desc.kind == uf::renderer::TextureKind::CUBE ); // (its kind is what it is drawn as)
+	EXPECT_TRUE( storage.images["flat"].desc.srgb && storage.images["flat"].desc.filter == uf::renderer::TextureFilter::NEAREST ); // (as it was)
+	EXPECT_TRUE( storage.images["streamed"].texture == 0 );
+	EXPECT_EQ( (int) storage.images["streamed"].detail, 0 );
+
+	uf::renderer::destroyTexture( storage.images["flat"].texture );
+	uf::renderer::destroyTexture( storage.images["cube"].texture );
+})
+
+TEST(Image_ALightmapsRGBEIsShownToneMappedAndGammaCorrected, {
+	pod::Image image;
+	image.size = { 3, 1 }; image.channels = 4; image.bpp = 8;
+	image.pixels = { 255, 0, 0, 128,  10, 20, 30, 0,  128, 128, 128, 129 };
+	uf::image::decodeRGBE( image );
+	// 1.0 -> 1 / ( 1 + 1 ) = 0.5 -> 0.5 ^ ( 1 / 2.2 ) = 0.730 -> 186
+	EXPECT_EQ( (int) image.pixels[0], 186 ); EXPECT_EQ( (int) image.pixels[1], 0 ); EXPECT_EQ( (int) image.pixels[3], 255 );
+	// no exponent: nothing, opaque
+	EXPECT_EQ( (int) image.pixels[4], 0 ); EXPECT_EQ( (int) image.pixels[6], 0 ); EXPECT_EQ( (int) image.pixels[7], 255 );
+	// 128 * 2 / 255 = 1.004 -> 186 again
+	EXPECT_EQ( (int) image.pixels[8], 186 );
+	// an atlas's: its bpp is a pixel's bits
+	pod::Image atlas; atlas.size = { 1, 1 }; atlas.channels = 4; atlas.bpp = 32; atlas.pixels = { 255, 255, 255, 128 };
+	uf::image::decodeRGBE( atlas );
+	EXPECT_EQ( (int) atlas.pixels[0], 186 );
+	// not a byte a channel of four: left as it is
+	pod::Image grey; grey.size = { 1, 1 }; grey.channels = 1; grey.bpp = 8; grey.pixels = { 77 };
+	uf::image::decodeRGBE( grey );
+	EXPECT_EQ( (int) grey.pixels[0], 77 );
 })

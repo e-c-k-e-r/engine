@@ -32,7 +32,7 @@ uf::stl::string uf::unitTests::execute( const uf::stl::string& filter, size_t* f
 		report += FMT_FORMAT( "FAIL {} ({} of {} expectations failed)\n", name, test.failures.size(), test.expectations );
 		for ( auto& message : test.failures ) report += "    " + message + "\n";
 	}
-	report += FMT_FORMAT( "{} / {} tests passed{}{}", run - failures, run, run ? "" : " (no test matches)", skipped ? FMT_FORMAT( " ({} skipped: not the renderer's)", skipped ) : "" );
+	report += FMT_FORMAT( "{} / {} tests passed{}{}", run - failures, run, run ? "" : " (no test matches)", skipped ? FMT_FORMAT( " ({} skipped: what they need is not here)", skipped ) : "" );
 	if ( failed ) *failed = failures;
 	UF_MSG_DEBUG("{}", report);
 	return report;

@@ -2,6 +2,63 @@
 #include "mis_internal.h"
 
 namespace impl {
+	bool readTexture( const FileDatabase& fileDatabase, const uf::stl::vector<uf::stl::string>& families, Palettes& palettes, const uf::stl::string& name, uf::Image& image, uf::stl::string* path ) {
+		uf::stl::vector<uint8_t> buffer;
+		bool loaded = false;
+		uf::stl::string family = "";
+		// file is the name before an @, what follows is how a model has the texture (see `loadMm`)
+		const uf::stl::string fileName = name.substr( 0, name.find('@') );
+		uf::stl::string texName = fileName;
+
+		size_t slashPos = fileName.find('/');
+		if ( slashPos != uf::stl::string::npos ) {
+			family = fileName.substr(0, slashPos);
+			texName = fileName.substr(slashPos + 1);
+		}
+
+		uf::stl::string targetPath = "";
+		if ( fileDatabase.count(fileName) ) {
+			targetPath = fileDatabase.at(fileName);
+		} else {
+			for ( const auto& fam : families ) {
+				if ( fileDatabase.count(fam + "/" + texName) ) {
+					targetPath = fileDatabase.at(fam + "/" + texName);
+					family = fam;
+					break;
+				}
+			}
+		}
+		if ( targetPath.empty() && fileDatabase.count(texName) ) {
+			targetPath = fileDatabase.at(texName);
+		}
+		if ( targetPath.empty() ) {
+			size_t dot = texName.find_last_of('.');
+			if ( dot != uf::stl::string::npos && fileDatabase.count(texName.substr(0, dot)) ) targetPath = fileDatabase.at(texName.substr(0, dot));
+		}
+		if ( path ) *path = targetPath;
+
+		if ( !targetPath.empty() && uf::io::readAsBuffer( buffer, targetPath ) ) {
+			uf::stl::string lowerTarget = targetPath;
+			std::transform(lowerTarget.begin(), lowerTarget.end(), lowerTarget.begin(), ::tolower);
+
+			if ( lowerTarget.ends_with(".pcx") ) {
+				if ( !family.empty() ) ext::lgs::loadPalette( family, palettes[family] );
+				const uint8_t* palette = (!family.empty() && !palettes[family].empty()) ? palettes[family].data() : nullptr;
+				if ( !ext::lgs::loadPcx( image, buffer, palette ) ) {
+					UF_MSG_ERROR("Failed to load PCX: {}", targetPath);
+				} else {
+					loaded = true;
+				}
+			} else if ( uf::image::open(image, buffer, targetPath ) ) {
+				loaded = true;
+			}
+
+			if ( loaded && lowerTarget.find("/anim/") != uf::stl::string::npos ) {
+				UF_MSG_DEBUG_IN(Asset, "Animated texture found: {}", targetPath);
+			}
+		}
+		return loaded;
+	}
 	void loadMaterials( pod::Graph& graph, impl::DarkContext& ctx ) {
 		auto& storage = uf::graph::getStorage(graph);
 		uf::stl::vector<uint8_t> missing_pixels = { 255, 0, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 0, 255, 255 };
@@ -11,59 +68,8 @@ namespace impl {
 			auto& image = storage.images[matName].data;
 			if ( !image.getPixels().empty() ) continue; // already loaded
 
-			bool loaded = false;
-			uf::stl::string family = "";
-			// file is the name before an @, what follows is how a model has the texture (see `loadMm`)
-			const uf::stl::string fileName = matName.substr( 0, matName.find('@') );
-			uf::stl::string texName = fileName;
-
-			size_t slashPos = fileName.find('/');
-			if ( slashPos != uf::stl::string::npos ) {
-				family = fileName.substr(0, slashPos);
-				texName = fileName.substr(slashPos + 1);
-			}
-
-			uf::stl::string targetPath = "";
-			if ( ctx.fileDatabase.count(fileName) ) {
-				targetPath = ctx.fileDatabase[fileName];
-			} else {
-				for ( const auto& fam : ctx.families ) {
-					if ( ctx.fileDatabase.count(fam + "/" + texName) ) {
-						targetPath = ctx.fileDatabase[fam + "/" + texName];
-						family = fam;
-						break;
-					}
-				}
-			}
-			if ( targetPath.empty() && ctx.fileDatabase.count(texName) ) {
-				targetPath = ctx.fileDatabase[texName];
-			}
-			if ( targetPath.empty() ) {
-				size_t dot = texName.find_last_of('.');
-				if ( dot != uf::stl::string::npos && ctx.fileDatabase.count(texName.substr(0, dot)) ) targetPath = ctx.fileDatabase[texName.substr(0, dot)];
-			}
-
-			if ( !targetPath.empty() && uf::io::readAsBuffer( buffer, targetPath ) ) {
-				uf::stl::string lowerTarget = targetPath;
-				std::transform(lowerTarget.begin(), lowerTarget.end(), lowerTarget.begin(), ::tolower);
-
-				if ( lowerTarget.ends_with(".pcx") ) {
-					if ( !family.empty() ) ext::lgs::loadPalette( family, ctx.palettes[family] );
-					const uint8_t* palette = (!family.empty() && !ctx.palettes[family].empty()) ? ctx.palettes[family].data() : nullptr;
-					if ( !ext::lgs::loadPcx( image, buffer, palette ) ) {
-						UF_MSG_ERROR("Failed to load PCX: {}", targetPath);
-					} else {
-						loaded = true;
-					}
-				} else if ( uf::image::open(image, buffer, targetPath ) ) {
-					loaded = true;
-				}
-
-				if ( loaded && lowerTarget.find("/anim/") != uf::stl::string::npos ) {
-					UF_MSG_DEBUG_IN(Asset, "Animated texture found: {}", targetPath);
-				}
-			}
-
+			uf::stl::string targetPath;
+			const bool loaded = impl::readTexture( ctx.fileDatabase, ctx.families, ctx.palettes, matName, image, &targetPath );
 			if ( !loaded ) {
 				UF_MSG_DEBUG_IN(Asset, "Could not load material: {}", matName);
 				image.loadFromBuffer( missing_pixels, { 2, 2 }, 8, 4 );

@@ -12,6 +12,7 @@ namespace graphdetail {
 
 	struct TextureDescriptor {
 		bool srgb = false;
+		bool rgbe = false; // a lightmap's
 		size_t layers = 1;
 		size_t references = 0;
 		bool cube = false;
@@ -20,7 +21,6 @@ namespace graphdetail {
 
 	bool releaseNode( pod::Graph& graph, pod::Node& node, bool say );
 
-	void convertLightmap( pod::Image& image );
 	uf::stl::string keyedID( size_t id );
 	size_t allocateObjectID( pod::Graph::Storage& storage );
 	size_t allocateJointID( pod::Graph::Storage& storage, const uf::stl::string& name );
@@ -32,6 +32,7 @@ namespace graphdetail {
 	pod::ImageTexture& putImage( pod::Graph::Storage& storage, const uf::stl::string& name, uf::renderer::TextureKind kind );
 
 	void widenIndices( uf::Mesh& mesh );
+	uf::Image halvedTimes( const uf::Image& image, int times ); // (a streamed image's detail level)
 
 	// skins of a cache, in order; a skin that more than one node has is written once for each so a name can repeat
 	// the first is read; a later one in its place would free the matrices that the first's read is for

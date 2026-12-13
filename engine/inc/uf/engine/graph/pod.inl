@@ -145,6 +145,7 @@ namespace pod {
 		uf::Image data;
 		uint8_t detail = 0;
 		uf::renderer::TextureKind kind = uf::renderer::TextureKind::FLAT; // what it is drawn as, decided before it is uploaded
+		uf::renderer::TextureDesc desc; // how it is uploaded (desc.kind is its kind): decided at process and kept, so a later upload (streamed, a restart's) is the same
 		uf::renderer::TextureId texture = 0; // the backend's
 	};
 
