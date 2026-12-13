@@ -37,6 +37,15 @@ namespace ext {
 			struct {
 				bool map = false;
 			} initialized;
+			// when it starts: the scene's static lights are there (at least one, none came or went for `settle` seconds) and their shadow maps were drawn, `wait` seconds at most
+			struct {
+				double at = 0; // (2 s after it was made, at the soonest)
+				double changed = 0;
+				size_t lights = SIZE_MAX;
+				float settle = 1.0f;
+				float wait = 30.0f;
+				bool asked = false;
+			} start;
 			bool cull = false;
 		);
 	}

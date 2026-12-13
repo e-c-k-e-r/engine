@@ -8,6 +8,8 @@
 #include <uf/ext/texconv/texconv.h>
 
 #include "../scene/behavior.h"
+#include "../light/behavior.h"
+#include <uf/utils/time/time.h>
 
 #define UF_BAKER_SAVE_MULTITHREAD 0 // really slow
 
@@ -64,10 +66,34 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 		else { UF_MSG_DEBUG_IN(Scene, "Baking {} lightmaps", metadata.max.layers); }
 	});
 
-	this->queueHook( "entity:PostInitialization.%UID%", 2.0f );
+	metadata.start.at = uf::time::current + 2.0;
+	metadata.start.settle = metadataJson["baking"]["settle"].as<float>( metadata.start.settle );
+	metadata.start.wait = metadataJson["baking"]["wait"].as<float>( metadata.start.wait );
 }
 void ext::BakingBehavior::tick( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::BakingBehavior::Metadata>();
+	// not started: the static lights (the ones it bakes) are all there and their maps drawn, or it has waited long enough
+	if ( !metadata.start.asked && metadata.start.at > 0 && uf::time::current >= metadata.start.at ) {
+		size_t lights = 0;
+		bool drawn = true;
+		for ( auto* entity : uf::scene::getCurrentScene().getGraph() ) {
+			if ( !entity->hasComponent<ext::LightBehavior::Metadata>() ) continue;
+			auto& light = entity->getComponent<ext::LightBehavior::Metadata>();
+			if ( light.type <= 0 || light.power <= 0 ) continue; // (dynamic or dark: not baked)
+			++lights;
+			if ( light.shadows && light.map.enabled && light.drawn.frame == 0 ) drawn = false; // (asked for at least once: drawn that frame or the next, before the bake's pass, which is made a frame before it draws)
+		}
+		if ( lights != metadata.start.lights ) { metadata.start.lights = lights; metadata.start.changed = uf::time::current; }
+		const bool settled = uf::time::current - metadata.start.changed >= metadata.start.settle;
+		const bool late = uf::time::current - metadata.start.at >= metadata.start.wait;
+		const bool ready = lights > 0 && settled && drawn; // (none yet: a scene's lights may come after it, as assets)
+		if ( ready || late ) {
+			if ( !ready ) UF_MSG_WARNING( "lightmap baking: starting after {} s without every light ready ({} static lights)", metadata.start.wait, lights );
+			metadata.start.asked = true;
+			this->callHook( "entity:PostInitialization.%UID%" );
+		}
+		return;
+	}
 	if ( !metadata.bake || metadata.initialized.map ) return;
 	auto& scene = uf::scene::getCurrentScene();
 	auto& sceneMetadata = scene.getComponent<ext::ExtSceneBehavior::Metadata>();

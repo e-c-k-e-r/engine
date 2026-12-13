@@ -436,7 +436,13 @@ namespace {
 			else if ( info.entity->getComponent<ext::LightBehavior::Metadata>().renderer.mode == "in-range" ) updates.emplace_back( idx );
 		}
 		// the rest are drawn when their own way says (one at a time, once, ...)
-		for ( auto& info : entities ) if ( info.map && info.entity->getComponent<ext::LightBehavior::Metadata>().renderer.mode != "in-range" ) info.due = ext::LightBehavior::scheduled( *info.entity );
+		for ( auto& info : entities ) {
+			if ( !info.map ) continue;
+			auto& lightMetadata = info.entity->getComponent<ext::LightBehavior::Metadata>();
+			if ( lightMetadata.renderer.mode == "in-range" ) continue;
+			info.due = ext::LightBehavior::scheduled( *info.entity );
+			if ( info.due ) lightMetadata.drawn.frame = std::max<size_t>( uf::time::frame, 1 ); // (when it was last asked for, as the in-range ones': the baker waits on it)
+		}
 		// A map is drawn again when what it holds could be different: it never was, the light moved (or, for a sun, its cascades followed the eye by a texel), something that is drawn changed in the reach of the light (an object moved
 		// there, or came or went, see `changed` of the graph's storage), or `refresh` frames have gone by (for whatever is not seen). As many of those are drawn in a frame as `update` says, the ones that never were first (until it is
 		// drawn its light has no shadow) and then the ones that have gone the longest without; one whose map is as it was costs nothing, where each was drawn again every frame for the nearest few and never for the others

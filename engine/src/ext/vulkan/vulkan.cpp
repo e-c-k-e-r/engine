@@ -800,6 +800,8 @@ void ext::vulkan::render() {
 			ext::vulkan::mutex.unlock();
 		}
 	}
+	// (the accumulation starts again for the frame it was asked for: FSR has read it)
+	ext::vulkan::states::frameAccumulateReset = false;
 }
 void ext::vulkan::destroy( bool soft ) {
 	soft = false;

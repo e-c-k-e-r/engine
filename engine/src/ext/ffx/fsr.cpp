@@ -813,7 +813,9 @@ void ext::fsr::terminate() {
 #if UF_USE_FFX_SDR_FRAME_INTERP && UF_USE_FFX_SDK == FFX_SDK_3_1
 	if ( ext::fsr::frameInterpolation ) {
 		FFX_ERROR_CHECK(ffxFrameInterpolationContextDestroy( &::contextFG ));
+		FFX_ERROR_CHECK(ffxOpticalflowContextDestroy( &::contextOF ));
 	}
+	::ffxSwapchainFuncs = {}; // (acquiring and presenting are Vulkan's own again)
 #endif
 
 	// destroy resources
@@ -833,6 +835,7 @@ void ext::fsr::terminate() {
 	{
 		::compositor.destroy();
 	}
+	ext::fsr::initialized = false;
 }
 
 VkResult ext::fsr::acquireNextImage( uint32_t* imageIndex, VkSemaphore presentCompleteSemaphore, VkFence acquireFence ) {
