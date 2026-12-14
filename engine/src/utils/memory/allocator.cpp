@@ -42,6 +42,22 @@ void uf::allocator::deallocate( void* p, size_t n ) {
 	impl::free_fn( p, n );
 }
 
+namespace {
+	// room for the alignment and the place taken, ahead of the aligned bytes
+	size_t padded( size_t n, size_t alignment ) { return n + alignment - 1 + sizeof( void* ); }
+	void* aligned( void* taken, size_t alignment ) {
+		if ( !taken ) return NULL;
+		const uintptr_t at = ( (uintptr_t) taken + sizeof( void* ) + alignment - 1 ) & ~(uintptr_t) ( alignment - 1 );
+		( (void**) at )[-1] = taken;
+		return (void*) at;
+	}
+	void* takenOf( void* p ) { return ( (void**) p )[-1]; }
+}
+void* uf::allocator::allocate( size_t n, size_t alignment ) { return ::aligned( uf::allocator::allocate( ::padded( n, alignment ) ), alignment ); }
+void uf::allocator::deallocate( void* p, size_t n, size_t alignment ) { if ( p ) uf::allocator::deallocate( ::takenOf( p ), ::padded( n, alignment ) ); }
+void* uf::allocator::malloc_m( size_t n, size_t alignment ) { return ::aligned( uf::allocator::malloc_m( ::padded( n, alignment ) ), alignment ); }
+void uf::allocator::free_m( void* p, size_t n, size_t alignment ) { if ( p ) uf::allocator::free_m( ::takenOf( p ), ::padded( n, alignment ) ); }
+
 void* uf::allocator::malloc_m( size_t n ) {
 	void* p = std::malloc( n );
 	if ( !p ) UF_EXCEPTION("bad alloc");

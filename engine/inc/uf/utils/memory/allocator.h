@@ -22,7 +22,14 @@ namespace uf {
 
 		void* UF_API malloc_m( size_t n );
 		void  UF_API free_m( void* p, size_t n = 0 );
+
+		// for a type aligned past what malloc keeps: n bytes on an `alignment` boundary (a power of two), the place they were taken from kept just before them
+		void* UF_API allocate( size_t n, size_t alignment );
+		void  UF_API deallocate( void* p, size_t n, size_t alignment );
+		void* UF_API malloc_m( size_t n, size_t alignment );
+		void  UF_API free_m( void* p, size_t n, size_t alignment );
 	}
+	template <class T> constexpr bool overaligned = alignof(T) > alignof(std::max_align_t);
 
 	template <class T>
 	struct Allocator {
@@ -35,11 +42,13 @@ namespace uf {
 		template <class U> constexpr Allocator( const Allocator<U>& ) noexcept {}
 
 		T* allocate( size_t n ) {
+			if constexpr ( uf::overaligned<T> ) return static_cast<T*>( uf::allocator::allocate( n * sizeof(T), alignof(T) ) );
 			void* p = uf::allocator::allocate( n * sizeof(T) );
 			return static_cast<T*>(p);
 		}
 
 		void deallocate( T* p, size_t n ) noexcept {
+			if constexpr ( uf::overaligned<T> ) return uf::allocator::deallocate( p, n * sizeof(T), alignof(T) );
 			uf::allocator::deallocate( p, n * sizeof(T) );
 		}
 	};
@@ -62,11 +71,13 @@ namespace uf {
 		template <class U> constexpr Mallocator( const Mallocator<U>& ) noexcept {}
 
 		T* allocate( size_t n ) {
+			if constexpr ( uf::overaligned<T> ) return static_cast<T*>( uf::allocator::malloc_m( n * sizeof(T), alignof(T) ) );
 			void* p = uf::allocator::malloc_m( n * sizeof(T) );
 			return static_cast<T*>( p );
 		}
 
 		void deallocate(T* p, size_t n) noexcept {
+			if constexpr ( uf::overaligned<T> ) return uf::allocator::free_m( p, n * sizeof(T), alignof(T) );
 			uf::allocator::free_m( p, n * sizeof(T) );
 		}
 	};

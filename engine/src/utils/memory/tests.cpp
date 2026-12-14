@@ -79,3 +79,22 @@ TEST(MemoryPoolBuddy_FreeDoesNotSlowDownWithTheNumberOfFreeBlocks, {
 	uf::memoryPool::free( pool, (void*) whole.pointer, poolSize );
 	uf::memoryPool::destroy( pool );
 })
+
+#include <uf/utils/memory/vector.h>
+// a type aligned past what malloc keeps sits on its boundary in the engine's containers (the pool's or malloc's)
+TEST(Allocator_OveralignedTypesAreAligned, {
+	struct alignas(64) Block { uint8_t bytes[64]; };
+	uf::stl::vector<Block> blocks;
+	int misplaced = 0;
+	for ( int i = 0; i < 100; ++i ) {
+		blocks.emplace_back();
+		blocks.back().bytes[63] = (uint8_t) i;
+		if ( (uintptr_t) blocks.data() % 64 ) ++misplaced;
+	}
+	EXPECT_EQ( misplaced, 0 );
+	EXPECT_EQ( (int) blocks[99].bytes[63], 99 );
+	uf::Mallocator<Block> mallocator;
+	Block* some = mallocator.allocate( 3 );
+	EXPECT_EQ( (uintptr_t) some % 64, (uintptr_t) 0 );
+	mallocator.deallocate( some, 3 );
+})
