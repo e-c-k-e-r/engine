@@ -14,7 +14,7 @@
 
 using namespace graphdetail;
 
-// a graph's storage is the current scene's (or the graph's own: `storage.own`, an icon's): the object/graph/global storage modes are retired (.agents/RENDERER.md 3.6)
+// a graph's storage is the current scene's (or the graph's own: `storage.own`, an icon's): the object/graph/global storage modes are retired (the renderer owns what is on the GPU)
 pod::Graph::Storage& uf::graph::getStorage( pod::Graph& graph ) {
 	if ( graph.storage ) return *graph.storage; // just fetch it if it already exists
 	return uf::scene::getCurrentScene().getComponent<pod::Graph::Storage>();

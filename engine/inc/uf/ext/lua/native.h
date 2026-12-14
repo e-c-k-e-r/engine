@@ -1,6 +1,6 @@
 #pragma once
 
-// Types bound by the Lua C API instead of Sol (smaller and faster: .agents/LUA.md), as Sol did them:
+// Types bound by the Lua C API instead of Sol (smaller and faster), as Sol did them:
 // a userdata holds a value or points at one (what a member or a T& hands out: a reference, writes go through),
 // fields are data, methods live in plain tables, a function binds with bind<&f>, overload<&f, &g> picks by the
 // arguments, and UF_LUA_NATIVE( namespace, Type ) gives Sol's own bindings the type (its hooks: Sol takes and gives ours).

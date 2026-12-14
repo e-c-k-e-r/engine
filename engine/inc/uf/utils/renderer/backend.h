@@ -13,7 +13,7 @@ namespace spec { namespace uni { class Window; } }
 namespace uf { struct Mesh; class Image; }
 namespace pod { struct Primitive; }
 
-// the renderer the engine talks to: a table its backend fills (as a VFS mount does), which the free functions call through (.agents/RENDERER.md)
+// the renderer the engine talks to: a table its backend fills (as a VFS mount does), which the free functions call through
 // an entry a backend has not made yet is NULL, and nothing calls it until it has
 namespace uf {
 	namespace renderer {
