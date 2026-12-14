@@ -866,7 +866,10 @@ void UF_API uf::tick() {
 			if ( last < 0.0 ) { uf::profile::command( "start" ); last = uf::time::current; }
 			else if ( uf::time::current - last >= every ) {
 				last = uf::time::current;
-				UF_MSG_INFO( "profile (the last {} s):\n{}", every, uf::profile::command( "summary" ) );
+				UF_MSG_INFO( "profile (the last {} s):\n{}\n{}", every, uf::profile::command( "summary" ), uf::profile::command( "behaviors" ) );
+			#if UF_USE_LUA
+				if ( ext::lua::enabled ) UF_MSG_INFO( "lua heap: {} KiB", ext::lua::state.memory_used() / 1024 );
+			#endif
 				uf::profile::command( "reset" );
 			}
 		}

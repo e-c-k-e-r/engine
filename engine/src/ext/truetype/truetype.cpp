@@ -3,6 +3,7 @@
 #include <uf/utils/io/file.h>
 #include <uf/utils/memory/unordered_map.h>
 
+#include <stb_rect_pack.h> // (before stb_truetype: else it declares its own stbrp_* types, another definition of the ones atlas.cpp implements)
 #define STB_TRUETYPE_IMPLEMENTATION
 #include <stb_truetype.h>
 

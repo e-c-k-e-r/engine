@@ -35,6 +35,10 @@ DEPS 				+= -lkallisti -lc -lm -lgcc -lstdc++
 
 SRCS_DLL 			= $(shell find $(ENGINE_SRC_DIR) -name "*.cpp") $(shell find $(DEP_SRC_DIR) -name "*.cpp")
 SRCS_DLL_C 			= $(shell find $(ENGINE_SRC_DIR) -name "*.c") $(shell find $(DEP_SRC_DIR) -name "*.c")
+# the unit tests stay off the disc (1.3 MB of the binary, kept by their registration): DC_TESTS=1 builds them in
+ifneq ($(DC_TESTS),1)
+	SRCS_DLL 		:= $(filter-out %tests.cpp,$(SRCS_DLL)) $(filter %/utils/tests/tests.cpp,$(SRCS_DLL)) # (but the framework: `test` finds none)
+endif
 OBJS_DLL 			= $(patsubst %.cpp,%.$(PREFIX).o,$(SRCS_DLL)) $(patsubst %.c,%.$(PREFIX).o,$(SRCS_DLL_C)) 
 OBJS 				= $(patsubst %.cpp,%.$(PREFIX).o,$(SRCS_DLL)) $(patsubst %.c,%.$(PREFIX).o,$(SRCS_DLL_C)) $(patsubst %.cpp,%.$(PREFIX).o,$(SRCS_EXT_DLL)) $(patsubst %.cpp,%.$(PREFIX).o,$(SRCS))
 KOS_AR     			= $(KOS_CC_BASE)/bin/sh-elf-gcc-ar
