@@ -4,11 +4,11 @@
 #include <cstdint>
 #include <cstddef>
 
-// the PVR's own data (.agents/PVR.md): the tile accelerator's (TA) parameters, 32 bytes each, and the texture layouts the PVR reads
+// the PVR's own data: the tile accelerator's (TA) parameters, 32 bytes each, and the texture layouts the PVR reads
 // the bits are the hardware's (KallistiOS's dc/pvr/pvr_header.h names the same fields); nothing here needs KallistiOS, so the PC makes the same bytes the Dreamcast sends
 namespace ext {
 	namespace pvr {
-		enum class List : uint8_t { OPAQUE = 0, OPAQUE_MODIFIER = 1, TRANSLUCENT = 2, TRANSLUCENT_MODIFIER = 3, PUNCH_THROUGH = 4 };
+		enum class List : uint8_t { OP = 0, OP_MODIFIER = 1, TR = 2, TR_MODIFIER = 3, PT = 4 }; // opaque, opaque modifier volumes, translucent, translucent modifier volumes, punch-through (KallistiOS's names: Windows has OPAQUE as a macro)
 		enum class Depth : uint8_t { NEVER, LESS, EQUAL, LEQUAL, GREATER, NOTEQUAL, GEQUAL, ALWAYS }; // a pixel's 1/w against the one there
 		enum class Cull : uint8_t { NONE, SMALL, CCW, CW }; // as wound on the screen (y down)
 		enum class Blend : uint8_t { ZERO, ONE, OTHER_COLOR, INVERSE_OTHER_COLOR, SOURCE_ALPHA, INVERSE_SOURCE_ALPHA, DESTINATION_ALPHA, INVERSE_DESTINATION_ALPHA }; // (OTHER_COLOR: the destination's for the source factor, the source's for the destination's)
@@ -66,7 +66,7 @@ namespace ext {
 		};
 		// a header, field by field (compile makes its words, describe reads them back)
 		struct UF_API HeaderDesc {
-			List list = List::OPAQUE;
+			List list = List::OP;
 			uint8_t stripLength = 1; // 0-3: 1, 2, 4 or 6 triangles the TA keeps a piece (KallistiOS's default 2)
 			uint8_t clip = 0; // user clip: 0 off, 2 inside, 3 outside
 			bool gouraud = true;

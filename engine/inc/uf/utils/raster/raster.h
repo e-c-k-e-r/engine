@@ -6,7 +6,7 @@
 #include <algorithm>
 
 // a software rasterizer: triangles on the screen, each pixel they cover handed to the caller, which tests, shades and blends it itself
-// (the PVR backend's reference on the PC draws with it; a depth-only pass for visibility could later: .agents/PVR.md)
+// (the PVR backend's reference on the PC draws with it; a depth-only pass for visibility could later)
 namespace uf {
 	namespace raster {
 		// x, y in pixels (y down, a pixel's centre at +0.5); z what the caller compares, interpolated linearly on the screen; invW 1/w, for attributes interpolated in perspective (1 for all three: on the screen)

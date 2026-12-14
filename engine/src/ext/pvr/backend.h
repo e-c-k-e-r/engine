@@ -1,12 +1,13 @@
 #pragma once
 
-// the PVR backend's own (.agents/PVR.md): what its files share, kept out of the public headers
+// the PVR backend's own: what its files share, kept out of the public headers
 #include <uf/ext/pvr/formats.h>
 #include <uf/ext/pvr/stream.h>
 #include <uf/ext/pvr/vram.h>
 #include <uf/utils/renderer/backend.h>
 #include <uf/utils/raster/raster.h>
 #include <uf/utils/mesh/mesh.h>
+#include <uf/utils/mesh/skinning.h>
 #include <uf/utils/image/image.h>
 #include <mutex>
 
@@ -53,12 +54,21 @@ namespace ext {
 			uf::renderer::TextureDesc desc;
 			TextureLayout layout;
 			uint32_t memory = vram::NONE; // its place in video memory, NONE: nothing the PVR can draw
+			TextureLayout faces[6]; // a cube's, each a texture of its own (+x -x +y -y +z -z)
+			uint32_t faceMemory[6] = { vram::NONE, vram::NONE, vram::NONE, vram::NONE, vram::NONE, vram::NONE };
+			uf::stl::vector<uint8_t> alpha; // a coverage one's alpha as uploaded (layout's size, row by row): what world text's masks are made of
+			uint32_t version = 0; // one more each time it is uploaded
 		};
 		struct Scene {
 			uf::stl::vector<uint8_t> arrays[(size_t) uf::renderer::SceneArray::COUNT]; // the ones the frame reads, as the engine gave them
 			uf::stl::vector<uf::renderer::TextureId> flat, cubes; // its images (setImages): pod::Texture::index counts in flat
 		};
-		struct Mesh { const uf::Mesh* mesh = NULL; }; // the engine's, alive and as it was given until updateMesh or destroyMesh
+		struct Mesh {
+			const uf::Mesh* mesh = NULL; // the engine's, alive and as it was given until updateMesh or destroyMesh
+			uf::stl::vector<uint32_t> reached; // each draw's: how many of its vertices its indices reach (made at its first frame)
+			uf::mesh::Skin skin; // (a skinned one's, made at its first frame)
+			uf::stl::vector<uf::stl::vector<uint32_t>> strips; // each draw's triangles as strips (meshopt's, a restart between two), made at its first frame
+		};
 		struct Drawable {
 			uf::renderer::SceneId scene = 0;
 			uf::renderer::MeshId mesh = 0;
@@ -69,6 +79,7 @@ namespace ext {
 			uf::renderer::Camera camera;
 			uf::renderer::ViewSettings settings;
 			uf::renderer::SceneId scene = 0;
+			uf::renderer::TextureId sky = 0; // a cube, drawn behind everything
 		};
 
 		struct State {
@@ -80,11 +91,40 @@ namespace ext {
 			Pool<View> views;
 			struct Retired { uint32_t memory = vram::NONE; uint8_t ticks = 2; }; // video memory a frame the PVR still draws may read
 			uf::stl::vector<Retired> retired;
+			struct {
+				uf::stl::vector<uf::renderer::OverlayVertex> vertices;
+				uf::stl::vector<uint32_t> indices;
+				uf::stl::vector<uf::renderer::TextureId> textures;
+			} overlay; // the Gui's layer, the frame's (uf::renderer::overlay)
+			struct {
+				uf::stl::vector<uf::renderer::WorldGlyph> glyphs;
+				uf::renderer::TextureId atlas = 0;
+				pod::Matrix4f view, projection;
+			} worldText; // the frame's (uf::renderer::worldText)
+			struct {
+				uf::stl::vector<uf::renderer::DebugVertex> lines;
+				uf::stl::vector<uf::renderer::WorldGlyph> labels;
+				uf::renderer::TextureId atlas = 0;
+				bool depth = true;
+				float width = 1.0f;
+			} debug; // the frame's (uf::renderer::debug)
+			// world text's masks: its atlas's signed distances cut at the outline's and the fill's (one punch-through reference serves the frame)
+			struct {
+				uf::renderer::TextureId atlas = 0;
+				uint32_t version = 0;
+				TextureLayout edge, fill;
+				uint32_t edgeMemory = vram::NONE, fillMemory = vram::NONE;
+			} textMasks;
 			Frame frame; // the last one sent
 			uf::raster::Buffer<uint32_t> image; // what the reference drew of it (the PC's)
 			struct { size_t headers = 0, vertices = 0, items = 0; } counts; // the last frame's
 		};
 		State& state();
+		// engine.ext.pvr, read before initialize
+		namespace settings {
+			extern bool strips; // a draw's triangles sent as strips (meshopt's), else as a list
+			extern bool dma; // (Dreamcast) a list sent to the TA by DMA, else through the store queues
+		}
 
 		// resources.cpp
 		uf::renderer::TextureId createTexture( const uf::Image&, const uf::renderer::TextureDesc& );
@@ -95,6 +135,7 @@ namespace ext {
 
 		uf::renderer::ViewId createView( const uf::renderer::ViewDesc& );
 		void destroyView( uf::renderer::ViewId );
+		void setSky( uf::renderer::ViewId, uf::renderer::TextureId );
 		void setCamera( uf::renderer::ViewId, const uf::renderer::Camera& );
 		void setSettings( uf::renderer::ViewId, const uf::renderer::ViewSettings& );
 		void setScene( uf::renderer::ViewId, uf::renderer::SceneId );
@@ -111,7 +152,12 @@ namespace ext {
 		void removeDrawable( uf::renderer::DrawableId );
 		void setVisible( uf::renderer::DrawableId, bool );
 
-		// frame.cpp: a view's frame of TA parameters (under the state's lock)
+		// frame.cpp: a frame of TA parameters (under the state's lock): begun, a view's scene, the Gui's layer over it
+		void begin( State&, Frame& );
 		void encode( State&, const View&, Frame& );
+		void encodeOverlay( State&, Frame& );
+		void encodeWorld( State&, const View*, Frame& ); // world text and debug lines
+		// (tests) clip-space vertices sent as a draw's are: its triangles as a list, or the same triangles as strips (strip: restarts of ~0 between them)
+		size_t sendForTests( ParameterList&, const pod::Vector4f* clip, const uint32_t* colors, size_t count, const uint32_t* indices, size_t n, bool strip, Cull cull, uint32_t width, uint32_t height );
 	}
 }

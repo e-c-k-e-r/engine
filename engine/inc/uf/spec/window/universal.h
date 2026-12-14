@@ -65,6 +65,8 @@ namespace spec {
 			virtual void UF_API_CALL grabMouse( bool state ) = 0;
 			virtual void UF_API_CALL toggleFullscreen( bool borderless = false ) = 0;
 			virtual void UF_API_CALL display() = 0;
+			// pixels made on the CPU (a renderer with no device of its own: the PVR backend's reference), 0xAARRGGBB row by row, onto the window (none: nothing)
+			virtual void UF_API_CALL blit( const uint32_t* argb, const vector_t& size ) {}
 
 			// what a renderer needs of the window to draw into it (a Vulkan surface, a GL context)
 			struct Native {

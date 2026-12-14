@@ -1,6 +1,6 @@
 #include <uf/utils/text/world.h>
 
-#if UF_USE_VULKAN || ( UF_USE_OPENGL && UF_USE_TRUETYPE )
+#if UF_USE_VULKAN || ( ( UF_USE_OPENGL || UF_USE_PVR ) && UF_USE_TRUETYPE )
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/text/graphic.h>
 #include <uf/utils/camera/camera.h>

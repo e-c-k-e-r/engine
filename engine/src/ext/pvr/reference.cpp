@@ -13,60 +13,72 @@ namespace {
 	uint32_t toARGB( const Color& c ) { return ext::pvr::argb( c.r, c.g, c.b, c.a ); }
 	Color mix( const Color& a, const Color& b, float t ) { return { a.r + ( b.r - a.r ) * t, a.g + ( b.g - a.g ) * t, a.b + ( b.b - a.b ) * t, a.a + ( b.a - a.a ) * t }; }
 
-	// a texture as a header names it, in video memory
+	// a texture as a header names it, in video memory: its top level (0) and, mipmapped, each level half the size below it down to 1 x 1
 	struct Texture {
-		const uint8_t* top = NULL; // its top level (VQ: its indices)
+		const uint8_t* base = NULL; // where its levels are (VQ: after its codebook)
 		const uint16_t* codebook = NULL;
 		TextureLayout layout;
+		uint32_t levels = 1;
 		bool valid = false;
 	};
+	// a level's place from the base, in bytes: a mipmapped one keeps its levels smallest first
+	size_t levelOffset( const TextureLayout& l, uint32_t level ) {
+		if ( !l.mipmap ) return 0;
+		const uint32_t size = std::max( 1u, (uint32_t) l.width >> level );
+		if ( l.vq ) {
+			// a byte for the 1 x 1 level, then a byte for each 2 x 2 texels of each level above it
+			if ( size == 1 ) return 0;
+			size_t offset = 1;
+			for ( uint32_t s = 2; s < size; s <<= 1 ) offset += ( s / 2 ) * ( s / 2 );
+			return offset;
+		}
+		// three texels of padding, then each level
+		size_t texels = 3;
+		for ( uint32_t s = 1; s < size; s <<= 1 ) texels += s * s;
+		return texels * 2;
+	}
 	Texture textureOf( const HeaderDesc& d, const uint8_t* vram ) {
 		Texture t;
 		t.layout = d.texture.layout;
 		if ( !vram || !d.texture.enabled ) return t;
 		const auto& l = t.layout;
 		size_t offset = l.address;
-		if ( l.vq ) {
-			// the codebook, then each level's indices smallest first: a byte for the 1 x 1 level, a byte for each 2 x 2 texels above it
-			t.codebook = (const uint16_t*) ( vram + offset );
-			offset += 2048;
-			if ( l.mipmap ) { offset += 1; for ( uint32_t s = 2; s < l.width; s <<= 1 ) offset += ( s / 2 ) * ( s / 2 ); }
-		} else if ( l.mipmap ) {
-			// three texels of padding, then each level smallest first
-			size_t texels = 3;
-			for ( uint32_t s = 1; s < l.width; s <<= 1 ) texels += s * s;
-			offset += texels * 2;
-		}
-		const size_t bytes = l.vq ? (size_t) ( l.width / 2 ) * ( l.height / 2 ) : (size_t) l.width * l.height * 2;
+		if ( l.vq ) { t.codebook = (const uint16_t*) ( vram + offset ); offset += 2048; }
+		if ( l.mipmap ) { t.levels = 1; while ( ( 1u << ( t.levels - 1 ) ) < l.width ) ++t.levels; }
+		const size_t bytes = levelOffset( l, 0 ) + ( l.vq ? (size_t) ( l.width / 2 ) * ( l.height / 2 ) : (size_t) l.width * l.height * 2 );
 		if ( offset + bytes > ext::pvr::vram::SIZE ) return t;
-		t.top = vram + offset;
+		t.base = vram + offset;
 		t.valid = true;
 		return t;
 	}
-	uint16_t fetch( const Texture& t, uint32_t x, uint32_t y ) {
+	uint16_t fetch( const Texture& t, uint32_t level, uint32_t x, uint32_t y ) {
 		const auto& l = t.layout;
+		const uint32_t w = std::max( 1u, (uint32_t) l.width >> level ), h = std::max( 1u, (uint32_t) l.height >> level );
+		const uint8_t* data = t.base + levelOffset( l, level );
 		if ( l.vq ) {
-			const uint8_t index = t.top[twiddled( x >> 1, y >> 1, l.width >> 1, l.height >> 1 )];
+			if ( w == 1 || h == 1 ) return t.codebook[data[0] * 4];
+			const uint8_t index = data[twiddled( x >> 1, y >> 1, w >> 1, h >> 1 )];
 			return t.codebook[index * 4 + ( ( ( x & 1 ) << 1 ) | ( y & 1 ) )]; // a 2 x 2 entry, twiddled
 		}
-		const uint16_t* texels = (const uint16_t*) t.top;
-		return texels[l.twiddled ? twiddled( x, y, l.width, l.height ) : y * l.width + x];
+		const uint16_t* texels = (const uint16_t*) data;
+		return texels[l.twiddled ? twiddled( x, y, w, h ) : y * w + x];
 	}
 	int32_t wrap( int32_t i, int32_t size, bool clamp, bool flip ) {
 		if ( clamp ) return std::clamp( i, 0, size - 1 );
 		if ( flip ) { const int32_t period = size * 2, m = ( ( i % period ) + period ) % period; return m < size ? m : period - 1 - m; }
 		return ( ( i % size ) + size ) % size;
 	}
-	Color sample( const Texture& t, const HeaderDesc& d, float u, float v ) {
+	Color sample( const Texture& t, const HeaderDesc& d, float u, float v, uint32_t level ) {
 		const auto& s = d.texture;
 		const auto& l = t.layout;
+		const int32_t w = std::max( 1, l.width >> level ), h = std::max( 1, l.height >> level );
 		auto read = [&]( int32_t x, int32_t y ) {
 			uint8_t rgba[4];
-			unpack( fetch( t, wrap( x, l.width, s.clampU, s.flipU ), wrap( y, l.height, s.clampV, s.flipV ) ), l.pixel, rgba );
+			unpack( fetch( t, level, wrap( x, w, s.clampU, s.flipU ), wrap( y, h, s.clampV, s.flipV ) ), l.pixel, rgba );
 			return Color{ rgba[0] / 255.0f, rgba[1] / 255.0f, rgba[2] / 255.0f, rgba[3] / 255.0f };
 		};
 		constexpr float LIMIT = 1 << 24;
-		const float fx = std::clamp( u * l.width, -LIMIT, LIMIT ), fy = std::clamp( v * l.height, -LIMIT, LIMIT );
+		const float fx = std::clamp( u * w, -LIMIT, LIMIT ), fy = std::clamp( v * h, -LIMIT, LIMIT );
 		Color c;
 		if ( s.filter == Filter::NEAREST ) {
 			c = read( (int32_t) std::floor( fx ), (int32_t) std::floor( fy ) );
@@ -84,17 +96,49 @@ namespace {
 		float x = 0.0f, y = 0.0f, z = 0.0f, u = 0.0f, v = 0.0f;
 		Color color, offset;
 	};
+	// a triangle's UV across the screen: u/w, v/w and 1/w as planes (value at the origin, per x, per y), so a pixel's UV and how fast it changes there can be had
+	struct Gradient { float a[3] = {}, b[3] = {}, c[3] = {}; bool valid = false; };
+	Gradient gradientOf( const Corner& p0, const Corner& p1, const Corner& p2 ) {
+		Gradient g;
+		const float det = ( p1.x - p0.x ) * ( p2.y - p0.y ) - ( p2.x - p0.x ) * ( p1.y - p0.y );
+		if ( std::fabs( det ) < 1.0e-12f ) return g;
+		auto plane = [&]( float q0, float q1, float q2, float* out ) {
+			const float dx = ( ( q1 - q0 ) * ( p2.y - p0.y ) - ( q2 - q0 ) * ( p1.y - p0.y ) ) / det;
+			const float dy = ( ( q2 - q0 ) * ( p1.x - p0.x ) - ( q1 - q0 ) * ( p2.x - p0.x ) ) / det;
+			out[0] = q0 - dx * p0.x - dy * p0.y; out[1] = dx; out[2] = dy;
+		};
+		plane( p0.u * p0.z, p1.u * p1.z, p2.u * p2.z, g.a );
+		plane( p0.v * p0.z, p1.v * p1.z, p2.v * p2.z, g.b );
+		plane( p0.z, p1.z, p2.z, g.c );
+		g.valid = true;
+		return g;
+	}
+	// a pixel's level: as many halvings as texels it spans across, nearest, with the header's D adjust (4: none)
+	uint32_t levelOf( const Gradient& g, const uf::raster::Fragment& f, const Texture& t, uint8_t bias ) {
+		if ( t.levels <= 1 || !g.valid ) return 0;
+		const float x = f.x + 0.5f, y = f.y + 0.5f;
+		const float A = g.a[0] + g.a[1] * x + g.a[2] * y, B = g.b[0] + g.b[1] * x + g.b[2] * y, C = g.c[0] + g.c[1] * x + g.c[2] * y;
+		if ( !( C > 0.0f ) ) return 0;
+		const float ic2 = 1.0f / ( C * C );
+		const float dudx = ( g.a[1] * C - A * g.c[1] ) * ic2, dudy = ( g.a[2] * C - A * g.c[2] ) * ic2;
+		const float dvdx = ( g.b[1] * C - B * g.c[1] ) * ic2, dvdy = ( g.b[2] * C - B * g.c[2] ) * ic2;
+		const float w = t.layout.width, h = t.layout.height;
+		const float rho = std::max( std::hypot( dudx * w, dvdx * h ), std::hypot( dudy * w, dvdy * h ) ) * std::max( 1, (int) bias ) / 4.0f;
+		if ( !( rho > 1.0f ) ) return 0;
+		return (uint32_t) std::clamp( (int) std::floor( std::log2( rho ) + 0.5f ), 0, (int) t.levels - 1 );
+	}
+
 	Color interpolate( const uf::raster::Fragment& f, const Color& a, const Color& b, const Color& c ) {
 		return { uf::raster::interpolate( f, a.r, b.r, c.r ), uf::raster::interpolate( f, a.g, b.g, c.g ), uf::raster::interpolate( f, a.b, b.b, c.b ), uf::raster::interpolate( f, a.a, b.a, c.a ) };
 	}
 
 	// what a pixel of a triangle is before it is blended: the vertex colour (gouraud, else the last vertex's), the texel shaded with it, the offset colour added
-	Color shade( const HeaderDesc& d, const Texture& t, const Corner* c[3], const uf::raster::Fragment& f ) {
+	Color shade( const HeaderDesc& d, const Texture& t, const Corner* c[3], const uf::raster::Fragment& f, const Gradient& g ) {
 		Color color = d.gouraud ? interpolate( f, c[0]->color, c[1]->color, c[2]->color ) : c[2]->color;
 		if ( !d.alpha ) color.a = 1.0f;
 		Color out = color;
 		if ( d.texture.enabled && t.valid ) {
-			const Color tx = sample( t, d, uf::raster::interpolate( f, c[0]->u, c[1]->u, c[2]->u ), uf::raster::interpolate( f, c[0]->v, c[1]->v, c[2]->v ) );
+			const Color tx = sample( t, d, uf::raster::interpolate( f, c[0]->u, c[1]->u, c[2]->u ), uf::raster::interpolate( f, c[0]->v, c[1]->v, c[2]->v ), ::levelOf( g, f, t, d.texture.mipBias ) );
 			switch ( d.texture.shading ) {
 				case Shading::REPLACE: out = tx; break;
 				case Shading::MODULATE: out = { color.r * tx.r, color.g * tx.g, color.b * tx.b, tx.a }; break;
@@ -151,7 +195,7 @@ namespace {
 
 	// a list's triangles: a header names what the vertices after it are drawn with, every three vertices of a strip are a triangle, every other one turned so all wind as the first
 	template<typename F>
-	void triangles( const uf::stl::vector<Parameter>& list, const uint8_t* vram, F&& triangle ) {
+	void triangles( const ParameterList& list, const uint8_t* vram, F&& triangle ) {
 		HeaderDesc desc;
 		Texture texture;
 		bool headed = false;
@@ -198,20 +242,21 @@ void ext::pvr::reference::draw( const Frame& frame, const uint8_t* vram, uf::ras
 			uf::raster::Triangle t;
 			if ( !::setup( t, d, a, b, c ) ) return;
 			const Corner* corners[3] = { &a, &b, &c };
+			const Gradient gradient = texture.levels > 1 ? ::gradientOf( a, b, c ) : Gradient{};
 			uf::raster::draw( t, all, [&]( const uf::raster::Fragment& f ) {
 				float& stored = depth.at( f.x, f.y );
 				if ( !::passes( d.depth, f.z, stored ) ) return;
-				const Color s = ::shade( d, texture, corners, f );
-				if ( list == List::PUNCH_THROUGH && std::lround( s.a * 255.0f ) < frame.punchThrough ) return;
+				const Color s = ::shade( d, texture, corners, f, gradient );
+				if ( list == List::PT && std::lround( s.a * 255.0f ) < frame.punchThrough ) return;
 				uint32_t& pixel = out.at( f.x, f.y );
 				pixel = ::toARGB( ::blend( d.source, d.destination, s, ::fromARGB( pixel ) ) );
 				if ( d.depthWrite ) stored = f.z;
 			} );
 		} );
 	};
-	solid( List::OPAQUE );
-	solid( List::PUNCH_THROUGH );
-	if ( !frame.autosort ) { solid( List::TRANSLUCENT ); return; }
+	solid( List::OP );
+	solid( List::PT );
+	if ( !frame.autosort ) { solid( List::TR ); return; }
 
 	// translucent, sorted: each pixel's layers that pass the depth test, blended farthest first (a tie in the order sent)
 	struct Layer {
@@ -223,14 +268,15 @@ void ext::pvr::reference::draw( const Frame& frame, const uint8_t* vram, uf::ras
 	};
 	uf::stl::vector<Layer> layers;
 	uint32_t order = 0;
-	triangles( frame.lists[(uint8_t) List::TRANSLUCENT], vram, [&]( const HeaderDesc& d, const Texture& texture, const Corner& a, const Corner& b, const Corner& c ) {
+	triangles( frame.lists[(uint8_t) List::TR], vram, [&]( const HeaderDesc& d, const Texture& texture, const Corner& a, const Corner& b, const Corner& c ) {
 		uf::raster::Triangle t;
 		if ( !::setup( t, d, a, b, c ) ) return;
 		const Corner* corners[3] = { &a, &b, &c };
+		const Gradient gradient = texture.levels > 1 ? ::gradientOf( a, b, c ) : Gradient{};
 		++order;
 		uf::raster::draw( t, all, [&]( const uf::raster::Fragment& f ) {
 			if ( !::passes( d.depth, f.z, depth.at( f.x, f.y ) ) ) return;
-			layers.push_back( { (uint32_t) f.y * frame.width + f.x, f.z, order, ::shade( d, texture, corners, f ), d.source, d.destination } );
+			layers.push_back( { (uint32_t) f.y * frame.width + f.x, f.z, order, ::shade( d, texture, corners, f, gradient ), d.source, d.destination } );
 		} );
 	} );
 	std::sort( layers.begin(), layers.end(), []( const Layer& a, const Layer& b ) {

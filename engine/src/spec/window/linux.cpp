@@ -1190,6 +1190,16 @@ void spec::x11::Window::toggleFullscreen(bool borderless) {
 // the renderer presents (GL swaps its context's buffers in its render): a swap here was a second one each frame
 void spec::x11::Window::display() {
 }
+// at the window's top left, as the default visual takes 32-bit pixels (0xAARRGGBB is its BGRA)
+void spec::x11::Window::blit( const uint32_t* argb, const vector_t& size ) {
+	if ( !m_display || !m_handle || !m_gc || !argb || size.x <= 0 || size.y <= 0 || DefaultDepth( m_display, m_screen ) < 24 ) return;
+	XImage* image = XCreateImage( m_display, DefaultVisual( m_display, m_screen ), DefaultDepth( m_display, m_screen ), ZPixmap, 0, (char*) argb, size.x, size.y, 32, 0 );
+	if ( !image ) return;
+	XPutImage( m_display, m_handle, m_gc, image, 0, 0, 0, 0, size.x, size.y );
+	image->data = NULL; // (the caller's)
+	XDestroyImage( image );
+	XFlush( m_display );
+}
 
 /*
 

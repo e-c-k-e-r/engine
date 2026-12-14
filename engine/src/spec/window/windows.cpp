@@ -1460,5 +1460,21 @@ void spec::win32::Window::display() {
 	}
 #endif
 }
+// stretched over the window's client area (a 32-bit DIB, top down: 0xAARRGGBB is its BGRA)
+void spec::win32::Window::blit( const uint32_t* argb, const vector_t& size ) {
+	if ( !this->m_handle || !argb || size.x <= 0 || size.y <= 0 ) return;
+	BITMAPINFO info = {};
+	info.bmiHeader.biSize = sizeof( BITMAPINFOHEADER );
+	info.bmiHeader.biWidth = size.x;
+	info.bmiHeader.biHeight = -size.y;
+	info.bmiHeader.biPlanes = 1;
+	info.bmiHeader.biBitCount = 32;
+	info.bmiHeader.biCompression = BI_RGB;
+	RECT client;
+	GetClientRect( this->m_handle, &client );
+	HDC dc = GetDC( this->m_handle );
+	StretchDIBits( dc, 0, 0, client.right - client.left, client.bottom - client.top, 0, 0, size.x, size.y, argb, &info, DIB_RGB_COLORS, SRCCOPY );
+	ReleaseDC( this->m_handle, dc );
+}
 
 #endif

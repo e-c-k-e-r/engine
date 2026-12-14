@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <cstddef>
 
-// the PVR's video memory, where its textures are: KallistiOS's on the Dreamcast, an arena in RAM on the PC that the reference reads as the PVR would (.agents/PVR.md)
+// the PVR's video memory, where its textures are: KallistiOS's on the Dreamcast, an arena in RAM on the PC that the reference reads as the PVR would
 namespace ext {
 	namespace pvr {
 		namespace vram {
@@ -18,6 +18,7 @@ namespace ext {
 			void UF_API write( uint32_t offset, const void* data, size_t bytes ); // (bytes: a multiple of 2)
 			const uint8_t* UF_API memory(); // all of it, as the PVR reads it (the PC's); NULL on the Dreamcast
 			size_t UF_API available(); // free, in total
+			size_t UF_API used(); // what this has taken
 		}
 	}
 }

@@ -79,6 +79,7 @@ namespace spec {
 			Native UF_API_CALL native() const;
 
 			void display();
+			void blit( const uint32_t* argb, const vector_t& size );
 
 		protected:
 			bool UF_API_CALL isKeyPressed_v( const uf::stl::string& key );

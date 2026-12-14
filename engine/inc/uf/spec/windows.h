@@ -16,5 +16,9 @@
 #ifdef far
 	#undef far
 #endif
+// (winuser.h's, for DrawStateA/W: uf::renderer::DrawState is a type)
+#ifdef DrawState
+	#undef DrawState
+#endif
 
 #endif

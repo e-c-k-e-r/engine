@@ -13,7 +13,7 @@
 // a header's fields come back as they were put in, through the hardware's words
 TEST(PVR_HeaderFieldsRoundTrip, {
 	ext::pvr::HeaderDesc desc;
-	desc.list = ext::pvr::List::PUNCH_THROUGH;
+	desc.list = ext::pvr::List::PT;
 	desc.stripLength = 3; desc.clip = 2;
 	desc.gouraud = false; desc.offset = true; desc.modifier = true;
 	desc.depth = ext::pvr::Depth::LEQUAL; desc.depthWrite = false; desc.cull = ext::pvr::Cull::CW;
@@ -111,7 +111,8 @@ TEST(PVR_TexelsConvertAndUnpack, {
 	EXPECT_EQ( ext::pvr::argb( 2.0f, -1.0f, 0.0f, 0.0f ), 0x00FF0000u );
 })
 
-// video memory: 32-byte places, first fit, neighbours merged when let go, written where it says
+#if !UF_ENV_DREAMCAST
+// video memory: 32-byte places, first fit, neighbours merged when let go, written where it says (the PC's arena)
 TEST(PVR_VideoMemoryArena, {
 	ext::pvr::vram::initialize();
 	const size_t whole = ext::pvr::vram::available();
@@ -130,6 +131,7 @@ TEST(PVR_VideoMemoryArena, {
 	EXPECT_EQ( ext::pvr::vram::allocate( 32 ), ext::pvr::vram::NONE );
 	ext::pvr::vram::destroy();
 })
+#endif
 
 #if !UF_ENV_DREAMCAST
 #include <uf/ext/pvr/reference.h>
@@ -255,6 +257,40 @@ TEST(PVRReference_ReadsVQTextures, {
 	ext::pvr::vram::destroy();
 })
 
+// a mipmapped texture is read at the level a pixel spans: 16 x 16 on 16 pixels its top, on 4 pixels its level 2 (4 x 4)
+TEST(PVRReference_ReadsTheLevelAPixelSpans, {
+	ext::pvr::vram::initialize();
+	// VQ, mipmapped: the codebook (entry k all one colour, red k), then each level's indices smallest first (1 x 1: a byte; then a byte for each 2 x 2), each level's naming its own entry
+	uf::stl::vector<uint8_t> bytes( 2048, 0 );
+	uint16_t* codebook = (uint16_t*) bytes.data();
+	for ( int e = 0; e < 5; ++e ) for ( int k = 0; k < 4; ++k ) codebook[e * 4 + k] = (uint16_t) ( ( e * 6 ) << 11 ); // RGB565: red 0, 6, 12, 18, 24 (of 31)
+	const uint32_t sizes[5] = { 1, 2, 4, 8, 16 };
+	for ( int i = 0; i < 5; ++i ) {
+		const uint8_t level = (uint8_t) ( 4 - i ); // (16 is level 0)
+		const size_t count = sizes[i] == 1 ? 1 : ( sizes[i] / 2 ) * ( sizes[i] / 2 );
+		bytes.insert( bytes.end(), count, level );
+	}
+	while ( bytes.size() % 32 ) bytes.push_back( 0 );
+	const uint32_t at = ext::pvr::vram::allocate( bytes.size() );
+	ext::pvr::vram::write( at, bytes.data(), bytes.size() );
+
+	for ( int side : { 16, 4 } ) {
+		auto frame = small();
+		ext::pvr::HeaderDesc desc;
+		desc.texture.enabled = true;
+		desc.texture.layout = { at, 16, 16, ext::pvr::Pixel::RGB565, true, true, true };
+		desc.texture.filter = ext::pvr::Filter::NEAREST;
+		desc.texture.shading = ext::pvr::Shading::REPLACE;
+		rectangle( frame, desc, 8, 8, 8 + side, 8 + side, 0.5f, 0xFFFFFFFF );
+		uf::raster::Buffer<uint32_t> image;
+		ext::pvr::reference::draw( frame, ext::pvr::vram::memory(), image );
+		uint8_t expected[4];
+		ext::pvr::unpack( (uint16_t) ( ( ( side == 16 ? 0 : 2 ) * 6 ) << 11 ), ext::pvr::Pixel::RGB565, expected ); // (entry k's: the codebook's place in bytes moved as the levels went in)
+		EXPECT_EQ( channel( image.at( 8 + side / 2, 8 + side / 2 ), 16 ), (int) expected[0] );
+	}
+	ext::pvr::vram::destroy();
+})
+
 // translucent: half red over blue is half of each; sorted for each pixel, the order sent does not matter
 TEST(PVRReference_BlendsAndSortsTranslucent, {
 	auto draw = []( bool nearFirst, bool autosort ) {
@@ -263,7 +299,7 @@ TEST(PVRReference_BlendsAndSortsTranslucent, {
 		ext::pvr::HeaderDesc opaque;
 		rectangle( frame, opaque, 0, 0, 64, 64, 0.01f, 0xFF0000FF );
 		ext::pvr::HeaderDesc glass;
-		glass.list = ext::pvr::List::TRANSLUCENT;
+		glass.list = ext::pvr::List::TR;
 		glass.alpha = true;
 		glass.source = ext::pvr::Blend::SOURCE_ALPHA; glass.destination = ext::pvr::Blend::INVERSE_SOURCE_ALPHA;
 		if ( nearFirst ) { rectangle( frame, glass, 0, 0, 32, 64, 0.5f, 0x80FF0000 ); rectangle( frame, glass, 0, 0, 64, 32, 0.25f, 0x8000FF00 ); }
@@ -288,13 +324,156 @@ TEST(PVRReference_PunchThroughDropsUnderTheReference, {
 		auto frame = small();
 		frame.punchThrough = 128;
 		ext::pvr::HeaderDesc desc;
-		desc.list = ext::pvr::List::PUNCH_THROUGH;
+		desc.list = ext::pvr::List::PT;
 		desc.alpha = true;
 		desc.source = ext::pvr::Blend::SOURCE_ALPHA; desc.destination = ext::pvr::Blend::INVERSE_SOURCE_ALPHA;
 		rectangle( frame, desc, 0, 0, 64, 64, 0.5f, above ? 0xFFFFFFFF : 0x40FFFFFF );
 		uf::raster::Buffer<uint32_t> image;
 		ext::pvr::reference::draw( frame, NULL, image );
 		EXPECT_EQ( count( image, 0xFFFFFFFF ), above ? 64 * 64 : 0 );
+	}
+})
+// world text through the backend: an atlas's signed distances cut into its outline (black) and its fill (its colour), on the screen whatever is behind
+#include "backend.h"
+TEST(PVRBackend_WorldTextOutlinesAndFills, {
+	ext::pvr::vram::initialize();
+	auto& s = ext::pvr::state();
+	// 16 x 16: the middle 8 x 8 inside (1), a ring of 2 past the outline's edge only (0.4), nothing outside
+	uf::stl::vector<uint8_t> rgba( 16 * 16 * 4, 0 );
+	for ( int y = 0; y < 16; ++y ) for ( int x = 0; x < 16; ++x ) {
+		const int d = std::max( std::abs( x * 2 + 1 - 16 ), std::abs( y * 2 + 1 - 16 ) ) / 2; // (rings from the middle)
+		const uint8_t a = d < 4 ? 255 : d < 6 ? 102 : 0;
+		uint8_t* p = &rgba[( y * 16 + x ) * 4]; p[0] = p[1] = p[2] = a; p[3] = a;
+	}
+	uf::Image atlas; atlas.loadFromBuffer( rgba, { 16, 16 }, 8, 4 );
+	uf::renderer::TextureDesc desc; desc.usage = uf::renderer::TextureUsage::COVERAGE; desc.filter = uf::renderer::TextureFilter::NEAREST;
+	const auto id = ext::pvr::createTexture( atlas, desc );
+
+	uf::renderer::WorldGlyph g;
+	g.anchor = { 0, 0, 1.5f }; g.box = { -0.5f, -0.5f, 1.0f, 1.0f }; g.uv = { 0, 0, 1, 1 }; g.color = { 1, 0, 0, 1 }; g.depth = false;
+	s.worldText.glyphs = { g }; s.worldText.atlas = id;
+	s.worldText.view = uf::matrix::identity(); s.worldText.projection = uf::matrix::perspective( 1.5707963f, 1.0f, 0.1f, 0.0f );
+
+	ext::pvr::Frame frame;
+	ext::pvr::begin( s, frame );
+	frame.width = 64; frame.height = 64;
+	ext::pvr::encodeWorld( s, NULL, frame );
+	uf::raster::Buffer<uint32_t> image;
+	ext::pvr::reference::draw( frame, ext::pvr::vram::memory(), image );
+	int red = 0, black = 0, background = 0;
+	for ( int x = 0; x < 64; ++x ) {
+		const uint32_t pixel = image.at( x, 32 );
+		if ( pixel == 0xFFFF0000 ) ++red; else if ( pixel == 0xFF000000 && ( x > 10 && x < 54 ) ) ++black; else if ( pixel == frame.background ) ++background;
+	}
+	EXPECT_EQ( image.at( 32, 32 ), 0xFFFF0000u ); // (its fill)
+	EXPECT_GT( red, 6 );
+	EXPECT_GT( black, 2 ); // (its outline either side)
+	EXPECT_GT( background, 20 );
+	ext::pvr::releaseAll();
+	ext::pvr::vram::destroy();
+})
+
+#if UF_USE_MESHOPT
+#include <meshoptimizer.h>
+// a draw's triangles sent as strips draw what they draw as a list: the ones facing away or off the screen dropped, the strips broken there
+TEST(PVRBackend_StripsDrawWhatListsDraw, {
+	// a grid past the screen's edges, folded so some of it faces away, coloured by place
+	const int N = 13;
+	uf::stl::vector<pod::Vector4f> clip;
+	uf::stl::vector<uint32_t> colors, list;
+	for ( int y = 0; y < N; ++y ) for ( int x = 0; x < N; ++x ) {
+		const float fy = y / ( N - 1.0f ) * 2.4f - 1.2f;
+		const float along = x / ( N - 1.0f ) * 2.4f - 1.2f;
+		const float fx = along + 0.35f * std::sin( along * 6.0f ) + 0.2f * fy; // (folds over itself where the sine falls faster than it rises)
+		const float w = 1.0f + 0.25f * std::cos( x * 0.9f ) * std::sin( y * 0.6f );
+		clip.push_back( { fx * w, fy * w, 0.5f * w, w } );
+		colors.push_back( ext::pvr::argb( x / ( N - 1.0f ), y / ( N - 1.0f ), 0.5f, 1.0f ) );
+	}
+	for ( int y = 0; y + 1 < N; ++y ) for ( int x = 0; x + 1 < N; ++x ) {
+		const uint32_t i = y * N + x;
+		list.insert( list.end(), { i, i + 1, i + N + 1, i, i + N + 1, i + (uint32_t) N } );
+	}
+	uf::stl::vector<uint32_t> ordered( list.size() ), strip( meshopt_stripifyBound( list.size() ) );
+	meshopt_optimizeVertexCacheStrip( ordered.data(), list.data(), list.size(), clip.size() );
+	strip.resize( meshopt_stripify( strip.data(), ordered.data(), ordered.size(), clip.size(), ~0u ) );
+
+	const ext::pvr::Cull culls[] = { ext::pvr::Cull::NONE, ext::pvr::Cull::CW, ext::pvr::Cull::CCW };
+	for ( auto cull : culls ) {
+		ext::pvr::Frame asList, asStrips;
+		asList.width = asStrips.width = asList.height = asStrips.height = 64;
+		const size_t listed = ext::pvr::sendForTests( asList.lists[0], clip.data(), colors.data(), clip.size(), list.data(), list.size(), false, cull, 64, 64 );
+		const size_t stripped = ext::pvr::sendForTests( asStrips.lists[0], clip.data(), colors.data(), clip.size(), strip.data(), strip.size(), true, cull, 64, 64 );
+		uf::raster::Buffer<uint32_t> a, b;
+		ext::pvr::reference::draw( asList, NULL, a );
+		ext::pvr::reference::draw( asStrips, NULL, b );
+		int differ = 0, drawn = 0;
+		for ( size_t i = 0; i < a.data.size(); ++i ) {
+			if ( a.data[i] != asList.background ) ++drawn;
+			for ( int shift = 0; shift < 32; shift += 8 ) if ( std::abs( (int) ( ( a.data[i] >> shift ) & 255 ) - (int) ( ( b.data[i] >> shift ) & 255 ) ) > 1 ) { ++differ; break; }
+		}
+		EXPECT_EQ( differ, 0 );
+		EXPECT_GT( drawn, 500 );
+		EXPECT_LT( stripped, listed ); // (fewer vertices for the same triangles)
+	}
+})
+#endif
+
+#endif
+
+#if UF_ENV_DREAMCAST
+#include <dc/pvr.h>
+namespace {
+	// the same fields as KallistiOS's context (its constants: depth write and texture alpha are bits that disable)
+	pvr_poly_cxt_t cxtOf( const ext::pvr::HeaderDesc& d ) {
+		pvr_poly_cxt_t c;
+		memset( &c, 0, sizeof( c ) );
+		c.list_type = (pvr_list_t) d.list;
+		c.gen.alpha = d.alpha; c.gen.shading = d.gouraud; c.gen.fog_type = (pvr_fog_type_t) d.fog; c.gen.culling = (pvr_cull_mode_t) d.cull;
+		c.gen.color_clamp = d.colorClamp; c.gen.clip_mode = (pvr_clip_mode_t) d.clip; c.gen.specular = d.offset; c.gen.strip_len = (pvr_strip_len_t) d.stripLength;
+		c.fmt.color = PVR_CLRFMT_ARGBPACKED; c.fmt.uv = false; c.fmt.modifier = d.modifier;
+		c.blend.src = (pvr_blend_mode_t) d.source; c.blend.dst = (pvr_blend_mode_t) d.destination;
+		c.blend.src_enable = d.sourceAccumulator; c.blend.dst_enable = d.destinationAccumulator;
+		c.depth.comparison = (pvr_depthcmp_mode_t) d.depth; c.depth.write = d.depthWrite ? PVR_DEPTHWRITE_ENABLE : PVR_DEPTHWRITE_DISABLE;
+		const auto& t = d.texture;
+		c.txr.enable = t.enabled;
+		if ( t.enabled ) {
+			c.txr.filter = (pvr_filter_mode_t) t.filter; c.txr.mipmap = t.layout.mipmap; c.txr.mipmap_bias = (pvr_mip_bias_t) t.mipBias;
+			c.txr.uv_flip = (pvr_uv_flip_t) ( ( t.flipU ? 2 : 0 ) | ( t.flipV ? 1 : 0 ) ); c.txr.uv_clamp = (pvr_uv_clamp_t) ( ( t.clampU ? 2 : 0 ) | ( t.clampV ? 1 : 0 ) );
+			c.txr.alpha = t.ignoreAlpha ? PVR_TXRALPHA_DISABLE : PVR_TXRALPHA_ENABLE; c.txr.env = (pvr_txr_shading_mode_t) t.shading;
+			c.txr.width = t.layout.width; c.txr.height = t.layout.height;
+			c.txr.format = ( (int) t.layout.pixel << 27 ) | ( t.layout.vq ? 1 << 30 : 0 ) | ( t.layout.twiddled ? 0 : 1 << 26 ) | ( t.layout.stride ? 1 << 25 : 0 );
+			c.txr.base = (pvr_ptr_t) ( PVR_RAM_INT_BASE + t.layout.address );
+		}
+		return c;
+	}
+}
+// the words compile makes are KallistiOS's for the same fields
+TEST(PVR_HeaderWordsAreKallistiOSs, {
+	uf::stl::vector<ext::pvr::HeaderDesc> descs( 3 );
+	descs[0].cull = ext::pvr::Cull::CCW;
+	{
+		auto& d = descs[1];
+		d.list = ext::pvr::List::TR; d.alpha = true; d.fog = ext::pvr::Fog::TABLE; d.depthWrite = false;
+		d.source = ext::pvr::Blend::SOURCE_ALPHA; d.destination = ext::pvr::Blend::INVERSE_SOURCE_ALPHA;
+		d.texture.enabled = true; d.texture.layout = { 0x10000, 64, 64, ext::pvr::Pixel::RGB565, true, true, true };
+		d.texture.clampU = true; d.texture.flipV = true; d.texture.mipBias = 6; d.texture.shading = ext::pvr::Shading::MODULATE_ALPHA;
+	}
+	{
+		auto& d = descs[2];
+		d.list = ext::pvr::List::PT; d.depth = ext::pvr::Depth::LEQUAL; d.cull = ext::pvr::Cull::CW; d.offset = true; d.colorClamp = true; d.clip = 2; d.stripLength = 3;
+		d.gouraud = false; d.sourceAccumulator = true; d.destinationAccumulator = true; d.destination = ext::pvr::Blend::OTHER_COLOR;
+		d.texture.enabled = true; d.texture.layout = { 0x123460, 256, 32, ext::pvr::Pixel::ARGB4444, false, false, false, true };
+		d.texture.ignoreAlpha = true; d.texture.filter = ext::pvr::Filter::NEAREST; d.texture.shading = ext::pvr::Shading::DECAL;
+	}
+	for ( const auto& d : descs ) {
+		const auto ours = ext::pvr::compile( d );
+		pvr_poly_cxt_t cxt = cxtOf( d );
+		pvr_poly_hdr_t theirs;
+		pvr_poly_compile( &theirs, &cxt );
+		EXPECT_EQ( ours.cmd, (uint32_t) theirs.cmd );
+		EXPECT_EQ( ours.mode1, (uint32_t) theirs.mode1 );
+		EXPECT_EQ( ours.mode2, (uint32_t) theirs.mode2 );
+		EXPECT_EQ( ours.mode3, (uint32_t) theirs.mode3 );
 	}
 })
 #endif

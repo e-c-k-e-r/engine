@@ -1,4 +1,5 @@
 #include <uf/engine/ext.h>
+#include <uf/utils/tests/tests.h>
 #include <uf/engine/settings/settings.h>
 #include <uf/utils/window/window.h> // (DC_STATS: the Dreamcast's memory counts)
 #include <uf/utils/debug/profile.h>
@@ -778,6 +779,12 @@ void UF_API uf::initialize() {
 		::sceneTransition.phase = 0;
 	}
 	
+	// engine.debug.tests: the unit tests whose names have it run once at start, their report logged (where no console is at hand: a Dreamcast disc built with DC_TESTS=1)
+	{
+		auto& debugJson = uf::config["engine"]["debug"];
+		if ( debugJson.contains( "tests" ) && debugJson["tests"].is<uf::stl::string>() ) UF_MSG_INFO( "tests: {}", uf::unitTests::execute( debugJson["tests"].as<uf::stl::string>() ) );
+	}
+
 	uf::ready = true;
 	UF_MSG_INFO("EXT took {} seconds to initialize", ::times.sys.elapsed().asDouble());
 }

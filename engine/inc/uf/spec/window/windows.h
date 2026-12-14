@@ -77,6 +77,7 @@ namespace spec {
 			static uf::stl::string UF_API_CALL getKey(WPARAM key, LPARAM flags);
 
 			void display();
+			void blit( const uint32_t* argb, const vector_t& size );
 		};
 	}
 	typedef spec::win32::Window Window;

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <uf/config.h>
+#if UF_ENV_WINDOWS
+	#include <uf/spec/windows.h> // (windows.h first, and its DrawState macro undone: a GL or Vulkan header that includes windows.h itself would make the type below DrawStateA)
+#endif
 #include <uf/ext/json/json.h>
 #include <uf/utils/math/vector.h>
 #include <uf/utils/math/matrix.h>

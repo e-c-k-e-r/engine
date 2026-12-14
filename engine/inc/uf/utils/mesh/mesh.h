@@ -15,7 +15,7 @@
 
 namespace uf {
 	namespace renderer {
-	#if UF_ENV_DREAMCAST && !UF_USE_OPENGL_GLDC
+	#if UF_ENV_DREAMCAST && !UF_USE_OPENGL_GLDC && !UF_USE_PVR
 		typedef uint16_t index_t;
 	#else
 		typedef uint32_t index_t;

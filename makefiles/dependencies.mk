@@ -27,7 +27,7 @@ ifneq (,$(findstring opengl,$(REQ_DEPS)))
 	endif
 endif
 
-# the PVR backend (.agents/PVR.md): the Dreamcast's own; on the PC it draws through its software reference
+# the PVR backend: the Dreamcast's own; on the PC it draws through its software reference
 ifneq (,$(findstring pvr,$(REQ_DEPS)))
 	FLAGS += -DUF_USE_PVR
 endif

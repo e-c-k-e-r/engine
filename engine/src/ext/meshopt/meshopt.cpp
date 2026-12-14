@@ -5,6 +5,7 @@
 #include <cfloat>
 
 namespace {
+	typedef unsigned int Index; // (meshopt's: on the SH4 uint32_t is unsigned long)
 	uint32_t readIndex(const uint8_t* ptr, size_t index, size_t size) {
 		switch (size) {
 			case 1: return ((const uint8_t*)ptr)[index];
@@ -52,7 +53,7 @@ bool ext::meshopt::optimize( uf::Mesh& mesh, float simplify, size_t o, bool verb
 		if ( srcIndexCount == 0 ) continue;
 
 		// retrieve indices
-		uf::stl::vector<uint32_t> localIndices(srcIndexCount);
+		uf::stl::vector<Index> localIndices(srcIndexCount);
 		if ( srcIndexData ) {
 			for ( size_t i = 0; i < srcIndexCount; ++i ) {
 				localIndices[i] = readIndex(srcIndexData, srcIndexOffset + i, mesh.index.size);
@@ -69,7 +70,7 @@ bool ext::meshopt::optimize( uf::Mesh& mesh, float simplify, size_t o, bool verb
 		}
 
 		// deduplicate vertices
-		uf::stl::vector<uint32_t> remap(srcVertexCount);
+		uf::stl::vector<Index> remap(srcVertexCount);
 		size_t uniqueVertices = meshopt_generateVertexRemapMulti(
 			remap.data(), localIndices.data(), srcIndexCount,
 			srcVertexCount, streams.data(), streams.size()
@@ -88,7 +89,7 @@ bool ext::meshopt::optimize( uf::Mesh& mesh, float simplify, size_t o, bool verb
 		// simplify
 		size_t optimizedIndexCount = srcIndexCount;
 		if ( 0.0f < simplify && simplify < 1.0f ) {
-			uf::stl::vector<uint32_t> simplified(srcIndexCount);
+			uf::stl::vector<Index> simplified(srcIndexCount);
 			float targetError = FLT_MAX; // 1e-2f / simplify;
 			float realError = 0.0f;
 
@@ -104,7 +105,7 @@ bool ext::meshopt::optimize( uf::Mesh& mesh, float simplify, size_t o, bool verb
 		}
 
 		// optimize for vertex fetch
-		uf::stl::vector<uint32_t> fetchRemap(uniqueVertices);
+		uf::stl::vector<Index> fetchRemap(uniqueVertices);
 		size_t finalVertices = meshopt_optimizeVertexFetchRemap(fetchRemap.data(), localIndices.data(), optimizedIndexCount, uniqueVertices);
 		meshopt_remapIndexBuffer(localIndices.data(), localIndices.data(), optimizedIndexCount, fetchRemap.data());
 
@@ -210,7 +211,7 @@ bool ext::meshopt::simplify( uf::Mesh& mesh, float simplifyFactor ) {
 
 		if ( srcIndexCount == 0 ) continue;
 
-		uf::stl::vector<uint32_t> localIndices(srcIndexCount);
+		uf::stl::vector<Index> localIndices(srcIndexCount);
 		if ( srcIndexData ) {
 			for ( size_t i = 0; i < srcIndexCount; ++i ) {
 				localIndices[i] = readIndex(srcIndexData, srcIndexOffset + i, mesh.index.size);
@@ -222,7 +223,7 @@ bool ext::meshopt::simplify( uf::Mesh& mesh, float simplifyFactor ) {
 		auto& posAttr = mesh.vertex.attributes[posAttrIdx];
 		const float* srcPositions = (const float*)((const uint8_t*)posAttr.pointer + srcVertexOffset * posAttr.stride);
 
-		uf::stl::vector<uint32_t> simplifiedIndices(srcIndexCount);
+		uf::stl::vector<Index> simplifiedIndices(srcIndexCount);
 		float targetError = FLT_MAX;
 		float realError = 0.0f;
 
@@ -233,7 +234,7 @@ bool ext::meshopt::simplify( uf::Mesh& mesh, float simplifyFactor ) {
 		);
 		simplifiedIndices.resize(optimizedIndexCount);
 
-		uf::stl::vector<uint32_t> fetchRemap(srcVertexCount);
+		uf::stl::vector<Index> fetchRemap(srcVertexCount);
 		size_t finalVertexCount = meshopt_optimizeVertexFetchRemap(fetchRemap.data(), simplifiedIndices.data(), optimizedIndexCount, srcVertexCount);
 		meshopt_remapIndexBuffer(simplifiedIndices.data(), simplifiedIndices.data(), optimizedIndexCount, fetchRemap.data());
 
@@ -344,10 +345,10 @@ uf::stl::vector<pod::LODMetadata> ext::meshopt::generateLODs( uf::Mesh& mesh, co
 				float targetError = FLT_MAX;
 				float realError = 0.0f;
 				size_t currentIndicesCount = cmd0.indices;
-				uf::stl::vector<uint32_t> baseIndices(cmd0.indices);
+				uf::stl::vector<Index> baseIndices(cmd0.indices);
 				for ( size_t i = 0; i < cmd0.indices; ++i ) baseIndices[i] = outIndices[cmd0.indexID + i];
 
-				uf::stl::vector<uint32_t> lodIndices = baseIndices;
+				uf::stl::vector<Index> lodIndices = baseIndices;
 
 				const float* basePositions = nullptr;
 				if ( !indicesOnly ) {
@@ -384,7 +385,7 @@ uf::stl::vector<pod::LODMetadata> ext::meshopt::generateLODs( uf::Mesh& mesh, co
 					for ( size_t i = 0; i < currentIndicesCount; ++i ) outIndices.emplace_back(lodIndices[i]);
 
 				} else {
-					uf::stl::vector<uint32_t> fetchRemap(cmd0.vertices);
+					uf::stl::vector<Index> fetchRemap(cmd0.vertices);
 					size_t uniqueVertices = meshopt_optimizeVertexFetchRemap(fetchRemap.data(), lodIndices.data(), currentIndicesCount, cmd0.vertices);
 					meshopt_remapIndexBuffer(lodIndices.data(), lodIndices.data(), currentIndicesCount, fetchRemap.data());
 

@@ -277,12 +277,16 @@ namespace {
 
 #include <dc/pvr.h>
 
+#if UF_USE_OPENGL_GLDC
 extern "C" {
 	unsigned int _glMaxTextureMemory();
 	unsigned int _glFreeTextureMemory();
 	unsigned int _glUsedTextureMemory();
 	unsigned int _glFreeContiguousTextureMemory();
 }
+#elif UF_USE_PVR
+#include <uf/ext/pvr/vram.h>
+#endif
 
 
 uf::stl::string spec::dreamcast::malloc_stats( bool verbose ) {
@@ -315,10 +319,20 @@ uf::stl::string spec::dreamcast::pvr_malloc_stats( bool verbose ) {
 	pvr_stats_t stats;
 	bool has_stats = (pvr_get_stats(&stats) >= 0);
 
+#if UF_USE_OPENGL_GLDC
 	uint32_t total_tex = _glMaxTextureMemory();
 	uint32_t free_tex  = _glFreeTextureMemory();
 	uint32_t used_tex  = _glUsedTextureMemory();
 	uint32_t cont_tex  = _glFreeContiguousTextureMemory();
+#elif UF_USE_PVR
+	// the PVR backend's textures in KallistiOS's video memory
+	uint32_t free_tex  = pvr_mem_available();
+	uint32_t used_tex  = ext::pvr::vram::used();
+	uint32_t total_tex = free_tex + used_tex;
+	uint32_t cont_tex  = free_tex;
+#else
+	uint32_t total_tex = 0, free_tex = 0, used_tex = 0, cont_tex = 0;
+#endif
 
 	float free_tex_mb = (float)(free_tex) / (1024 * 1024);
 	float total_tex_mb = (float)(total_tex) / (1024 * 1024);

@@ -127,7 +127,7 @@ int uf::gui::font( const uf::stl::string& file ) {
 	return (int) ::faces.size() - 1;
 }
 
-#if ( UF_USE_VULKAN || UF_USE_OPENGL ) && UF_USE_TRUETYPE
+#if ( UF_USE_VULKAN || UF_USE_OPENGL || UF_USE_PVR ) && UF_USE_TRUETYPE
 #include <uf/utils/text/glyph.h>
 #include <uf/utils/text/graphic.h>
 #include <uf/utils/image/atlas.h>

@@ -20,56 +20,91 @@ namespace {
 		if ( t.memory != vram::NONE ) s.retired.push_back( { t.memory } );
 		t.memory = vram::NONE;
 		t.layout = {};
-	}
-	void upload( Texture& t, const uf::Image& source ) {
-		if ( t.desc.kind != uf::renderer::TextureKind::FLAT ) return; // (cubes, volumes, arrays: nothing the PVR draws yet)
-		const auto size = source.getDimensions();
-		if ( size.x == 0 || size.y == 0 ) return;
-
-		if ( source.format >= Format::PVR_ARGB1555_TWID && source.format <= Format::PVR_ARGB4444_VQ_MIPMAP ) {
-			const uint32_t f = (uint32_t) source.format - Format::PVR_ARGB1555_TWID;
-			t.layout.pixel = (Pixel) ( f % 3 ); // (each kind in the order 1555, 565, 4444)
-			t.layout.twiddled = true; // (a VQ texture's indices are twiddled whatever its file says)
-			t.layout.vq = source.format >= Format::PVR_ARGB1555_VQ_TWID;
-			t.layout.mipmap = ( source.format >= Format::PVR_ARGB1555_VQ_MIPMAP_TWID && source.format <= Format::PVR_ARGB4444_VQ_MIPMAP_TWID ) || source.format >= Format::PVR_ARGB1555_VQ_MIPMAP;
-			t.layout.width = (uint16_t) size.x; t.layout.height = (uint16_t) size.y;
-			const auto& pixels = source.getPixels();
-			t.memory = vram::allocate( pixels.size() );
-			if ( t.memory == vram::NONE ) { UF_MSG_ERROR( "pvr: no video memory for a {}x{} texture", size.x, size.y ); return; }
-			vram::write( t.memory, pixels.data(), pixels.size() & ~(size_t) 1 );
-			t.layout.address = t.memory;
-			return;
+		for ( int f = 0; f < 6; ++f ) {
+			if ( t.faceMemory[f] != vram::NONE ) s.retired.push_back( { t.faceMemory[f] } );
+			t.faceMemory[f] = vram::NONE;
+			t.faces[f] = {};
 		}
+		t.alpha.clear();
+	}
 
-		// 8-bit RGBA (or RGB); a lightmap's RGBE as colour (the PVR does not decode it as it draws)
-		const uf::Image* image = &source;
-		uf::Image decoded;
-		if ( t.desc.rgbe ) { decoded = source; uf::image::decodeRGBE( decoded ); image = &decoded; }
-		const size_t channels = image->getChannels();
-		if ( image->getBpp() != 8 * channels || ( channels != 3 && channels != 4 ) ) { UF_MSG_WARNING( "pvr: a texture of {} bits a pixel is not drawn", image->getBpp() ); return; }
-		const auto* in = image->getPixels().data();
+	// one flat image into video memory: a PVR layout as it is (a .dtex's), anything else 16-bit and twiddled at a power of two from 8 to `largest`
+	// (8-bit RGB or RGBA; a coverage one white, its alpha kept when asked for)
+	bool place( TextureLayout& layout, uint32_t& memory, const uint8_t* pixels, size_t bytes, pod::Vector2ui size, size_t format, size_t channels, const uf::renderer::TextureDesc& desc, uint32_t largest, uf::stl::vector<uint8_t>* alpha ) {
+		if ( size.x == 0 || size.y == 0 || !pixels ) return false;
+		if ( format >= Format::PVR_ARGB1555_TWID && format <= Format::PVR_ARGB4444_VQ_MIPMAP ) {
+			const uint32_t f = (uint32_t) format - Format::PVR_ARGB1555_TWID;
+			layout.pixel = (Pixel) ( f % 3 ); // (each kind in the order 1555, 565, 4444)
+			layout.twiddled = true; // (a VQ texture's indices are twiddled whatever its file says)
+			layout.vq = format >= Format::PVR_ARGB1555_VQ_TWID;
+			layout.mipmap = ( format >= Format::PVR_ARGB1555_VQ_MIPMAP_TWID && format <= Format::PVR_ARGB4444_VQ_MIPMAP_TWID ) || format >= Format::PVR_ARGB1555_VQ_MIPMAP;
+			layout.width = (uint16_t) size.x; layout.height = (uint16_t) size.y;
+			memory = vram::allocate( bytes );
+			if ( memory == vram::NONE ) { UF_MSG_ERROR( "pvr: no video memory for a {}x{} texture", size.x, size.y ); return false; }
+			vram::write( memory, pixels, bytes & ~(size_t) 1 );
+			layout.address = memory;
+			return true;
+		}
+		if ( channels != 3 && channels != 4 ) { UF_MSG_WARNING( "pvr: a texture of {} channels is not drawn", channels ); return false; }
 
-		const uint32_t w = ::power( size.x ), h = ::power( size.y );
+		uint32_t w = ::power( size.x ), h = ::power( size.y );
+		while ( w > largest ) w >>= 1;
+		while ( h > largest ) h >>= 1;
 		static thread_local uf::stl::vector<uint8_t> rgba;
 		rgba.resize( (size_t) w * h * 4 );
 		bool opaque = true;
+		const bool coverage = desc.usage == uf::renderer::TextureUsage::COVERAGE;
+		if ( alpha ) alpha->resize( coverage ? (size_t) w * h : 0 );
 		for ( uint32_t y = 0; y < h; ++y ) for ( uint32_t x = 0; x < w; ++x ) {
-			const uint8_t* p = in + ( (size_t) ( y * size.y / h ) * size.x + ( x * size.x / w ) ) * channels; // (nearest, to the power of two)
+			const uint8_t* p = pixels + ( (size_t) ( y * size.y / h ) * size.x + ( x * size.x / w ) ) * channels; // (nearest, to the power of two)
 			uint8_t* q = &rgba[( (size_t) y * w + x ) * 4];
-			if ( t.desc.usage == uf::renderer::TextureUsage::COVERAGE ) { q[0] = q[1] = q[2] = 255; q[3] = channels == 4 ? p[3] : p[0]; }
+			if ( coverage ) { q[0] = q[1] = q[2] = 255; q[3] = channels == 4 ? p[3] : p[0]; if ( alpha ) (*alpha)[(size_t) y * w + x] = q[3]; }
 			else { q[0] = p[0]; q[1] = p[1]; q[2] = p[2]; q[3] = channels == 4 ? p[3] : 255; }
 			opaque = opaque && q[3] == 255;
 		}
-		t.layout.pixel = opaque ? Pixel::RGB565 : Pixel::ARGB4444;
-		t.layout.twiddled = true;
-		t.layout.width = (uint16_t) w; t.layout.height = (uint16_t) h;
+		layout.pixel = opaque ? Pixel::RGB565 : Pixel::ARGB4444;
+		layout.twiddled = true;
+		layout.width = (uint16_t) w; layout.height = (uint16_t) h;
 		static thread_local uf::stl::vector<uint16_t> texels;
 		texels.resize( (size_t) w * h );
-		ext::pvr::convert( rgba.data(), w, h, t.layout.pixel, true, texels.data() );
-		t.memory = vram::allocate( texels.size() * 2 );
-		if ( t.memory == vram::NONE ) { UF_MSG_ERROR( "pvr: no video memory for a {}x{} texture", w, h ); return; }
-		vram::write( t.memory, texels.data(), texels.size() * 2 );
-		t.layout.address = t.memory;
+		ext::pvr::convert( rgba.data(), w, h, layout.pixel, true, texels.data() );
+		memory = vram::allocate( texels.size() * 2 );
+		if ( memory == vram::NONE ) { UF_MSG_ERROR( "pvr: no video memory for a {}x{} texture", w, h ); return false; }
+		vram::write( memory, texels.data(), texels.size() * 2 );
+		layout.address = memory;
+		return true;
+	}
+
+	void upload( Texture& t, const uf::Image& source ) {
+		++t.version;
+		// a lightmap's RGBE as colour (the PVR does not decode it as it draws)
+		const uf::Image* image = &source;
+		uf::Image decoded;
+		if ( t.desc.rgbe ) { decoded = source; uf::image::decodeRGBE( decoded ); image = &decoded; }
+		const auto size = image->getDimensions();
+		const size_t format = image->getFormat();
+		const bool packed = format >= Format::PVR_ARGB1555_TWID && format <= Format::PVR_ARGB4444_VQ_MIPMAP;
+		const size_t channels = image->getChannels();
+		if ( !packed && image->getBpp() != 8 * channels ) { UF_MSG_WARNING( "pvr: a texture of {} bits a pixel is not drawn", image->getBpp() ); return; }
+		const auto& pixels = image->getPixels();
+
+		switch ( t.desc.kind ) {
+			case uf::renderer::TextureKind::FLAT:
+				::place( t.layout, t.memory, pixels.data(), pixels.size(), size, format, channels, t.desc, 1024, &t.alpha );
+				break;
+			// six faces stacked down the image, each its own texture; on the PC no bigger than the Dreamcast's (the .dtex converter's 64), whose are read as .dtex
+			case uf::renderer::TextureKind::CUBE: {
+				const pod::Vector2ui face = { size.x, size.y / 6 };
+				const size_t bytes = pixels.size() / 6;
+			#if UF_ENV_DREAMCAST
+				const uint32_t largest = 1024;
+			#else
+				const uint32_t largest = 64;
+			#endif
+				for ( int f = 0; f < 6 && face.y > 0; ++f ) ::place( t.faces[f], t.faceMemory[f], pixels.data() + bytes * f, bytes, face, format, channels, t.desc, largest, NULL );
+			} break;
+			default: break; // (volumes, arrays: nothing the PVR draws yet)
+		}
 	}
 }
 
@@ -110,6 +145,10 @@ void ext::pvr::tickRetired( bool all ) {
 void ext::pvr::releaseAll() {
 	auto& s = state();
 	s.textures.each( [&]( uint32_t, Texture& t ) { ::release( s, t ); } );
+	if ( s.textMasks.edgeMemory != vram::NONE ) s.retired.push_back( { s.textMasks.edgeMemory } );
+	if ( s.textMasks.fillMemory != vram::NONE ) s.retired.push_back( { s.textMasks.fillMemory } );
+	s.textMasks = {};
+	s.overlay = {}; s.worldText = {}; s.debug = {};
 	ext::pvr::tickRetired( true );
 	s.textures.clear(); s.scenes.clear(); s.meshes.clear(); s.drawables.clear(); s.views.clear();
 	s.frame.clear();
@@ -121,6 +160,11 @@ uf::renderer::ViewId ext::pvr::createView( const uf::renderer::ViewDesc& ) {
 	auto& s = state();
 	std::lock_guard<std::mutex> lock( s.mutex );
 	return s.views.add( View{} );
+}
+void ext::pvr::setSky( uf::renderer::ViewId id, uf::renderer::TextureId cube ) {
+	auto& s = state();
+	std::lock_guard<std::mutex> lock( s.mutex );
+	if ( auto* v = s.views.get( id ) ) v->sky = cube;
 }
 void ext::pvr::destroyView( uf::renderer::ViewId id ) {
 	auto& s = state();
@@ -189,7 +233,7 @@ uf::renderer::MeshId ext::pvr::registerMesh( const uf::Mesh& mesh ) {
 bool ext::pvr::updateMesh( uf::renderer::MeshId id, const uf::Mesh& mesh ) {
 	auto& s = state();
 	std::lock_guard<std::mutex> lock( s.mutex );
-	if ( auto* m = s.meshes.get( id ) ) m->mesh = &mesh;
+	if ( auto* m = s.meshes.get( id ) ) { m->mesh = &mesh; m->reached.clear(); m->strips.clear(); }
 	return false; // (each frame reads it as it is: nothing recorded)
 }
 void ext::pvr::destroyMesh( uf::renderer::MeshId id ) {

@@ -103,7 +103,7 @@ ext::pvr::HeaderDesc ext::pvr::describe( const Header& h ) {
 }
 
 uint32_t ext::pvr::argb( float r, float g, float b, float a ) {
-	auto byte = []( float v ) -> uint32_t { return (uint32_t) std::lround( std::clamp( v, 0.0f, 1.0f ) * 255.0f ); };
+	auto byte = []( float v ) -> uint32_t { return (uint32_t) ( std::clamp( v, 0.0f, 1.0f ) * 255.0f + 0.5f ); }; // (rounded without lround: a call on the SH4)
 	return ( byte( a ) << 24 ) | ( byte( r ) << 16 ) | ( byte( g ) << 8 ) | byte( b );
 }
 

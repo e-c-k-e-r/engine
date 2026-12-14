@@ -1,5 +1,5 @@
 FLAGS 				+= -DUF_ENV_DREAMCAST
-REQ_DEPS 			+= opengl gldc json:nlohmann zlib lz4 lua simd ctti fmt ttf ogg wav adp aica # openal aldc
+REQ_DEPS 			+= $(if $(filter pvr,$(RENDERER)),pvr sh4zam meshoptimizer,opengl gldc) json:nlohmann zlib lz4 lua simd ctti fmt ttf ogg wav adp aica # openal aldc
 
 INCS 				:= -I./dep/dreamcast/include $(INCS)
 
@@ -7,6 +7,13 @@ INCS 				:= -I./dep/dreamcast/include $(INCS)
 ifneq (,$(findstring gldc,$(REQ_DEPS)))
 	DEPS 			+= -lGL
 	FLAGS 			+= -DUF_USE_OPENGL_GLDC
+endif
+
+# SH4ZAM (kos-ports): the SH4's matrix and vector instructions
+ifneq (,$(findstring sh4zam,$(REQ_DEPS)))
+	INCS 			+= -I$(KOS_PORTS)/include/sh4zam
+	DEPS 			+= -lsh4zam
+	FLAGS 			+= -DUF_USE_SH4ZAM
 endif
 
 ifneq (,$(findstring aldc,$(REQ_DEPS)))
