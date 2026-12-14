@@ -2,6 +2,7 @@
 #if UF_USE_VALVE
 #include <uf/ext/valve/mdl.h>
 #include <uf/ext/valve/common.h>
+#include <uf/utils/mesh/algorithms.h>
 #include <uf/ext/valve/keyvalues.h>
 #include <uf/ext/valve/vtf.h>
 #include <uf/utils/io/vfs.h>

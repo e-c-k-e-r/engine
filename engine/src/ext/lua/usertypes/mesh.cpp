@@ -1,6 +1,7 @@
 #include <uf/ext/lua/lua.h>
 #if UF_USE_LUA
 #include <uf/utils/mesh/mesh.h>
+#include <uf/utils/mesh/algorithms.h>
 
 namespace binds {
 	void updateDescriptor( uf::Mesh& self ) {

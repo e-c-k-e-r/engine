@@ -1,19 +1,14 @@
 #if UF_USE_OPENGL
 
 #include <uf/ext/opengl/ogl.h>
-#include <uf/ext/opengl/opengl.h>
 #include "backend.h"
 #include <uf/ext/opengl/rendermode.h>
 #include <uf/ext/opengl/initializers.h>
 #include <uf/ext/opengl/graphic.h>
-#include <uf/utils/window/window.h>
 
 #include <uf/ext/opengl/rendertarget.h>
-#include <uf/utils/graphic/graphic.h>
 #include <uf/utils/serialize/serializer.h>
-#include <uf/engine/scene/scene.h>
 #include <uf/utils/math/transform.h>
-#include <uf/utils/camera/camera.h>
 
 #include <uf/ext/openvr/openvr.h>
 

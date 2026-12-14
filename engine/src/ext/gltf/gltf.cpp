@@ -18,6 +18,7 @@
 #include <uf/utils/image/atlas.h>
 #include <uf/utils/string/hash.h>
 #include <uf/utils/mesh/grid.h>
+#include <uf/utils/mesh/algorithms.h>
 #include <uf/utils/io/vfs.h>
 
 #include <gltf/tiny_gltf.h>

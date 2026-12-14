@@ -29,7 +29,8 @@ endif
 
 ifneq (,$(findstring fmt,$(REQ_DEPS)))
 	FLAGS += -DUF_USE_FMT
-	ifeq (,$(findstring dreamcast,$(ARCH)))
+	# (Linux and the Dreamcast compile the vendored fmt once, dep/src/fmt; Windows links its own)
+	ifneq (,$(findstring win64,$(ARCH)))
 		DEPS += -lfmt
 	endif
 endif

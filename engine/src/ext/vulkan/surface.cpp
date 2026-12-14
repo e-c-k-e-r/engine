@@ -1,5 +1,4 @@
 #if UF_USE_VULKAN
-#include <uf/ext/vulkan/vulkan.h>
 #include "backend.h"
 
 // the surface Vulkan draws to, made from what the window says it is (a platform's surface extension comes with vulkan.h through its VK_USE_PLATFORM_* flag)

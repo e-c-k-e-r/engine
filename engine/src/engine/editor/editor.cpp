@@ -8,7 +8,6 @@
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/hook/hook.h>
 #include <uf/utils/window/window.h>
-#include <uf/utils/renderer/renderer.h>
 #include <uf/utils/debug/draw.h>
 #include <uf/engine/gui/gui.h>
 #include <uf/engine/gizmo/gizmo.h>

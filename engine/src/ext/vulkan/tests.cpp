@@ -3,7 +3,6 @@
 
 #if UF_USE_VULKAN
 #include <uf/ext/vulkan/rendermode.h>
-#include <uf/ext/vulkan/vulkan.h>
 
 TEST(Vulkan_RenderModeRevisionFollowsItsLifecycle, {
 	const size_t start = ext::vulkan::renderModeRevision.load();

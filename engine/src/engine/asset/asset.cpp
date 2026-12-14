@@ -1,5 +1,4 @@
 #include <uf/engine/asset/asset.h>
-#include <uf/utils/window/window.h> // (DC_STATS: the Dreamcast's memory counts)
 #include <functional>
 #include <iomanip>
 #include <sys/stat.h>
@@ -13,9 +12,6 @@
 #include <uf/utils/string/hash.h>
 #include <uf/utils/thread/thread.h>
 #include <uf/ext/lua/lua.h>
-#include <uf/ext/gltf/gltf.h>
-#include <uf/engine/graph/graph.h>
-#include <uf/engine/scene/scene.h>
 #include <uf/ext/zlib/zlib.h>
 #include <uf/ext/texconv/texconv.h>
 

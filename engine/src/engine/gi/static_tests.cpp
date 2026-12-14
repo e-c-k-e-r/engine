@@ -2,6 +2,7 @@
 #include <uf/engine/gi/static.h>
 #include <uf/utils/renderer/backend.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/mesh/algorithms.h>
 #include <uf/engine/ext.h>
 #include <uf/utils/tests/tests.h>
 

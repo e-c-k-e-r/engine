@@ -3,8 +3,6 @@
 #include <uf/config.h>
 
 #include <uf/utils/userdata/userdata.h>
-#define UF_LUA_SKIP_COMPONENTS
-#include <uf/ext/lua/lua.h>
 #include <uf/ext/json/json.h>
 
 #include <uf/utils/memory/string.h>
@@ -20,9 +18,6 @@ namespace uf {
 		Serializer( const uf::stl::string& str );
 		Serializer( const ext::json::base_value& );
 		Serializer( const ext::json::Value& );
-	#if UF_USE_LUA
-		Serializer( const sol::table& );
-	#endif
 		
 		Serializer::output_t serialize( const ext::json::EncodingSettings& = {} ) const;
 		
@@ -78,9 +73,6 @@ namespace uf {
 		uf::Serializer& operator=( const uf::stl::string& str );
 		uf::Serializer& operator=( const ext::json::base_value& json );
 		uf::Serializer& operator=( const ext::json::Value& json );
-	#if UF_USE_LUA
-		uf::Serializer& operator=( const sol::table& json );
-	#endif
 		uf::Serializer& operator<<( const uf::stl::string& str );
 		uf::Serializer& operator>>( uf::stl::string& str );
 		const uf::Serializer& operator>>( uf::stl::string& str ) const;

@@ -5,10 +5,8 @@
 #include "../backend.h"
 #include <uf/ext/vulkan/rendermodes/base.h>
 #include <uf/ext/vulkan/initializers.h>
-#include <uf/utils/window/window.h>
 #include <uf/ext/vulkan/graphic.h>
 #include <uf/ext/vulkan/rendertarget.h>
-#include <uf/utils/graphic/graphic.h>
 #include <uf/utils/io/fmt.h>
 
 namespace {

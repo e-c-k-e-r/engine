@@ -7,14 +7,10 @@
 #include <mutex>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/ext/vulkan/graphic.h>
-#include <uf/utils/window/window.h>
 
 #include <uf/ext/vulkan/rendertarget.h>
-#include <uf/utils/graphic/graphic.h>
 #include <uf/utils/memory/memcpy.h>
 #include <uf/utils/serialize/serializer.h>
-#include <uf/utils/camera/camera.h>
-#include <uf/engine/scene/scene.h>
 
 #include <uf/ext/openvr/openvr.h>
 

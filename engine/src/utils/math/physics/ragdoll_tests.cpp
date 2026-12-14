@@ -1,6 +1,7 @@
 // Chains of bodies joined by constraints, the way a ragdoll is (run with `test RagdollChain`)
 #include <uf/utils/math/physics/impl.h>
 #include <uf/utils/math/physics/common.h>
+#include <uf/engine/object/object.h>
 #include <uf/utils/math/physics/constraints.h>
 #include <uf/utils/tests/tests.h>
 

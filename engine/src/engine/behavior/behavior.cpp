@@ -1,5 +1,4 @@
 #include <uf/engine/behavior/behavior.h>
-#include <uf/engine/object/object.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/thread/thread.h>

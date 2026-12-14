@@ -3,7 +3,6 @@
 #include <uf/ext/opengl/opengl.h>
 #include <uf/ext/opengl/device.h>
 #include <uf/ext/opengl/initializers.h>
-#include <uf/utils/window/window.h>
 #include <uf/utils/string/ext.h>
 #include <uf/utils/memory/pool.h>
 #include <uf/ext/openvr/openvr.h>

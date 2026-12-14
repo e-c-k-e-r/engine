@@ -4,7 +4,6 @@
 
 #include <uf/utils/io/iostream.h>
 #include <uf/ext/zlib/zlib.h>
-#include <uf/ext/lua/lua.h>
 
 #include <sstream>
 #include <fstream>
@@ -21,11 +20,6 @@
 uf::Serializer::Serializer( const uf::stl::string& str ) {
 	this->deserialize(str);
 }
-#if UF_USE_LUA
-uf::Serializer::Serializer( const sol::table& table ) {
-	this->deserialize( ext::json::encode( table ) );
-}
-#endif
 uf::Serializer::Serializer( const ext::json::Value& json ) {
 	*this = json;
 }
@@ -232,12 +226,6 @@ uf::Serializer& uf::Serializer::operator=( const uf::stl::string& str ) {
 	this->deserialize(str);
 	return *this;
 }
-#if UF_USE_LUA
-uf::Serializer& uf::Serializer::operator=( const sol::table& table ) {
-	this->deserialize( ext::json::encode( table ) );
-	return *this;
-}
-#endif
 uf::Serializer& uf::Serializer::operator=( const ext::json::Value& json ) {
 	ext::json::Value::operator=(json);
 	return *this;

@@ -121,13 +121,10 @@ int uf::gui::font( const uf::stl::string& file ) {
 }
 
 #if ( UF_USE_VULKAN || UF_USE_OPENGL ) && UF_USE_TRUETYPE
-#include <uf/engine/scene/scene.h>
 #include <uf/utils/text/glyph.h>
 #include <uf/utils/text/graphic.h>
-#include <uf/utils/mesh/mesh.h>
 #include <uf/utils/image/atlas.h>
 #include <uf/utils/image/image.h>
-#include <uf/utils/io/file.h>
 
 
 namespace {

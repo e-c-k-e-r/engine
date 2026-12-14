@@ -1,6 +1,7 @@
 #pragma once
 
 #include "structs.h"
+#include <uf/utils/mesh/mesh.h>
 #include "draw.h"
 
 // to-do: organize this mess

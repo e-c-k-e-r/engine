@@ -17,7 +17,6 @@
 #include <cctype>
 #include <cstring>
 
-#include <uf/ext/vulkan/graphic.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/gi/static.h>
 #include <uf/engine/ext.h>

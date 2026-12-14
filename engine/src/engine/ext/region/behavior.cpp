@@ -5,16 +5,9 @@
 #include <uf/utils/time/time.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/userdata/userdata.h>
-#include <uf/utils/window/window.h>
 #include <uf/utils/window/payloads.h>
-#include <uf/utils/camera/camera.h>
-#include <uf/utils/audio/audio.h>
 #include <uf/ext/openvr/openvr.h>
-#include <uf/engine/graph/graph.h>
-#include <uf/engine/asset/asset.h>
-#include <uf/utils/math/physics.h>
 #include <uf/spec/controller/controller.h>
-#include <uf/utils/graphic/graphic.h>
 #include <uf/utils/io/inputs.h>
 
 #include <sstream>

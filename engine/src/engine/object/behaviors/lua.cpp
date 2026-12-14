@@ -1,15 +1,10 @@
 #include <uf/engine/object/behaviors/lua.h>
 
-#include <uf/engine/object/object.h>
 #include <uf/engine/asset/asset.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/time/time.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/physics.h>
-#include <uf/utils/graphic/graphic.h>
-#include <uf/utils/camera/camera.h>
-#include <uf/utils/mesh/mesh.h>
-#include <uf/engine/asset/asset.h>
 #include <uf/ext/lua/lua.h>
 #include <uf/utils/debug/profile.h>
 #include <uf/utils/singletons/pre_main.h>

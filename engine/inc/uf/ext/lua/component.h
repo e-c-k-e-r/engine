@@ -6,6 +6,7 @@
 // agony to try and get this included within "lua.h"
 
 #include <uf/engine/object/object.h>
+#include <uf/ext/lua/lua.h>
 namespace ext {
 	namespace lua {
 		// component shenanigans

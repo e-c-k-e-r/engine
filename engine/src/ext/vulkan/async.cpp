@@ -2,7 +2,6 @@
 #if UF_USE_VULKAN
 
 #include <uf/ext/vulkan/async.h>
-#include <uf/ext/vulkan/vulkan.h>
 
 #include <algorithm>
 #include <condition_variable>

@@ -3,7 +3,6 @@
 #include <uf/engine/graph/residency.h>
 #include <uf/utils/tests/tests.h>
 #include "graph_internal.h"
-#include <uf/engine/object/object.h>
 #include <deque>
 
 TEST(GraphPlace_ATexturePlaceIsOfTheImageAtTheSlotOfItsTexture, {

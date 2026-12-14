@@ -1,13 +1,7 @@
 #include <uf/engine/graph/graph.h>
-#include <uf/utils/window/window.h> // (DC_STATS: the Dreamcast's memory counts)
-#include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
-#include <uf/utils/mesh/grid.h>
 #include <uf/utils/thread/thread.h>
 #include <uf/utils/string/base64.h>
-#include <uf/utils/graphic/graphic.h>
-#include <uf/utils/math/physics.h>
-#include <uf/utils/camera/camera.h>
 #include <uf/ext/xatlas/xatlas.h>
 #include <uf/ext/valve/bsp.h>
 #include <uf/ext/valve/mdl.h>
@@ -760,9 +754,6 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 		graph.root = decodeNode( serializer["root"], graph );
 		graph.root.entity = entity;
 		UF_DEBUG_TIMER_MULTITRACE("Read nodes");
-	#if UF_ENV_DREAMCAST
-		DC_STATS();
-	#endif
 	});
 
 	UF_DEBUG_TIMER_MULTITRACE("Executing tasks");
@@ -800,8 +791,5 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 	}
 
 	UF_DEBUG_TIMER_MULTITRACE_END("Loaded graph.");
-#if UF_ENV_DREAMCAST
-	DC_STATS();
-#endif
 }
 }

@@ -3,6 +3,7 @@
 #include "mis_internal.h"
 #include <uf/ext/lgs/bin.h>
 #include <uf/ext/lgs/common.h>
+#include <uf/utils/mesh/algorithms.h>
 #include <uf/ext/zlib/zlib.h>
 #include <uf/utils/io/vfs.h>
 #include <uf/utils/tests/tests.h>

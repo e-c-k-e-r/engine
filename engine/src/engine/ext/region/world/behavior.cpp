@@ -19,7 +19,6 @@
 #include "../../light/behavior.h"
 #include <uf/utils/debug/draw.h>
 #include <uf/utils/io/console.h>
-#include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/narrowphase/ray.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/time/time.h>

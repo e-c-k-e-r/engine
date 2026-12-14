@@ -3,7 +3,6 @@
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/rendertarget.h>
 #include <uf/ext/vulkan/initializers.h>
-#include <uf/utils/window/window.h>
 
 void ext::vulkan::RenderTarget::addPass( VkPipelineStageFlags stage, VkAccessFlags access, const uf::stl::vector<size_t>& colors, const uf::stl::vector<size_t>& inputs, const uf::stl::vector<size_t>& resolves, size_t depth, size_t layer, bool autoBuildPipeline ) {
 	Subpass pass;

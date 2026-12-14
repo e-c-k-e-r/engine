@@ -5,7 +5,6 @@
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/openvr/openvr.h>
-#include <uf/utils/camera/camera.h>
 #include <uf/utils/memory/memcpy.h>
 #include <uf/engine/ext.h>
 

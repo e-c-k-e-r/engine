@@ -2,6 +2,7 @@
 #include <uf/utils/singletons/pre_main.h>
 #include <uf/engine/procgen/town_graph.h>
 #include <uf/utils/mesh/mesh.h>
+#include <uf/utils/mesh/algorithms.h>
 #include <uf/utils/io/iostream.h>
 
 #include <algorithm>

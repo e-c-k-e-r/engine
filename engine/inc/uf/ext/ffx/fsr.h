@@ -3,7 +3,6 @@
 #include <uf/config.h>
 
 #include <uf/utils/math/matrix.h>
-#include <uf/utils/renderer/renderer.h>
 
 #if UF_USE_FFX_FSR || UF_USE_FFX_SDK
 #include <uf/ext/vulkan/vulkan.h> // (FSR is Vulkan's)

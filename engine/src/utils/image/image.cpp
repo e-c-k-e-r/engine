@@ -22,7 +22,6 @@
 #include <stb/stb_image.h>
 #include <stb/stb_image_write.h>
 #include <uf/utils/renderer/enums.h>
-#include <uf/utils/string/ext.h>
 
 namespace {
 	void stbi_buffer_write_func(void *context, void *data, int size) {

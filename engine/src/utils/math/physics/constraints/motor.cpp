@@ -1,5 +1,4 @@
 #include <uf/utils/math/physics/impl.h>
-#include <uf/utils/math/physics/common.h>
 #include <uf/utils/math/physics/integration.h>
 #include <uf/utils/math/physics/constraints.h>
 

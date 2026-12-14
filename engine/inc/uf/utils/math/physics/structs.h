@@ -11,12 +11,17 @@
 #include <uf/utils/memory/unordered_set.h>
 #include <uf/utils/memory/stack.h>
 
-#include <uf/engine/object/object.h>
-#include <uf/utils/mesh/mesh.h>
+#include <uf/utils/mesh/bvh.h>
 
 #include <cfloat>
 #include <atomic>
 #include <mutex>
+
+namespace uf {
+	class UF_API Entity;
+	typedef uf::Entity Object;
+	struct Mesh;
+}
 
 #define ASSERT_COLLIDER_TYPES( A, B ) UF_ASSERT( a.collider.type == pod::ShapeType::A && b.collider.type == pod::ShapeType::B );
 

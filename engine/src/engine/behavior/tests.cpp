@@ -1,6 +1,5 @@
 // regression tests for removeBehavior and unbind
 #include <uf/engine/behavior/behavior.h>
-#include <uf/engine/object/object.h>
 #include <uf/engine/instantiator/instantiator.h>
 #include <uf/utils/tests/tests.h>
 

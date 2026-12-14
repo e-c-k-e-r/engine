@@ -1,12 +1,14 @@
 #pragma once
 
 #if UF_USE_FMT
-	#if UF_ENV_DREAMCAST || UF_ENV_LINUX
-		#define FMT_HEADER_ONLY
-	#endif
 	#include <fmt/core.h>
 	#include <fmt/format.h>
-	#include <fmt/chrono.h>
+	#if UF_ENV_DREAMCAST || UF_ENV_LINUX
+		// fmt is compiled once, in dep/src/fmt/format.cpp, and so is the formatting every message goes through
+		FMT_BEGIN_NAMESPACE
+		namespace detail { extern template FMT_API void vformat_to( buffer<char>&, string_view, basic_format_args<FMT_BUFFER_CONTEXT(char)>, locale_ref ); }
+		FMT_END_NAMESPACE
+	#endif
 #endif
 #include <uf/utils/memory/string.h>
 #include <cstdint>

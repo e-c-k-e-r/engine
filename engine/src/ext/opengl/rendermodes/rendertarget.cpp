@@ -3,10 +3,7 @@
 #include <uf/ext/opengl/opengl.h>
 #include <uf/ext/opengl/rendermodes/rendertarget.h>
 #include <uf/ext/opengl/initializers.h>
-#include <uf/utils/window/window.h>
-#include <uf/utils/graphic/graphic.h>
 #include <uf/ext/opengl/graphic.h>
-#include <uf/utils/camera/camera.h>
 
 const uf::stl::string ext::opengl::RenderTargetRenderMode::getType() const {
 	return "RenderTarget";

@@ -11,6 +11,7 @@
 #include <uf/ext/zlib/zlib.h>
 
 #include <uf/utils/mesh/grid.h>
+#include <uf/utils/mesh/algorithms.h>
 #include <uf/ext/valve/envmap.h>
 #include <uf/ext/valve/nav.h>
 #include <uf/engine/nav/nav.h>

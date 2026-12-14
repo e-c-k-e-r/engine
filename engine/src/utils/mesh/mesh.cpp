@@ -1,6 +1,6 @@
 #include <uf/utils/mesh/mesh.h>
-#include <uf/engine/graph/graph.h>
 #include <uf/utils/memory/memcpy.h>
+#include <uf/utils/mesh/algorithms.h>
 
 // Used for per-vertex colors
 UF_VERTEX_DESCRIPTOR(pod::Vertex_3F2F3F4F,

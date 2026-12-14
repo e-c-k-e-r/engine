@@ -1,5 +1,4 @@
 #include <uf/engine/instantiator/instantiator.h>
-#include <uf/engine/object/object.h>
 #include <uf/engine/object/behavior.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/memory/unordered_set.h>

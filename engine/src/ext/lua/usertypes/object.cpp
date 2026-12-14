@@ -2,11 +2,6 @@
 #include <uf/ext/lua/component.h>
 #if UF_USE_LUA
 #include <uf/utils/math/transform.h>
-#include <uf/utils/audio/audio.h>
-#include <uf/utils/camera/camera.h>
-#include <uf/engine/object/object.h>
-#include <uf/engine/asset/asset.h>
-#include <uf/utils/math/physics.h>
 #include <uf/engine/object/behaviors/lua.h>
 #include <uf/engine/gui/panel.h>
 
@@ -165,15 +160,15 @@ namespace binds {
 		});
 	}
 	void callHook( uf::Object& self, const uf::stl::string& name, sol::table table = ext::lua::createTable() ) {
-		ext::json::Value payload = uf::Serializer(table);
+		ext::json::Value payload = ext::lua::toSerializer(table);
 		self.callHook( name, payload );
 	}
 	void lazyCallHook( uf::Object& self, const uf::stl::string& name, sol::table table = ext::lua::createTable() ) {
-		ext::json::Value payload = uf::Serializer(table);
+		ext::json::Value payload = ext::lua::toSerializer(table);
 		self.lazyCallHook( name, payload );
 	}
 	void queueHook( uf::Object& self, const uf::stl::string& name, sol::table table, sol::optional<float> delay ) {
-		ext::json::Value payload = uf::Serializer(table);
+		ext::json::Value payload = ext::lua::toSerializer(table);
 		self.queueHook( name, payload, delay.value_or(0.0f) );
 	}
 	uf::stl::string toString( uf::Object& self ) {

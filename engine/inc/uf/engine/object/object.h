@@ -12,5 +12,4 @@
 
 
 #include "object.inl"
-#include "behavior.h"
 #include "payloads.h"

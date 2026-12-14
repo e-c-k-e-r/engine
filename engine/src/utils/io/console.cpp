@@ -1,4 +1,5 @@
 #include <uf/utils/io/fmt.h>
+#include <fmt/chrono.h>
 #include <uf/utils/io/console.h>
 #include <uf/utils/io/socket.h>
 #include <uf/utils/hook/hook.h>
@@ -13,7 +14,6 @@
 #include <uf/utils/tests/tests.h>
 #include <uf/utils/math/physics/impl.h>
 #include <uf/utils/math/transform.h>
-#include <uf/utils/io/fmt.h>
 #include <uf/utils/io/iostream.h>
 #include <uf/utils/io/file.h>
 #include <uf/utils/io/inputs.h>

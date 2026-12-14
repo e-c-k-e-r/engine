@@ -1,4 +1,3 @@
-#include <uf/engine/object/object.h>
 #include <uf/engine/asset/asset.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/time/time.h>
@@ -6,11 +5,7 @@
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/material.h>
-#include <uf/utils/graphic/graphic.h>
 #include <uf/utils/camera/camera.h>
-#include <uf/utils/mesh/mesh.h>
-#include <uf/utils/renderer/renderer.h>
-#include <uf/ext/gltf/gltf.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/object/behaviors/graph.h>
 #include <uf/utils/singletons/pre_main.h>

@@ -7,7 +7,6 @@
 #include <uf/utils/string/ext.h>
 #include <uf/utils/camera/camera.h>
 #include <uf/utils/math/physics.h>
-#include <uf/utils/renderer/renderer.h>
 #include <uf/utils/debug/draw.h>
 #include <uf/utils/text/world.h>
 #include <uf/engine/gui/gui.h>

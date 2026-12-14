@@ -5,6 +5,7 @@
 #include <uf/ext/valve/vtf.h>
 #include <uf/ext/valve/vpk.h>
 #include <uf/ext/valve/common.h>
+#include <uf/utils/mesh/algorithms.h>
 #include <uf/ext/valve/keyvalues.h>
 #include <uf/utils/memory/memcpy.h>
 #include <cmath>

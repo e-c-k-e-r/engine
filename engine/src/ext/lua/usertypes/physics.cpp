@@ -1,6 +1,7 @@
 #include <uf/ext/lua/lua.h>
 #if UF_USE_LUA
 #include <uf/utils/math/physics.h>
+#include <uf/utils/mesh/mesh.h>
 
 namespace binds {
 	namespace body {

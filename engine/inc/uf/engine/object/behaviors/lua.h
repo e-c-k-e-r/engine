@@ -3,6 +3,7 @@
 #include <uf/config.h>
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
+#include <uf/ext/lua/lua.h>
 
 namespace uf {
 	namespace LuaBehavior {

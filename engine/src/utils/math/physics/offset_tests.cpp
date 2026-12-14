@@ -1,6 +1,6 @@
 // a collider not centred on its origin (Source prop, origin at base) behaves like a centred one, `test Offset`
 #include <uf/utils/math/physics/impl.h>
-#include <uf/utils/math/physics/common.h>
+#include <uf/engine/object/object.h>
 #include <uf/utils/tests/tests.h>
 
 namespace {

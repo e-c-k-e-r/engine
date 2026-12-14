@@ -1,4 +1,3 @@
-#include <uf/engine/object/object.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/scene/awake.h>
 #include <uf/utils/component/component.h>

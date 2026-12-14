@@ -2,10 +2,8 @@
 
 #include <uf/ext/opengl/shader.h>
 #include <uf/ext/opengl/initializers.h>
-#include <uf/ext/opengl/opengl.h>
 #include <uf/ext/opengl/commands.h>
 #include <uf/ext/openvr/openvr.h>
-#include <uf/ext/gltf/gltf.h>
 
 #include <fstream>
 

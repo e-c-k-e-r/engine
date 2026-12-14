@@ -2,16 +2,11 @@
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/gi/static.h>
-#include <uf/utils/math/physics.h>
 #include <uf/utils/debug/profile.h>
-#include <uf/utils/mesh/grid.h>
 #include <uf/utils/thread/thread.h>
-#include <uf/utils/graphic/graphic.h>
-#include <uf/utils/camera/camera.h>
 #include <uf/utils/memory/map.h>
 #include <uf/utils/memory/unordered_set.h>
 #include <uf/utils/memory/memcpy.h>
-#include <uf/ext/ffx/fsr.h>
 
 #include <uf/engine/ext.h>
 

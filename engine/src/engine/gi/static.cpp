@@ -2,13 +2,12 @@
 
 #if !UF_ENV_DREAMCAST
 #include <uf/utils/mesh/mesh.h>
+#include <uf/utils/mesh/algorithms.h>
 #include <uf/engine/graph/residency.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/matrix.h>
-#include <uf/utils/renderer/renderer.h>
 #include <uf/engine/ext.h>
 #include <uf/utils/serialize/serializer.h>
-#include <uf/engine/object/object.h>
 #include <uf/utils/math/physics.h>
 #include <cstring>
 #include <climits>

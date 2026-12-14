@@ -4,7 +4,6 @@
 #include <uf/ext/opengl/rendermodes/rendertarget.h>
 #include <uf/ext/opengl/commands.h>
 #include <uf/utils/mesh/mesh.h>
-#include <uf/utils/graphic/graphic.h>
 #include <uf/utils/io/file.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/graph/graph.h>

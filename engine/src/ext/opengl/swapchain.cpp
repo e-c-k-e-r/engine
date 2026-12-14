@@ -1,9 +1,7 @@
 #if UF_USE_OPENGL
 
-#include <uf/ext/opengl/opengl.h>
 #include <uf/ext/opengl/swapchain.h>
 #include <uf/ext/opengl/initializers.h>
-#include <uf/utils/window/window.h>
 
 GLhandle(VkResult) ext::opengl::Swapchain::acquireNextImage( uint32_t* imageIndex, GLhandle(VkSemaphore) presentCompleteSemaphore ) {
 	return false;

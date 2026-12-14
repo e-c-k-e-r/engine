@@ -8,9 +8,6 @@
 	#error "JSON implementation not defined"
 #endif
 
-#if UF_USE_LUA
-	#include <uf/ext/lua/lua.h>
-#endif
 #if UF_USE_TOML
 	#include <uf/ext/toml/toml.h>
 #endif
@@ -64,11 +61,7 @@ namespace ext {
 		template<typename T> T& encode( const ext::json::Value& json, T& output, const ext::json::EncodingSettings& settings = {} );
 		template<typename T> ext::json::Value& decode( ext::json::Value& json, const T& input, const DecodingSettings& settings = {} );
 		
-		inline uf::stl::string encode( const ext::json::Value& json, const ext::json::EncodingSettings& settings = {} ) {
-			uf::stl::string output;
-			encode( json, output, settings );
-			return output;
-		}
+		uf::stl::string UF_API encode( const ext::json::Value& json, const ext::json::EncodingSettings& settings = {} );
 
 	/*
 		uf::stl::string& UF_API encode( const ext::json::Value& json, uf::stl::string&, const ext::json::EncodingSettings& settings = {} );
@@ -78,9 +71,6 @@ namespace ext {
 		ext::json::Value& UF_API decode( ext::json::Value& json, const uf::stl::vector<uint8_t>& str, const DecodingSettings& = {} );
 	*/
 
-	#if UF_USE_LUA
-		uf::stl::string UF_API encode( const sol::table& table );
-	#endif
 	}
 }
 

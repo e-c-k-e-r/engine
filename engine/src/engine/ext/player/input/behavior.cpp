@@ -6,11 +6,7 @@
 #include <uf/utils/userdata/userdata.h>
 #include <uf/utils/window/window.h>
 #include <uf/utils/window/payloads.h>
-#include <uf/utils/camera/camera.h>
-#include <uf/utils/audio/audio.h>
 #include <uf/ext/openvr/openvr.h>
-#include <uf/engine/graph/graph.h>
-#include <uf/utils/math/physics.h>
 #include <uf/spec/controller/controller.h>
 #include <uf/utils/io/inputs.h>
 #include <uf/engine/demo/demo.h>

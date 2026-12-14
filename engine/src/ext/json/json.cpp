@@ -148,6 +148,12 @@ uf::stl::vector<uf::stl::string> ext::json::keys( const ext::json::Value& v ) {
 	return keys;
 }
 
+uf::stl::string ext::json::encode( const ext::json::Value& json, const ext::json::EncodingSettings& settings ) {
+	uf::stl::string output;
+	encode( json, output, settings );
+	return output;
+}
+
 ext::json::Value ext::json::reencode( const ext::json::Value& _x, const EncodingSettings& settings ) {
 	if ( settings.precision == 0 ) return _x;
 	ext::json::Value x = _x;
@@ -173,9 +179,3 @@ ext::json::Value& ext::json::reencode( ext::json::Value& x, const EncodingSettin
 	}
 	return x;
 }
-
-#if UF_USE_LUA
-uf::stl::string ext::json::encode( const sol::table& table ) {
-	return ext::lua::state["json"]["encode"]( table );
-}
-#endif

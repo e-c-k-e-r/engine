@@ -1,6 +1,5 @@
 // entity uids: the uid -> entity index and the check for a pointer that outlived its entity (`test Entity`)
 #include <uf/engine/entity/entity.h>
-#include <uf/engine/object/object.h>
 #include <uf/engine/instantiator/instantiator.h>
 #include <uf/utils/tests/tests.h>
 

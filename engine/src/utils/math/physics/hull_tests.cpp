@@ -1,6 +1,7 @@
 // Convex hulls (a mesh whose triangles are the faces of one convex shape) against a mesh floor, the way a ragdoll's limbs are when they use their model's solids (run with `test Hull`)
 #include <uf/utils/math/physics/impl.h>
 #include <uf/utils/math/physics/common.h>
+#include <uf/engine/object/object.h>
 #include <uf/utils/tests/tests.h>
 
 namespace {

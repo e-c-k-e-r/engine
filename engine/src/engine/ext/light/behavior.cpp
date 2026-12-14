@@ -4,7 +4,6 @@
 
 #include <uf/utils/math/matrix.h>
 #include <uf/utils/math/transform.h>
-#include <uf/utils/math/physics.h>
 #include <uf/utils/camera/camera.h>
 #include <uf/utils/singletons/pre_main.h>
 

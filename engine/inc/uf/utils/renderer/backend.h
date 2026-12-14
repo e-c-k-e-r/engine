@@ -1,7 +1,6 @@
 #pragma once
 
 #include <uf/config.h>
-#include <uf/utils/image/image.h>
 #include <uf/ext/json/json.h>
 #include <uf/utils/math/vector.h>
 #include <uf/utils/math/matrix.h>
@@ -11,7 +10,7 @@
 
 namespace spec { namespace uni { class Window; } }
 
-namespace uf { struct Mesh; }
+namespace uf { struct Mesh; class Image; }
 namespace pod { struct Primitive; }
 
 // the renderer the engine talks to: a table its backend fills (as a VFS mount does), which the free functions call through (.agents/RENDERER.md)
@@ -322,7 +321,7 @@ namespace uf {
 		inline void synchronize( uint8_t flags = 0b11 ) { backend->synchronize( flags ); }
 		inline void flush() { backend->flush(); }
 		inline void destroy() { backend->destroy(); }
-		inline uf::Image screenshot( Capture capture = Capture::SCENE ) { return backend->screenshot( capture ); }
+		uf::Image UF_API screenshot( Capture capture = Capture::SCENE );
 		inline bool lost() { return backend->lost && backend->lost(); }
 		inline bool lose() { if ( !backend->lose ) return false; backend->lose(); return true; }
 		inline uf::stl::string describe() { return backend->describe ? backend->describe() : uf::stl::string(); }
@@ -368,7 +367,7 @@ namespace uf {
 
 		inline BakeId bake( SceneId scene, const BakeDesc& desc ) { return scene && backend->bake ? backend->bake( scene, desc ) : 0; }
 		inline uint32_t baked( BakeId id ) { return id && backend->baked ? backend->baked( id ) : 0; }
-		inline uf::Image bakedLayer( BakeId id, uint32_t layer ) { return id && backend->bakedLayer ? backend->bakedLayer( id, layer ) : uf::Image(); }
+		uf::Image UF_API bakedLayer( BakeId id, uint32_t layer );
 		inline void destroyBake( BakeId id ) { if ( id && backend->destroyBake ) backend->destroyBake( id ); }
 	}
 }

@@ -8,7 +8,6 @@
 #include <bitset>
 
 #include <uf/utils/mesh/mesh.h>
-#include <uf/engine/graph/graph.h>
 
 namespace {
 	inline bool isReverseZProjection( const pod::Matrix4f& proj ) {

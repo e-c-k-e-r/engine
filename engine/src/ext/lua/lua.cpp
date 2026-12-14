@@ -10,15 +10,12 @@ uf::stl::unordered_map<uf::stl::string, uf::stl::string> ext::lua::modules;
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/serialize/serializer.h>
-#include <uf/engine/asset/asset.h>
-#include <uf/engine/object/object.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/graph/icon.h>
 #include <uf/engine/object/behaviors/lua.h>
 #include <uf/utils/string/io.h>
 #include <uf/utils/string/ext.h>
 #include <uf/utils/window/window.h>
-#include <uf/utils/audio/audio.h>
 #include <uf/utils/io/inputs.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/io/vfs.h>
@@ -141,6 +138,15 @@ std::optional<sol::table> ext::lua::decode( const uf::stl::string& string ) {
 	return result;
 }
 */
+
+uf::stl::string ext::json::encode( const sol::table& table ) {
+	return ext::lua::state["json"]["encode"]( table );
+}
+uf::Serializer ext::lua::toSerializer( const sol::table& table ) {
+	uf::Serializer serializer;
+	serializer.deserialize( ext::json::encode( table ) );
+	return serializer;
+}
 
 std::optional<ext::json::Value> ext::lua::encode(sol::table table) {
 	return ::encodeNode(table);

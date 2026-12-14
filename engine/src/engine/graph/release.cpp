@@ -3,7 +3,6 @@
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/gi/static.h>
 #include <uf/engine/object/behavior.h>
-#include <uf/utils/graphic/graphic.h>
 #include <uf/utils/memory/unordered_set.h>
 
 #include <atomic>

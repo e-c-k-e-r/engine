@@ -1,7 +1,6 @@
 #include <uf/config.h>
 #include "behavior.h"
 
-#include <uf/utils/renderer/renderer.h>
 #include <uf/utils/window/window.h>
 #include <uf/utils/thread/thread.h>
 #include <uf/engine/graph/graph.h>

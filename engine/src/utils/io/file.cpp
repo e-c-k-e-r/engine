@@ -8,7 +8,6 @@
 #include <sys/stat.h>
 #include <algorithm>
 #include <fstream>
-#include <uf/utils/io/file.h>
 #include <uf/utils/io/iostream.h>
 #include <uf/ext/zlib/zlib.h>
 #include <uf/ext/lz4/lz4.h>

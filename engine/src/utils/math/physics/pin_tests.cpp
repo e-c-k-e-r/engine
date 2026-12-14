@@ -1,6 +1,6 @@
 // A point of a body held at a point of the world, softly (run with `test Pin`)
 #include <uf/utils/math/physics/impl.h>
-#include <uf/utils/math/physics/common.h>
+#include <uf/engine/object/object.h>
 #include <uf/utils/math/physics/constraints.h>
 #include <uf/utils/tests/tests.h>
 

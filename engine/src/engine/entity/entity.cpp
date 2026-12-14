@@ -1,5 +1,4 @@
 #include <uf/engine/entity/entity.h>
-#include <uf/engine/object/object.h>
 
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/instantiator/instantiator.h>

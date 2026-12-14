@@ -1,7 +1,5 @@
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/string/ext.h>
-#include <uf/utils/camera/camera.h>
-#include <uf/utils/renderer/renderer.h>
 #include <uf/utils/math/physics.h>
 #include <uf/engine/graph/graph.h>
 

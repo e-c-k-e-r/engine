@@ -1,6 +1,7 @@
 // bodies in a medium (`test Media`)
 #include <uf/utils/math/physics/impl.h>
 #include <uf/utils/math/physics/common.h>
+#include <uf/engine/object/object.h>
 #include <uf/utils/tests/tests.h>
 
 namespace {

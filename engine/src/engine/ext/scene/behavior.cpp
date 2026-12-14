@@ -9,8 +9,6 @@
 #include <uf/utils/io/iostream.h>
 #include <uf/utils/math/vector.h>
 #include <uf/utils/math/transform.h>
-#include <uf/utils/window/window.h>
-#include <uf/utils/graphic/graphic.h>
 
 #include <uf/utils/audio/audio.h>
 #include <uf/utils/thread/thread.h>
@@ -21,18 +19,15 @@
 #include <uf/engine/asset/masterdata.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/graph/graph.h>
-#include <uf/engine/graph/residency.h>
 
 #include <uf/utils/io/fmt.h>
+#include <fmt/chrono.h>
 #include <uf/utils/io/inputs.h>
-#include <uf/utils/renderer/renderer.h>
 
-#include <uf/ext/gltf/gltf.h>
 
 #include <uf/utils/window/payloads.h>
 
 #include <uf/ext/ext.h>
-#include <uf/ext/ffx/fsr.h>
 #include <uf/ext/openvr/openvr.h>
 
 #include "../light/behavior.h"

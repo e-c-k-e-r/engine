@@ -2,6 +2,7 @@
 #include <uf/engine/graph/icon.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/mesh/mesh.h>
+#include <uf/utils/mesh/algorithms.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/matrix.h>
 #include <uf/utils/thread/thread.h>

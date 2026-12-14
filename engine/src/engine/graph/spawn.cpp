@@ -1,12 +1,10 @@
 // A node of a graph taken out of the scene and put back (see uf/engine/graph/spawn.h)
 
 #include <uf/engine/graph/spawn.h>
-#include <uf/engine/object/object.h>
 #include <uf/engine/object/freeze.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/matrix.h>
 #include <uf/engine/scene/scene.h>
-#include <uf/utils/renderer/renderer.h>
 
 #include <mutex>
 #include <unordered_set>

@@ -1,20 +1,14 @@
 #include <uf/engine/graph/graph.h>
-#include <uf/ext/gltf/gltf.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/material.h>
 #include <uf/utils/math/hash.h>
 #include <uf/utils/debug/profile.h>
-#include <uf/utils/mesh/grid.h>
 #include <uf/utils/thread/thread.h>
 #include <uf/utils/string/base64.h>
-#include <uf/utils/graphic/graphic.h>
-#include <uf/utils/camera/camera.h>
-#include <uf/utils/math/physics.h>
 #include <uf/utils/memory/map.h>
 #include <uf/utils/memory/unordered_set.h>
 #include <uf/utils/memory/memcpy.h>
 #include <uf/ext/xatlas/xatlas.h>
-#include <uf/ext/ffx/fsr.h>
 #include <uf/utils/math/physics/broadphase/bvh.h>
 
 #include <uf/engine/ext.h>
@@ -33,7 +27,6 @@
 // to-do: fix LOD1+ breaking
 
 #include "graph_internal.h"
-#include <uf/engine/graph/residency.h>
 
 namespace graphdetail {
 	uf::stl::string keyedID( size_t id ) {

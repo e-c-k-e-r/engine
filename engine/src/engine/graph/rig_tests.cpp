@@ -1,7 +1,6 @@
 // what runs on a skeleton after its animation: chains to a target and spring bones (`test GraphRig`)
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/math/physics/impl.h>
-#include <uf/utils/math/physics/common.h>
 #include <uf/utils/tests/tests.h>
 
 namespace {

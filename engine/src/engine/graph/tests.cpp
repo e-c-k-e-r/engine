@@ -4,9 +4,7 @@
 #include <uf/engine/graph/visibility.h>
 #include <uf/engine/graph/residency.h>
 #include <uf/utils/math/physics/impl.h>
-#include <uf/utils/graphic/graphic.h>
 #include <uf/utils/time/time.h>
-#include <uf/engine/object/object.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/tests/tests.h>
 

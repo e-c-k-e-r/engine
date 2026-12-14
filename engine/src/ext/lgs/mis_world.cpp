@@ -1,5 +1,6 @@
 #if UF_USE_LGS
 #include "mis_internal.h"
+#include <uf/utils/mesh/algorithms.h>
 
 namespace impl {
 	bool parseRoom(uf::stl::reader& reader, DarkRoom& outRoom) {

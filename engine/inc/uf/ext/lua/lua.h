@@ -24,11 +24,14 @@
 #endif
 
 
+#include <climits> // (luaconf.h picks 64-bit integers by LLONG_MAX, which the Dreamcast's limits.h leaves undefined in C++)
 #include <sol/sol.hpp>
 #include <uf/utils/memory/unordered_map.h>
 #include <uf/utils/singletons/pre_main.h>
 #include <uf/utils/string/ext.h>
 #include <uf/ext/json/json.h>
+
+namespace uf { class Serializer; }
 
 namespace pod {
 	struct UF_API LuaScript {
@@ -60,6 +63,11 @@ namespace ext {
 		uf::stl::string sanitize( const uf::stl::string& dirty, int index = -1 );
 		std::optional<ext::json::Value> encode( sol::table table );
 		std::optional<sol::table> decode( const ext::json::Value& string );
+
+		uf::Serializer UF_API toSerializer( const sol::table& ); // the table through Lua's json.encode
+	}
+	namespace json {
+		uf::stl::string UF_API encode( const sol::table& table ); // by Lua's json.encode
 	}
 }
 

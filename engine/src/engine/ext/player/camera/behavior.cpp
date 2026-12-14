@@ -15,7 +15,6 @@
 #include <uf/utils/math/physics.h>
 #include <uf/spec/controller/controller.h>
 #include <uf/utils/io/inputs.h>
-#include <uf/ext/openvr/openvr.h>
 
 #include "../../scene/behavior.h"
 

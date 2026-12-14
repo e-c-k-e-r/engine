@@ -7,7 +7,6 @@
 #include <uf/utils/memory/string.h>
 #include <uf/utils/memory/vector.h>
 #include <uf/utils/memory/unordered_map.h>
-#include <uf/utils/userdata/userdata.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/string/hash.h>
 

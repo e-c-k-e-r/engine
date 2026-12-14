@@ -5,6 +5,7 @@
 
 #include <fstream>
 #include <algorithm>
+#include <uf/utils/io/file.h>
 
 #include <texconv/common.h>
 #include <texconv/palette.h>

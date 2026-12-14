@@ -3,8 +3,6 @@
 #include "backend.h"
 #include <uf/ext/vulkan/graphic.h>
 #include <uf/ext/vulkan/rendermodes/deferred.h>
-#include <uf/engine/graph/graph.h>
-#include <uf/engine/scene/scene.h>
 #include <uf/utils/debug/profile.h>
 #include <uf/engine/ext.h>
 #include <uf/utils/string/ext.h>

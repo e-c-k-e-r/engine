@@ -1,7 +1,5 @@
 #include <uf/utils/debug/draw.h>
 
-#include <uf/engine/scene/scene.h>
-#include <uf/engine/graph/graph.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/text/graphic.h>
 #include <uf/engine/gui/gui.h>
