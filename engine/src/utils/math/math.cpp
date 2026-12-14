@@ -1,5 +1,6 @@
 #include <uf/utils/math/math.h>
 #include <uf/utils/math/vector.h>
+#include <uf/utils/math/matrix.h>
 
 uint16_t uf::math::quantizeShort( float v ) {
 	union { float f; uint32_t ui; } u = {v};
@@ -34,4 +35,35 @@ uf::stl::vector<pod::Vector3f> uf::math::fibonacciSphere( int num ) {
 	}
 
 	return points;
+}
+
+void uf::matrix::transformWeighted( const pod::Matrix4t<float>& matrix, const pod::Vector3t<float>* positions, const uint32_t* vertices, const float* weights, size_t count, pod::Vector3t<float>* out ) {
+#if UF_ENV_DREAMCAST
+	MATH_Load_XMTRX( (ALL_FLOATS_STRUCT*) &matrix[0] );
+	for ( size_t i = 0; i < count; ++i ) {
+		const auto& p = positions[vertices[i]];
+		const RETURN_VECTOR_STRUCT r = MATH_Matrix_Transform( p.x, p.y, p.z, 1.0f );
+		auto& o = out[vertices[i]];
+		const float w = weights[i];
+		o.x += r.z1 * w; o.y += r.z2 * w; o.z += r.z3 * w;
+	}
+#elif UF_USE_SIMD
+	const uf::simd::matrix_value<float> m = matrix;
+	for ( size_t i = 0; i < count; ++i ) {
+		const auto& p = positions[vertices[i]];
+		const pod::Vector4t<float> r = uf::simd::matMult( m, uf::simd::vector<float>( p.x, p.y, p.z, 1.0f ) );
+		auto& o = out[vertices[i]];
+		const float w = weights[i];
+		o.x += r.x * w; o.y += r.y * w; o.z += r.z * w;
+	}
+#else
+	for ( size_t i = 0; i < count; ++i ) {
+		const auto& p = positions[vertices[i]];
+		auto& o = out[vertices[i]];
+		const float w = weights[i];
+		o.x += ( p.x * matrix(0,0) + p.y * matrix(0,1) + p.z * matrix(0,2) + matrix(0,3) ) * w;
+		o.y += ( p.x * matrix(1,0) + p.y * matrix(1,1) + p.z * matrix(1,2) + matrix(1,3) ) * w;
+		o.z += ( p.x * matrix(2,0) + p.y * matrix(2,1) + p.z * matrix(2,2) + matrix(2,3) ) * w;
+	}
+#endif
 }

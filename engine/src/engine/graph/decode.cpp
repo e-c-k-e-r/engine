@@ -170,7 +170,6 @@ namespace {
 			skin.joints.emplace_back( value.as<int32_t>() );
 		});
 
-		bool deferred = DEFERRED(graph.settings.stream.enabled);
 		if ( json["inverseBindMatrices"].isObject() ) {
 			auto& invJson = json["inverseBindMatrices"];
 			size_t count = invJson["count"].as<size_t>();
@@ -182,11 +181,10 @@ namespace {
 			auto& skinStream = graph.streams.skins[skinName];
 			skinStream.inverseBindMatrices = { binPath, offset, length };
 
-			if ( !deferred ) {
-				if ( length > 0 ) {
-					skin.inverseBindMatrices.resize(count);
-					uf::asset::read( graph.streams.queue, binPath, offset, length, (uint8_t*)(skin.inverseBindMatrices.data()) );
-				}
+			// read even when streamed: nothing streams them in later, and the first pose needs them
+			if ( length > 0 ) {
+				skin.inverseBindMatrices.resize(count);
+				uf::asset::read( graph.streams.queue, binPath, offset, length, (uint8_t*)(skin.inverseBindMatrices.data()) );
 			}
 		}
 
@@ -716,8 +714,11 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 		if ( animNode.isObject() ) {
 			storage.animations.reserve( animNode.size() );
 
+			// (one saved with the key it had then before its name: that key let go)
+			uf::stl::string saved = serializer["metadata"]["key"].as<uf::stl::string>( "" );
+			if ( !saved.empty() ) saved += ":";
 			ext::json::forEach( animNode, [&]( const uf::stl::string& rawName, ext::json::Value& value ){
-				auto name = key + rawName;
+				auto name = key + ( !saved.empty() && rawName.starts_with( saved ) ? rawName.substr( saved.size() ) : rawName );
 				storage.animations[name] = decodeAnimation( value, graph, name );
 				graph.animations.emplace_back(name);
 			});

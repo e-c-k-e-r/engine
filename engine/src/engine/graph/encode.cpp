@@ -417,9 +417,12 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 		uf::stl::vector<uint8_t> animsBuffer;
 		uf::stl::string binName = "animations.bin";
 
+		// (saved by their own names: what reads it puts its key before them, as uf::graph::animate looks for them)
+		uf::stl::string prefix = graph.metadata.contains( "key" ) ? graph.metadata["key"].as<uf::stl::string>( "" ) : ""; // (const: [] on a missing key asserts)
+		if ( !prefix.empty() ) prefix += ":";
 		for ( auto& name : graph.animations ) {
 			auto& animation = storage.animations.map.at(name);
-			serializer["animations"][name] = encode(animation, settings, graph, animsBuffer, binName);
+			serializer["animations"][!prefix.empty() && name.starts_with( prefix ) ? name.substr( prefix.size() ) : name] = encode(animation, settings, graph, animsBuffer, binName);
 		}
 
 		if ( !animsBuffer.empty() ) {

@@ -86,6 +86,18 @@ namespace ext {
 			} metadata;
 			// skinned by its CPU shader (modules.cpp): an instance's positions, as many as the mesh has vertices (its draws' filled), drawn instead of the mesh's
 			uf::stl::unordered_map<uint32_t, uf::stl::vector<pod::Vector3f>> skinned;
+			// what that reads, made once for the mesh: its positions as floats, and each draw's vertices by joint with their weights (a joint's matrix loaded once over its own)
+			struct Skin {
+				const uint8_t* source = NULL; // (the mesh it was made of)
+				size_t count = 0;
+				uf::stl::vector<pod::Vector3f> positions;
+				struct Draw {
+					uf::stl::vector<uint32_t> joints, offsets; // joints[k]'s vertices and weights: [ offsets[k], offsets[k + 1] )
+					uf::stl::vector<uint32_t> vertices, unweighted; // (unweighted: where it is, no joint moves it)
+					uf::stl::vector<float> weights;
+				};
+				uf::stl::vector<Draw> draws;
+			} skin;
 
 			~Graphic();
 			void initialize( const uf::stl::string& = "" );
