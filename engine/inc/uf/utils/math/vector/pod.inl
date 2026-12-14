@@ -1,9 +1,13 @@
 template<typename T>
 constexpr bool simd_able_v = std::is_same_v<T, float> || std::is_same_v<T, int32_t> || std::is_same_v<T, uint32_t>;
+// SSE only for four lanes: a Vector2/3 is loaded into a padded register and stored back each op (slower than scalar), and its padding lane fails < and >
+template<typename T>
+constexpr bool simd_sse_v = simd_able_v<typename T::type_t> && T::size == 4;
 
+// (forced inline: at the Dreamcast's -Os each component would be a call)
 template<size_t N, typename F>
-constexpr void for_each_index(F&& f) {
-	[&]<std::size_t... I>(std::index_sequence<I...>) {
+FORCE_INLINE constexpr void for_each_index(F&& f) {
+	[&]<std::size_t... I>(std::index_sequence<I...>) __attribute__((always_inline)) {
 		(f(std::integral_constant<std::size_t, I>{}), ...);
 	}(std::make_index_sequence<N>{});
 }
@@ -12,7 +16,7 @@ constexpr void for_each_index(F&& f) {
 	#include "simd.h"
 #endif
 
-#define FOR_EACH( N, F ) for_each_index<N>([&](auto i) F )
+#define FOR_EACH( N, F ) for_each_index<N>([&](auto i) __attribute__((always_inline)) F )
 #define FOR_EACH_( N, F ) for ( auto i = 0; i < N; ++i ) F;
 
 template<typename T, typename Op>
@@ -49,7 +53,7 @@ pod::Vector<T, N> uf::vector::copy( const T* p ) {
 	return *((pod::Vector<T, N>*) p);
 }
 template<typename T, size_t N, typename U>
-pod::Vector<T, N> uf::vector::cast( const U& from ) {
+FORCE_INLINE pod::Vector<T, N> uf::vector::cast( const U& from ) {
 	pod::Vector<T, N> to = {};
 	#pragma unroll // GCC unroll N
 	for ( auto i = 0; i < N && i < U::size; ++i )
@@ -57,7 +61,7 @@ pod::Vector<T, N> uf::vector::cast( const U& from ) {
 	return to;
 }
 template<typename T, size_t N>
-pod::Vector<T, N> uf::vector::fill( const T v ) {
+FORCE_INLINE pod::Vector<T, N> uf::vector::fill( const T v ) {
 	pod::Vector<T, N> res;
 	FOR_EACH(T::size, {
 		res[i] = v;
@@ -65,9 +69,9 @@ pod::Vector<T, N> uf::vector::fill( const T v ) {
 	return res;
 }
 template<typename T>
-bool uf::vector::equals( const T& left, const T& right ) {
+FORCE_INLINE bool uf::vector::equals( const T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::all( uf::simd::equals( left, right ) );
 	}
 #endif
@@ -78,9 +82,9 @@ bool uf::vector::equals( const T& left, const T& right ) {
 	return result;
 }
 template<typename T>
-bool uf::vector::notEquals( const T& left, const T& right ) {
+FORCE_INLINE bool uf::vector::notEquals( const T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::any( uf::simd::notEquals( left, right ) );
 	}
 #endif
@@ -91,9 +95,9 @@ bool uf::vector::notEquals( const T& left, const T& right ) {
 	return result;
 }
 template<typename T>
-bool uf::vector::less( const T& left, const T& right ) {
+FORCE_INLINE bool uf::vector::less( const T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::all( uf::simd::less( left, right ) );
 	}
 #endif
@@ -104,9 +108,9 @@ bool uf::vector::less( const T& left, const T& right ) {
 	return result;
 }
 template<typename T>
-bool uf::vector::lessEquals( const T& left, const T& right ) {
+FORCE_INLINE bool uf::vector::lessEquals( const T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::all( uf::simd::lessEquals( left, right ) );
 	}
 #endif
@@ -117,9 +121,9 @@ bool uf::vector::lessEquals( const T& left, const T& right ) {
 	return result;
 }
 template<typename T>
-bool uf::vector::greater( const T& left, const T& right ) {
+FORCE_INLINE bool uf::vector::greater( const T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::all( uf::simd::greater( left, right ) );
 	}
 #endif
@@ -130,9 +134,9 @@ bool uf::vector::greater( const T& left, const T& right ) {
 	return result;
 }
 template<typename T>
-bool uf::vector::greaterEquals( const T& left, const T& right ) {
+FORCE_INLINE bool uf::vector::greaterEquals( const T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::all( uf::simd::greaterEquals( left, right ) );
 	}
 #endif
@@ -144,9 +148,9 @@ bool uf::vector::greaterEquals( const T& left, const T& right ) {
 }
 //
 template<typename T>
-bool uf::vector::equals( const T& left, const typename T::type_t right ) {
+FORCE_INLINE bool uf::vector::equals( const T& left, const typename T::type_t right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> && T::size == 4 ) {
+	if constexpr ( simd_sse_v<T> && T::size == 4 ) {
 		return uf::simd::all( uf::simd::equals( left, right ) );
 	}
 #endif
@@ -157,9 +161,9 @@ bool uf::vector::equals( const T& left, const typename T::type_t right ) {
 	return result;
 }
 template<typename T>
-bool uf::vector::notEquals( const T& left, const typename T::type_t right ) {
+FORCE_INLINE bool uf::vector::notEquals( const T& left, const typename T::type_t right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> && T::size == 4 ) {
+	if constexpr ( simd_sse_v<T> && T::size == 4 ) {
 		return uf::simd::any( uf::simd::notEquals( left, right ) );
 	}
 #endif
@@ -170,9 +174,9 @@ bool uf::vector::notEquals( const T& left, const typename T::type_t right ) {
 	return result;
 }
 template<typename T>
-bool uf::vector::less( const T& left, const typename T::type_t right ) {
+FORCE_INLINE bool uf::vector::less( const T& left, const typename T::type_t right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> && T::size == 4 ) {
+	if constexpr ( simd_sse_v<T> && T::size == 4 ) {
 		return uf::simd::all( uf::simd::less( left, right ) );
 	}
 #endif
@@ -183,9 +187,9 @@ bool uf::vector::less( const T& left, const typename T::type_t right ) {
 	return result;
 }
 template<typename T>
-bool uf::vector::lessEquals( const T& left, const typename T::type_t right ) {
+FORCE_INLINE bool uf::vector::lessEquals( const T& left, const typename T::type_t right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> && T::size == 4 ) {
+	if constexpr ( simd_sse_v<T> && T::size == 4 ) {
 		return uf::simd::all( uf::simd::lessEquals( left, right ) );
 	}
 #endif
@@ -196,9 +200,9 @@ bool uf::vector::lessEquals( const T& left, const typename T::type_t right ) {
 	return result;
 }
 template<typename T>
-bool uf::vector::greater( const T& left, const typename T::type_t right ) {
+FORCE_INLINE bool uf::vector::greater( const T& left, const typename T::type_t right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> && T::size == 4 ) {
+	if constexpr ( simd_sse_v<T> && T::size == 4 ) {
 		return uf::simd::all( uf::simd::greater( left, right ) );
 	}
 #endif
@@ -209,9 +213,9 @@ bool uf::vector::greater( const T& left, const typename T::type_t right ) {
 	return result;
 }
 template<typename T>
-bool uf::vector::greaterEquals( const T& left, const typename T::type_t right ) {
+FORCE_INLINE bool uf::vector::greaterEquals( const T& left, const typename T::type_t right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> && T::size == 4 ) {
+	if constexpr ( simd_sse_v<T> && T::size == 4 ) {
 		return uf::simd::all( uf::simd::greaterEquals( left, right ) );
 	}
 #endif
@@ -253,9 +257,9 @@ bool uf::vector::isValid( const T& v ) {
 	}
 }
 template<typename T>
-T uf::vector::add( const T& left, const T& right ) {
+FORCE_INLINE T uf::vector::add( const T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::add( left, right );
 	}
 #endif
@@ -266,9 +270,9 @@ T uf::vector::add( const T& left, const T& right ) {
 	return res;
 }
 template<typename T>
-T uf::vector::add( const T& vector, typename T::type_t scalar ) {
+FORCE_INLINE T uf::vector::add( const T& vector, typename T::type_t scalar ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::add( vector, scalar );
 	}
 #endif
@@ -279,13 +283,13 @@ T uf::vector::add( const T& vector, typename T::type_t scalar ) {
 	return res;
 }
 template<typename T>
-T uf::vector::add( typename T::type_t scalar, const T& vector ) {
+FORCE_INLINE T uf::vector::add( typename T::type_t scalar, const T& vector ) {
 	return uf::vector::add( vector, scalar );
 }
 template<typename T>
-T uf::vector::subtract( const T& left, const T& right ) {
+FORCE_INLINE T uf::vector::subtract( const T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::sub( left, right );
 	}
 #endif
@@ -296,9 +300,9 @@ T uf::vector::subtract( const T& left, const T& right ) {
 	return res;
 }
 template<typename T>
-T uf::vector::subtract( const T& vector, typename T::type_t scalar ) {
+FORCE_INLINE T uf::vector::subtract( const T& vector, typename T::type_t scalar ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::sub( vector, scalar );
 	}
 #endif
@@ -309,9 +313,9 @@ T uf::vector::subtract( const T& vector, typename T::type_t scalar ) {
 	return res;
 }
 template<typename T>
-T uf::vector::subtract( typename T::type_t scalar, const T& vector ) {
+FORCE_INLINE T uf::vector::subtract( typename T::type_t scalar, const T& vector ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::sub( scalar, vector );
 	}
 #endif
@@ -322,9 +326,9 @@ T uf::vector::subtract( typename T::type_t scalar, const T& vector ) {
 	return res;
 }
 template<typename T>
-T uf::vector::multiply( const T& left, const T& right ) {
+FORCE_INLINE T uf::vector::multiply( const T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::mul( left, right );
 	}
 #endif
@@ -335,9 +339,9 @@ T uf::vector::multiply( const T& left, const T& right ) {
 	return res;
 }
 template<typename T>
-T uf::vector::multiply( const T& vector, typename T::type_t scalar ) {
+FORCE_INLINE T uf::vector::multiply( const T& vector, typename T::type_t scalar ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::mul( vector, scalar );
 	}
 #endif
@@ -348,13 +352,13 @@ T uf::vector::multiply( const T& vector, typename T::type_t scalar ) {
 	return res;
 }
 template<typename T>
-T uf::vector::multiply( typename T::type_t scalar, const T& vector ) {
+FORCE_INLINE T uf::vector::multiply( typename T::type_t scalar, const T& vector ) {
 	return uf::vector::multiply( vector, scalar );
 }
 template<typename T>
-T uf::vector::divide( const T& left, const T& right ) {
+FORCE_INLINE T uf::vector::divide( const T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::div( left, right );
 	}
 #elif UF_ENV_DREAMCAST && UF_ENV_DREAMCAST_SIMD
@@ -373,9 +377,9 @@ T uf::vector::divide( const T& left, const T& right ) {
 	return res;
 }
 template<typename T>
-T uf::vector::divide( const T& vector, typename T::type_t scalar ) {
+FORCE_INLINE T uf::vector::divide( const T& vector, typename T::type_t scalar ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::div( vector, scalar );
 	}
 #elif UF_ENV_DREAMCAST && UF_ENV_DREAMCAST_SIMD
@@ -395,9 +399,9 @@ T uf::vector::divide( const T& vector, typename T::type_t scalar ) {
 	return res;
 }
 template<typename T>
-T uf::vector::divide( typename T::type_t scalar, const T& vector ) {
+FORCE_INLINE T uf::vector::divide( typename T::type_t scalar, const T& vector ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::div( scalar, vector );
 	}
 #elif UF_ENV_DREAMCAST && UF_ENV_DREAMCAST_SIMD
@@ -416,7 +420,7 @@ T uf::vector::divide( typename T::type_t scalar, const T& vector ) {
 	return res;
 }
 template<typename T>
-typename T::type_t uf::vector::sum( const T& vector ) {
+FORCE_INLINE typename T::type_t uf::vector::sum( const T& vector ) {
 	typename T::type_t res = 0;
 	FOR_EACH(T::size, {
 		res += vector[i];
@@ -424,7 +428,7 @@ typename T::type_t uf::vector::sum( const T& vector ) {
 	return res;
 }
 template<typename T>
-typename T::type_t uf::vector::product( const T& vector ) {
+FORCE_INLINE typename T::type_t uf::vector::product( const T& vector ) {
 	typename T::type_t res = 1;
 	FOR_EACH(T::size, {
 		res *= vector[i];
@@ -432,9 +436,9 @@ typename T::type_t uf::vector::product( const T& vector ) {
 	return res;
 }
 template<typename T>
-T uf::vector::negate( const T& vector ) {
+FORCE_INLINE T uf::vector::negate( const T& vector ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::mul( vector, -1.f );
 	}
 #endif
@@ -445,7 +449,7 @@ T uf::vector::negate( const T& vector ) {
 	return res;
 }
 template<typename T>
-T uf::vector::abs( const T& vector ) {
+FORCE_INLINE T uf::vector::abs( const T& vector ) {
 	T res;
 	FOR_EACH(T::size, {
 		res[i] = std::abs( vector[i] );
@@ -453,9 +457,9 @@ T uf::vector::abs( const T& vector ) {
 	return res;
 }
 template<typename T>
-T& uf::vector::add_( T& left, const T& right ) {
+FORCE_INLINE T& uf::vector::add_( T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return left = uf::vector::add( (const T&) left, right );
 	}
 #endif
@@ -465,9 +469,9 @@ T& uf::vector::add_( T& left, const T& right ) {
 	return left;
 }
 template<typename T>
-T& uf::vector::add_( T& vector, typename T::type_t scalar ) {
+FORCE_INLINE T& uf::vector::add_( T& vector, typename T::type_t scalar ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return vector = uf::vector::add( (const T&) vector, scalar );
 	}
 #endif
@@ -477,13 +481,13 @@ T& uf::vector::add_( T& vector, typename T::type_t scalar ) {
 	return vector;
 }
 template<typename T>
-T& uf::vector::add_( typename T::type_t scalar, T& vector ) {
+FORCE_INLINE T& uf::vector::add_( typename T::type_t scalar, T& vector ) {
 	return uf::vector::add_( vector, scalar );
 }
 template<typename T>
-T& uf::vector::subtract_( T& left, const T& right ) {
+FORCE_INLINE T& uf::vector::subtract_( T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return left = uf::vector::subtract( (const T&) left, right );
 	}
 #endif
@@ -493,9 +497,9 @@ T& uf::vector::subtract_( T& left, const T& right ) {
 	return left;
 }
 template<typename T>
-T& uf::vector::subtract_( T& vector, typename T::type_t scalar ) {
+FORCE_INLINE T& uf::vector::subtract_( T& vector, typename T::type_t scalar ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return vector = uf::vector::subtract( (const T&) vector, scalar );
 	}
 #endif
@@ -505,9 +509,9 @@ T& uf::vector::subtract_( T& vector, typename T::type_t scalar ) {
 	return vector;
 }
 template<typename T>
-T& uf::vector::subtract_( typename T::type_t scalar, T& vector ) {
+FORCE_INLINE T& uf::vector::subtract_( typename T::type_t scalar, T& vector ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return vector = uf::vector::subtract( scalar, (const T&) vector );
 	}
 #endif
@@ -517,9 +521,9 @@ T& uf::vector::subtract_( typename T::type_t scalar, T& vector ) {
 	return vector;
 }
 template<typename T>
-T& uf::vector::multiply_( T& left, const T& right ) {
+FORCE_INLINE T& uf::vector::multiply_( T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return left = uf::vector::multiply( (const T&) left, right );
 	}
 #endif
@@ -529,9 +533,9 @@ T& uf::vector::multiply_( T& left, const T& right ) {
 	return left;
 }
 template<typename T>
-T& uf::vector::multiply_( T& vector, typename T::type_t scalar ) {
+FORCE_INLINE T& uf::vector::multiply_( T& vector, typename T::type_t scalar ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return vector = uf::vector::multiply( (const T&) vector, scalar );
 	}
 #endif
@@ -541,13 +545,13 @@ T& uf::vector::multiply_( T& vector, typename T::type_t scalar ) {
 	return vector;
 }
 template<typename T>
-T& uf::vector::multiply_( typename T::type_t scalar, T& vector ) {
+FORCE_INLINE T& uf::vector::multiply_( typename T::type_t scalar, T& vector ) {
 	return uf::vector::multiply_( scalar, vector );
 }
 template<typename T>
-T& uf::vector::divide_( T& left, const T& right ) {
+FORCE_INLINE T& uf::vector::divide_( T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return left = uf::vector::divide( (const T&) left, right );
 	}
 #endif
@@ -557,9 +561,9 @@ T& uf::vector::divide_( T& left, const T& right ) {
 	return left;
 }
 template<typename T>
-T& uf::vector::divide_( T& vector, typename T::type_t scalar ) {
+FORCE_INLINE T& uf::vector::divide_( T& vector, typename T::type_t scalar ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return vector = uf::vector::divide( (const T&) vector, scalar );
 	}
 #endif
@@ -569,9 +573,9 @@ T& uf::vector::divide_( T& vector, typename T::type_t scalar ) {
 	return vector;
 }
 template<typename T>
-T& uf::vector::divide_( typename T::type_t scalar, T& vector ) {
+FORCE_INLINE T& uf::vector::divide_( typename T::type_t scalar, T& vector ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return vector = uf::vector::divide( scalar, (const T&) vector );
 	}
 #endif
@@ -581,9 +585,9 @@ T& uf::vector::divide_( typename T::type_t scalar, T& vector ) {
 	return vector;
 }
 template<typename T>
-T& uf::vector::negate_( T& vector ) {
+FORCE_INLINE T& uf::vector::negate_( T& vector ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return vector = uf::vector::negate( (const T&) vector );
 	}
 #endif
@@ -593,12 +597,12 @@ T& uf::vector::negate_( T& vector ) {
 	return vector;
 }
 template<typename T>
-T& uf::vector::normalize_( T& vector ) {
+FORCE_INLINE T& uf::vector::normalize_( T& vector ) {
 	typename T::type_t norm = uf::vector::norm(vector);
 	return ( norm < EPS ) ? T{} : ( vector = uf::vector::divide((const T&) vector, norm) );
 }
 template<typename T>
-typename T::type_t uf::vector::min( const T& v ) {
+FORCE_INLINE typename T::type_t uf::vector::min( const T& v ) {
 	typename T::type_t res = v[0];
 	FOR_EACH(T::size - 1, {
 		res = std::min( res, v[i + 1] );
@@ -606,9 +610,9 @@ typename T::type_t uf::vector::min( const T& v ) {
 	return res;
 }
 template<typename T>
-T uf::vector::min( const T& left, const T& right ) {
+FORCE_INLINE T uf::vector::min( const T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::min( left, right );
 	}
 #endif
@@ -619,7 +623,7 @@ T uf::vector::min( const T& left, const T& right ) {
 	return res;
 }
 template<typename T>
-T uf::vector::min( const T& vector, typename T::type_t right ) {
+FORCE_INLINE T uf::vector::min( const T& vector, typename T::type_t right ) {
 	T res = vector;
 	FOR_EACH(T::size, {
 		res[i] = std::min( res[i], right );
@@ -627,7 +631,7 @@ T uf::vector::min( const T& vector, typename T::type_t right ) {
 	return res;
 }
 template<typename T>
-typename T::type_t uf::vector::max( const T& v ) {
+FORCE_INLINE typename T::type_t uf::vector::max( const T& v ) {
 	typename T::type_t res = v[0];
 	FOR_EACH(T::size - 1, {
 		res = std::max( res, v[i+1] );
@@ -635,9 +639,9 @@ typename T::type_t uf::vector::max( const T& v ) {
 	return res;
 }
 template<typename T>
-T uf::vector::max( const T& left, const T& right ) {
+FORCE_INLINE T uf::vector::max( const T& left, const T& right ) {
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::max( left, right );
 	}
 #endif
@@ -648,7 +652,7 @@ T uf::vector::max( const T& left, const T& right ) {
 	return res;
 }
 template<typename T>
-T uf::vector::max( const T& vector, typename T::type_t right ) {
+FORCE_INLINE T uf::vector::max( const T& vector, typename T::type_t right ) {
 	T res = vector;
 	FOR_EACH(T::size, {
 		res[i] = std::max( res[i], right );
@@ -657,11 +661,11 @@ T uf::vector::max( const T& vector, typename T::type_t right ) {
 }
 
 template<typename T>
-T uf::vector::clamp( const T& vector, const T& min, const T& max ) {
+FORCE_INLINE T uf::vector::clamp( const T& vector, const T& min, const T& max ) {
 	return uf::vector::max( min, uf::vector::min( vector, max ) );
 }
 template<typename T>
-T uf::vector::clamp( const T& vector, typename T::type_t min, typename T::type_t max ) {
+FORCE_INLINE T uf::vector::clamp( const T& vector, typename T::type_t min, typename T::type_t max ) {
 	T res = vector;
 	FOR_EACH(T::size, {
 		res[i] = std::clamp( res[i], min, max );
@@ -685,7 +689,7 @@ T uf::vector::pow( const T& vector, typename T::type_t v ) {
 	return res;
 }
 template<typename T>
-T uf::vector::ceil( const T& vector ) {
+FORCE_INLINE T uf::vector::ceil( const T& vector ) {
 	T res;
 	FOR_EACH(T::size, {
 		res[i] = std::ceil( vector[i] );
@@ -693,7 +697,7 @@ T uf::vector::ceil( const T& vector ) {
 	return res;
 }
 template<typename T>
-T uf::vector::floor( const T& vector ) {
+FORCE_INLINE T uf::vector::floor( const T& vector ) {
 	T res;
 	FOR_EACH(T::size, {
 		res[i] = std::floor( vector[i] );
@@ -701,7 +705,7 @@ T uf::vector::floor( const T& vector ) {
 	return res;
 }
 template<typename T>
-T uf::vector::round( const T& vector ) {
+FORCE_INLINE T uf::vector::round( const T& vector ) {
 	T res;
 	FOR_EACH(T::size, {
 		res[i] = std::round( vector[i] );
@@ -709,13 +713,13 @@ T uf::vector::round( const T& vector ) {
 	return res;
 }
 template<typename T>
-typename T::type_t uf::vector::dot( const T& left, const T& right ) {
+FORCE_INLINE typename T::type_t uf::vector::dot( const T& left, const T& right ) {
 #if UF_ENV_DREAMCAST && UF_ENV_DREAMCAST_SIMD
 	if constexpr ( simd_able_v<typename T::type_t> ) {
 		return MATH_fipr( UF_EZ_VEC4(left, T::size), UF_EZ_VEC4(right, T::size) );
 	}
 #elif UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::dot( left, right );
 	}
 #endif
@@ -738,7 +742,7 @@ float uf::vector::signedAngle( const T& a, const T& b, const T& axis ) {
 	return unsignedAngle * sign;
 }
 template<typename T>
-T uf::vector::lerp( const T& from, const T& to, double delta, bool clamp ) {
+FORCE_INLINE T uf::vector::lerp( const T& from, const T& to, double delta, bool clamp ) {
 	delta = fmax( 0, fmin(1,delta) );
 	// from + ( ( to - from ) * delta )
 #if UF_ENV_DREAMCAST && UF_ENV_DREAMCAST_SIMD
@@ -750,14 +754,14 @@ T uf::vector::lerp( const T& from, const T& to, double delta, bool clamp ) {
 		return res;
 	}
 #elif UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::add(from, uf::simd::mul( uf::simd::sub(to, from), (float) delta) );
 	}
 #endif
 	return uf::vector::add(from, uf::vector::multiply( uf::vector::subtract(to, from), delta ) );
 }
 template<typename T>
-T uf::vector::lerp( const T& from, const T& to, const T& delta, bool clamp ) {
+FORCE_INLINE T uf::vector::lerp( const T& from, const T& to, const T& delta, bool clamp ) {
 	//delta = fmax( 0, fmin(1,delta) );
 	// from + ( ( to - from ) * delta )
 #if UF_ENV_DREAMCAST && UF_ENV_DREAMCAST_SIMD
@@ -769,7 +773,7 @@ T uf::vector::lerp( const T& from, const T& to, const T& delta, bool clamp ) {
 		return res;
 	}
 #elif UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::add(from, uf::simd::mul( uf::simd::sub(to, from), delta) );
 	}
 #endif
@@ -786,32 +790,32 @@ T uf::vector::slerp( const T& from, const T& to, double delta, bool clamp ) {
 	typename T::type_t w1 = sin((1.0f - delta) * theta) / sTheta;
 	typename T::type_t w2 = sin( delta * theta ) / sTheta;
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::add( uf::simd::mul( from, w1 ), uf::simd::mul( to, w2 ) );
 	}
 #endif
 	return uf::vector::add(uf::vector::multiply(from, w1), uf::vector::multiply(to, w2));
 }
 template<typename T>
-T uf::vector::mix( const T& x, const T& y, double a, bool clamp ) {
+FORCE_INLINE T uf::vector::mix( const T& x, const T& y, double a, bool clamp ) {
 	if ( clamp ) a = fmax( 0, fmin(1,a) );
 	// x * (1.0 - a) + y * a
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::add( uf::simd::mul( x, 1.0f - (float) a ), uf::simd::mul( y, (float) a ) );
 	}
 #endif
 	return uf::vector::add( uf::vector::multiply( x, 1 - a ), uf::vector::multiply( y, a ) );
 }
 template<typename T>
-typename T::type_t uf::vector::distanceSquared( const T& a, const T& b ) {
+FORCE_INLINE typename T::type_t uf::vector::distanceSquared( const T& a, const T& b ) {
 #if UF_ENV_DREAMCAST && UF_ENV_DREAMCAST_SIMD
 	if constexpr ( simd_able_v<typename T::type_t> ) {
 		T delta = uf::vector::subtract(b, a);
 		return MATH_Sum_of_Squares( UF_EZ_VEC4( delta, T::size ) );
 	}
 #elif UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		uf::simd::vector<typename T::type_t> delta = uf::simd::sub( b, a );
 		return uf::simd::dot( delta, delta );
 	}
@@ -820,7 +824,7 @@ typename T::type_t uf::vector::distanceSquared( const T& a, const T& b ) {
 	return uf::vector::dot( delta, delta );
 }
 template<typename T>
-typename T::type_t uf::vector::distance( const T& a, const T& b ) {
+FORCE_INLINE typename T::type_t uf::vector::distance( const T& a, const T& b ) {
 #if UF_ENV_DREAMCAST && UF_ENV_DREAMCAST_SIMD
 	if constexpr ( simd_able_v<typename T::type_t> ) {
 		return MATH_Fast_Sqrt(uf::vector::distanceSquared(a,b));
@@ -829,11 +833,11 @@ typename T::type_t uf::vector::distance( const T& a, const T& b ) {
 	return sqrt( uf::vector::distanceSquared( a, b ) );
 }
 template<typename T>
-typename T::type_t uf::vector::magnitude( const T& vector ) {
+FORCE_INLINE typename T::type_t uf::vector::magnitude( const T& vector ) {
 	return uf::vector::dot(vector, vector);
 }
 template<typename T>
-typename T::type_t uf::vector::norm( const T& vector ) {
+FORCE_INLINE typename T::type_t uf::vector::norm( const T& vector ) {
 #if UF_ENV_DREAMCAST && UF_ENV_DREAMCAST_SIMD
 	if constexpr ( simd_able_v<typename T::type_t> ) {
 		return MATH_Fast_Sqrt( uf::vector::magnitude(vector) );
@@ -842,7 +846,7 @@ typename T::type_t uf::vector::norm( const T& vector ) {
 	return sqrt( uf::vector::magnitude(vector) );
 }
 template<typename T>
-T uf::vector::normalize( const T& vector ) {
+FORCE_INLINE T uf::vector::normalize( const T& vector ) {
 #if UF_ENV_DREAMCAST && UF_ENV_DREAMCAST_SIMD
 	if constexpr ( std::is_same_v<typename T::type_t, float> ) {
 		float magSq = uf::vector::magnitude(vector);
@@ -850,7 +854,7 @@ T uf::vector::normalize( const T& vector ) {
 		return uf::vector::multiply(vector, MATH_fsrra(magSq));
 	}
 #elif UF_USE_SIMD
-	if constexpr ( std::is_same_v<typename T::type_t, float> ) {
+	if constexpr ( simd_sse_v<T> && std::is_same_v<typename T::type_t, float> ) {
 		return uf::simd::normalize( vector );
 	}
 #endif
@@ -861,7 +865,7 @@ T uf::vector::normalize( const T& vector ) {
 }
 
 template<typename T>
-T uf::vector::clampMagnitude( const T& v, float maxMag ) {
+FORCE_INLINE T uf::vector::clampMagnitude( const T& v, float maxMag ) {
 	T res = v;
 	float magSq = uf::vector::magnitude( res );
 	if ( magSq > (maxMag * maxMag) ) {
@@ -883,19 +887,11 @@ T uf::vector::orthonormalize( const T& x, const T& y ) {
 	return uf::vector::normalize( uf::vector::subtract( x, uf::vector::multiply( y, uf::vector::dot( y, x ) ) ) );
 }
 template<typename T>
-T uf::vector::cross( const T& a, const T& b ) {
+FORCE_INLINE T uf::vector::cross( const T& a, const T& b ) {
+// (scalar on the DC: MATH_Cross_Product is more instructions and overwrites XMTRX, a loaded matrix)
 #if UF_USE_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
+	if constexpr ( simd_sse_v<T> ) {
 		return uf::simd::cross( a, b );
-	}
-#elif UF_ENV_DREAMCAST && UF_ENV_DREAMCAST_SIMD
-	if constexpr ( simd_able_v<typename T::type_t> ) {
-		union {
-			RETURN_VECTOR_STRUCT i;
-			T o;
-		} u;
-		u.i = MATH_Cross_Product( a.x, a.y, a.z, b.x, b.y, b.z );
-		return u.o;
 	}
 #endif
 	T res{

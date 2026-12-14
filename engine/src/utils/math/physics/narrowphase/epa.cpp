@@ -390,7 +390,7 @@ uf::stl::vector<pod::Face> impl::initialPolytope( const pod::Simplex& s, const p
 	};
 }
 
-void impl::expandPolytope( uf::stl::vector<pod::Face>& faces, const pod::SupportPoint& p, const pod::Vector3f& interior ) {
+void impl::expandPolytope( uf::stl::vector<pod::Face>& faces, const pod::SupportPoint& p, const pod::Vector3f& interior, float epsilon ) {
 	uf::stl::vector<uint32_t> remove;
 	uf::stl::vector<std::pair<pod::SupportPoint, pod::SupportPoint>> borders;
 	
@@ -399,7 +399,7 @@ void impl::expandPolytope( uf::stl::vector<pod::Face>& faces, const pod::Support
 
 	// find faces visible to point
 	for ( auto i = 0; i < faces.size(); ++i ) {
-		if ( uf::vector::dot( faces[i].normal, p.p - faces[i].a.p ) > 0) {
+		if ( uf::vector::dot( faces[i].normal, p.p - faces[i].a.p ) > epsilon ) {
 			remove.emplace_back(i);
 			impl::addOrRemoveBorder( borders, { faces[i].a, faces[i].b } );
 			impl::addOrRemoveBorder( borders, { faces[i].b, faces[i].c } );
@@ -430,6 +430,7 @@ pod::Contact impl::epa( const pod::PhysicsBody& a, const pod::PhysicsBody& b, co
 	auto interior = ( simplex.pts[0].p + simplex.pts[1].p + simplex.pts[2].p + simplex.pts[3].p ) * 0.25f;
 	auto faces = impl::initialPolytope(simplex, interior);
 	if ( faces.empty() ) return failed;
+	size_t points = 4;
 
 	for ( auto it = 0; it < maxIterations; ++it ) {
 		// find closest face
@@ -449,8 +450,17 @@ pod::Contact impl::epa( const pod::PhysicsBody& a, const pod::PhysicsBody& b, co
 		auto sp = impl::supportMinkowskiDetailed( a, b, f.normal );
 		float d = uf::vector::dot( sp.p, f.normal );
 
-		// convergence check
-		if ( fabs(d - f.distance) < EPS || it == maxIterations - 1 ) {
+		// converged when the support along the face's normal is no farther than the face, within float noise, which grows
+		// with the shapes (an absolute EPS turned last-bit differences into expansions by a point already on the face),
+		// or when the support is a point the polytope has (box faces tie: expanding by it only makes slivers)
+		const float tolerance = 1.0e-4f * std::max( 1.0f, std::fabs( d ) );
+		bool converged = d - f.distance <= tolerance || it == maxIterations - 1 || faces.size() > 8 * maxIterations; // (bounded work, whatever the polytope does)
+		for ( size_t i = 0; !converged && i < faces.size(); ++i ) {
+			const auto& face = faces[i];
+			for ( const auto* v : { &face.a.p, &face.b.p, &face.c.p } ) if ( uf::vector::distanceSquared( *v, sp.p ) <= tolerance * tolerance ) { converged = true; break; }
+		}
+
+		if ( converged ) {
 			// project origin onto triangle (in Minkowski space)
 			auto bary = impl::computeBarycentric({}, f.a.p, f.b.p, f.c.p, true);
 
@@ -471,7 +481,11 @@ pod::Contact impl::epa( const pod::PhysicsBody& a, const pod::PhysicsBody& b, co
 			return { contact, normal, penetration };
 		}
 
-		impl::expandPolytope(faces, sp, interior);
+		// outward is judged from the mean of the polytope's points: inside it, and farther from its faces as it grows, where the
+		// simplex's centre (near a face's plane when GJK ended flat) flipped faces at random, broke the pairing of edges, and the
+		// polytope grew by every face it saw
+		interior = ( interior * float( points ) + sp.p ) / float( points + 1 ); ++points;
+		impl::expandPolytope( faces, sp, interior, tolerance );
 	}
 	return failed;
 }

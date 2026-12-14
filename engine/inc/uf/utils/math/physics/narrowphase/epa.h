@@ -13,7 +13,8 @@ namespace impl {
 	void getSupportFace( const pod::PhysicsBody& body, const pod::Vector3f& dir, pod::Vector3f outPoly[MAX_SUPPORT_FACE], int& outCount );
 	bool generateClippingManifold( const pod::PhysicsBody& a, const pod::PhysicsBody& b, const pod::Contact& contact, pod::Manifold& manifold );
 	uf::stl::vector<pod::Face> initialPolytope( const pod::Simplex& s, const pod::Vector3f& interior );
-	void expandPolytope( uf::stl::vector<pod::Face>& faces, const pod::SupportPoint& p, const pod::Vector3f& interior );
+	// a face sees `p` when p is more than `epsilon` in front of it
+	void expandPolytope( uf::stl::vector<pod::Face>& faces, const pod::SupportPoint& p, const pod::Vector3f& interior, float epsilon = 0.0f );
 
-	pod::Contact epa( const pod::PhysicsBody& a, const pod::PhysicsBody& b, const pod::Simplex& simplex, uint32_t maxIterations = 64 );
+	pod::Contact epa( const pod::PhysicsBody& a, const pod::PhysicsBody& b, const pod::Simplex& simplex, uint32_t maxIterations = 128 ); // (a deep overlap of curved shapes needed more than 64)
 }

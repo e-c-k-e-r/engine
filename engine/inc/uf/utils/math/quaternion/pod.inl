@@ -1,12 +1,8 @@
-template<typename T> pod::Quaternion<T> uf::quaternion::identity() {
+template<typename T> FORCE_INLINE pod::Quaternion<T> uf::quaternion::identity() {
 	return pod::Quaternion<T>{ 0, 0, 0, 1 };
 }
-template<typename T> T uf::quaternion::multiply( const T& q1, const T& q2 ) {
-#if UF_USE_SIMD
-	if constexpr (std::is_same_v<typename T::type_t, float>) {
-		return uf::simd::quatMul( q1 , q2 );
-	}
-#endif
+// (scalar: uf::simd's quaternion forms measured slower, one call at a time and in loops)
+template<typename T> FORCE_INLINE T uf::quaternion::multiply( const T& q1, const T& q2 ) {
 	return {
 		q1.w * q2.x + q1.x * q2.w + q1.y * q2.z - q1.z * q2.y,
 		q1.w * q2.y + q1.y * q2.w + q1.z * q2.x - q1.x * q2.z,
@@ -14,21 +10,17 @@ template<typename T> T uf::quaternion::multiply( const T& q1, const T& q2 ) {
 		q1.w * q2.w - q1.x * q2.x - q1.y * q2.y - q1.z * q2.z,
 	};
 }
-template<typename T> pod::Vector3t<T> uf::quaternion::rotate( const pod::Quaternion<T>& Q, const pod::Vector3t<T>& v ) {
-#if UF_USE_SIMD
-	if constexpr (std::is_same_v<T,float>) {
-		return uf::simd::quatRot_3f( Q, v );
-	}
-#endif
-	pod::Vector3t<T> q = { Q.x, Q.y, Q.z };
-	const T s = Q.w;
-	return uf::vector::multiply(q, static_cast<T>(2) * uf::vector::dot(q, v)) + uf::vector::multiply(v, s*s - uf::vector::dot(q, q)) + (uf::vector::cross(q, v) * static_cast<T>(2) * s);
+template<typename T> FORCE_INLINE pod::Vector3t<T> uf::quaternion::rotate( const pod::Quaternion<T>& Q, const pod::Vector3t<T>& v ) {
+	// v + 2w (q x v) + 2 q x (q x v): a zeroed quaternion leaves v as it is, as uf::simd's did (the dot form made it zero)
+	const pod::Vector3t<T> q = { Q.x, Q.y, Q.z };
+	const pod::Vector3t<T> t = uf::vector::cross( q, v ) * static_cast<T>(2);
+	return v + t * Q.w + uf::vector::cross( q, t );
 }
-template<typename T> pod::Vector4t<T> uf::quaternion::rotate( const pod::Quaternion<T>& q, const pod::Vector4t<T>& v ) {
+template<typename T> FORCE_INLINE pod::Vector4t<T> uf::quaternion::rotate( const pod::Quaternion<T>& q, const pod::Vector4t<T>& v ) {
 	pod::Vector3t<T> vector = uf::quaternion::rotate(q, { v.x, v.y, v.z });
 	return { vector.x, vector.y, vector.z, v.w };
 }
-template<typename T> typename T::type_t uf::quaternion::dot( const T& left, const T& right ) {
+template<typename T> FORCE_INLINE typename T::type_t uf::quaternion::dot( const T& left, const T& right ) {
 	return uf::vector::dot(left, right);
 }
 template<typename T> pod::Angle uf::quaternion::angle( const T& a, const T& b ) {
@@ -107,21 +99,16 @@ template<typename T> typename T::type_t uf::quaternion::distanceSquared( const T
 template<typename T> typename T::type_t uf::quaternion::distance( const T& a, const T& b ) {
 	return uf::vector::distance(a, b);
 }
-template<typename T> typename T::type_t uf::quaternion::magnitude( const T& quaternion ) {
+template<typename T> FORCE_INLINE typename T::type_t uf::quaternion::magnitude( const T& quaternion ) {
 	return uf::vector::magnitude(quaternion);
 }
-template<typename T> typename T::type_t uf::quaternion::norm( const T& quaternion ) {
+template<typename T> FORCE_INLINE typename T::type_t uf::quaternion::norm( const T& quaternion ) {
 	return uf::vector::norm(quaternion);
 }
-template<typename T> T uf::quaternion::normalize( const T& quaternion ) {
+template<typename T> FORCE_INLINE T uf::quaternion::normalize( const T& quaternion ) {
 	return uf::vector::normalize(quaternion);
 }
-template<typename T> pod::Matrix4t<T> uf::quaternion::matrix( const pod::Quaternion<T>& q ) {
-#if UF_USE_SIMD
-	if constexpr ( std::is_same_v<T,float> ) {
-		return uf::simd::quatMat( q );
-	}
-#endif
+template<typename T> FORCE_INLINE pod::Matrix4t<T> uf::quaternion::matrix( const pod::Quaternion<T>& q ) {
 	auto normal = uf::quaternion::normalize(q);
 
 	const T xx = 2 * normal.x * normal.x;
@@ -209,24 +196,24 @@ template<typename T> pod::Quaternion<T> uf::quaternion::lookAt( const pod::Vecto
 }
 
 
-template<typename T> T uf::quaternion::conjugate( const T& q ) {
+template<typename T> FORCE_INLINE T uf::quaternion::conjugate( const T& q ) {
 	return uf::vector::multiply( q, { -1, -1, -1, 1 } );
 }
 
-template<typename T> T uf::quaternion::inverse( const T& q ) {
+template<typename T> FORCE_INLINE T uf::quaternion::inverse( const T& q ) {
 	return uf::quaternion::conjugate( q ) / uf::quaternion::dot( q, q );
 }
 
-template<typename T> T& uf::quaternion::multiply_( T& left, const T& right ) {
+template<typename T> FORCE_INLINE T& uf::quaternion::multiply_( T& left, const T& right ) {
 	return left = uf::quaternion::multiply((const T&) left, right );
 }
-template<typename T> T& uf::quaternion::normalize_( T& q ) {
+template<typename T> FORCE_INLINE T& uf::quaternion::normalize_( T& q ) {
 	return q = uf::quaternion::normalize((const T&) q);
 }
-template<typename T> T& uf::quaternion::conjugate_( T& q ) {
+template<typename T> FORCE_INLINE T& uf::quaternion::conjugate_( T& q ) {
 	return q = uf::quaternion::conjugate((const T&) q);
 }
-template<typename T> T& uf::quaternion::inverse_( T& q ) {
+template<typename T> FORCE_INLINE T& uf::quaternion::inverse_( T& q ) {
 	return q = uf::quaternion::inverse((const T&) q);
 }
 

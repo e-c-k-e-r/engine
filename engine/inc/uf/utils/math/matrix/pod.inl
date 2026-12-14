@@ -1,4 +1,4 @@
-#define FOR_EACH_2D( R, C, F ) for_each_index<R>([&](auto r) { for_each_index<C>([&](auto c) F ); });
+#define FOR_EACH_2D( R, C, F ) for_each_index<R>([&](auto r) __attribute__((always_inline)) { for_each_index<C>([&](auto c) __attribute__((always_inline)) F ); });
 #define ROW_MAJOR_INDEX( R, C, r, c ) (r * C + c)
 #define COL_MAJOR_INDEX( R, C, r, c ) (c * R + r)
 
@@ -22,7 +22,7 @@ FORCE_INLINE const T& pod::Matrix<T,R,C>::operator()(size_t r, size_t c) const {
 }
 
 template<typename T>
-pod::Matrix4t<T> /*UF_API*/ uf::matrix::identity() {
+FORCE_INLINE pod::Matrix4t<T> /*UF_API*/ uf::matrix::identity() {
 	pod::Matrix4t<T> matrix;
 	FOR_EACH_2D(4, 4, {
 		matrix(r, c) = (r == c ? T{1} : T{0});
@@ -92,9 +92,9 @@ template<typename T, size_t R, size_t C>
 FORCE_INLINE bool pod::Matrix<T,R,C>::operator!=( const Matrix<T,R,C>& matrix ) const {
 	return !uf::matrix::equals( *this, matrix );
 }
-template<typename T> bool uf::matrix::equals( const T& left, const T& right, float eps ) {
+template<typename T> FORCE_INLINE bool uf::matrix::equals( const T& left, const T& right, float eps ) {
 #if UF_USE_SIMD
-	if constexpr (std::is_same_v<T,float>) {
+	if constexpr ( std::is_same_v<typename T::type_t, float> && T::rows == 4 && T::columns == 4 ) {
 		return uf::simd::matEquals( left, right, eps );
 	}
 #endif
@@ -104,7 +104,7 @@ template<typename T> bool uf::matrix::equals( const T& left, const T& right, flo
 	});
 	return result;
 }
-template<typename T> pod::Matrix<T,4,4> uf::matrix::multiply( const pod::Matrix<T,4,4>& left, const pod::Matrix<T,4,4>& right ) {
+template<typename T> FORCE_INLINE pod::Matrix<T,4,4> uf::matrix::multiply( const pod::Matrix<T,4,4>& left, const pod::Matrix<T,4,4>& right ) {
 	pod::Matrix<T,4,4> res;
 
 #if UF_USE_SIMD
@@ -133,7 +133,7 @@ template<typename T> pod::Matrix<T,4,4> uf::matrix::multiply( const pod::Matrix<
 	return res;
 #endif
 }
-template<typename T, typename U> pod::Matrix<typename T::type_t, T::columns, T::columns> uf::matrix::multiply( const T& left, const U& right ) {
+template<typename T, typename U> FORCE_INLINE pod::Matrix<typename T::type_t, T::columns, T::columns> uf::matrix::multiply( const T& left, const U& right ) {
 	pod::Matrix<typename T::type_t,T::rows,T::columns> res;
 
 	float* dstPtr = &res[0];
@@ -184,7 +184,7 @@ template<typename T, size_t N> pod::Matrix<T, N, N> /*UF_API*/ uf::matrix::diago
 	return matrix;
 }
 
-template<typename T> T /*UF_API*/ uf::matrix::multiplyAll( const T& m, typename T::type_t scalar ) {
+template<typename T> FORCE_INLINE T /*UF_API*/ uf::matrix::multiplyAll( const T& m, typename T::type_t scalar ) {
 	T matrix;
 
 	FOR_EACH(T::rows * T::columns, {
@@ -193,7 +193,7 @@ template<typename T> T /*UF_API*/ uf::matrix::multiplyAll( const T& m, typename 
 
 	return matrix;
 }
-template<typename T> T /*UF_API*/ uf::matrix::add( const T& lhs, const T& rhs ) {
+template<typename T> FORCE_INLINE T /*UF_API*/ uf::matrix::add( const T& lhs, const T& rhs ) {
 	T matrix;
 
 	FOR_EACH(T::rows * T::columns, {
@@ -202,7 +202,7 @@ template<typename T> T /*UF_API*/ uf::matrix::add( const T& lhs, const T& rhs ) 
 
 	return matrix;
 }
-template<typename T> T /*UF_API*/ uf::matrix::subtract( const T& lhs, const T& rhs ) {
+template<typename T> FORCE_INLINE T /*UF_API*/ uf::matrix::subtract( const T& lhs, const T& rhs ) {
 	T matrix;
 
 	FOR_EACH(T::rows * T::columns, {
@@ -211,12 +211,7 @@ template<typename T> T /*UF_API*/ uf::matrix::subtract( const T& lhs, const T& r
 
 	return matrix;
 }
-template<typename T> T uf::matrix::transpose( const T& matrix ) {
-#if UF_USE_SIMD
-	if constexpr (std::is_same_v<T,float> && T::rows == 4 && T::columns == 4 ) {
-		return uf::simd::matTranspose( matrix );
-	}
-#endif
+template<typename T> FORCE_INLINE T uf::matrix::transpose( const T& matrix ) { // (scalar: SSE's transpose measured slower)
 	T transpose;
 	FOR_EACH_2D(T::rows, T::columns, {
 		transpose(c, r) = matrix(r, c);
@@ -278,12 +273,12 @@ template<typename T> pod::Matrix4t<T> uf::matrix::inverse( const pod::Matrix4t<T
 
 	return inv;
 }
-template<typename T> pod::Vector3t<T> uf::matrix::multiply( const pod::Matrix4t<T>& mat, const pod::Vector3t<T>& v, T w, bool div ) {
+template<typename T> FORCE_INLINE pod::Vector3t<T> uf::matrix::multiply( const pod::Matrix4t<T>& mat, const pod::Vector3t<T>& v, T w, bool div ) {
 	auto res4 = uf::matrix::multiply(mat, pod::Vector4t<T>{ v[0], v[1], v[2], w }, div);
 	return pod::Vector3t<T>{ res4[0], res4[1], res4[2] };
 }
 template<typename T>
-pod::Vector2t<T> uf::matrix::multiply(const pod::Matrix2t<T>& mat, const pod::Vector2t<T>& v ) {
+FORCE_INLINE pod::Vector2t<T> uf::matrix::multiply(const pod::Matrix2t<T>& mat, const pod::Vector2t<T>& v ) {
 	return pod::Vector2t<T>{
 		v[0] * mat(0,0) + v[1] * mat(0,1),
 		v[0] * mat(1,0) + v[1] * mat(1,1)
@@ -291,14 +286,14 @@ pod::Vector2t<T> uf::matrix::multiply(const pod::Matrix2t<T>& mat, const pod::Ve
 }
 
 template<typename T>
-pod::Vector3t<T> uf::matrix::multiply(const pod::Matrix3t<T>& mat, const pod::Vector3t<T>& v ) {
+FORCE_INLINE pod::Vector3t<T> uf::matrix::multiply(const pod::Matrix3t<T>& mat, const pod::Vector3t<T>& v ) {
 	return pod::Vector3t<T>{
 		v[0] * mat(0,0) + v[1] * mat(0,1) + v[2] * mat(0,2),
 		v[0] * mat(1,0) + v[1] * mat(1,1) + v[2] * mat(1,2),
 		v[0] * mat(2,0) + v[1] * mat(2,1) + v[2] * mat(2,2)
 	};
 }
-template<typename T> pod::Vector4t<T> uf::matrix::multiply( const pod::Matrix4t<T>& mat, const pod::Vector4t<T>& v, bool div ) {
+template<typename T> FORCE_INLINE pod::Vector4t<T> uf::matrix::multiply( const pod::Matrix4t<T>& mat, const pod::Vector4t<T>& v, bool div ) {
 #if UF_USE_SIMD
 	if constexpr (std::is_same_v<T,float>) {
 		pod::Vector4t<T> res = uf::simd::matMult( mat, v );
@@ -313,7 +308,7 @@ template<typename T> pod::Vector4t<T> uf::matrix::multiply( const pod::Matrix4t<
 		pod::Vector4t<T> o;
 	} u;
 	u.i = MATH_Matrix_Transform( v[0], v[1], v[2], v[3] );
-	if ( div && v.w > 0 ) u.o /= u.o.w;
+	if ( div && u.o.w > 0 ) u.o /= u.o.w;
 	return u.o;
 #else
 	auto res = pod::Vector4t<T>{
@@ -328,7 +323,7 @@ template<typename T> pod::Vector4t<T> uf::matrix::multiply( const pod::Matrix4t<
 }
 
 // functions that serve as the basis to creating SRT matrices, specifically for applying to an identity matrix
-template<typename T> T uf::matrix::translate( const T& matrix, const pod::Vector3t<typename T::type_t>& vector ) {
+template<typename T> FORCE_INLINE T uf::matrix::translate( const T& matrix, const pod::Vector3t<typename T::type_t>& vector ) {
 	T res = matrix;
 	res(0,3) = vector.x;
 	res(1,3) = vector.y;
@@ -358,7 +353,7 @@ template<typename T> T uf::matrix::rotate( const T& matrix, const pod::Vector3t<
 	}
 	return res;
 }
-template<typename T> T uf::matrix::scale( const T& matrix, const pod::Vector3t<typename T::type_t>& vector ) {
+template<typename T> FORCE_INLINE T uf::matrix::scale( const T& matrix, const pod::Vector3t<typename T::type_t>& vector ) {
 	T res = matrix;
 	res(0,0) = vector.x;
 	res(1,1) = vector.y;
@@ -367,7 +362,7 @@ template<typename T> T uf::matrix::scale( const T& matrix, const pod::Vector3t<t
 }
 // extract translation from matrix
 template<typename T>
-pod::Vector3t<typename T::type_t> uf::matrix::extractTranslation( const T& matrix ) {
+FORCE_INLINE pod::Vector3t<typename T::type_t> uf::matrix::extractTranslation( const T& matrix ) {
 	return { matrix(0,3), matrix(1,3), matrix(2,3) };
 }
 
@@ -448,16 +443,16 @@ pod::Vector4t<typename T::type_t> uf::matrix::extractRotation( const T& matrix )
 	return uf::vector::normalize( q );
 }
 
-template<typename T> pod::Matrix<typename T::type_t, T::columns, T::columns> uf::matrix::multiply_( T& left, const T& right ) {
+template<typename T> FORCE_INLINE pod::Matrix<typename T::type_t, T::columns, T::columns> uf::matrix::multiply_( T& left, const T& right ) {
 	return left = uf::matrix::multiply((const T&) left, right);
 }
-template<typename T> T& uf::matrix::translate_( T& matrix, const pod::Vector3t<typename T::type_t>& vector ) {
+template<typename T> FORCE_INLINE T& uf::matrix::translate_( T& matrix, const pod::Vector3t<typename T::type_t>& vector ) {
 	return matrix = uf::matrix::translate((const T&) matrix, vector);
 }
 template<typename T> T& uf::matrix::rotate_( T& matrix, const pod::Vector3t<typename T::type_t>& vector ) {
 	return matrix = uf::matrix::rotate((const T&) matrix, vector);
 }
-template<typename T> T& uf::matrix::scale_( T& matrix, const pod::Vector3t<typename T::type_t>& vector ) {
+template<typename T> FORCE_INLINE T& uf::matrix::scale_( T& matrix, const pod::Vector3t<typename T::type_t>& vector ) {
 	return matrix = uf::matrix::scale((const T&) matrix, vector);
 }
 template<typename T> T& uf::matrix::inverse_( T& matrix ) {

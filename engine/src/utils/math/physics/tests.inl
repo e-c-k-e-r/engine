@@ -2510,16 +2510,16 @@ TEST(Gjk_EpaMatchesBruteForce, {
 		pod::Simplex simplex;
 		bool hit = impl::gjk( a, b, simplex );
 		bool ok = hit == ( truth > 0.0f );
-		float depth = 0.0f;
+		float depth = 0.0f, along = 0.0f;
 		if ( ok && hit ) {
 			++overlaps;
 			auto contact = impl::epa( a, b, simplex );
 			depth = contact.penetration;
-			float along = uf::vector::dot( impl::supportMinkowski( a, b, contact.normal ), contact.normal );
+			along = uf::vector::dot( impl::supportMinkowski( a, b, contact.normal ), contact.normal );
 			ok = uf::vector::isValid( contact.point ) && std::fabs( depth - truth ) < 0.04f && std::fabs( along - depth ) < 0.04f;
 		}
 		if ( !ok ) {
-			if ( ++failures <= 12 ) UF_MSG_DEBUG("GJK/EPA wrong {} dir=({},{},{}) d={} turn={}: truth={} gjk hit={} depth={}", c.name, direction.x, direction.y, direction.z, distance, turn, truth, hit, depth );
+			if ( ++failures <= 12 ) UF_MSG_DEBUG("GJK/EPA wrong {} dir=({},{},{}) d={} turn={}: truth={} gjk hit={} depth={} along the normal={}", c.name, direction.x, direction.y, direction.z, distance, turn, truth, hit, depth, along );
 		}
 	});
 	UF_MSG_DEBUG("GJK/EPA compared {} configurations ({} overlapping), {} wrong", compared, overlaps, failures);

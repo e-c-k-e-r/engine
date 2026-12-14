@@ -1491,7 +1491,7 @@ static inline __attribute__((always_inline)) void MATH_Matrix_Product(ALL_FLOATS
     "frchg\n"
     : [fmtrx] "+r" ((unsigned int)front_matrix), [pref_scratch] "=&r" (prefetch_scratch) // outputs, "+" means r/w
     : // no inputs
-    : "fr0", "fr1", "fr2", "fr3", "fr4", "fr5", "fr6", "fr7", "fr8", "fr9", "fr10", "fr11", "fr12", "fr13", "fr14", "fr15" // clobbers (GCC doesn't know about back bank, so writing to it isn't clobbered)
+    : "memory", "fr0", "fr1", "fr2", "fr3", "fr4", "fr5", "fr6", "fr7", "fr8", "fr9", "fr10", "fr11", "fr12", "fr13", "fr14", "fr15" // clobbers (GCC doesn't know about back bank, so writing to it isn't clobbered)
   );
 }
 
@@ -1553,7 +1553,7 @@ static inline __attribute__((always_inline)) void MATH_Load_Matrix_Product(ALL_F
     "frchg\n"
     : [bmtrx] "+&r" ((unsigned int)matrix1), [fmtrx] "+r" ((unsigned int)matrix2), [pref_scratch] "=&r" (prefetch_scratch) // outputs, "+" means r/w, "&" means it's written to before all inputs are consumed
     : // no inputs
-    : "fr0", "fr1", "fr2", "fr3", "fr4", "fr5", "fr6", "fr7", "fr8", "fr9", "fr10", "fr11", "fr12", "fr13", "fr14", "fr15" // clobbers (GCC doesn't know about back bank, so writing to it isn't clobbered)
+    : "memory", "fr0", "fr1", "fr2", "fr3", "fr4", "fr5", "fr6", "fr7", "fr8", "fr9", "fr10", "fr11", "fr12", "fr13", "fr14", "fr15" // clobbers (GCC doesn't know about back bank, so writing to it isn't clobbered)
   );
 }
 
@@ -1589,7 +1589,7 @@ static inline __attribute__((always_inline)) void MATH_Load_XMTRX(ALL_FLOATS_STR
     "fschg\n" // switch back to single moves
     : [bmtrx] "+r" ((unsigned int)back_matrix), [pref_scratch] "=&r" (prefetch_scratch) // outputs, "+" means r/w
     : // no inputs
-    : // clobbers (GCC doesn't know about back bank, so writing to it isn't clobbered)
+    : "memory" // clobbers (GCC doesn't know about back bank, so writing to it isn't clobbered)
   );
 }
 
