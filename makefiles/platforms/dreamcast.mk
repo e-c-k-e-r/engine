@@ -40,7 +40,14 @@ OBJS 				= $(patsubst %.cpp,%.$(PREFIX).o,$(SRCS_DLL)) $(patsubst %.c,%.$(PREFIX
 KOS_AR     			= $(KOS_CC_BASE)/bin/sh-elf-gcc-ar
 KOS_RANLIB 			= $(KOS_CC_BASE)/bin/sh-elf-gcc-ranlib
 ISO_TYPE 			= cdi
-ISO_IGNORE 			= --ignore ".pdb" --ignore ".glb" --ignore ".bsp" --ignore shaders/
+DC_STAGE_EXCLUDE 	= *.pdb *.glb *.bsp *.ztmp *.msgpack.lz4
+ISO_IGNORE 			= $(foreach e,$(DC_STAGE_EXCLUDE),--ignore "$(subst *,,$(e))")
+# the disc: bin/data without what only the PC reads or writes, with only these of its scenes, then bin/dreamcast/data over it (a file of the same name replaces one)
+# of cache/ only what the PC converted for it (textures, sounds); no JSON caches (*.msgpack.lz4): the PC's are of its files (named by the path asked for: the Dreamcast's own configs have the same names), and on a disc every file has one time, so a stale one wins
+DC_STAGE_CACHE 		= *.dtex *.adp
+DC_SCENES 			?= startmenu dev
+DC_STAGE 			= ./bin/dreamcast/stage
+DC_STAGE_SKIP 		= ./cache ./screenshots ./tmp ./logs ./demos ./html ./shaders ./scenes ./openvr_bindings_default.json ./openvr_bindings_knuckles.json ./openvr_manifest.json
 
 $(PREFIX): $(TARGET) ./bin/dreamcast/$(TARGET_NAME).cdi
 
@@ -64,14 +71,23 @@ $(TARGET): $(OBJS) #./bin/dreamcast/romdisk.o
 	cp $(TARGET) $(TARGET).unstripped
 	$(KOS_STRIP) --strip-unneeded $(TARGET)
 
-./bin/dreamcast/$(TARGET_NAME).$(ISO_TYPE): $(TARGET)
-	$(KOS_BASE)/utils/gd-rom/bin/gd-rom --elf $(TARGET) --output ./bin/dreamcast/$(TARGET_NAME).$(ISO_TYPE) $(ISO_IGNORE) -g "$(TARGET_NAME)" ./bin/data/ ./bin/dreamcast/data/
+.PHONY: dc-stage
+dc-stage:
+	rm -rf $(DC_STAGE)
+	mkdir -p $(DC_STAGE)
+	cd ./bin/data && find . \( $(foreach d,$(DC_STAGE_SKIP),-path $(d) -o) -false \) -prune -o -type f $(foreach e,$(DC_STAGE_EXCLUDE),! -name '$(e)') -print | xargs -r -d '\n' cp --parents -t ../dreamcast/stage
+	cd ./bin/data && { find ./scenes -maxdepth 1 -type f; find $(addprefix ./scenes/,$(DC_SCENES)) -type f $(foreach e,$(DC_STAGE_EXCLUDE),! -name '$(e)'); } | xargs -r -d '\n' cp --parents -t ../dreamcast/stage
+	cd ./bin/data && find ./cache -maxdepth 1 -type f \( $(foreach e,$(DC_STAGE_CACHE),-name '$(e)' -o) -false \) | xargs -r -d '\n' cp --parents -t ../dreamcast/stage
+	cp -r ./bin/dreamcast/data/. $(DC_STAGE)/
 
-cdi:
-	$(KOS_BASE)/utils/gd-rom/bin/gd-rom --elf $(TARGET) --output ./bin/dreamcast/$(TARGET_NAME).cdi $(ISO_IGNORE) -g "$(TARGET_NAME)" ./bin/data/ ./bin/dreamcast/data/
+./bin/dreamcast/$(TARGET_NAME).$(ISO_TYPE): $(TARGET) dc-stage
+	$(KOS_BASE)/utils/gd-rom/bin/gd-rom --elf $(TARGET) --output ./bin/dreamcast/$(TARGET_NAME).$(ISO_TYPE) $(ISO_IGNORE) -g "$(TARGET_NAME)" $(DC_STAGE)/
 
-gdi:
-	$(KOS_BASE)/utils/gd-rom/bin/gd-rom --elf $(TARGET) --output ./bin/dreamcast/$(TARGET_NAME).gdi $(ISO_IGNORE) -g "$(TARGET_NAME)" ./bin/data/ ./bin/dreamcast/data/
+cdi: dc-stage
+	$(KOS_BASE)/utils/gd-rom/bin/gd-rom --elf $(TARGET) --output ./bin/dreamcast/$(TARGET_NAME).cdi $(ISO_IGNORE) -g "$(TARGET_NAME)" $(DC_STAGE)/
+
+gdi: dc-stage
+	$(KOS_BASE)/utils/gd-rom/bin/gd-rom --elf $(TARGET) --output ./bin/dreamcast/$(TARGET_NAME).gdi $(ISO_IGNORE) -g "$(TARGET_NAME)" $(DC_STAGE)/
 
 run-cdi:
 	$(KOS_EMU) ./bin/dreamcast/$(TARGET_NAME).cdi

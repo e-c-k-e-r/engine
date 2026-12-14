@@ -2,6 +2,7 @@
 	"engine": {
 		"scenes": {
 			"start": "StartMenu",
+			"play": "dev", // what the start menu's Start loads
 			"lights": { "enabled": false,
 				"lightmaps": true,
 				"max": 1

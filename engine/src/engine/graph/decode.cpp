@@ -765,7 +765,7 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 	UF_DEBUG_TIMER_MULTITRACE("Processing meshes for minification");
 	for ( auto& name : meshesToMinify ) {
 		auto& mesh = storage.meshes[name];
-		mesh.prune( { "position", "uv", "st" } );
+		mesh.prune( { "position", "uv", "st", "joints", "weights" } );
 		mesh.convert<float, uint16_t>();
 		mesh.interleave();
 	}

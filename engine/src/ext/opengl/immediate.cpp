@@ -32,11 +32,13 @@ namespace {
 		const auto size = image.getDimensions();
 		if ( entry.desc.layers > 1 && size.y % entry.desc.layers == 0 ) {
 			// (its layers stacked down the image)
-			const size_t channels = std::max<size_t>( 1, image.getChannels() ), height = size.y / entry.desc.layers, bytes = (size_t) size.x * height * image.getBpp() / 8;
 			const auto& pixels = image.getPixels();
+			const bool packed = uf::renderer::enums::Format::PVR_ARGB1555_TWID <= image.getFormat() && image.getFormat() <= uf::renderer::enums::Format::PVR_ARGB4444_VQ_MIPMAP; // (a PVR one's: twiddled or compressed, a layer is its share of the bytes)
+			const size_t channels = std::max<size_t>( 1, image.getChannels() ), height = size.y / entry.desc.layers, bytes = packed ? pixels.size() / entry.desc.layers : (size_t) size.x * height * image.getBpp() / 8;
 			for ( uint32_t i = 0; i < entry.desc.layers && bytes * ( i + 1 ) <= pixels.size(); ++i ) {
 				uf::Image layer;
 				layer.loadFromBuffer( pod::Image::container_t( pixels.begin() + bytes * i, pixels.begin() + bytes * ( i + 1 ) ), { size.x, (uint32_t) height }, image.getBpp() / channels, channels );
+				if ( packed ) layer.setFormat( image.getFormat() );
 				entry.layers.emplace_back().loadFromImage( layer );
 			}
 			return;

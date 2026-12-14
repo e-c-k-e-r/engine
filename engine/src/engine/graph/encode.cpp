@@ -179,8 +179,8 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 
 	::EncodingSettings settings = ::EncodingSettings{
 		{
+			/*.encoding = */graph.metadata["exporter"]["encoding"].as<uf::stl::string>("auto"), // (ext::json::EncodingSettings' order)
 			/*.compression = */graph.metadata["exporter"]["compression"].as<uf::stl::string>("auto"),
-			/*.encoding = */graph.metadata["exporter"]["encoding"].as<uf::stl::string>("auto"),
 			/*.pretty = */graph.metadata["exporter"]["pretty"].as<bool>(),
 			/*.quantize = */graph.metadata["exporter"]["quantize"].as<bool>(),
 			/*.precision = */graph.metadata["exporter"]["precision"].as<uint8_t>(),
@@ -364,7 +364,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 			// to-do: properly flag this
 			if ( true ) {
 				uf::Mesh minMesh = mesh.copy();
-				minMesh.prune( { "position", "uv", "st" } );
+				minMesh.prune( { "position", "uv", "st", "joints", "weights" } ); // (a skin's too: what draws it is made of them)
 				minMesh.convert<float, uint16_t>();
 				minMesh.interleave();
 

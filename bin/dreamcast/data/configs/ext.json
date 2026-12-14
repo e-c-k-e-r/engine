@@ -9,8 +9,8 @@
 				}
 			},
 			"json": {
-				"encoding": "msgpack",
-				"compression": "gz"
+				"encoding": "json",
+				"compression": ""
 			},
 			"imgui": {
 				"enabled": false

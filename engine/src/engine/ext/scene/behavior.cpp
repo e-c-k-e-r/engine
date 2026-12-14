@@ -51,24 +51,33 @@ namespace {
 
 	// the sky box: its faces (front, back, up, down, right, left: the cube's +x -x +y -y +z -z), flipped, stacked down one image, which the view draws behind everything
 	void skyBox( uf::Object& self, ext::ExtSceneBehavior::Metadata& metadata ) {
+		if ( !uf::config["engine"]["scenes"]["sky"].as<bool>( true ) ) return; // (engine.scenes.sky)
 		if ( this->hasComponent<pod::SceneView>() && this->getComponent<pod::SceneView>().id ) {
 			auto& view = this->getComponent<pod::SceneView>();
 			const char* names[6] = { "front", "back", "up", "down", "right", "left" };
 			pod::Image::container_t pixels;
 			pod::Vector2ui size = { 0, 0 };
+			size_t format = 0, bpp = 8, channels = 4;
 			bool whole = true;
 			for ( auto name : names ) {
-				uf::Image image;
-				if ( !image.open( uf::string::replace( this->resolveURI( metadata.sky.box.filename ), "%d", name ) ) ) { whole = false; break; }
-				image.flip();
-				if ( size.x == 0 && size.y == 0 ) size = image.getDimensions();
-				else if ( size != image.getDimensions() ) { UF_MSG_WARNING( "the sky box's faces are not all one size: {}", metadata.sky.box.filename ); whole = false; break; }
+				// a face through the asset system: the PC makes its dtex (cache://) as it reads it, which the Dreamcast reads (resolveURI prefers it there: the name made first)
+				const auto filename = this->resolveURI( uf::string::replace( metadata.sky.box.filename, "%d", name ) );
+				uf::stl::string uri = filename;
+				if ( !uf::asset::has( uri ) ) { auto payload = uf::asset::resolveToPayload( filename, "" ); uri = uf::asset::load( payload ); }
+				if ( uri.empty() ) { whole = false; break; }
+				uf::Image image = uf::asset::get<uf::Image>( uri );
+				uf::asset::remove( uri );
+				const bool packed = uf::renderer::enums::Format::PVR_ARGB1555_TWID <= image.getFormat() && image.getFormat() <= uf::renderer::enums::Format::PVR_ARGB4444_VQ_MIPMAP; // (twiddled or compressed: as it is)
+				if ( !packed ) image.flip();
+				if ( size.x == 0 && size.y == 0 ) { size = image.getDimensions(); format = image.getFormat(); if ( packed ) { channels = std::max<size_t>( 1, image.getChannels() ); bpp = image.getBpp() / channels; } }
+				else if ( size != image.getDimensions() || format != image.getFormat() ) { UF_MSG_WARNING( "the sky box's faces are not all one size and kind: {}", metadata.sky.box.filename ); whole = false; break; }
 				const auto& p = image.getPixels();
 				pixels.insert( pixels.end(), p.begin(), p.end() );
 			}
 			if ( whole && size.x > 0 && size.y > 0 ) {
 				uf::Image cube;
-				cube.loadFromBuffer( pixels, { size.x, size.y * 6 }, 8, 4 );
+				cube.loadFromBuffer( pixels, { size.x, size.y * 6 }, bpp, channels );
+				if ( uf::renderer::enums::Format::PVR_ARGB1555_TWID <= format && format <= uf::renderer::enums::Format::PVR_ARGB4444_VQ_MIPMAP ) cube.setFormat( format );
 				uf::renderer::TextureDesc desc;
 				desc.kind = uf::renderer::TextureKind::CUBE;
 				desc.layers = 6;

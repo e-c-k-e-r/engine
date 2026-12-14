@@ -87,3 +87,6 @@ bin/data/demos/20??-??-??_??-??-??.json
 
 # The user's settings (`set`, the settings menu): over configs/*.json
 bin/data/configs/user.cfg
+
+# The Dreamcast disc's staged data (`dc-stage`: bin/data for the disc)
+bin/dreamcast/stage/
