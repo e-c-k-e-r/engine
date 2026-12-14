@@ -347,7 +347,7 @@ This implements `uf::Scene` and `uf::SceneBehavior` structs and the `uf::scene` 
 
 A scene contains all of its entities, and orchestrates the scene graph. A scene is responsible for finding a controller (and thus camera) for a given render mode,
 
-A scene's JSON is defined under `./data/scene/{name}/` and can be directly loaded on startup under `./data/config.json`'s `engine.scene.start` value.
+A scene's JSON is defined under `./data/scene/{name}/` and can be directly loaded on startup under `engine.scenes.start` (`./data/configs/scenes.json`).
 
 While it's not utilized, additional scenes can be loaded onto the stack, or unloaded to "go back" to the prior scene.
 

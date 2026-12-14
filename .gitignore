@@ -84,3 +84,6 @@ makefiles/defaults/*
 # Demos: what `demo bench` writes, and the recordings that are not given a name (a demo that is named is kept)
 bin/data/demos/bench_*.json
 bin/data/demos/20??-??-??_??-??-??.json
+
+# The user's settings (`set`, the settings menu): over configs/*.json
+bin/data/configs/user.cfg

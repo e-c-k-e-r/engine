@@ -5,6 +5,13 @@
 
 #include <atomic>
 #include <mutex>
+#include <uf/utils/io/console.h>
+#include <uf/utils/io/fmt.h>
+
+namespace {
+	void capture();
+	void runBinds();
+}
 
 uf::inputs::state_t uf::inputs::kbm::states::LShift = false;
 uf::inputs::state_t uf::inputs::kbm::states::RShift = false;
@@ -542,6 +549,7 @@ void uf::inputs::frame() {
 			if ( canonical && !uf::inputs::key( uf::stl::string( canonical ) ) ) held = false;
 		}
 	}
+	::capture();
 	auto& keys = ::held();
 	::down.resize( keys.size(), false ); ::swallowed.resize( keys.size(), false ); ::hidden.assign( keys.size(), false );
 	const bool owned = ::owner.load() != NULL;
@@ -559,6 +567,7 @@ void uf::inputs::frame() {
 		uf::inputs::kbm::states::Mouse = {};
 		uf::inputs::kbm::states::MouseWheel = 0.0f;
 	}
+	::runBinds();
 }
 namespace {
 	bool looked = false;
@@ -578,3 +587,94 @@ const uf::stl::vector<uf::inputs::Event>& uf::inputs::events() { return ::curren
 void uf::inputs::focus( const void* owner, bool mouse ) { ::ownsMouse = mouse; ::owner = owner; }
 void uf::inputs::release( const void* owner ) { const void* expected = owner; if ( ::owner.compare_exchange_strong( expected, NULL ) ) ::swallowed = ::down; }
 const void* uf::inputs::focused() { return ::owner.load(); }
+
+// binds
+namespace {
+	struct Source { const char* name; uf::inputs::state_t* state; uf::inputs::analog_t* analog; };
+	// what a bind can be of: the keys, the mouse's buttons, a pad's buttons and triggers (L_DPAD_UP; a trigger past half way)
+	const uf::stl::vector<Source>& sources() {
+		using namespace uf::inputs;
+		#define UF_KBM(N) Source{ #N, &kbm::states::N, NULL }
+		#define UF_PAD(N) Source{ #N, &controller::states::N, NULL }
+		static const uf::stl::vector<Source> list = {
+			UF_KBM(LShift), UF_KBM(RShift), UF_KBM(LAlt), UF_KBM(RAlt), UF_KBM(LControl), UF_KBM(RControl), UF_KBM(LSystem), UF_KBM(RSystem), UF_KBM(Menu),
+			UF_KBM(SemiColon), UF_KBM(Slash), UF_KBM(Equal), UF_KBM(Dash), UF_KBM(LBracket), UF_KBM(RBracket), UF_KBM(Comma), UF_KBM(Period), UF_KBM(Quote),
+			UF_KBM(BackSlash), UF_KBM(Tilde), UF_KBM(Escape), UF_KBM(Space), UF_KBM(Enter), UF_KBM(BackSpace), UF_KBM(Tab), UF_KBM(PageUp), UF_KBM(PageDown),
+			UF_KBM(End), UF_KBM(Home), UF_KBM(Insert), UF_KBM(Delete), UF_KBM(Add), UF_KBM(Subtract), UF_KBM(Multiply), UF_KBM(Divide), UF_KBM(Pause), UF_KBM(F1),
+			UF_KBM(F2), UF_KBM(F3), UF_KBM(F4), UF_KBM(F5), UF_KBM(F6), UF_KBM(F7), UF_KBM(F8), UF_KBM(F9), UF_KBM(F10), UF_KBM(F11), UF_KBM(F12), UF_KBM(F13),
+			UF_KBM(F14), UF_KBM(F15), UF_KBM(Left), UF_KBM(Right), UF_KBM(Up), UF_KBM(Down), UF_KBM(Numpad0), UF_KBM(Numpad1), UF_KBM(Numpad2), UF_KBM(Numpad3),
+			UF_KBM(Numpad4), UF_KBM(Numpad5), UF_KBM(Numpad6), UF_KBM(Numpad7), UF_KBM(Numpad8), UF_KBM(Numpad9), UF_KBM(Q), UF_KBM(W), UF_KBM(E), UF_KBM(R),
+			UF_KBM(T), UF_KBM(Y), UF_KBM(U), UF_KBM(I), UF_KBM(O), UF_KBM(P), UF_KBM(A), UF_KBM(S), UF_KBM(D), UF_KBM(F), UF_KBM(G), UF_KBM(H), UF_KBM(J),
+			UF_KBM(K), UF_KBM(L), UF_KBM(Z), UF_KBM(X), UF_KBM(C), UF_KBM(V), UF_KBM(B), UF_KBM(N), UF_KBM(M), UF_KBM(Num1), UF_KBM(Num2), UF_KBM(Num3),
+			UF_KBM(Num4), UF_KBM(Num5), UF_KBM(Num6), UF_KBM(Num7), UF_KBM(Num8), UF_KBM(Num9), UF_KBM(Num0), UF_KBM(Mouse1), UF_KBM(Mouse2), UF_KBM(Mouse3),
+			UF_PAD(R_A), UF_PAD(R_B), UF_PAD(R_X), UF_PAD(R_Y), UF_PAD(L_A), UF_PAD(L_B), UF_PAD(L_X), UF_PAD(L_Y), UF_PAD(L_DPAD_UP), UF_PAD(L_DPAD_DOWN), UF_PAD(L_DPAD_LEFT), UF_PAD(L_DPAD_RIGHT), UF_PAD(R_DPAD_UP), UF_PAD(R_DPAD_DOWN), UF_PAD(R_DPAD_LEFT), UF_PAD(R_DPAD_RIGHT), UF_PAD(START),
+			Source{ "L_TRIGGER", NULL, &controller::states::L_TRIGGER }, Source{ "R_TRIGGER", NULL, &controller::states::R_TRIGGER },
+		};
+		#undef UF_KBM
+		#undef UF_PAD
+		return list;
+	}
+	bool isDown( const Source& source ) { return source.state ? *source.state : ( source.analog && *source.analog > 0.5f ); }
+
+	struct Bind {
+		const Source* source = NULL;
+		uf::stl::vector<uf::stl::string> commands;
+		bool held = false;
+	};
+	std::mutex bindsMutex;
+	uf::stl::vector<Bind> bound;
+	uf::stl::unordered_map<uf::stl::string, int> actions; // how many of its keys hold each (made each frame; read while the frame ticks)
+	uf::stl::vector<bool> rawWas;
+	uf::stl::string pressedNow;
+
+	// before what has focus hides them: the one that went down
+	void capture() {
+		const auto& list = ::sources();
+		::rawWas.resize( list.size(), false );
+		::pressedNow.clear();
+		for ( size_t i = 0; i < list.size(); ++i ) {
+			const bool now = ::isDown( list[i] );
+			if ( now && !::rawWas[i] && ::pressedNow.empty() ) ::pressedNow = list[i].name;
+			::rawWas[i] = now;
+		}
+	}
+	// pressed: its commands run (an action's held while it is)
+	void runBinds() {
+		uf::stl::vector<uf::stl::string> run;
+		{
+			std::lock_guard<std::mutex> lock( ::bindsMutex );
+			for ( auto& [ name, count ] : ::actions ) count = 0;
+			for ( auto& bind : ::bound ) {
+				const bool now = ::isDown( *bind.source );
+				if ( now && !bind.held ) for ( auto& command : bind.commands ) if ( command[0] != '+' ) run.emplace_back( command );
+				bind.held = now;
+				if ( now ) for ( auto& command : bind.commands ) if ( command[0] == '+' ) ++::actions[command.substr( 1 )];
+			}
+		}
+		for ( auto& command : run ) uf::console::execute( command );
+	}
+}
+bool uf::inputs::bindable( const uf::stl::string& key, uf::stl::string* canonical ) {
+	const auto lower = uf::string::lowercase( key );
+	for ( const auto& source : ::sources() ) if ( uf::string::lowercase( source.name ) == lower ) { if ( canonical ) *canonical = source.name; return true; }
+	return false;
+}
+void uf::inputs::bind( const uf::stl::vector<std::pair<uf::stl::string, uf::stl::string>>& binds ) {
+	uf::stl::vector<Bind> made;
+	for ( const auto& [ key, line ] : binds ) {
+		Bind bind;
+		for ( const auto& source : ::sources() ) if ( uf::string::lowercase( source.name ) == uf::string::lowercase( key ) ) { bind.source = &source; break; }
+		if ( !bind.source ) { UF_MSG_WARNING( "binds: no key or button is named {}", key ); continue; }
+		for ( auto& command : uf::string::split( line, ";" ) ) { auto trimmed = uf::string::trim( command ); if ( !trimmed.empty() ) bind.commands.emplace_back( trimmed ); }
+		if ( bind.commands.empty() ) continue;
+		bind.held = ::isDown( *bind.source ); // (one held as it is bound is not a press)
+		made.emplace_back( std::move( bind ) );
+	}
+	std::lock_guard<std::mutex> lock( ::bindsMutex );
+	::bound = std::move( made );
+}
+uf::inputs::state_t uf::inputs::action( const uf::stl::string& name ) {
+	auto it = ::actions.find( name );
+	return it != ::actions.end() && it->second > 0;
+}
+uf::stl::string uf::inputs::pressed() { return ::pressedNow; }

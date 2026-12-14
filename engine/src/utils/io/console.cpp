@@ -5,6 +5,7 @@
 #include <uf/utils/hook/hook.h>
 
 #include <uf/engine/ext.h>
+#include <uf/engine/settings/settings.h>
 
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
@@ -875,6 +876,82 @@ void uf::console::initialize() {
 		return "Hook executed: " + hookName + s_result;
 	});
 	
+	// the settings (uf::settings): a name is its path in the settings
+	auto describeSetting = []( const uf::stl::string& name ) -> uf::stl::string {
+		const auto* setting = uf::settings::find( name );
+		uf::stl::string text = FMT_FORMAT( "{} = {} (default {})", name, ext::json::encode( uf::settings::get( name ) ), ext::json::encode( uf::settings::fallback( name ) ) );
+		if ( !setting ) return text + ", not declared: it takes when it is next read";
+		switch ( setting->apply ) {
+			case uf::settings::Apply::VIEW: text += ", the view is made again"; break;
+			case uf::settings::Apply::RENDERER: text += ", the renderer is made again"; break;
+			case uf::settings::Apply::LAUNCH: text += ", at the next launch"; break;
+			default: break;
+		}
+		if ( !ext::json::isNull( setting->values ) ) text += ", " + ext::json::encode( setting->values );
+		return text + ( setting->description.empty() ? "" : ": " + setting->description );
+	};
+	uf::console::registerCommand("set", "A setting: `set <name>` says what it is, `set <name> <value>` sets it and keeps it in configs/user.cfg (the name is its path in the settings, quoted if it has a space; `settings list` lists the menu's)", [=]( const uf::stl::string& arguments )->uf::stl::string{
+		uf::stl::string name; ext::json::Value value;
+		if ( !uf::settings::parse( arguments, name, value ) ) {
+			if ( name.empty() ) return "invalid invocation: set <name> [value]";
+			return describeSetting( name );
+		}
+		auto why = uf::settings::set( name, value );
+		if ( !why.empty() ) return "error: " + why;
+		return describeSetting( name );
+	});
+	// the binds (configs/input.json's input.binds, the user's in user.cfg): a key's command line
+	uf::console::registerCommand("bind", "A key's (or a pad button's) command line: `bind` (all), `bind <key>`, `bind <key> <command>` (kept in configs/user.cfg; `;` between commands); one that starts with + is an action, held while the key is (+forward, +jump, +use: configs/input.json)", [=]( const uf::stl::string& arguments )->uf::stl::string{
+		const auto line = uf::string::trim( arguments );
+		if ( line.empty() ) {
+			uf::stl::vector<uf::stl::string> lines;
+			ext::json::forEach( uf::config["input"]["binds"], [&]( const uf::stl::string& key, ext::json::Value& command ){ if ( !command.as<uf::stl::string>( "" ).empty() ) lines.emplace_back( key + " " + command.as<uf::stl::string>( "" ) ); } );
+			std::sort( lines.begin(), lines.end() );
+			uf::stl::string text;
+			for ( auto& l : lines ) text += l + "\n";
+			return text.empty() ? "none" : text;
+		}
+		const size_t space = line.find_first_of( " \t" );
+		uf::stl::string key;
+		if ( !uf::inputs::bindable( line.substr( 0, space ), &key ) ) return "error: no key or button is named " + line.substr( 0, space );
+		if ( space == uf::stl::string::npos ) return key + " " + uf::settings::get( "input.binds." + key ).as<uf::stl::string>( "" );
+		uf::stl::string command = uf::string::trim( line.substr( space ) );
+		if ( command.size() >= 2 && command.front() == '"' && command.back() == '"' ) command = command.substr( 1, command.size() - 2 );
+		ext::json::Value value; value = command;
+		auto why = uf::settings::set( "input.binds." + key, value );
+		return why.empty() ? key + " " + command : "error: " + why;
+	});
+	uf::console::registerCommand("unbind", "A key's (or a pad button's) bind taken off: `unbind <key>` (kept in configs/user.cfg)", [=]( const uf::stl::string& arguments )->uf::stl::string{
+		uf::stl::string key;
+		if ( !uf::inputs::bindable( uf::string::trim( arguments ), &key ) ) return "error: no key or button is named " + uf::string::trim( arguments );
+		ext::json::Value none; none = uf::stl::string();
+		auto why = uf::settings::set( "input.binds." + key, none );
+		return why.empty() ? key + " unbound" : "error: " + why;
+	});
+	uf::console::registerCommand("reset", "A setting back to its default, out of configs/user.cfg: `reset <name>`", [=]( const uf::stl::string& arguments )->uf::stl::string{
+		uf::stl::string name = uf::string::trim( arguments );
+		if ( name.size() >= 2 && name.front() == '"' && name.back() == '"' ) name = name.substr( 1, name.size() - 2 );
+		if ( name.empty() ) return "invalid invocation: reset <name>";
+		uf::settings::reset( name );
+		return describeSetting( name );
+	});
+	uf::console::registerCommand("settings", "The settings menu; `settings list [text]`: the settings it has (whose name has the text), * the user's", [=]( const uf::stl::string& arguments )->uf::stl::string{
+		uf::stl::string filter = uf::string::trim( arguments ), text;
+		if ( filter.empty() ) {
+			pod::payloads::menuOpen payload;
+			payload.name = "settings";
+			uf::hooks.call( "menu:Open", payload );
+			return "settings menu";
+		}
+		if ( filter != "list" && !filter.starts_with( "list " ) ) return "invalid invocation: settings [list [text]]";
+		filter = uf::string::trim( filter.substr( 4 ) );
+		for ( auto* setting : uf::settings::declared() ) {
+			if ( !filter.empty() && setting->name.find( filter ) == uf::stl::string::npos ) continue;
+			text += ( uf::settings::changed( setting->name ) ? "* " : "  " ) + describeSetting( setting->name ) + "\n";
+		}
+		return text.empty() ? "none" : text;
+	});
+
 	uf::console::registerCommand("json", "Modifies the gamestate by setting a JSON value", [&]( const uf::stl::string& arguments )->uf::stl::string{
 		size_t eqPos = arguments.find('=');
 

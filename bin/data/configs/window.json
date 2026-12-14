@@ -1,0 +1,27 @@
+{
+	"window" : {
+		"terminal" :  {
+			"ncurses" : false,
+			"visible" : false
+		},
+		"keyboard" :  {
+			"repeat" : false
+		},
+		"mouse" :  {
+			"visible" : true,
+			"center" : false,
+			"sensitivity": [ 50, 50 ],
+			"smoothing": [ 0.25, 0.25 ]
+		},
+		"mode" : "windowed", // fullscreen, borderless, windowed
+		"icon" : "./data/textures/icon.png",
+	//	"size" :  [ 1920, 1080 ],
+		"size" :  [ 1280, 720 ],
+	//	"size" :  [ 960, 540 ],
+	//	"size" :  [ 640, 480 ],
+	//	"size" :  [ 480, 640 ],
+	//	"size" :  [ 256, 224 ],
+		"title" : "Grimgram",
+		"visible" : true
+	}
+}

@@ -1,0 +1,37 @@
+{
+	"engine": {
+		"ext": {
+			"opengl": {
+				"validation": { "enabled": true },
+				"framebuffer": { "size": 1, "msaa": 1 },
+				"experimental": {
+					"rebuild on tick begin": false
+				},
+				"pipelines": {
+					"culling": true
+				},
+				"experimental": {
+					"rebuild on tick begin": false,
+					"batch queue submissions": true,
+					"dedicated thread": false,
+					"memory budget": false,
+					"register render modes": false
+				},
+				"invariant": {
+					"default stage buffers": true,
+					"default defer buffer destroy": true,
+					"default command buffer immediate": true,
+					"multithreaded recording": false
+				},
+				"formats": {
+					"depth": "D32_SFLOAT",
+					"color": "R8G8B8A8_UNORM", // "R32G32B32A32_SFLOAT",
+					"normal": "R16G16B16A16_SFLOAT",
+					"position": "R16G16B16A16_SFLOAT"
+				},
+				"features": [],
+				"extensions": { "instance": [], "device": [] }
+			}
+		}
+	}
+}

@@ -1,0 +1,18 @@
+{
+	"engine": {
+		"scenes": {
+			"start": "StartMenu",
+			"lights": { "enabled": false,
+				"lightmaps": true,
+				"max": 1
+			},
+			"textures": {
+				"max": {
+					"2D": 128,
+					"cube": 1,
+					"3D": 1
+				}
+			}
+		}
+	}
+}

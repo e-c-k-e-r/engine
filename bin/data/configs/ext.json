@@ -1,0 +1,50 @@
+{
+	"engine": {
+		"ext": {
+			"lua": {
+				"enabled": true,
+				"main": "/main.lua",
+				"modules": {
+					"json": "/json.lua"
+				}
+			},
+			"json": {
+				"encoding": "msgpack",
+				"compression": "lz4"
+			},
+			"vall_e": {
+				"enabled": true
+			},
+			"fsr": {
+				"enabled": false,
+				"upscale": true,
+				"interpolation": true, // it works but i don't think it's presenting the frame
+				"sharpness": 0,
+				"jitter scale": 0.0625,
+				"preset": "ultra" // native (1x), quality (1.5x), balanced (1.7x), performance (2.0x), ultra (3.0x)
+			},
+			"vr" :  {
+				"enable" : false
+			},
+			"ultralight": { "enabled": true, "scale": 1.5 },
+			"discord": { "enabled": false },
+			"valve": {
+				"vpks": [
+					"Half-Life 2/hl2/hl2_pak_dir.vpk", 
+					"Half-Life 2/hl2/hl2_textures_dir.vpk", 
+					"Half-Life 2/hl2/hl2_sound_misc_dir.vpk", 
+					"Half-Life 2/hl2/hl2_misc_dir.vpk", 
+					"Counter-Strike Source/cstrike/cstrike_pak_dir.vpk",
+					"Half-Life 2/ep2/ep2_pak_dir.vpk",
+					"GarrysModDS/garrysmod/garrysmod_dir.vpk"
+				],
+				"games": [
+					"SS2/"
+				],
+				"water": {
+					"shader": "/graph/water/frag.spv" // the fragment shader of the water of a map: copy graph/water/frag.slang to put a shader of your own here (it has the inputs a water has)
+				}
+			}
+		}
+	}
+}

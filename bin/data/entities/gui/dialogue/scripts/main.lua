@@ -19,7 +19,7 @@ local function close()
 	dialogue:animate( { alpha = 0 }, 0.25, "smooth", function() entities.destroy( ent ) end )
 end
 ent:bind( "tick", function()
-	local pressed = inputs.key( "E" ) or inputs.key( "R_Y" ) or inputs.key( "Enter" )
+	local pressed = inputs.action( "use" ) or inputs.key( "Enter" )
 	local now = pressed and not held
 	held = pressed
 	if shown < length then

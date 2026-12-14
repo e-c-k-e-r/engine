@@ -342,6 +342,12 @@ namespace uf {
 		void UF_API focus( const void* owner, bool mouse = true ); // the mouse too, or only the keyboard (a text field that is clicked out of)
 		void UF_API release( const void* owner );
 		const void* UF_API focused();
+		// binds (Source's): a key or a pad's button runs its command line when pressed (`;` between commands); a command that starts with `+` is an action, held while a key bound to it is
+		// what the game reads is actions, not keys; the engine gives them from the settings' input.binds, and frame() runs them
+		void UF_API bind( const uf::stl::vector<std::pair<uf::stl::string, uf::stl::string>>& binds );
+		bool UF_API bindable( const uf::stl::string& key, uf::stl::string* canonical = NULL ); // a key's or button's name, any case
+		state_t UF_API action( const uf::stl::string& name );
+		uf::stl::string UF_API pressed(); // the key or button that went down this frame ("" none), as binds name it, even while something has focus
 		// a mouse look for one frame, as a grabbed window's mouse gives it (the console's `mouse look`, headless)
 		void UF_API look( const analog2_t& );
 		// the wheel turned for one frame, in notches (`mouse wheel`, headless)

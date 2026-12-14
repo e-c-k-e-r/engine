@@ -119,7 +119,7 @@ ent:bind( "tick", function()
 	if shown and #waiting > 0 then icons() end
 	-- (while the search has the keyboard Q reads as up, and for a frame after: a Q held through it is not a press)
 	if shown and search:get( "typing" ) then locked, quiet = true, 3; return end
-	local held = inputs.key( "Q" )
+	local held = inputs.action( "spawnmenu" ) -- (+spawnmenu: Q)
 	local pressed = held and not was and quiet == 0
 	was = held
 	if quiet > 0 then quiet = quiet - 1 end

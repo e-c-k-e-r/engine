@@ -29,6 +29,11 @@ bool uf::renderer::select( const uf::stl::string& name ) {
 	for ( auto* table : registered() ) if ( name == table->name ) { uf::renderer::backend = table; return true; }
 	return false;
 }
+uf::stl::vector<uf::stl::string> uf::renderer::backends() {
+	uf::stl::vector<uf::stl::string> names;
+	for ( auto* table : registered() ) names.emplace_back( table->name );
+	return names;
+}
 namespace {
 	bool asked = false;
 	uf::stl::string askedFor;

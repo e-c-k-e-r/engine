@@ -19,7 +19,9 @@ uf::stl::unordered_map<uf::stl::string, uf::stl::string> ext::lua::modules;
 #include <uf/utils/io/inputs.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/io/vfs.h>
+#include <uf/engine/settings/settings.h>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 	struct vfs_reader {
@@ -358,6 +360,44 @@ namespace binds {
 			return false;
 		};
 	}
+	namespace inputs {
+		bool action( const uf::stl::string& name ) { return uf::inputs::action( name ); }
+		void listen( bool on ) {
+			static const char owner = 0;
+			if ( on ) uf::inputs::focus( &owner, true ); else uf::inputs::release( &owner );
+		}
+	}
+	// the settings (uf::settings): what the menu shows, a value got and set by its name
+	namespace settings {
+		// (Lua's numbers are all doubles: a whole one is written as one, msaa 4 not 4.0)
+		void whole( ext::json::base_value& value ) {
+			if ( value.is_number_float() ) { const double d = value.get<double>(); if ( d == std::floor( d ) && std::fabs( d ) < 9.0e15 ) value = (int64_t) d; }
+			else if ( value.is_structured() ) for ( auto& child : value ) whole( child );
+		}
+		sol::table declared() {
+			static const char* applies[] = { "live", "view", "renderer", "launch" };
+			sol::table list = ext::lua::createTable();
+			for ( const auto* setting : uf::settings::declared() ) {
+				sol::table entry = ext::lua::createTable();
+				entry["name"] = setting->name;
+				entry["description"] = setting->description;
+				entry["apply"] = applies[(int) setting->apply];
+				entry["values"] = ::decodeNode( setting->values );
+				entry["backend"] = setting->backend;
+				list.add( entry );
+			}
+			return list;
+		}
+		sol::object get( const uf::stl::string& name ) { return ::decodeNode( uf::settings::get( name ) ); }
+		sol::object fallback( const uf::stl::string& name ) { return ::decodeNode( uf::settings::fallback( name ) ); }
+		uf::stl::string set( const uf::stl::string& name, sol::object value ) {
+			ext::json::Value json = ::encodeNode( value );
+			whole( json );
+			return uf::settings::set( name, json );
+		}
+		void reset( const uf::stl::string& name ) { uf::settings::reset( name ); }
+		bool changed( const uf::stl::string& name ) { return uf::settings::changed( name ); }
+	}
 	namespace os {
 		uf::stl::string arch() {
 			return UF_ENV;
@@ -483,6 +523,23 @@ void ext::lua::initialize() {
 	{
 		auto window = state["window"].get_or_create<sol::table>();
 		window.set("keyPressed", UF_LUA_C_FUN(uf::Window::isKeyPressed));
+	}
+	// the binds: an action held, the key that went down this frame, and the keys kept from what else reads them (a menu waiting for a key to bind)
+	{
+		auto inputs = state["inputs"].get_or_create<sol::table>();
+		inputs.set("action", UF_LUA_C_FUN(::binds::inputs::action));
+		inputs.set("pressed", UF_LUA_C_FUN(uf::inputs::pressed));
+		inputs.set("listen", UF_LUA_C_FUN(::binds::inputs::listen));
+	}
+	// `settings` table
+	{
+		auto settings = state["settings"].get_or_create<sol::table>();
+		settings.set("declared", UF_LUA_C_FUN(::binds::settings::declared));
+		settings.set("get", UF_LUA_C_FUN(::binds::settings::get));
+		settings.set("fallback", UF_LUA_C_FUN(::binds::settings::fallback));
+		settings.set("set", UF_LUA_C_FUN(::binds::settings::set));
+		settings.set("reset", UF_LUA_C_FUN(::binds::settings::reset));
+		settings.set("changed", UF_LUA_C_FUN(::binds::settings::changed));
 	}
 	// `os` table
 	{

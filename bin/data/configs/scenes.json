@@ -1,0 +1,77 @@
+{
+	"engine": {
+		"scenes": {
+			"start": "StartMenu",
+			"lights": { "enabled": true,
+				"lightmaps": true,
+				"max": 128,
+				"shadows": {
+					"enabled": false,
+					"update": 4,        // how many shadow maps are drawn in a frame, of the ones that changed (the ones never drawn first, then the ones that have waited 30 frames, then the nearest)
+					"cache": true,      // a shadow map that nothing changed in the reach of (an object that moved there, came or went, the light, a sun's cascades by a texel) is not drawn again: false draws the nearest `update` of them every frame
+					"refresh": 600,     // frames after which a map is drawn again whether or not anything was seen to change (0: never): for whatever is not seen
+					"max": 16,
+					"samples": 1
+				},
+				"bloom": {
+					"scale": 1.0,
+					"strength": 0.125,
+					"sigma": 0.8,
+					"samples": 5,
+					"threshold": 1.0
+				},
+				"dof": {
+					"autofocus": true,  // the distance that is in focus is where the middle of the frame is (the crosshair), and gets there at `speed`; false: `distance`
+					"speed": 4.0,       // how fast the focus follows what is looked at, as a rate a second: 4 is most of the way in half a second
+					"distance": 7.5,    // (metres) the distance that is in focus without autofocus, and where it starts
+					"range": 40.0,      // (metres) how far from it the blur is at its most: 30 to 50
+					"maxCoc": 0.6       // how large the blur is at the most, as a share of the levels of the chain: 0.5 to 0.7
+				}
+			},
+			"gi": {
+				"static": true,     // the signed distance field of the static world and the radiance of its surfaces, read by cones (SDF-SVOGI)
+				"cascades": true,   // radiance cascades about the eye give the light that comes to a surface (the cones of the grid are then for what moves)
+				"feedback": 1,      // the bounce: what a surface is lit by is put back in the field each frame (0 to 1), so that it settles at what the light does to a closed room
+				"distance": 12,     // the voxels of the world that are farther than this (metres) from the eye are lit a quarter as often (0: none): what is seen of them is small, and they are most of the voxels of a large map
+				"screen": 2,        // the light the cascades give a pixel is made for one pixel in this many across and down (2: every other one, 1 every one, at most 8; 4 is another 2 ms at 3440 x 1440 and shows steps of four pixels along the sharpest edges of the light) and the rest read from those by their depth and the way they face
+				"spread": 4,        // in how many frames the radiance of the voxels at the surface is all made again (a part of them a frame, all of them for the first seconds after the grid is made): what the bounce costs in a building, which a static one that has settled does not need
+				"freeze": true,     // the volume of what moves is not made again for the frames that follow two in which nothing that is drawn moved, came or went and the eye stayed in its cell of 16 voxels: what is voxelized and lit at rest is most of what the field costs in a scene of props that lie still
+				"lightmasks": true, // which of the lights can be seen from each voxel of the grid is made once for the lights that do not move (rays through the field, a part of the voxels a frame): the lights that cannot be are left out of the voxels' lighting and of the shading of what the voxels are of
+				"idle": 120         // once nothing that lights the field has changed for this many frames (0: never) (what moves, the lights, the lightmaps, the shapes of the bodies, the ambient light, the grid) the voxels, their levels and the probes of the cascades are made again a sixteenth as often, as a safety net: a field that has settled is not made again as it is every frame
+			},
+			"textures": {
+				"max": {
+					"2D": 16384,
+					"cube": 1024,
+					"3D": 128
+				}
+			},
+			"rt": {
+				"maxDistance": 256.0,
+				"skyLight": 0.0,
+				"lightClearance": 0.75,
+				"fireflies": 16.0,       // how far above what a place has had of the light of the paths (its mean, and so many times how much it has varied) a new sample may be (0: any): a rare path that finds something small and bright is a firefly that stays frames otherwise; a place that has shown such paths lets them in
+				"tail": 0.0,          // the chance that a path goes on from its last place, with what it finds made up for by it: the places beyond `paths` that a path of any length finds (0: it stops at its last place: two bounces are 87% of the light of a bright room, and 0.5 is all of it, for 3 to 4 ms of 16 there: a wave of paths goes on as long as its longest does)
+				"extrapolate": 1.0,    // the light of the last place of a path is carried on by the places beyond it that a path of any length would have, as the ones before gave one to the next (a tile of the paths measures that: the light of the last place over the light of the one before): each place beyond gives the one before it this much of the ratio that the one before it gave (1: the same ratio all the way, which is Aitken's estimate; less: a ratio that falls; 0: a path stops at its last place, which loses a fifth of the indirect light of a room that takes half of it with each)
+				"tailGrid": 1.0,      // how much of that tail is, where the grid's radiance cascades have the place that a path ends at, the light that they have about it (smooth: the rare paths that end beside a lamp have a thousand times the light of the rest, and the tail of one of them is a lump); where they do not it is the ratio's (0: the ratio's always)
+				"calibrate": 4,       // one tile of the paths in this many goes one place deeper and measures how the ratio of the places beyond falls from one to the next, which `extrapolate` then carries on by, in place of a constant fall (0: none)
+				"field": 0.0,         // how much of the grid's light (the radiance cascades) a place that the paths made the light of has, by the weight of the paths' (0: none, the paths are the picture; 1: the mean of the two, which was brighter than the converged picture by half in a Source map)
+				"lightShare": 0.1,    // the lights of a surface that give it less than this share of what all of them give it (0.1: a tenth) are looked at as one, chosen by chance among them by what they give, with one shadow ray, and its light is kept over the frames and filtered like the paths' (0: each has a shadow ray of its own)
+				"lagFrom": 14.0,       // how far the light that the paths made for a tile is from the light its places had kept, where 1 is as far as the noise of it says, before the tile keeps fewer frames of it
+				"lagOver": 28.0,       // and by how much more it is all of the way to `lagKeeps`
+				"lagKeeps": 3.0,      // how many frames a tile keeps of what it had where it is wholly different (`temporal` where it is not): the light that a lamp that moved gave is not what is kept for long
+				"split": 1,           // a smooth surface that lets nothing through (a metal, a mirror, a glossy dielectric) has the light of its diffuse lobe and of its reflection kept apart: the diffuse's as a rough surface's is, and the reflection's by where what it shows was. A glossy dielectric's reflection is sharp and its diffuse light is as noisy as any (0: together for those that have a diffuse lobe)
+				"sparse": 2,          // the paths are made for one pixel in this many across and down (2: one in four, at the most 4), by a pass of their own before the shading: the pixels about each have what it made, by how far it is and whether it is of the same place. Where the cost of the paths goes down by the square of it, and what they see of the small is left to the filter (1: every pixel, in the shading)
+				"checker": 3,         // the tiles of the frame are traced one in this many frames, and keep the light they had in the others: 2 is half the cost of the paths, with their light a frame older (0 and 1: every tile every frame). A tile is 16 x 16 pixels, or 16 x 16 of the places that `sparse` makes paths for
+				"samples": 1,
+				"paths": 2,
+				"temporal": 16,        // how many frames of the light of the paths are kept (at the most 31)
+				"filter": 3,
+				"bakedGI": true,
+				"emitters": true,
+				"accumulate": false,
+				"accumulateLimit": 0
+			}
+		}
+	}
+}

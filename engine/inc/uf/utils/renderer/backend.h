@@ -310,6 +310,7 @@ namespace uf {
 		extern UF_API spec::uni::Window* window; // what it draws to (the client's; a null window when headless), taken at initialize
 		bool UF_API registerBackend( const Backend& );
 		bool UF_API select( const uf::stl::string& name ); // the registered one of that name is the one in use; false: none is (it stays)
+		uf::stl::vector<uf::stl::string> UF_API backends(); // the names of the ones built in
 		// asks for the renderer to be made again at the next frame's start (named: that one instead, a swap); the engine does it (uf::tick)
 		void UF_API restart( const uf::stl::string& name = "" );
 		bool UF_API restartAsked( uf::stl::string& name ); // and forgets it: true once for each ask

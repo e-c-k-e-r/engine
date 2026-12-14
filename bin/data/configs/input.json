@@ -1,0 +1,15 @@
+// the binds: a key's (or a pad button's) command line, run when it is pressed (`;` between commands); one that starts with + is an action, held while the key is: what the game reads
+// actions: forward back moveleft moveright jump duck speed walk use noclip flashlight spawnmenu attack attack2 attack3; any console command runs once (`bind F5 "screenshot"`)
+// `bind <key> <command>` / `unbind <key>` in the console, the settings menu's Controls; Escape (the menu), ` (the console) and the editor's keys are not binds
+{
+	"input": {
+		"binds": {
+			"W": "+forward", "S": "+back", "A": "+moveleft", "D": "+moveright",
+			"Space": "+jump", "LControl": "+duck", "LShift": "+speed", "LAlt": "+walk",
+			"E": "+use", "V": "+noclip", "F": "+flashlight", "Q": "+spawnmenu",
+			"Mouse1": "+attack", "Mouse2": "+attack2", "Mouse3": "+attack3",
+			"R_A": "+jump", "R_B": "+noclip", "R_X": "+duck; +walk", "R_Y": "+use",
+			"L_TRIGGER": "+attack", "R_TRIGGER": "+attack2"
+		}
+	}
+}

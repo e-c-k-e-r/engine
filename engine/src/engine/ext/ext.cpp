@@ -1,4 +1,5 @@
 #include <uf/engine/ext.h>
+#include <uf/engine/settings/settings.h>
 #include <uf/utils/window/window.h> // (DC_STATS: the Dreamcast's memory counts)
 #include <uf/utils/debug/profile.h>
 
@@ -135,8 +136,74 @@ namespace {
 	}
 }
 
+namespace {
+	// frames a second at most: a number (0: none) or "auto", the display's
+	void limitFramerate( const ext::json::Value& framerate, const ext::json::Value& refreshRate ) {
+		size_t limit = framerate.as<uf::stl::string>() == "auto" ? refreshRate.as<size_t>( 0 ) : framerate.as<size_t>( 0 );
+		::times.limiter = limit != 0 ? 1.0 / limit : 0;
+		uf::frameLimiter = ::times.limiter;
+		UF_MSG_DEBUG_IN(Engine, "Limiter set to {} ms", ::times.limiter);
+	}
+	// the settings a menu shows that are the engine's (the window's are the client's, the Gui's its own)
+	void declareSettings() {
+		using uf::settings::Apply;
+		auto json = []( const char* text ) { ext::json::Value value; ext::json::decode( value, uf::stl::string( text ) ); return value; };
+		auto among = []( const uf::stl::vector<uf::stl::string>& names ) { ext::json::Value value = ext::json::array(); for ( auto& name : names ) value.emplace_back( name ); return value; };
+
+		uf::settings::declare( { "engine.renderer", "the renderer", Apply::RENDERER, among( uf::renderer::backends() ) }, []( ext::json::Value& json ){
+			uf::renderer::restart( json["value"].as<uf::stl::string>() );
+		} );
+		uf::settings::declare( { "engine.limiters.framerate", "frames a second at most (0: none, \"auto\": the display's)" }, []( ext::json::Value& json ){
+			::limitFramerate( json["value"], uf::config["window"]["refresh rate"] );
+		} );
+		uf::settings::declare( { "engine.audio.mute", "no sound", Apply::LIVE, json( "[true,false]" ) }, []( ext::json::Value& json ){
+			uf::audio::muted = json["value"].as<bool>();
+		} );
+		for ( const char* kind : { "sfx", "bgm", "voice" } ) {
+			const uf::stl::string name = uf::stl::string( "engine.audio.volumes." ) + kind;
+			uf::settings::declare( { name, FMT_FORMAT( "the {} volume (a scene's own does not change it once set)", kind ), Apply::LIVE, json( "{\"min\":0,\"max\":1}" ) }, [kind = uf::stl::string( kind )]( ext::json::Value& json ){
+				float volume = json["value"].as<float>();
+			#if UF_AUDIO_MAPPED_VOLUMES
+				uf::audio::volumes[kind] = volume;
+			#else
+				if ( kind == "sfx" ) uf::audio::volumes::sfx = volume;
+				else if ( kind == "bgm" ) uf::audio::volumes::bgm = volume;
+				else uf::audio::volumes::voice = volume;
+			#endif
+			} );
+		}
+		uf::settings::declare( { "window.mouse.sensitivity", "how far the view turns with the mouse ([x, y])" } ); // (each camera's own hook: ext::PlayerCameraBehavior)
+
+		// the keys (input.binds.<key>: its command line; not declared one by one), given again when one changes
+		auto rebind = []{
+			uf::stl::vector<std::pair<uf::stl::string, uf::stl::string>> binds;
+			ext::json::forEach( uf::config["input"]["binds"], [&]( const uf::stl::string& key, ext::json::Value& line ){ binds.emplace_back( key, line.as<uf::stl::string>( "" ) ); } );
+			uf::inputs::bind( binds );
+		};
+		rebind();
+		uf::hooks.addHook( "settings:Changed", [rebind]( ext::json::Value& json ){ if ( json["name"].as<uf::stl::string>( "" ).starts_with( "input.binds" ) ) rebind(); } );
+
+		// the quality's (the presets'), the GI Vulkan's: read as the renderer starts
+		uf::settings::declare( { "engine.scenes.gi.static", "light that bounces (global illumination)", Apply::RENDERER, json( "[true,false]" ), "vulkan" } );
+		uf::settings::declare( { "engine.scenes.gi.cascades", "the bounced light's detail about the eye (radiance cascades)", Apply::RENDERER, json( "[true,false]" ), "vulkan" } );
+		uf::settings::declare( { "engine.scenes.gi.screen", "the bounced light made for one pixel in this many across (1: each)", Apply::RENDERER, json( "[1,2,4]" ), "vulkan" } );
+
+		// a backend's own: read at its start (a change makes it again)
+		for ( auto& backend : uf::renderer::backends() ) {
+			const uf::stl::string block = "engine.ext." + backend + ".";
+			if ( backend != "vulkan" ) continue; // (OpenGL's have none a menu would show)
+			uf::settings::declare( { block + "framebuffer.msaa", "samples a pixel", Apply::RENDERER, json( "[1,2,4,8]" ), backend } );
+			uf::settings::declare( { block + "pipelines.vsync", "frames wait for the display", Apply::RENDERER, json( "[true,false]" ), backend } );
+			uf::settings::declare( { block + "pipelines.bloom", "bright light bleeds", Apply::RENDERER, json( "[true,false]" ), backend } );
+			uf::settings::declare( { block + "pipelines.dof", "what is out of focus is blurred (depth of field)", Apply::RENDERER, json( "[true,false]" ), backend } );
+			uf::settings::declare( { block + "validation.enabled", "the validation layer", Apply::RENDERER, json( "[true,false]" ), backend } );
+			uf::settings::declare( { block + "timeout", "seconds a wait for the GPU takes before it counts as a lost device (0: forever)", Apply::RENDERER, json( "{\"min\":0}" ), backend } );
+		}
+	}
+}
+
 void UF_API uf::load() {
-	uf::config.readFromFile(uf::io::root+"config.json");
+	uf::settings::load();
 }
 void UF_API uf::load( ext::json::Value& json ) {
 	auto& configWindowJson = json["window"];
@@ -227,19 +294,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 	}
 	// Limiter settings
 	{
-		if ( configEngineLimitersJson["framerate"].as<uf::stl::string>() == "auto" && configWindowJson["refresh rate"].is<size_t>() ) {
-			float scale = 1.0;
-			size_t refreshRate = configWindowJson["refresh rate"].as<size_t>();
-			configEngineLimitersJson["framerate"] = refreshRate * scale;
-			UF_MSG_DEBUG_IN(Engine, "Setting framerate cap to {}", (int) refreshRate * scale);
-		}
-
-		/* Frame limiter */ {
-			size_t limit = configEngineLimitersJson["framerate"].as<size_t>();
-			::times.limiter = limit != 0 ? 1.0 / limit : 0;
-			uf::frameLimiter = ::times.limiter;
-			UF_MSG_DEBUG_IN(Engine, "Limiter set to {} ms", ::times.limiter);
-		}
+		::limitFramerate( configEngineLimitersJson["framerate"], configWindowJson["refresh rate"] );
 		/* Max delta time */{
 			size_t limit = configEngineLimitersJson["deltaTime"].as<size_t>();
 			uf::time::clamp = limit != 0 ? 1.0 / limit : 0;
@@ -415,6 +470,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 }
 
 namespace {
+	uf::Serializer configuredRenderer; // the block it was configured from
 	// the backend's settings from its block of the config (engine.ext.<name>), and the size (at launch: a swap keeps the window's)
 	void configureRenderer( bool size ) {
 		auto& configRenderJson = uf::config["engine"]["ext"][ uf::renderer::backend->name ];
@@ -424,6 +480,7 @@ namespace {
 			uf::renderer::settings::height = configRenderJson["framebuffer"]["size"][1].as(uf::renderer::settings::height);
 		}
 		uf::renderer::configure( configRenderJson );
+		::configuredRenderer = configRenderJson;
 	}
 	// a restart (uf::renderer::restart): what holds the renderer's objects forgets them, it goes, the one asked for (or it again) is made, and they are registered with it again
 	void restartRenderer( uf::stl::string name ) {
@@ -449,10 +506,10 @@ namespace {
 
 		const auto* was = uf::renderer::backend;
 		if ( !uf::renderer::select( name ) ) UF_MSG_ERROR( "renderer `{}` is not built in, `{}` made again", name, uf::renderer::backend->name );
-		if ( uf::renderer::backend != was ) {
-			::configureRenderer( false ); // (the same one keeps its settings, a scene's changes too)
-			if ( uf::renderer::window && uf::renderer::window->remake() ) UF_MSG_INFO( "renderer: its window made again for {}", uf::renderer::backend->name );
-		}
+		uf::config["engine"]["renderer"] = uf::renderer::backend->name;
+		// the same one keeps its settings unless its block changed (a setting's restart)
+		if ( uf::renderer::backend != was || uf::config["engine"]["ext"][ uf::renderer::backend->name ] != ::configuredRenderer ) ::configureRenderer( false );
+		if ( uf::renderer::backend != was && uf::renderer::window && uf::renderer::window->remake() ) UF_MSG_INFO( "renderer: its window made again for {}", uf::renderer::backend->name );
 		uf::renderer::initialize();
 
 		uf::graph::gained();
@@ -475,25 +532,9 @@ void UF_API uf::initialize() {
 		UF_MSG_DEBUG_IN(Engine, "Setting JSON implicit preference: {}.{}", ext::json::PREFERRED_ENCODING, ext::json::PREFERRED_COMPRESSION);
 	}
 
-	/* Arguments */ {
-		bool modified = false;
+	/* Arguments */ { // (`--name=value` ones are settings: uf::settings::load)
 		auto& arguments = uf::config["arguments"];
-		for ( auto& arg : uf::arguments ) {
-			// store raw argument
-			int i = arguments.size();
-			arguments[i] = arg;
-			// parse --key=value
-			auto match = uf::string::match( arg, "/^--(.+?)=(.+?)$/" );
-			if ( !match.empty() ) {
-				uf::stl::string keyString = match[1];
-				uf::stl::string valueString = match[2];
-				uf::Serializer value; value.deserialize(valueString);
-				uf::config.path(keyString) = value;
-				modified = true;
-			}
-		}
-	//	UF_MSG_DEBUG("Arguments: {}", uf::Serializer(arguments));
-		if ( modified ) UF_MSG_DEBUG_IN(Engine, "New config: {}", uf::config.serialize());
+		for ( auto& arg : uf::arguments ) arguments.emplace_back( arg );
 	}
 	/* Seed */ {
 		std::srand(std::time(NULL));
@@ -599,9 +640,11 @@ void UF_API uf::initialize() {
 		const bool asked = !uf::rendererRequested.empty() || configured.is<uf::stl::string>();
 		const uf::stl::string name = !uf::rendererRequested.empty() ? uf::rendererRequested : configured.as<uf::stl::string>( "vulkan" );
 		if ( !uf::renderer::select( name ) && asked ) UF_MSG_ERROR( "renderer `{}` is not built in, using `{}`", name, uf::renderer::backend->name );
+		uf::config["engine"]["renderer"] = uf::renderer::backend->name; // (the one drawing: what `engine.renderer` reads)
 	}
 	// renderer settings: the size is the engine's, the rest its backend's
 	::configureRenderer( true );
+	::declareSettings();
 
 	/* Init controllers */ {
 		spec::controller::initialize();

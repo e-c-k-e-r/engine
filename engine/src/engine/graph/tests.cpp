@@ -268,6 +268,7 @@ TEST(GraphCache_AMaterialOfACacheFromBeforeTheTransmissionIsReadAsFarAsItWentAnd
 })
 
 // a graph's samplers are written to its cache as what they do, not as a backend's own struct, and read back the same (`test GraphCache`)
+#if !UF_ENV_DREAMCAST
 TEST(GraphCache_SamplersAreWrittenAsWhatTheyDoAndReadBackTheSame, {
 	const uf::stl::string base = uf::io::root + "/cache/tests/graph-samplers"; // where caches go (absolute paths are given a scheme by what they hold); written over each run
 	uf::io::mkdir( base );
@@ -297,7 +298,7 @@ TEST(GraphCache_SamplersAreWrittenAsWhatTheyDoAndReadBackTheSame, {
 		EXPECT_TRUE( to.u == from.u && to.v == from.v && to.w == from.w );
 	}
 })
-
+#endif
 // a skin that more than one node has is written once per node by the cache's writer so its name repeats
 // it is read once, and what is queued to read into its matrices is read into the ones it has (`test GraphCache`)
 TEST(GraphCache_ASkinWhoseNameRepeatsIsReadOnceAndWhatIsQueuedForItsMatricesIsReadIntoTheOnesItHas, {

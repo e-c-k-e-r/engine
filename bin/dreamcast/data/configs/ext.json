@@ -1,0 +1,20 @@
+{
+	"engine": {
+		"ext": {
+			"lua": {
+				"enabled": true,
+				"main": "/main.lua",
+				"modules": {
+					"json": "/json.lua"
+				}
+			},
+			"json": {
+				"encoding": "msgpack",
+				"compression": "gz"
+			},
+			"imgui": {
+				"enabled": false
+			}
+		}
+	}
+}

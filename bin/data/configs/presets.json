@@ -1,0 +1,11 @@
+// presets: the settings menu's Quality, each the settings it sets (by the names `set` takes); the first whose settings all hold is the one shown, else Custom
+{
+	"presets": {
+		"quality": [
+			{ "name": "Low", "settings": { "engine.scenes.gi.static": false, "engine.ext.vulkan.pipelines.bloom": false } },
+			{ "name": "Medium", "settings": { "engine.scenes.gi.static": true, "engine.scenes.gi.cascades": false, "engine.ext.vulkan.pipelines.bloom": true } },
+			{ "name": "High", "settings": { "engine.scenes.gi.static": true, "engine.scenes.gi.cascades": true, "engine.scenes.gi.screen": 2, "engine.ext.vulkan.pipelines.bloom": true } },
+			{ "name": "Ultra", "settings": { "engine.scenes.gi.static": true, "engine.scenes.gi.cascades": true, "engine.scenes.gi.screen": 1, "engine.ext.vulkan.pipelines.bloom": true } }
+		]
+	}
+}

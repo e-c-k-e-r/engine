@@ -1,0 +1,44 @@
+{
+	"engine": {
+		"physics": {
+			"solvers": {
+				"warmup": true,
+				"block": true,
+				"resolve invalid": true,
+				"iterations": 10,
+				"gjk": false
+			},
+			"correction": {
+				"ngs": true,
+				"percent": 0.2,
+				"slop": 0.01, // 0.005
+				"max": 0.1 // 0.2
+			},
+			"bvh": {
+				"bodies": {
+					"capacity": 1,
+					"flatten": true,
+					"sah": true
+				},
+				"meshes": {
+					"capacity": 4,
+					"flatten": true,
+					"sah": true
+				}
+			},
+			"debug draw": {
+				"static": false,
+				"dynamic": false,
+				"trigger": false,
+				"contacts": false,
+				"constraints": false,
+				"rays": false,
+				"depthTest": true
+			},
+			"async": false,
+			"fixed step": true,
+			"restitution threshold": 1.0, // m/s: a pair that closes slower does not bounce
+			"substeps": 4
+		}
+	}
+}

@@ -1,0 +1,62 @@
+{
+	"engine": {
+		"graph": {
+			"initial buffer elements": 128,
+			"storage mode": "scene"
+		},
+		"editor": { "enabled": false, "selection": "outline", // selection: how what is selected is shown, "shape" (its body, its meshes' boxes), "outline" (the `outline` post pass), "both"
+			// what can be added (Shift+A, the bar's Add): a file imported (a small file of its own beside the scene's, listed in its assets, what is changed of it written there), or a definition
+			"add": [
+				{ "name": "Light", "file": "/light.json" },
+				{ "name": "Citizen", "file": "/citizen.json" },
+				{ "name": "Oil drum", "definition": { "type": "Object", "name": "oildrum001", "import": "/model.json", "assets": [ "valve://models/props_c17/oildrum001.mdl" ], "metadata": { "holdable": true, "physics": { "type": "bounding box", "mass": 25, "model mass": true }, "graph": { "key": "valve://models/props_c17/oildrum001.mdl", "exporter": { "enabled": false, "unwrap": false, "optimize": false }, "baking": { "enabled": false } } } } }
+			]
+		},
+		"gui": { "scale": "auto", "skin": "default" }, // how big the Gui is: a number, or "auto" (the height over 1080), `gui scale`; how its panels look: skins/<name>.json, `gui skin`
+		"memory pool": {
+			"enabled": true,
+			"subPools": true,
+			"alignment": 64,
+			"override": true,
+			"size": "512 MiB",
+			"pools": {
+				"entity": "128 MiB",
+				"userdata": "128 MiB",
+				"component": "128 MiB"
+			}
+		},
+		"render modes": { "gui": true, "deferred": true },
+		"limiters": {
+			"deltaTime": 5,
+			"framerate": "auto"
+		},
+		"threads": {
+			"workers" : "auto",
+			"frame limiter": "auto"
+		},
+		"debug": {
+			"framerate": {
+				"print": true,
+				"every": 1
+			},
+			"garbage collection": {
+				"every": 0,
+				"announce": true
+			},
+			"userdata": {
+				"auto destruct": true,
+				"auto validate": false
+			},
+			"loader": {
+				"assert": "auto",
+				"async": "auto"
+			},
+			"hooks": {
+				"defer lazy calls": true
+			},
+			"scene": {
+				"print task calls": false
+			}
+		}
+	}
+}

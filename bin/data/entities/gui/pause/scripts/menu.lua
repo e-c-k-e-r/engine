@@ -33,8 +33,9 @@ ent:addHook( "menu:Close.%UID%", function( payload ) close( payload and payload.
 menu:on( "back", function() close() end )
 ent:panel( "close" ):on( "click", function() close() end )
 ent:panel( "quit" ):on( "click", function() close( { name = "game:Scene.Load", payload = { scene = "StartMenu" }, scope = "scene" } ) end )
+ent:panel( "settings" ):on( "click", function() ent:callHook( "menu:Open", { name = "settings" } ) end ) -- (over this one, which stays)
 
-for _, name in ipairs( { "close", "quit" } ) do
+for _, name in ipairs( { "close", "settings", "quit" } ) do
 	local button = ent:panel( name )
 	button:on( "enter", function() play( "buttonrollover" ) end )
 	button:on( "select", function() play( "buttonrollover" ) end )

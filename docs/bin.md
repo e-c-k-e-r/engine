@@ -6,9 +6,9 @@ This folder contains the engine binaries and game data. For all intents and purp
 
 This folder contains the necessary game data loaded by the engine. This *can* be modified as it's tied to `uf::io::root`.
 
-### `bin/data/config.json`
+### `bin/data/configs/`
 
-This JSON contains application-specific configuration data.
+The settings, one JSON per area (`engine`, `scenes`, `renderer`, `ext`, `physics`, `audio`, `window`), each rooted as the one tree (`uf::config`) they are merged into in name order. A Dreamcast disc's own (`bin/dreamcast/data/configs/`) replace the files of their names.
 
 ### `bin/data/audio/`
 

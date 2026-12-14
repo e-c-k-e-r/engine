@@ -33,6 +33,7 @@
 #include "../light/behavior.h"
 
 #include <uf/engine/ext.h>
+#include <uf/engine/settings/settings.h>
 #include <uf/engine/editor/editor.h>
 #include <uf/engine/gui/panel.h>
 
@@ -95,7 +96,12 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 		this->callHook("menu:Open", forward);
 	});
 	this->addHook( "menu:Open", [&](pod::payloads::menuOpen& payload){
-		TIMER(2) {
+		// (a menu of a name opens once in two seconds: the key held that opens it)
+		static uf::stl::unordered_map<uf::stl::string, double> opened;
+		const double now = uf::time::current;
+		auto at = opened.find( payload.name );
+		if ( at == opened.end() || now - at->second >= 2.0 ) {
+			opened[payload.name] = now;
 			uf::stl::string key = payload.name;
 			uf::Object& gui = this->loadChild(metadataJson["menus"][key].as<uf::stl::string>("/gui/"+key+"/main.json"), false);
 			if ( ext::json::isObject( payload.metadata ) ) {
@@ -865,15 +871,17 @@ void ext::ExtSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 	/*this->*/shader.init3D = serializer["system"]["renderer"]["shader"]["init 3D"].as(/*this->*/shader.init3D);
 	
 #if UF_AUDIO_MAPPED_VOLUMES
+	// (a volume the user set is theirs: a scene's does not change it)
 	ext::json::forEach( serializer["volumes"], []( const uf::stl::string& key, ext::json::Value& value ){
+		if ( uf::settings::changed( "engine.audio.volumes." + key ) ) return;
 		float volume; volume = value.as(volume);
 		uf::audio::volumes[key] = volume;
 	});
 #else
 	if ( ext::json::isObject( serializer["volumes"] ) ) {
-		uf::audio::volumes::bgm = serializer["volumes"]["bgm"].as(uf::audio::volumes::bgm);
-		uf::audio::volumes::sfx = serializer["volumes"]["sfx"].as(uf::audio::volumes::sfx);
-		uf::audio::volumes::voice = serializer["volumes"]["voice"].as(uf::audio::volumes::voice);
+		if ( !uf::settings::changed( "engine.audio.volumes.bgm" ) ) uf::audio::volumes::bgm = serializer["volumes"]["bgm"].as(uf::audio::volumes::bgm);
+		if ( !uf::settings::changed( "engine.audio.volumes.sfx" ) ) uf::audio::volumes::sfx = serializer["volumes"]["sfx"].as(uf::audio::volumes::sfx);
+		if ( !uf::settings::changed( "engine.audio.volumes.voice" ) ) uf::audio::volumes::voice = serializer["volumes"]["voice"].as(uf::audio::volumes::voice);
 	}
 #endif
 

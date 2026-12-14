@@ -4,6 +4,7 @@
 #include <uf/engine/object/behavior.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/io/file.h>
+#include <uf/engine/asset/asset.h>
 
 UF_OBJECT_REGISTER_BEGIN(ext::Panel)
 	UF_OBJECT_REGISTER_BEHAVIOR(uf::ObjectBehavior)
@@ -47,7 +48,13 @@ void ext::PanelBehavior::initialize( uf::Object& self ) {
 		if ( full && spec.contains( "delay" ) && spec["delay"].is_number() ) self.queueHook( name, payload, spec["delay"].as<float>() );
 		else self.callHook( name, payload );
 	};
-	uf::gui::attach( root );
+	// shown once what it loads is in (its scripts): one that starts it faded out has before its first frame
+	const auto& load = this->getComponent<uf::ObjectBehavior::Metadata>().system.load;
+	if ( load.progress >= load.total ) uf::gui::attach( root );
+	else this->addHook( "asset:Parsed.%UID%", [&]( pod::payloads::assetLoad& ){
+		const auto& load = self.getComponent<uf::ObjectBehavior::Metadata>().system.load;
+		if ( load.progress >= load.total ) uf::gui::attach( self.getComponent<uf::gui::Root>() );
+	});
 }
 void ext::PanelBehavior::tick( uf::Object& self ) {}
 void ext::PanelBehavior::render( uf::Object& self ) {}

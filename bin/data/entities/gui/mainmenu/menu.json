@@ -10,9 +10,11 @@
 				{ "kind": "image", "name": "circle-out", "image": "./textures/circle-out.png", "anchor": [ 0.93, 0.93 ], "pivot": "center", "height": "114%", "aspect": 1, "color": [ 1, 1, 1, 0.8 ] },
 				{ "kind": "image", "name": "circle-in", "image": "./textures/circle-in.png", "anchor": [ 0.93, 0.93 ], "pivot": "center", "height": "114%", "aspect": 1, "color": [ 1, 1, 1, 0.8 ], "mouse": false },
 				{ "kind": "label", "name": "title", "text": "Menu", "textSize": 96, "anchor": [ 0.039, 0.06 ] },
-				{ "kind": "panel", "name": "options", "anchor": [ 0.12, 0.7 ], "fit": true, "children": [
+				{ "kind": "panel", "name": "options", "anchor": [ 0.12, 0.6 ], "fit": true, "children": [
 					{ "kind": "button", "name": "start", "text": "Start", "plain": true, "textSize": 44, "textAlign": "left", "dock": "top", "margin": [ 0, 0, 0, 20 ],
 						"on": { "click": { "name": "game:Scene.Load", "payload": { "scene": "SourceEngine" }, "delay": 0.125 } } },
+					{ "kind": "button", "name": "settings", "text": "Settings", "plain": true, "textSize": 44, "textAlign": "left", "dock": "top", "margin": [ 0, 0, 0, 20 ],
+						"on": { "click": { "name": "menu:Open", "payload": { "name": "settings" } } } },
 					{ "kind": "button", "name": "quit", "text": "Quit", "plain": true, "textSize": 44, "textAlign": "left", "dock": "top",
 						"on": { "click": { "name": "system:Quit", "delay": 0.125 } } }
 				] }

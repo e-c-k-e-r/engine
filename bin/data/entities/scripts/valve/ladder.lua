@@ -24,9 +24,9 @@ ent:bind( "tick", function(self)
 
 	local velocity = controllerBody:getVelocity()
 
-	if window.keyPressed("Space") or window.keyPressed("W") then
+	if inputs.action("jump") or inputs.action("forward") then
 		velocity.y = climbSpeed
-	elseif window.keyPressed("S") then
+	elseif inputs.action("back") then
 		velocity.y = -climbSpeed
 	end
 

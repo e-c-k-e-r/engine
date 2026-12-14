@@ -77,6 +77,10 @@ void ext::PlayerCameraBehavior::initialize( uf::Object& self ) {
 
 	metadata.mouse.sensitivity = uf::vector::decode(uf::config["window"]["mouse"]["sensitivity"], metadata.mouse.sensitivity);
 	metadata.mouse.smoothing = uf::vector::decode(uf::config["window"]["mouse"]["smoothing"], metadata.mouse.smoothing);
+	this->addHook( "settings:window.mouse.sensitivity", [&]( ext::json::Value& json ){
+		auto& metadata = self.getComponent<ext::PlayerCameraBehavior::Metadata>();
+		metadata.mouse.sensitivity = uf::vector::decode( json["value"], metadata.mouse.sensitivity );
+	});
 
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
 }

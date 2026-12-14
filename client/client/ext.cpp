@@ -12,6 +12,7 @@
 #include <uf/utils/renderer/renderer.h>
 #include <uf/utils/window/payloads.h>
 #include <uf/utils/io/console.h>
+#include <uf/engine/settings/settings.h>
 
 #include <uf/ext/openvr/openvr.h> // yuck
 #if UF_USE_LUA
@@ -112,14 +113,7 @@ void client::initialize() {
 			
 			if ( payload.invoker != "os" ) client::window->setSize(payload.window.size);
 			// Update viewport
-
-		#if UF_USE_VULKAN
-			auto& configRenderJson = client::config["engine"]["ext"]["vulkan"];
-		#elif UF_USE_OPENGL
-			auto& configRenderJson = client::config["engine"]["ext"]["opengl"];
-		#else
-			auto& configRenderJson = client::config["engine"]["ext"]["software"];
-		#endif
+			auto& configRenderJson = uf::config["engine"]["ext"][ uf::renderer::backend->name ];
 		#if UF_USE_OPENVR
 			if ( ext::openvr::enabled ) return;
 		#endif
@@ -130,6 +124,22 @@ void client::initialize() {
 			}
 			uf::renderer::states::resized = true;
 		} );
+	}
+	// the window's settings (uf::settings): its size is the picture's, which each render mode draws its own scale of
+	{
+		ext::json::Value modes; ext::json::decode( modes, uf::stl::string( R"(["windowed","borderless","fullscreen"])" ) );
+		uf::settings::declare( { "window.size", "the window's size in pixels ([w, h])" }, []( ext::json::Value& json ){
+			pod::payloads::windowResized event;
+			event.type = "window:Resized"; event.invoker = "settings";
+			event.window.size = uf::vector::decode( json["value"], event.window.size );
+			if ( event.window.size.x > 0 && event.window.size.y > 0 ) uf::hooks.call( "window:Resized", event );
+		});
+		uf::settings::declare( { "window.mode", "a window, a borderless one the size of the screen, or the screen's", uf::settings::Apply::LIVE, modes }, []( ext::json::Value& json ){
+			if ( client::headless::active() ) return;
+			const auto was = json["previous"].as<uf::stl::string>( "windowed" ), now = json["value"].as<uf::stl::string>();
+			if ( was != "windowed" ) client::window->toggleFullscreen( was == "borderless" ); // (out of it)
+			if ( now != "windowed" ) client::window->toggleFullscreen( now == "borderless" );
+		});
 	}
 #if !UF_ENV_DREAMCAST
 	if ( !client::headless::active() ) {

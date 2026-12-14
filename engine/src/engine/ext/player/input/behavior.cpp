@@ -80,21 +80,24 @@ void ext::PlayerInputBehavior::tick(uf::Object& self) {
 	// not in control
 	if ( !state.control ) { uf::demo::recordInput( ::demoInput( state ) ); return; }
 
-	if ( uf::Window::focused) {
-		if ( uf::inputs::kbm::states::W ) state.movement.y += 1.0f;
-		if ( uf::inputs::kbm::states::S ) state.movement.y -= 1.0f;
-		if ( uf::inputs::kbm::states::D ) state.movement.x += 1.0f;
-		if ( uf::inputs::kbm::states::A ) state.movement.x -= 1.0f;
+	// the actions (the keys' and the pad's buttons' binds: configs/input.json, `bind`)
+	if ( uf::Window::focused ) {
+		using uf::inputs::action;
+		if ( action( "forward" ) ) state.movement.y += 1.0f;
+		if ( action( "back" ) ) state.movement.y -= 1.0f;
+		if ( action( "moveright" ) ) state.movement.x += 1.0f;
+		if ( action( "moveleft" ) ) state.movement.x -= 1.0f;
 
-		state.run = uf::inputs::kbm::states::LShift;
-		state.walk = uf::inputs::kbm::states::LAlt;
-		state.jump = uf::inputs::kbm::states::Space;
-		state.crouch = uf::inputs::kbm::states::LControl;
+		state.run = action( "speed" );
+		state.walk = action( "walk" );
+		state.jump = action( "jump" );
+		state.crouch = action( "duck" );
 		state.menuToggle = menuPressed;
-		state.noclipToggle = uf::inputs::kbm::states::V;
-		state.use = uf::inputs::kbm::states::E;
+		state.noclipToggle = action( "noclip" );
+		state.use = action( "use" );
 	}
 
+	// the pad's stick
 	if ( spec::controller::connected() ) {
 		float deadzone = 0.01f;
 		auto stick = uf::inputs::controller::states::L_JOYSTICK;
@@ -105,10 +108,6 @@ void ext::PlayerInputBehavior::tick(uf::Object& self) {
 			state.magnitude = uf::vector::norm( stick );
 		}
 
-		if ( uf::inputs::controller::states::A ) state.jump = true;
-		if ( uf::inputs::controller::states::B ) state.noclipToggle = true;
-		if ( uf::inputs::controller::states::X ) { state.crouch = true; state.walk = true; }
-		if ( uf::inputs::controller::states::Y ) state.use = true;
 		if ( menuPressed ) state.menuToggle = true;
 	}
 

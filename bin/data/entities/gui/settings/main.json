@@ -1,0 +1,75 @@
+// the settings menu (`settings`, Settings in the start and pause menus): `settings` below says each tab's rows, a row a setting (uf::settings) by its name, and scripts/settings.lua makes their controls
+// a row: `name`, `label`, and `choices` (a list of values, or { text, value }) for a dropdown; a setting of true or false is a checkbox, one with a { min, max } (or the row's) a slider; `both` sets the two of a [ x, y ] to it;
+// { preset, label }: one of configs/presets.json's; `keys`: the actions in Controls, each its keys (a click, then the key: Escape leaves it, BackSpace takes its keys off)
+// the settings that are in no tab are at the end of Advanced (by their names); the ones that make the renderer again wait for Apply; Defaults: the tab's back; Escape, Close or its close box shut it (what waits is let go)
+{
+	"name": "Gui: Settings",
+	"type": "Panel",
+	"metadata": {
+		"modal": true,
+		"layer": 2,
+		"settings": {
+			"display": [
+				{ "name": "window.mode", "label": "Window", "choices": [ { "text": "Windowed", "value": "windowed" }, { "text": "Borderless", "value": "borderless" }, { "text": "Fullscreen", "value": "fullscreen" } ] },
+				{ "name": "window.size", "label": "Resolution", "choices": [ [ 1280, 720 ], [ 1600, 900 ], [ 1920, 1080 ], [ 2560, 1440 ], [ 3840, 2160 ] ] },
+				{ "name": "engine.limiters.framerate", "label": "Frame rate limit", "choices": [ { "text": "The display's", "value": "auto" }, 30, 60, 120, 144, 240, { "text": "None", "value": 0 } ] },
+				{ "name": "engine.renderer", "label": "Renderer", "choices": [ { "text": "Vulkan", "value": "vulkan" }, { "text": "OpenGL", "value": "opengl" } ] },
+				{ "name": "engine.ext.vulkan.pipelines.vsync", "label": "Vertical sync" }
+			],
+			"graphics": [
+				{ "preset": "quality", "label": "Quality" },
+				{ "name": "engine.scenes.gi.static", "label": "Global illumination" },
+				{ "name": "engine.scenes.gi.cascades", "label": "Illumination detail" },
+				{ "name": "engine.scenes.gi.screen", "label": "Illumination resolution", "choices": [ { "text": "Full", "value": 1 }, { "text": "Half", "value": 2 }, { "text": "Quarter", "value": 4 } ] },
+				{ "name": "engine.ext.vulkan.framebuffer.msaa", "label": "Antialiasing", "choices": [ { "text": "Off", "value": 1 }, { "text": "2x MSAA", "value": 2 }, { "text": "4x MSAA", "value": 4 }, { "text": "8x MSAA", "value": 8 } ] },
+				{ "name": "engine.ext.vulkan.pipelines.bloom", "label": "Bloom" },
+				{ "name": "engine.ext.vulkan.pipelines.dof", "label": "Depth of field" }
+			],
+			"audio": [
+				{ "name": "engine.audio.mute", "label": "Mute" },
+				{ "name": "engine.audio.volumes.sfx", "label": "Effects" },
+				{ "name": "engine.audio.volumes.bgm", "label": "Music" },
+				{ "name": "engine.audio.volumes.voice", "label": "Voices" }
+			],
+			"controls": [
+				{ "name": "window.mouse.sensitivity", "label": "Mouse sensitivity", "min": 5, "max": 200, "decimals": 0, "both": true }
+			],
+			"keys": [
+				{ "action": "forward", "label": "Forward" }, { "action": "back", "label": "Back" },
+				{ "action": "moveleft", "label": "Left" }, { "action": "moveright", "label": "Right" },
+				{ "action": "jump", "label": "Jump" }, { "action": "duck", "label": "Crouch" },
+				{ "action": "speed", "label": "Run" }, { "action": "walk", "label": "Walk" },
+				{ "action": "use", "label": "Use" }, { "action": "flashlight", "label": "Flashlight" },
+				{ "action": "attack", "label": "Grab / throw" }, { "action": "attack2", "label": "Pull" },
+				{ "action": "spawnmenu", "label": "Spawn menu" }, { "action": "noclip", "label": "Noclip" }
+			],
+			"interface": [
+				{ "name": "engine.gui.scale", "label": "Scale", "choices": [ { "text": "Auto", "value": "auto" }, 0.75, 1, 1.25, 1.5, 2 ] },
+				{ "name": "engine.gui.skin", "label": "Skin", "skins": true }
+			],
+			"advanced": [
+				{ "name": "engine.ext.vulkan.validation.enabled", "label": "Validation layer" },
+				{ "name": "engine.ext.vulkan.timeout", "label": "GPU timeout (seconds, 0: none)" }
+			]
+		},
+		"panel": { "name": "settings", "size": "100%", "ground": [ 0, 0, 0, 0.45 ], "children": [
+			{ "kind": "window", "name": "window", "title": "Settings", "size": [ 720, 540 ], "align": "center", "padding": 8, "children": [
+				{ "kind": "panel", "name": "footer", "dock": "bottom", "height": 34, "margin": [ 0, 8, 0, 0 ], "children": [
+					{ "kind": "button", "name": "defaults", "text": "Defaults", "dock": "left", "width": 96, "margin": [ 0, 0, 8, 0 ], "tooltip": "This tab's settings back to what they ship as" },
+					{ "kind": "button", "name": "close", "text": "Close", "dock": "right", "width": 96 },
+					{ "kind": "button", "name": "apply", "text": "Apply", "dock": "right", "width": 96, "margin": [ 0, 0, 8, 0 ], "enabled": false },
+					{ "kind": "label", "name": "note", "text": "", "dock": "fill", "textColor": [ 0.62, 0.64, 0.7, 1 ] }
+				] },
+				{ "kind": "tabs", "name": "tabs", "dock": "fill", "children": [
+					{ "kind": "panel", "name": "display", "title": "Display", "padding": 12, "scroll": true },
+					{ "kind": "panel", "name": "graphics", "title": "Graphics", "padding": 12, "scroll": true },
+					{ "kind": "panel", "name": "audio", "title": "Audio", "padding": 12, "scroll": true },
+					{ "kind": "panel", "name": "controls", "title": "Controls", "padding": 12, "scroll": true },
+					{ "kind": "panel", "name": "interface", "title": "Interface", "padding": 12, "scroll": true },
+					{ "kind": "panel", "name": "advanced", "title": "Advanced", "padding": 12, "scroll": true }
+				] }
+			] }
+		] }
+	},
+	"assets": [ "./scripts/settings.lua" ]
+}

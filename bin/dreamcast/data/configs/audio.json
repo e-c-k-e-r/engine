@@ -1,0 +1,18 @@
+{
+	"engine": {
+		"audio": {
+			"mute": false,
+			"async update": false,
+			"streams by default": true,
+			"buffers": {
+				"size": 32768,
+				"count": 4
+			},
+			"volumes": {
+				"sfx": 1.0,
+				"bgm": 1.0,
+				"voice": 1.0
+			}
+		}
+	}
+}

@@ -1,0 +1,59 @@
+{
+	"engine": {
+		"graph": {
+			"initial buffer elements": 128,
+			"storage mode": "scene"
+		},
+		"memory pool": {
+			"enabled": true,
+			"subPools": true,
+			"alignment": 16,
+			"override": true,
+			"size": "0 MiB", // "8 MiB", // change later
+			"pools": {
+				"entity": "256 KiB",
+				"userdata": "128 KiB",
+				"component": "512 KiB"
+			}
+		},
+		"render modes": { "gui": true, "deferred": true },
+		"limiters": {
+			"deltaTime": 5,
+			"framerate": 60
+		},
+		"threads": {
+			"workers" : 1,
+			"frame limiter": "auto"
+		},
+		"debug": {
+			"framerate": {
+				"print": true,
+				"every": 2
+			},
+			"garbage collection": {
+				"enabled": true,
+				"mode": 1,
+				"rate": 4,
+				"announce": true
+			},
+			"entity": {
+				"delete children on destroy": false,
+				"delete components on destroy": true
+			},
+			"userdata": {
+				"auto destruct": true,
+				"auto validate": false
+			},
+			"loader": {
+				"assert": "auto",
+				"async": "auto"
+			},
+			"hooks": {
+				"defer lazy calls": true
+			},
+			"scene": {
+				"print task calls": false
+			}
+		}
+	}
+}

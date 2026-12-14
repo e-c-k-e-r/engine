@@ -59,8 +59,8 @@ local function tickFlashlight( transform, axes, inputState )
 		light.transform.orientation = transform.orientation
 	end
 
-	-- Flashlight uses 'F' key (we can keep this manual since it's game-specific, or add it to C++ input state)
-	if timers.flashlight:elapsed() > 0.5 and inputs.key("F") then
+	-- the flashlight: +flashlight (F)
+	if timers.flashlight:elapsed() > 0.5 and inputs.action("flashlight") then
 		timers.flashlight:reset()
 		light.enabled = (light.metadata.power ~= light.power)
 		light.metadata.power = light.enabled and light.power or 0
@@ -69,9 +69,9 @@ local function tickFlashlight( transform, axes, inputState )
 end
 
 local function tickGravGun( transform, axes, inputState )
-	local mouse1 = inputs.key("Mouse1") or inputs.key("L_TRIGGER")
-	local mouse2 = inputs.key("Mouse2") or inputs.key("R_TRIGGER")
-	local mouse3 = inputs.key("Mouse3")
+	local mouse1 = inputs.action("attack")
+	local mouse2 = inputs.action("attack2")
+	local mouse3 = inputs.action("attack3")
 	local wheel = inputs.analog("MouseWheel")
 
 	if heldObject.uid == 0 then

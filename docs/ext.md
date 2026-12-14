@@ -8,7 +8,7 @@ In the past, this compiled to its own DLL, but for the most part it's better to 
 
 ### `ext/main.cpp`
 
-This file handles loading settings from `./data/config.json` and initializes the engine's systems accordingly.
+This file handles loading settings from `./data/configs/` and initializes the engine's systems accordingly.
 
 After everything is initialized, the main scene is requested for loading. From there, the tick and render loops are handled, as well as """garbage collection""" and thread orchestration.
 
