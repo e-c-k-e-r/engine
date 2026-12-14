@@ -13,6 +13,7 @@
 #include <uf/utils/window/payloads.h>
 #include <uf/utils/io/console.h>
 #include <uf/engine/settings/settings.h>
+#include <uf/utils/debug/profile.h>
 
 #include <uf/ext/openvr/openvr.h> // yuck
 #if UF_USE_LUA
@@ -207,6 +208,7 @@ void client::tick() {
 }
 
 void client::render() {
+	UF_PROFILE_ZONE("present"); // (the window's buffers swapped: GLdc sends the frame to the PVR here)
 	client::window->display();
 }
 

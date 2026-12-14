@@ -322,6 +322,7 @@ void ext::opengl::tick(){
 	#endif
 	}
 
+	UF_PROFILE_ZONE("gl record");
 	auto tasks = uf::thread::schedule( settings::invariant::multithreadedRecording );
 	for ( auto& renderMode : renderModes ) { if ( !renderMode || (renderMode->executed && !renderMode->execute) ) continue;
 		if ( ext::opengl::states::rebuild || renderMode->rebuild ) tasks.queue([renderMode]{
@@ -357,8 +358,8 @@ void ext::opengl::render(){
 		ext::opengl::setCurrentRenderMode( renderMode );
 
 		//uf::graph::render();
-		uf::scene::render();
-		renderMode->render();
+		{ UF_PROFILE_ZONE("gl scene render"); uf::scene::render(); }
+		{ UF_PROFILE_ZONE("gl mode render"); renderMode->render(); }
 
 		ext::opengl::setCurrentRenderMode(NULL);
 	}

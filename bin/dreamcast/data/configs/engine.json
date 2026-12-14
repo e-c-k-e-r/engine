@@ -26,6 +26,7 @@
 			"frame limiter": "auto"
 		},
 		"debug": {
+			"profile": { "every": 0 }, // the profiler's zones logged every so many seconds (0: never): 2 to measure
 			"framerate": {
 				"print": true,
 				"every": 2

@@ -532,6 +532,7 @@ namespace pod {
 		float timestep = 1.0f / 60.0f; // timestep for fixed step ticks
 		bool fixedStep = true; // run physics simulation with a fixed delta time (with accumulation), rather than rely on actual engine deltatime
 		uint32_t substeps = 4; // number of substeps per frame tick
+		uint32_t maxSteps = 0; // fixed steps a frame at most (0: as many as the time asks): past it the world runs slower than real time, not a frame slower for each step it caught up
 		float restitutionThreshold = 1.0f;
 		uint32_t reserveCount = 32; // amount of elements to reserve for vectors used in this system, to-do: have it tie to a memory pool allocator
 

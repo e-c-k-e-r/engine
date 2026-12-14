@@ -38,6 +38,7 @@
 			"async": false,
 			"fixed step": true,
 			"substeps": 2,
+			"max steps": 2, // fixed steps a frame at most: a slower frame is slow motion, not a spiral of catching up
 			"flatten transforms": false
 		}
 	}

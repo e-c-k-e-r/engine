@@ -339,6 +339,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 		uf::physics::settings.timestep = configEnginePhysicsJson["timestep"].as(uf::physics::settings.timestep);
 		uf::physics::settings.fixedStep = configEnginePhysicsJson["fixed step"].as(uf::physics::settings.fixedStep);
 		uf::physics::settings.substeps = configEnginePhysicsJson["substeps"].as(uf::physics::settings.substeps);
+		uf::physics::settings.maxSteps = configEnginePhysicsJson["max steps"].as(uf::physics::settings.maxSteps);
 		uf::physics::settings.restitutionThreshold = configEnginePhysicsJson["restitution threshold"].as(uf::physics::settings.restitutionThreshold);
 
 		if ( ext::json::isObject( configEnginePhysicsSolverJson ) ) {
@@ -857,6 +858,19 @@ void UF_API uf::tick() {
 		}
 	}
 	uf::profile::frame();
+	// engine.debug.profile.every: the profiler on from the start, its zones logged and cleared every so many seconds (the Dreamcast has no console to ask with)
+	{
+		static const double every = uf::config["engine"]["debug"]["profile"]["every"].as<double>( 0.0 );
+		static double last = -1.0;
+		if ( every > 0.0 ) {
+			if ( last < 0.0 ) { uf::profile::command( "start" ); last = uf::time::current; }
+			else if ( uf::time::current - last >= every ) {
+				last = uf::time::current;
+				UF_MSG_INFO( "profile (the last {} s):\n{}", every, uf::profile::command( "summary" ) );
+				uf::profile::command( "reset" );
+			}
+		}
+	}
 	/* A demo that is recording or playing: the player and the bodies it moves are where it says before the step */ {
 		UF_PROFILE_ZONE("demo tick");
 		uf::demo::tick();
@@ -984,6 +998,7 @@ void UF_API uf::render() {
 #endif
 	/* Render scene */ {
 	//	uf::renderer::tick();
+		UF_PROFILE_ZONE("render");
 		uf::renderer::render();
 	}
 }

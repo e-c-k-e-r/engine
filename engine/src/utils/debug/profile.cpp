@@ -25,7 +25,11 @@ namespace {
 	struct Event { const char* name; uint64_t start, end; };
 
 	struct Buffer {
+	#if UF_ENV_DREAMCAST
+		static constexpr size_t capacity = 1 << 13; // (a thread's ring: 24 bytes an event, of 16 MB)
+	#else
 		static constexpr size_t capacity = 1 << 14;
+	#endif
 		std::mutex mutex;
 		std::vector<Event> events = std::vector<Event>( capacity );
 		// allocations by the innermost zone, keyed by name pointer (open addressing, the hook can't allocate)
@@ -34,7 +38,11 @@ namespace {
 		AllocationRow allocations[allocationSlots];
 		// call stacks of one in every `sampleEvery` allocations, by hash
 		struct SiteRow { std::atomic<uint64_t> hash{ 0 }; std::atomic<uint64_t> samples{ 0 }, bytes{ 0 }; void* frames[16] = {}; const char* zone = nullptr; };
+	#if UF_ENV_DREAMCAST
+		static constexpr size_t siteSlots = 1; // (no backtraces there)
+	#else
 		static constexpr size_t siteSlots = 512;
+	#endif
 		static constexpr uint32_t sampleEvery = 64;
 		SiteRow sites[siteSlots];
 		uint32_t sampleCounter = 0;

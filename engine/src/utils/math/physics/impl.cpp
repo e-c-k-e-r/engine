@@ -276,6 +276,8 @@ namespace {
 		float timestep = uf::physics::settings.timestep;
 		world.timeAccumulator += dt;
 		keepEvents = false;
+		// (as many as `maxSteps`: what a slow frame left over is let go, its fraction kept for the interpolation)
+		if ( uf::physics::settings.maxSteps > 0 && world.timeAccumulator >= timestep * ( uf::physics::settings.maxSteps + 1 ) ) world.timeAccumulator = timestep * uf::physics::settings.maxSteps + std::fmod( world.timeAccumulator, timestep );
 		while ( world.timeAccumulator >= timestep ) {
 			UF_PROFILE_ZONE("physics: fixed step");
 			latch( world );

@@ -87,7 +87,12 @@ void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
 	{
 		auto& phyziks = tag["physics"];
 		if ( !ext::json::isObject( phyziks ) ) phyziks = metadataJson["physics"];
-		else metadataJson["physics"] = phyziks;
+		else {
+			// (what process fitted a box to, its mesh's bounds, stays where the tag does not say)
+			ext::json::Value fitted = metadataJson["physics"];
+			metadataJson["physics"] = phyziks;
+			if ( ext::json::isObject( fitted ) ) for ( const char* key : { "center", "extent", "min", "max" } ) if ( fitted.contains( key ) && !phyziks.contains( key ) ) metadataJson["physics"][key] = fitted[key];
+		}
 
 		if ( ext::json::isObject( phyziks ) ) {
 			uf::stl::string type = phyziks["type"].as<uf::stl::string>();
