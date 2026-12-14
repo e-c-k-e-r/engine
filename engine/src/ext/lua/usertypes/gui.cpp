@@ -76,19 +76,32 @@ namespace binds {
 	uf::stl::string toString( const Handle& h ) { auto* p = of( h ); return p ? FMT_FORMAT( "{} {} ({})", p->kind, p->name, p->id ) : uf::stl::string( "a panel that is gone" ); }
 }
 
-UF_LUA_REGISTER_USERTYPE(uf::gui::PanelHandle,
-	UF_LUA_REGISTER_USERTYPE_DEFINE( valid, UF_LUA_C_FUN(::binds::valid) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( name, UF_LUA_C_FUN(::binds::name) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( kind, UF_LUA_C_FUN(::binds::kind) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( get, UF_LUA_C_FUN(::binds::get) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( set, UF_LUA_C_FUN(::binds::set) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( find, UF_LUA_C_FUN(::binds::find) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( parent, UF_LUA_C_FUN(::binds::parent) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( children, UF_LUA_C_FUN(::binds::children) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( add, UF_LUA_C_FUN(::binds::add) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( remove, UF_LUA_C_FUN(::binds::remove) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( on, UF_LUA_C_FUN(::binds::on) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( animate, UF_LUA_C_FUN(::binds::animate) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( __tostring, UF_LUA_C_FUN(::binds::toString) )
-)
+UF_LUA_REGISTER_COMPONENT(uf::gui::PanelHandle)
+UF_LUA_NATIVE_DEFINE( uf::gui, PanelHandle )
+
+// bound by the Lua C API (native.h), as Sol had it: no constructor but Sol's default `new`
+namespace {
+	using namespace ext::lua::native;
+	static uf::StaticInitialization nativePanel( []{
+		ext::lua::onInitialization( []{
+			Class<uf::gui::PanelHandle>( ext::lua::state.lua_state(), "PanelHandle" )
+				.method<&binds::valid>( "valid" )
+				.method<&binds::name>( "name" )
+				.method<&binds::kind>( "kind" )
+				.method<&binds::get>( "get" )
+				.method<&binds::set>( "set" )
+				.method<&binds::find>( "find" )
+				.method<&binds::parent>( "parent" )
+				.method<&binds::children>( "children" )
+				.method<&binds::add>( "add" )
+				.method<&binds::remove>( "remove" )
+				.method<&binds::on>( "on" )
+				.method<&binds::animate>( "animate" )
+				.method<&make<uf::gui::PanelHandle>>( "new" )
+				.meta( "__tostring", &bind<&binds::toString> )
+				.global( "PanelHandle" )
+				.done();
+		} );
+	} );
+}
 #endif

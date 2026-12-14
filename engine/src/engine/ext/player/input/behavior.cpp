@@ -151,15 +151,25 @@ void ext::PlayerInputBehavior::Metadata::deserialize( uf::Object& self, uf::Seri
 #undef this
 
 #include <uf/ext/lua/component.h>
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(ext::PlayerInputBehavior::Metadata,
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerInputBehavior::Metadata::control),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerInputBehavior::Metadata::menu),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerInputBehavior::Metadata::movement),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerInputBehavior::Metadata::look),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerInputBehavior::Metadata::jump),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerInputBehavior::Metadata::crouch),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerInputBehavior::Metadata::run),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerInputBehavior::Metadata::walk),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerInputBehavior::Metadata::use),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerInputBehavior::Metadata::magnitude)
-)
+// bound by the Lua C API (native.h), as Sol had it (its hooks only here: nothing else hands this type to Lua); Sol named all
+// four behaviors' metadata "Metadata", one global over the other, so there is no global, only the component
+UF_LUA_NATIVE( ext::PlayerInputBehavior, Metadata )
+UF_LUA_REGISTER_COMPONENT(ext::PlayerInputBehavior::Metadata)
+namespace {
+	static uf::StaticInitialization nativePlayerInputBehaviorMetadata( []{
+		ext::lua::onInitialization( []{
+			ext::lua::native::Class<ext::PlayerInputBehavior::Metadata>( ext::lua::state.lua_state(), "PlayerInputBehavior::Metadata" )
+				.field<&ext::PlayerInputBehavior::Metadata::control>( "control" )
+				.field<&ext::PlayerInputBehavior::Metadata::menu>( "menu" )
+				.field<&ext::PlayerInputBehavior::Metadata::movement>( "movement" )
+				.field<&ext::PlayerInputBehavior::Metadata::look>( "look" )
+				.field<&ext::PlayerInputBehavior::Metadata::jump>( "jump" )
+				.field<&ext::PlayerInputBehavior::Metadata::crouch>( "crouch" )
+				.field<&ext::PlayerInputBehavior::Metadata::run>( "run" )
+				.field<&ext::PlayerInputBehavior::Metadata::walk>( "walk" )
+				.field<&ext::PlayerInputBehavior::Metadata::use>( "use" )
+				.field<&ext::PlayerInputBehavior::Metadata::magnitude>( "magnitude" )
+				.done();
+		} );
+	} );
+}

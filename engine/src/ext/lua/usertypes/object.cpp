@@ -12,8 +12,8 @@ namespace binds {
 		return self.formatHookName(n);
 	}
 
-	sol::object getComponent( uf::Object& self, const uf::stl::string& type ) {
-		if ( type == "Metadata" ) {
+	sol::object getMetadata( uf::Object& self ) {
+		{
 			self.callHook( "object:Serialize.%UID%" );
 			auto& metadata = self.getComponent<uf::Serializer>();
 			if ( !ext::json::isObject( metadata ) ) {
@@ -28,10 +28,6 @@ namespace binds {
 			}
 			UF_MSG_ERROR("Failed to deserialize metadata for {}: {}", self.getName(), self.getUid());
 		}
-		
-		auto it = ext::lua::componentGetters.find(type);
-		if ( it != ext::lua::componentGetters.end() ) return it->second(self);
-		UF_MSG_ERROR("Invalid component of {} requested for {}", type, uf::string::toString(self));
 		return sol::make_object(ext::lua::state, sol::lua_nil);
 	}
 	void wake( uf::Object& self ) {
@@ -187,46 +183,86 @@ namespace binds {
 }
 
 
-UF_LUA_REGISTER_USERTYPE(uf::Object,
-	sol::call_constructor, sol::initializers(
-		[]( uf::Object& self, sol::object arg, sol::optional<bool> init ){
-			if ( arg.is<uf::stl::string>() ) {
-				self.load( arg.as<uf::stl::string>() );
-			} else if ( arg.is<sol::table>() ) {
-				auto encoded = ext::lua::encode( arg.as<sol::table>() );
-				if ( encoded ) {
-					uf::Serializer json = encoded.value();
-					self.load(json);
-				}
-			}
-			if ( init.value_or(true) ) self.initialize();
+UF_LUA_REGISTER_COMPONENT(uf::Object)
+UF_LUA_NATIVE_REFERENCES_DEFINE( uf, Entity ) // (uf::Object)
+
+// bound by the Lua C API (native.h), as Sol had it
+namespace {
+	using namespace ext::lua::native;
+	// getComponent( name ): the name's getter from a table keyed by Lua's own (interned) string, upvalue 1, filled from
+	// componentGetters on a name's first use: no string made, no hash of it, no registry reference (Sol's way cost ~55 us
+	// a call on the Dreamcast); "Metadata" is the entity's JSON as a table
+	int getComponent( lua_State* L ) {
+		uf::Object& self = check<uf::Object>( L, 1 );
+		size_t length = 0; const char* name = luaL_checklstring( L, 2, &length );
+		lua_pushvalue( L, 2 );
+		lua_rawget( L, lua_upvalueindex( 1 ) );
+		if ( lua_type( L, -1 ) == LUA_TLIGHTUSERDATA ) {
+			auto* get = static_cast<ext::lua::GetComponent*>( lua_touserdata( L, -1 ) );
+			lua_pop( L, 1 );
+			(*get)( L, self );
+			return 1;
 		}
-	),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( uid, UF_LUA_C_FUN(::binds::getUid) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( name, UF_LUA_C_FUN(::binds::getName) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( formatHookName, UF_LUA_C_FUN(::binds::formatHookName) ), 
-	//UF_LUA_REGISTER_USERTYPE_DEFINE( getComponent, UF_LUA_C_FUN(::binds::getComponentFromEnum) ),
-	//UF_LUA_REGISTER_USERTYPE_DEFINE( getComponent, UF_LUA_C_FUN(::binds::getComponentFromString) ),
-	//UF_LUA_REGISTER_USERTYPE_DEFINE( setComponent, UF_LUA_C_FUN(::binds::setComponent) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getComponent, UF_LUA_C_FUN(::binds::getComponent) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( panel, UF_LUA_C_FUN(::binds::panel) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( bind, UF_LUA_C_FUN(::binds::bind) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( wake, UF_LUA_C_FUN(::binds::wake) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( findByUid, UF_LUA_C_FUN(::binds::findByUid) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( findByName, UF_LUA_C_FUN(::binds::findByName) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( globalFindByUid, UF_LUA_C_FUN(::binds::globalFindByUid) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( globalFindByName, UF_LUA_C_FUN(::binds::globalFindByName) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( createChild, UF_LUA_C_FUN(::binds::createChild) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( addChild, UF_LUA_C_FUN(::binds::addChild) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( removeChild, UF_LUA_C_FUN(::binds::removeChild) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( loadChild, UF_LUA_C_FUN(::binds::loadChild) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getChildren, UF_LUA_C_FUN(::binds::getChildren) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getParent, UF_LUA_C_FUN(::binds::getParent) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( addHook, UF_LUA_C_FUN(::binds::addHook) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( callHook, UF_LUA_C_FUN(::binds::callHook) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( lazyCallHook, UF_LUA_C_FUN(::binds::lazyCallHook) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( queueHook, UF_LUA_C_FUN(::binds::queueHook) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( __tostring, UF_LUA_C_FUN(::binds::toString) )
-)
+		lua_pop( L, 1 );
+		const uf::stl::string type( name, length );
+		if ( type == "Metadata" ) return sol::stack::push( L, binds::getMetadata( self ) );
+		auto it = ext::lua::componentGetters.find( type );
+		if ( it == ext::lua::componentGetters.end() ) {
+			UF_MSG_ERROR("Invalid component of {} requested for {}", type, uf::string::toString(self));
+			lua_pushnil( L );
+			return 1;
+		}
+		lua_pushvalue( L, 2 ); lua_pushlightuserdata( L, &it->second ); lua_rawset( L, lua_upvalueindex( 1 ) ); // (a node's place: it stays)
+		it->second( L, self );
+		return 1;
+	}
+	// Object( a file or a table, init ): made in the userdata (Lua's to collect), as Sol's initializer did; nothing given is an error, as it was
+	int construct( lua_State* L ) {
+		if ( lua_isnone( L, 2 ) ) return luaL_error( L, "Object( file or table, init ) takes at least one argument" );
+		uf::Object& self = *push<uf::Object>( L );
+		sol::object arg = sol::stack::get<sol::object>( L, 2 );
+		auto init = sol::stack::get<sol::optional<bool>>( L, 3 );
+		if ( arg.is<uf::stl::string>() ) {
+			self.load( arg.as<uf::stl::string>() );
+		} else if ( arg.is<sol::table>() ) {
+			auto encoded = ext::lua::encode( arg.as<sol::table>() );
+			if ( encoded ) {
+				uf::Serializer json = encoded.value();
+				self.load( json );
+			}
+		}
+		if ( init.value_or( true ) ) self.initialize();
+		return 1;
+	}
+	static uf::StaticInitialization nativeObject( []{
+		ext::lua::onInitialization( []{
+			Class<uf::Object>( ext::lua::state.lua_state(), "Object" )
+				.method<&binds::getUid>( "uid" )
+				.method<&binds::getName>( "name" )
+				.method<&binds::formatHookName>( "formatHookName" )
+				.closure( "getComponent", &getComponent, ( lua_newtable( ext::lua::state.lua_state() ), 1 ) ) // (its one upvalue: a new table, the cache)
+				.method<&binds::panel>( "panel" )
+				.method<&binds::bind>( "bind" )
+				.method<&binds::wake>( "wake" )
+				.method<&binds::findByUid>( "findByUid" )
+				.method<&binds::findByName>( "findByName" )
+				.method<&binds::globalFindByUid>( "globalFindByUid" )
+				.method<&binds::globalFindByName>( "globalFindByName" )
+				.method<&binds::createChild>( "createChild" )
+				.method<&binds::addChild>( "addChild" )
+				.method<&binds::removeChild>( "removeChild" )
+				.method<&binds::loadChild>( "loadChild" )
+				.method<&binds::getChildren>( "getChildren" )
+				.method<&binds::getParent>( "getParent" )
+				.method<&binds::addHook>( "addHook" )
+				.method<&binds::callHook>( "callHook" )
+				.method<&binds::lazyCallHook>( "lazyCallHook" )
+				.method<&binds::queueHook>( "queueHook" )
+				.meta( "__tostring", &bind<&binds::toString> )
+				.global( "Object", &construct )
+				.done();
+		} );
+	} );
+}
 
 #endif

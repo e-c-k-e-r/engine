@@ -7,7 +7,11 @@
 	#define SOL_LUAJIT 1
 #endif
 
-#define SOL_NO_EXCEPTIONS 1
+// only where C++ exceptions are off: LuaJIT raises a Lua error as a C++ exception, and with this Sol's trampolines are
+// noexcept, so any error in a Sol-bound call (under pcall too) was std::terminate on the PC (the Dreamcast's Lua longjmps)
+#if !defined(__cpp_exceptions) || UF_ENV_DREAMCAST
+	#define SOL_NO_EXCEPTIONS 1
+#endif
 
 #if UF_ENV_DREAMCAST
 	#define SOL_NO_THREAD_LOCAL 1
@@ -72,6 +76,46 @@ namespace ext {
 }
 
 #include "lua.inl"
+
+// the types bound by the Lua C API (native.h), declared to Sol for every file
+#include "native.h"
+#include <uf/utils/math/vector.h>
+#include <uf/utils/math/quaternion.h>
+#include <uf/utils/math/matrix.h>
+#include <uf/utils/math/transform.h>
+UF_LUA_NATIVE( pod, Vector3f )
+UF_LUA_NATIVE( pod, Vector4f ) // (pod::Quaternion<> is this type too)
+UF_LUA_NATIVE( pod, Matrix4f )
+UF_LUA_NATIVE( pod, Axes )
+UF_LUA_NATIVE( pod, Transform<> )
+#include <uf/utils/math/physics.h>
+UF_LUA_NATIVE( pod, AABB )
+UF_LUA_NATIVE( pod, OBB )
+UF_LUA_NATIVE( pod, Sphere )
+UF_LUA_NATIVE( pod, Capsule )
+UF_LUA_NATIVE( pod, Plane )
+UF_LUA_NATIVE( pod, Ray )
+UF_LUA_NATIVE( pod, Collider )
+UF_LUA_NATIVE( pod, CollisionEvent )
+UF_LUA_NATIVE( pod, Constraint )
+UF_LUA_NATIVE( pod, PhysicsBody )
+#include <uf/utils/time/time.h>
+#include <uf/utils/camera/camera.h>
+#include <uf/utils/mesh/mesh.h>
+UF_LUA_NATIVE( uf, Timer<> )
+UF_LUA_NATIVE( uf, Camera )
+UF_LUA_NATIVE( uf, Mesh )
+UF_LUA_NATIVE( uf, Mesh::View )
+UF_LUA_NATIVE( pod, DrawCommand )
+UF_LUA_NATIVE( pod, Instance )
+UF_LUA_NATIVE( pod, Primitive )
+namespace pod { struct Graph; struct Material; }
+UF_LUA_NATIVE_DECLARE( pod, Graph ) // (defined in usertypes/graph.cpp)
+UF_LUA_NATIVE_DECLARE( pod, Material )
+namespace uf { namespace gui { struct PanelHandle; } }
+UF_LUA_NATIVE_DECLARE( uf::gui, PanelHandle ) // (defined in usertypes/gui.cpp)
+namespace uf { class Entity; } // (uf::Object is this type)
+UF_LUA_NATIVE_REFERENCES( uf, Entity ) // (defined in usertypes/object.cpp: object.h includes this header)
 #else
 
 #define UF_LUA_REGISTER_USERTYPE_MEMBER(...)

@@ -1,3 +1,4 @@
+#include <uf/utils/debug/profile.h>
 #include <uf/ext/lua/lua.h>
 
 #if UF_USE_LUA
@@ -332,6 +333,7 @@ namespace binds {
 		double current(){ return uf::physics::time::current; };
 		double previous(){ return uf::physics::time::previous; };
 		double delta(){ return uf::physics::time::delta; };
+		double clock(){ return uf::profile::now() * 1.0e-9; } // (a steady clock in seconds, to time a script's work)
 	}
 	namespace physics {
 		pod::PhysicsBody& create( uf::Object& object, sol::optional<float> mass, sol::optional<pod::Vector3f> center ) {
@@ -452,106 +454,107 @@ void ext::lua::initialize() {
 	{
 
 		auto hooks = state["hooks"].get_or_create<sol::table>();
-		hooks.set("add", UF_LUA_C_FUN(::binds::hook::add));
-		hooks.set("call", UF_LUA_C_FUN(::binds::hook::call));
+		ext::lua::native::set<&::binds::hook::add>( hooks, "add" );
+		ext::lua::native::set<&::binds::hook::call>( hooks, "call" );
 	}
 	// `entities` table
 	{
 		auto entities = state["entities"].get_or_create<sol::table>();
-		entities.set("get", UF_LUA_C_FUN(::binds::entities::get));
-		entities.set("create", UF_LUA_C_FUN(::binds::entities::create));
-		entities.set("currentScene", UF_LUA_C_FUN(::binds::entities::currentScene));
-		entities.set("controller", UF_LUA_C_FUN(::binds::entities::controller));
-		entities.set("destroy", UF_LUA_C_FUN(::binds::entities::destroy));
-		entities.set("all", UF_LUA_C_FUN(::binds::entities::all));
+		ext::lua::native::set<&::binds::entities::get>( entities, "get" );
+		ext::lua::native::set<&::binds::entities::create>( entities, "create" );
+		ext::lua::native::set<&::binds::entities::currentScene>( entities, "currentScene" );
+		ext::lua::native::set<&::binds::entities::controller>( entities, "controller" );
+		ext::lua::native::set<&::binds::entities::destroy>( entities, "destroy" );
+		ext::lua::native::set<&::binds::entities::all>( entities, "all" );
 	}
 	// `string` table
 	{
 		auto string = state["string"].get_or_create<sol::table>();
-		string.set("extension", UF_LUA_C_FUN(::binds::string::extension));
-		string.set("resolveURI", UF_LUA_C_FUN(::binds::string::resolveURI));
-		string.set("si", UF_LUA_C_FUN(::binds::string::si));
+		ext::lua::native::set<&::binds::string::extension>( string, "extension" );
+		ext::lua::native::set<&::binds::string::resolveURI>( string, "resolveURI" );
+		ext::lua::native::set<&::binds::string::si>( string, "si" );
 		
-	//	string.set("match", UF_LUA_C_FUN(uf::string::match));
-		string.set("matched", UF_LUA_C_FUN(uf::string::matched));
+	//	ext::lua::native::set<&uf::string::match>( string, "match" );
+		ext::lua::native::set<&uf::string::matched>( string, "matched" );
 	}
 	// `lightmaps` table: brightness of the lights that change a map's lightmaps (source light styles, dark's animated lights by object number), 1 as baked, 0 off
 	{
 		auto lightmaps = state["lightmaps"].get_or_create<sol::table>();
-		lightmaps.set("setLevel", UF_LUA_C_FUN(::binds::lightmaps::setLevel));
-		lightmaps.set("getLevel", UF_LUA_C_FUN(::binds::lightmaps::getLevel));
+		ext::lua::native::set<&::binds::lightmaps::setLevel>( lightmaps, "setLevel" );
+		ext::lua::native::set<&::binds::lightmaps::getLevel>( lightmaps, "getLevel" );
 	}
 	// `ambient` table
 	{
 		auto ambient = state["ambient"].get_or_create<sol::table>();
-		ambient.set("at", UF_LUA_C_FUN(::binds::ambient::at));
+		ext::lua::native::set<&::binds::ambient::at>( ambient, "at" );
 	}
 	// `io` table
 	{
 		auto io = state["io"].get_or_create<sol::table>();
-		io.set("print", UF_LUA_C_FUN(::binds::io::print));
-		io.set("read", UF_LUA_C_FUN(::binds::io::read));
-		io.set("exists", UF_LUA_C_FUN(::binds::io::exists));
-		io.set("list", UF_LUA_C_FUN(::binds::io::list));
-		io.set("icon", UF_LUA_C_FUN(::binds::io::icon));
+		ext::lua::native::set<&::binds::io::print>( io, "print" );
+		ext::lua::native::set<&::binds::io::read>( io, "read" );
+		ext::lua::native::set<&::binds::io::exists>( io, "exists" );
+		ext::lua::native::set<&::binds::io::list>( io, "list" );
+		ext::lua::native::set<&::binds::io::icon>( io, "icon" );
 	}
 	// `math` table
 	{
 		auto math = state["math"].get_or_create<sol::table>();
-		math.set("clamp", UF_LUA_C_FUN(::binds::math::clamp));
+		ext::lua::native::set<&::binds::math::clamp>( math, "clamp" );
 	}
 	// `time` table
 	{
 		auto time = state["time"].get_or_create<sol::table>();
-		time.set("current", UF_LUA_C_FUN(::binds::time::current));
-		time.set("previous", UF_LUA_C_FUN(::binds::time::previous));
-		time.set("delta", UF_LUA_C_FUN(::binds::time::delta));
+		ext::lua::native::set<&::binds::time::current>( time, "current" );
+		ext::lua::native::set<&::binds::time::previous>( time, "previous" );
+		ext::lua::native::set<&::binds::time::delta>( time, "delta" );
+		ext::lua::native::set<&::binds::time::clock>( time, "clock" );
 	}
 	// `physics` table
 	{
 		auto physics = state["physics"].get_or_create<sol::table>();
-		physics.set("create", UF_LUA_C_FUN(::binds::physics::create));
+		ext::lua::native::set<&::binds::physics::create>( physics, "create" );
 	}
 	// `json` table
 	{
 		auto json = state["json"].get_or_create<sol::table>();
-		json.set("pretty", UF_LUA_C_FUN(::binds::json::pretty));
-		json.set("readFromFile", UF_LUA_C_FUN(::binds::json::readFromFile));
-		json.set("writeToFile", UF_LUA_C_FUN(::binds::json::writeToFile));
+		ext::lua::native::set<&::binds::json::pretty>( json, "pretty" );
+		ext::lua::native::set<&::binds::json::readFromFile>( json, "readFromFile" );
+		ext::lua::native::set<&::binds::json::writeToFile>( json, "writeToFile" );
 	}
 	// `window` table
 	{
 		auto window = state["window"].get_or_create<sol::table>();
-		window.set("keyPressed", UF_LUA_C_FUN(uf::Window::isKeyPressed));
+		ext::lua::native::set<&uf::Window::isKeyPressed>( window, "keyPressed" );
 	}
 	// the binds: an action held, the key that went down this frame, and the keys kept from what else reads them (a menu waiting for a key to bind)
 	{
 		auto inputs = state["inputs"].get_or_create<sol::table>();
-		inputs.set("action", UF_LUA_C_FUN(::binds::inputs::action));
-		inputs.set("pressed", UF_LUA_C_FUN(uf::inputs::pressed));
-		inputs.set("listen", UF_LUA_C_FUN(::binds::inputs::listen));
+		ext::lua::native::set<&::binds::inputs::action>( inputs, "action" );
+		ext::lua::native::set<&uf::inputs::pressed>( inputs, "pressed" );
+		ext::lua::native::set<&::binds::inputs::listen>( inputs, "listen" );
 	}
 	// `settings` table
 	{
 		auto settings = state["settings"].get_or_create<sol::table>();
-		settings.set("declared", UF_LUA_C_FUN(::binds::settings::declared));
-		settings.set("get", UF_LUA_C_FUN(::binds::settings::get));
-		settings.set("fallback", UF_LUA_C_FUN(::binds::settings::fallback));
-		settings.set("set", UF_LUA_C_FUN(::binds::settings::set));
-		settings.set("reset", UF_LUA_C_FUN(::binds::settings::reset));
-		settings.set("changed", UF_LUA_C_FUN(::binds::settings::changed));
+		ext::lua::native::set<&::binds::settings::declared>( settings, "declared" );
+		ext::lua::native::set<&::binds::settings::get>( settings, "get" );
+		ext::lua::native::set<&::binds::settings::fallback>( settings, "fallback" );
+		ext::lua::native::set<&::binds::settings::set>( settings, "set" );
+		ext::lua::native::set<&::binds::settings::reset>( settings, "reset" );
+		ext::lua::native::set<&::binds::settings::changed>( settings, "changed" );
 	}
 	// `os` table
 	{
 		auto os = state["os"].get_or_create<sol::table>();
-		os.set("arch", UF_LUA_C_FUN(::binds::os::arch));
+		ext::lua::native::set<&::binds::os::arch>( os, "arch" );
 	}
 	// `inputs` table
 	{
 		auto inputs = state["inputs"].get_or_create<sol::table>();
-		inputs.set("key", UF_LUA_C_FUN(uf::inputs::key));
-		inputs.set("analog", UF_LUA_C_FUN(uf::inputs::analog));
-		inputs.set("analog2", UF_LUA_C_FUN(uf::inputs::analog2));
+		ext::lua::native::set<&uf::inputs::key>( inputs, "key" );
+		ext::lua::native::set<&uf::inputs::analog>( inputs, "analog" );
+		ext::lua::native::set<&uf::inputs::analog2>( inputs, "analog2" );
 	}
 	run(main);
 }

@@ -10,6 +10,9 @@ namespace {
 
 namespace binds {
 	namespace v3f {
+		pod::Vector3f zero() { return {}; }
+		pod::Vector3f copy( const pod::Vector3f& v ) { return v; }
+		pod::Vector3f xyz( float x, float y, float z ) { return uf::vector::create( x, y, z ); }
 		float index( const pod::Vector3f& self, size_t index ) {
 			return self[index];
 		}
@@ -60,6 +63,9 @@ namespace binds {
 		}
 	}
 	namespace v4f {
+		pod::Vector4f zero() { return {}; }
+		pod::Vector4f copy( const pod::Vector4f& v ) { return v; }
+		pod::Vector4f xyzw( float x, float y, float z, float w ) { return uf::vector::create( x, y, z, w ); }
 		float index( const pod::Vector4f& self, size_t index ) {
 			return self[index];
 		}
@@ -105,75 +111,8 @@ namespace binds {
 	}
 }
 
-#include <uf/ext/lua/component.h>
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::Vector3f,
-	sol::call_constructor, sol::initializers( 
-		[]( pod::Vector3f& self ) {
-			return self = pod::Vector3f{};
-		},
-		[]( pod::Vector3f& self, const pod::Vector3f& copy ) {
-			return self = copy;
-		},
-		[]( pod::Vector3f& self, float x, float y, float z ) {
-			return self = uf::vector::create(x, y, z);
-		}
-	),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Vector3f::x),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Vector3f::y),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Vector3f::z),
-	
-	UF_LUA_REGISTER_USERTYPE_DEFINE( v, UF_LUA_C_FUN( ::binds::v3f::index )),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( distance, UF_LUA_C_FUN( ::binds::v3f::distance )),
-	sol::meta_function::addition, UF_LUA_C_FUN( ::binds::v3f::add ),
-	sol::meta_function::subtraction, UF_LUA_C_FUN( ::binds::v3f::sub ),
-	sol::meta_function::multiplication, UF_LUA_C_FUN( ::binds::v3f::mul ),
-	sol::meta_function::multiplication, UF_LUA_C_FUN( ::binds::v3f::mulS ),
-	sol::meta_function::division, UF_LUA_C_FUN( ::binds::v3f::div ),
-	sol::meta_function::division, UF_LUA_C_FUN( ::binds::v3f::divS ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( lerp, UF_LUA_C_FUN(::binds::v3f::lerp) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( normalize, UF_LUA_C_FUN(::binds::v3f::normalize) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( cross, UF_LUA_C_FUN(::binds::v3f::cross) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( signedAngle, UF_LUA_C_FUN(::binds::v3f::signedAngle) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( magnitude, UF_LUA_C_FUN(::binds::v3f::magnitude) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( norm, UF_LUA_C_FUN(::binds::v3f::norm) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( dot, UF_LUA_C_FUN(::binds::v3f::dot) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( __tostring, UF_LUA_C_FUN(::binds::v3f::toString) )
-)
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::Vector4f,
-	sol::call_constructor, sol::initializers( 
-		[]( pod::Vector4f& self ) {
-			return self = pod::Vector4f{};
-		},
-		[]( pod::Vector4f& self, const pod::Vector4f& copy ) {
-			return self = copy;
-		},
-		[]( pod::Vector4f& self, float x, float y, float z, float w ) {
-			return self = uf::vector::create(x, y, z, w);
-		}
-	),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Vector4f::x),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Vector4f::y),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Vector4f::z),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Vector4f::w),
-
-	UF_LUA_REGISTER_USERTYPE_DEFINE( v, UF_LUA_C_FUN( ::binds::v4f::index )),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( distance, UF_LUA_C_FUN( ::binds::v4f::distance )),
-	sol::meta_function::addition, UF_LUA_C_FUN( ::binds::v4f::add ),
-	sol::meta_function::subtraction, UF_LUA_C_FUN( ::binds::v4f::sub ),
-	sol::meta_function::multiplication, UF_LUA_C_FUN( ::binds::v4f::mul ),
-	sol::meta_function::multiplication, UF_LUA_C_FUN( ::binds::v4f::mulS ),
-	sol::meta_function::division, UF_LUA_C_FUN( ::binds::v4f::div ),
-	sol::meta_function::division, UF_LUA_C_FUN( ::binds::v4f::divS ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( lerp, UF_LUA_C_FUN(::binds::v4f::lerp) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( normalize, UF_LUA_C_FUN(::binds::v4f::normalize) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( magnitude, UF_LUA_C_FUN(::binds::v4f::magnitude) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( norm, UF_LUA_C_FUN(::binds::v4f::norm) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( dot, UF_LUA_C_FUN(::binds::v4f::dot) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( __tostring, UF_LUA_C_FUN(::binds::v4f::toString) )
-)
-
-// need to handle quaternions here because it may get initialized after the above on systems where static initialization order is undefined (Linux)
 namespace binds {
+	::Quaternion identity() { return { 0, 0, 0, 1 }; }
 	float index( const ::Quaternion& self, size_t index ) {
 		return self[index];
 	}
@@ -191,7 +130,7 @@ namespace binds {
 			return uf::quaternion::axisAngle( arg.as<pod::Vector3f>(), angle );
 		} else if ( arg.is<sol::table>() ) {
 			sol::table table = arg.as<sol::table>();
-			return uf::quaternion::axisAngle( pod::Vector3f{ (float) table[0], table[1], table[2] }, angle );
+			return uf::quaternion::axisAngle( pod::Vector3f{ (float) table[1], table[2], table[3] }, angle ); // (a Lua list is from 1)
 		}
 		return ::Quaternion{};
 	}
@@ -226,39 +165,68 @@ namespace binds {
 		return uf::string::toString( self );
 	}
 }
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(::Quaternion,
-	sol::call_constructor, sol::initializers( 
-		[]( ::Quaternion& self ) {
-			return self = {0,0,0,1};
-		},
-		[]( ::Quaternion& self, const ::Quaternion& copy ) {
-			return self = copy;
-		},
-		[]( ::Quaternion& self, float x, float y, float z, float w ) {
-			return self = uf::vector::create(x, y, z, w);
-		}
-	),
 
-	UF_LUA_REGISTER_USERTYPE_MEMBER(::Quaternion::x),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(::Quaternion::y),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(::Quaternion::z),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(::Quaternion::w),
+#include <uf/ext/lua/component.h>
+UF_LUA_REGISTER_COMPONENT(pod::Vector3f)
+UF_LUA_REGISTER_COMPONENT(pod::Vector4f)
+UF_LUA_REGISTER_COMPONENT(::Quaternion)
 
-	UF_LUA_REGISTER_USERTYPE_DEFINE( v, UF_LUA_C_FUN(::binds::index) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( lookAt, UF_LUA_C_FUN(::binds::lookAt) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( normalize, UF_LUA_C_FUN(::binds::normalize) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( multiply, UF_LUA_C_FUN(::binds::multiply) ),
-	sol::meta_function::multiplication, UF_LUA_C_FUN(::binds::multiply),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( axisAngle, UF_LUA_C_FUN(::binds::axisAngle) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( rotate, UF_LUA_C_FUN( ::binds::rotate ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( euler, UF_LUA_C_FUN( ::binds::euler ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( conjugate, UF_LUA_C_FUN( ::binds::conjugate ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( inverse, UF_LUA_C_FUN( ::binds::inverse ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( pitch, UF_LUA_C_FUN( ::binds::pitch ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( yaw, UF_LUA_C_FUN( ::binds::yaw ) ), 
-	UF_LUA_REGISTER_USERTYPE_DEFINE( roll, UF_LUA_C_FUN( ::binds::roll ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( slerp, UF_LUA_C_FUN( ::binds::slerp ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( matrix, UF_LUA_C_FUN( ::binds::matrix ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( __tostring, UF_LUA_C_FUN( ::binds::__tostring ) )
-)
+// bound by the Lua C API (native.h), as Sol had them
+namespace {
+	using namespace ext::lua::native;
+	static uf::StaticInitialization nativeVectors( []{
+		ext::lua::onInitialization( []{
+			lua_State* L = ext::lua::state.lua_state();
+			Class<pod::Vector3f>( L, "Vector3f" )
+				.field<&pod::Vector3f::x>( "x" ).field<&pod::Vector3f::y>( "y" ).field<&pod::Vector3f::z>( "z" )
+				.method<&binds::v3f::index>( "v" )
+				.method<&binds::v3f::distance>( "distance" )
+				.method<&binds::v3f::lerp>( "lerp" )
+				.method<&binds::v3f::normalize>( "normalize" )
+				.method<&binds::v3f::cross>( "cross" )
+				.method<&binds::v3f::signedAngle>( "signedAngle" )
+				.method<&binds::v3f::magnitude>( "magnitude" )
+				.method<&binds::v3f::norm>( "norm" )
+				.method<&binds::v3f::dot>( "dot" )
+				.meta( "__add", &bind<&binds::v3f::add> )
+				.meta( "__sub", &bind<&binds::v3f::sub> )
+				.meta( "__mul", &overload<&binds::v3f::mul, &binds::v3f::mulS> ) // (Sol kept only the second of the two: v * v never worked)
+				.meta( "__div", &overload<&binds::v3f::div, &binds::v3f::divS> )
+				.meta( "__tostring", &bind<&binds::v3f::toString> )
+				.global( "Vector3f", &construct<&binds::v3f::zero, &binds::v3f::copy, &binds::v3f::xyz> )
+				.done();
+			// Vector4f and Quaternion are one C++ type, so one metatable: under Sol the later (Quaternion) won, and a Vector4f
+			// had only the quaternion's methods; here it has both (* is the quaternion product, or a scale)
+			Class<pod::Vector4f>( L, "Quaternion" )
+				.field<&pod::Vector4f::x>( "x" ).field<&pod::Vector4f::y>( "y" ).field<&pod::Vector4f::z>( "z" ).field<&pod::Vector4f::w>( "w" )
+				.method<&binds::index>( "v" )
+				.method<&binds::lookAt>( "lookAt" )
+				.method<&binds::normalize>( "normalize" )
+				.method<&binds::multiply>( "multiply" )
+				.method<&binds::axisAngle>( "axisAngle" )
+				.method<&binds::rotate>( "rotate" )
+				.method<&binds::euler>( "euler" )
+				.method<&binds::conjugate>( "conjugate" )
+				.method<&binds::inverse>( "inverse" )
+				.method<&binds::pitch>( "pitch" )
+				.method<&binds::yaw>( "yaw" )
+				.method<&binds::roll>( "roll" )
+				.method<&binds::slerp>( "slerp" )
+				.method<&binds::matrix>( "matrix" )
+				.method<&binds::v4f::distance>( "distance" )
+				.method<&binds::v4f::lerp>( "lerp" )
+				.method<&binds::v4f::magnitude>( "magnitude" )
+				.method<&binds::v4f::norm>( "norm" )
+				.method<&binds::v4f::dot>( "dot" )
+				.meta( "__add", &bind<&binds::v4f::add> )
+				.meta( "__sub", &bind<&binds::v4f::sub> )
+				.meta( "__mul", &overload<&binds::multiply, &binds::v4f::mulS> )
+				.meta( "__div", &overload<&binds::v4f::div, &binds::v4f::divS> )
+				.meta( "__tostring", &bind<&binds::__tostring> )
+				.global( "Quaternion", &construct<&binds::identity, &binds::v4f::copy, &binds::v4f::xyzw> )
+				.global( "Vector4f", &construct<&binds::v4f::zero, &binds::v4f::copy, &binds::v4f::xyzw> )
+				.done();
+		} );
+	} );
+}
 #endif

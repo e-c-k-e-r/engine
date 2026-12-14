@@ -10,13 +10,13 @@
 namespace ext {
 	namespace lua {
 		// component shenanigans
-		using GetComponent = sol::object(*)(uf::Object&);
+		using GetComponent = void(*)( lua_State*, uf::Object& ); // (pushes the component: a reference)
 
 		extern UF_API uf::stl::unordered_map<uf::stl::string, GetComponent> componentGetters;
 		
 		template<typename T>
-		sol::object getComponent( uf::Object& self ) {
-			return sol::make_object(ext::lua::state, std::ref(self.getComponent<T>()));
+		void getComponent( lua_State* L, uf::Object& self ) {
+			ext::lua::native::pushRef<T>( L, &self.getComponent<T>() );
 		}
 	}
 }

@@ -35,56 +35,65 @@ namespace binds {
 }
 
 #include <uf/ext/lua/component.h>
-UF_LUA_REGISTER_USERTYPE(pod::DrawCommand,
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::DrawCommand::indices),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::DrawCommand::instances),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::DrawCommand::indexID),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::DrawCommand::vertexID),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::DrawCommand::instanceID),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::DrawCommand::total)
-)
+UF_LUA_REGISTER_COMPONENT(pod::DrawCommand)
+UF_LUA_REGISTER_COMPONENT(pod::Instance)
+UF_LUA_REGISTER_COMPONENT(pod::Primitive)
+UF_LUA_REGISTER_COMPONENT(pod::Material)
+UF_LUA_REGISTER_COMPONENT(pod::Graph)
+UF_LUA_NATIVE_DEFINE( pod, Graph )
+UF_LUA_NATIVE_DEFINE( pod, Material )
 
-UF_LUA_REGISTER_USERTYPE(pod::Instance,
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Instance::materialID),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Instance::primitiveID),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Instance::objectID)
-)
-
-UF_LUA_REGISTER_USERTYPE(pod::Primitive,
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Primitive::drawCommand),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Primitive::instance)
-)
-
-UF_LUA_REGISTER_USERTYPE(pod::Material,
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::colorBase),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::colorEmissive),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::factorMetallic),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::factorRoughness),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::factorOcclusion),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::factorAlphaCutoff),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::indexAlbedo),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::indexNormal),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::indexEmissive),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::indexOcclusion),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::indexMetallicRoughness),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::modeCull),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::modeAlpha),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::factorTransmission),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::factorIor),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::factorThickness),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::indexTransmission),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Material::factorAbsorption)
-)
-
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::Graph,
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getMaterialName, UF_LUA_C_FUN( ::binds::getMaterialName ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getMaterial, UF_LUA_C_FUN( ::binds::getMaterial ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getPrimitive, UF_LUA_C_FUN( ::binds::getPrimitive ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getInstance, UF_LUA_C_FUN( ::binds::getInstance ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( ikTarget, UF_LUA_C_FUN( ::binds::ikTarget ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( ikRotation, UF_LUA_C_FUN( ::binds::ikRotation ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( ikRelease, UF_LUA_C_FUN( ::binds::ikRelease ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( ragdollPin, UF_LUA_C_FUN( ::binds::ragdollPin ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( ragdollRelease, UF_LUA_C_FUN( ::binds::ragdollRelease ) )
-)
+// bound by the Lua C API (native.h), as Sol had them: no constructors but Sol's default `new`
+namespace {
+	using namespace ext::lua::native;
+	static uf::StaticInitialization nativeGraph( []{
+		ext::lua::onInitialization( []{
+			lua_State* L = ext::lua::state.lua_state();
+			Class<pod::DrawCommand>( L, "DrawCommand" )
+				.field<&pod::DrawCommand::indices>( "indices" ).field<&pod::DrawCommand::instances>( "instances" )
+				.field<&pod::DrawCommand::indexID>( "indexID" ).field<&pod::DrawCommand::vertexID>( "vertexID" )
+				.field<&pod::DrawCommand::instanceID>( "instanceID" ).field<&pod::DrawCommand::total>( "total" )
+				.method<&make<pod::DrawCommand>>( "new" )
+				.global( "DrawCommand" )
+				.done();
+			Class<pod::Instance>( L, "Instance" )
+				.field<&pod::Instance::materialID>( "materialID" ).field<&pod::Instance::primitiveID>( "primitiveID" ).field<&pod::Instance::objectID>( "objectID" )
+				.method<&make<pod::Instance>>( "new" )
+				.global( "Instance" )
+				.done();
+			Class<pod::Primitive>( L, "Primitive" )
+				.field<&pod::Primitive::drawCommand>( "drawCommand" ).field<&pod::Primitive::instance>( "instance" )
+				.method<&make<pod::Primitive>>( "new" )
+				.global( "Primitive" )
+				.done();
+			Class<pod::Material>( L, "Material" )
+				.field<&pod::Material::colorBase>( "colorBase" ).field<&pod::Material::colorEmissive>( "colorEmissive" )
+				.field<&pod::Material::factorMetallic>( "factorMetallic" ).field<&pod::Material::factorRoughness>( "factorRoughness" )
+				.field<&pod::Material::factorOcclusion>( "factorOcclusion" ).field<&pod::Material::factorAlphaCutoff>( "factorAlphaCutoff" )
+				.field<&pod::Material::indexAlbedo>( "indexAlbedo" ).field<&pod::Material::indexNormal>( "indexNormal" )
+				.field<&pod::Material::indexEmissive>( "indexEmissive" ).field<&pod::Material::indexOcclusion>( "indexOcclusion" )
+				.field<&pod::Material::indexMetallicRoughness>( "indexMetallicRoughness" )
+				.field<&pod::Material::modeCull>( "modeCull" ).field<&pod::Material::modeAlpha>( "modeAlpha" )
+				.field<&pod::Material::factorTransmission>( "factorTransmission" ).field<&pod::Material::factorIor>( "factorIor" )
+				.field<&pod::Material::factorThickness>( "factorThickness" ).field<&pod::Material::indexTransmission>( "indexTransmission" )
+				.field<&pod::Material::factorAbsorption>( "factorAbsorption" )
+				.method<&make<pod::Material>>( "new" )
+				.global( "Material" )
+				.done();
+			Class<pod::Graph>( L, "Graph" )
+				.method<&binds::getMaterialName>( "getMaterialName" )
+				.method<&binds::getMaterial>( "getMaterial" )
+				.method<&binds::getPrimitive>( "getPrimitive" )
+				.method<&binds::getInstance>( "getInstance" )
+				.method<&binds::ikTarget>( "ikTarget" )
+				.method<&binds::ikRotation>( "ikRotation" )
+				.method<&binds::ikRelease>( "ikRelease" )
+				.method<&binds::ragdollPin>( "ragdollPin" )
+				.method<&binds::ragdollRelease>( "ragdollRelease" )
+				.method<&make<pod::Graph>>( "new" )
+				.global( "Graph" )
+				.done();
+		} );
+	} );
+}
 #endif

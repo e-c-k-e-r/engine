@@ -308,14 +308,24 @@ void ext::LightBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer
 
 // yikes
 #include <uf/ext/lua/component.h>
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(ext::LightBehavior::Metadata,
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::color),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::power),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::bias),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::shadows),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::type),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::coneOuter),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::coneInner),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::coneExponent),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::LightBehavior::Metadata::global)
-)
+// bound by the Lua C API (native.h), as Sol had it (its hooks only here: nothing else hands this type to Lua); Sol named all
+// four behaviors' metadata "Metadata", one global over the other, so there is no global, only the component
+UF_LUA_NATIVE( ext::LightBehavior, Metadata )
+UF_LUA_REGISTER_COMPONENT(ext::LightBehavior::Metadata)
+namespace {
+	static uf::StaticInitialization nativeLightBehaviorMetadata( []{
+		ext::lua::onInitialization( []{
+			ext::lua::native::Class<ext::LightBehavior::Metadata>( ext::lua::state.lua_state(), "LightBehavior::Metadata" )
+				.field<&ext::LightBehavior::Metadata::color>( "color" )
+				.field<&ext::LightBehavior::Metadata::power>( "power" )
+				.field<&ext::LightBehavior::Metadata::bias>( "bias" )
+				.field<&ext::LightBehavior::Metadata::shadows>( "shadows" )
+				.field<&ext::LightBehavior::Metadata::type>( "type" )
+				.field<&ext::LightBehavior::Metadata::coneOuter>( "coneOuter" )
+				.field<&ext::LightBehavior::Metadata::coneInner>( "coneInner" )
+				.field<&ext::LightBehavior::Metadata::coneExponent>( "coneExponent" )
+				.field<&ext::LightBehavior::Metadata::global>( "global" )
+				.done();
+		} );
+	} );
+}

@@ -71,41 +71,49 @@ namespace binds {
 	}
 }
 
-#include <uf/ext/lua/component.h>
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::Axes,
-	sol::call_constructor, sol::initializers( 
-		[]( pod::Axes& self ) {
-			return self = {};
-		},
-		[]( pod::Axes& self, const pod::Axes& copy ) {
-			return self = copy;
-		}
-	),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Axes::right),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Axes::up),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Axes::forward)
-)
+namespace binds {
+	pod::Axes axesZero() { return {}; }
+	pod::Axes axesCopy( const pod::Axes& a ) { return a; }
+}
 
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::Transform<>,
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Transform<>::position),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Transform<>::orientation),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Transform<>::scale),
-	
-	UF_LUA_REGISTER_USERTYPE_DEFINE(move, UF_LUA_C_FUN(::binds::move) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(rotate, UF_LUA_C_FUN(::binds::rotate)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(flatten, UF_LUA_C_FUN(::binds::flatten)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(axes, UF_LUA_C_FUN(::binds::axes)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(getReference, UF_LUA_C_FUN(::binds::getReference)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(setReference, UF_LUA_C_FUN(::binds::setReference)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(unreference, UF_LUA_C_FUN(::binds::unreference)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(lookAt, UF_LUA_C_FUN(::binds::lookAt)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(getModel, UF_LUA_C_FUN(::binds::getModel)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(fromMatrix, UF_LUA_C_FUN(::binds::fromMatrix)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(reference, UF_LUA_C_FUN(::binds::reference)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(interpolate, UF_LUA_C_FUN(::binds::interpolate)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(inverse, UF_LUA_C_FUN(::binds::inverse)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(apply, UF_LUA_C_FUN(::binds::apply)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(applyInverse, UF_LUA_C_FUN(::binds::applyInverse)),
-	UF_LUA_REGISTER_USERTYPE_DEFINE(relative, UF_LUA_C_FUN(::binds::relative))
-)
+#include <uf/ext/lua/component.h>
+UF_LUA_REGISTER_COMPONENT(pod::Axes)
+UF_LUA_REGISTER_COMPONENT(pod::Transform<>)
+
+// bound by the Lua C API (native.h), as Sol had them: Transform has no constructor but `new` (Sol's own default)
+namespace {
+	using namespace ext::lua::native;
+	static uf::StaticInitialization nativeTransform( []{
+		ext::lua::onInitialization( []{
+			lua_State* L = ext::lua::state.lua_state();
+			Class<pod::Axes>( L, "Axes" )
+				.field<&pod::Axes::right>( "right" ).field<&pod::Axes::up>( "up" ).field<&pod::Axes::forward>( "forward" )
+				.global( "Axes", &construct<&binds::axesZero, &binds::axesCopy> )
+				.done();
+			Class<pod::Transform<>>( L, "Transform" )
+				.field<&pod::Transform<>::position>( "position" )
+				.field<&pod::Transform<>::orientation>( "orientation" )
+				.field<&pod::Transform<>::scale>( "scale" )
+				.method<&binds::move>( "move" )
+				.method<&binds::rotate>( "rotate" )
+				.method<&binds::flatten>( "flatten" )
+				.method<&binds::axes>( "axes" )
+				.method<&binds::getReference>( "getReference" )
+				.method<&binds::setReference>( "setReference" )
+				.method<&binds::unreference>( "unreference" )
+				.method<&binds::lookAt>( "lookAt" )
+				.method<&binds::getModel>( "getModel" )
+				.method<&binds::fromMatrix>( "fromMatrix" )
+				.method<&binds::reference>( "reference" )
+				.method<&binds::interpolate>( "interpolate" )
+				.method<&binds::inverse>( "inverse" )
+				.method<&binds::apply>( "apply" )
+				.method<&binds::applyInverse>( "applyInverse" )
+				.method<&binds::relative>( "relative" )
+				.method<&make<pod::Transform<>>>( "new" )
+				.global( "Transform" )
+				.done();
+		} );
+	} );
+}
 #endif

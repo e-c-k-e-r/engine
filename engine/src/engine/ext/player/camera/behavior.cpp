@@ -227,13 +227,23 @@ void ext::PlayerCameraBehavior::Metadata::deserialize( uf::Object& self, uf::Ser
 #undef this
 
 #include <uf/ext/lua/component.h>
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(ext::PlayerCameraBehavior::Metadata,
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerCameraBehavior::Metadata::fixed),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerCameraBehavior::Metadata::offset),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerCameraBehavior::Metadata::viewRoll),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerCameraBehavior::Metadata::viewPunch),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerCameraBehavior::Metadata::punchVelocity),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerCameraBehavior::Metadata::lastYVelocity),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerCameraBehavior::Metadata::wasFloored),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerCameraBehavior::Metadata::stairOffset)
-)
+// bound by the Lua C API (native.h), as Sol had it (its hooks only here: nothing else hands this type to Lua); Sol named all
+// four behaviors' metadata "Metadata", one global over the other, so there is no global, only the component
+UF_LUA_NATIVE( ext::PlayerCameraBehavior, Metadata )
+UF_LUA_REGISTER_COMPONENT(ext::PlayerCameraBehavior::Metadata)
+namespace {
+	static uf::StaticInitialization nativePlayerCameraBehaviorMetadata( []{
+		ext::lua::onInitialization( []{
+			ext::lua::native::Class<ext::PlayerCameraBehavior::Metadata>( ext::lua::state.lua_state(), "PlayerCameraBehavior::Metadata" )
+				.field<&ext::PlayerCameraBehavior::Metadata::fixed>( "fixed" )
+				.field<&ext::PlayerCameraBehavior::Metadata::offset>( "offset" )
+				.field<&ext::PlayerCameraBehavior::Metadata::viewRoll>( "viewRoll" )
+				.field<&ext::PlayerCameraBehavior::Metadata::viewPunch>( "viewPunch" )
+				.field<&ext::PlayerCameraBehavior::Metadata::punchVelocity>( "punchVelocity" )
+				.field<&ext::PlayerCameraBehavior::Metadata::lastYVelocity>( "lastYVelocity" )
+				.field<&ext::PlayerCameraBehavior::Metadata::wasFloored>( "wasFloored" )
+				.field<&ext::PlayerCameraBehavior::Metadata::stairOffset>( "stairOffset" )
+				.done();
+		} );
+	} );
+}

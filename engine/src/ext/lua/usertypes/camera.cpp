@@ -46,12 +46,24 @@ namespace binds {
 }
 
 #include <uf/ext/lua/component.h>
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(uf::Camera,
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getTransform, UF_LUA_C_FUN(::binds::getTransform) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getView, UF_LUA_C_FUN(::binds::getView) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( setView, UF_LUA_C_FUN(::binds::setView) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getProjection, UF_LUA_C_FUN(::binds::getProjection) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( setProjection, UF_LUA_C_FUN(::binds::setProjection) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( update, UF_LUA_C_FUN(::binds::update) )
-)
+UF_LUA_REGISTER_COMPONENT(uf::Camera)
+
+// bound by the Lua C API (native.h), as Sol had it: no constructor but Sol's default `new`
+namespace {
+	using namespace ext::lua::native;
+	static uf::StaticInitialization nativeCamera( []{
+		ext::lua::onInitialization( []{
+			Class<uf::Camera>( ext::lua::state.lua_state(), "Camera" )
+				.method<&binds::getTransform>( "getTransform" )
+				.method<&binds::getView>( "getView" )
+				.method<&binds::setView>( "setView" )
+				.method<&binds::getProjection>( "getProjection" )
+				.method<&binds::setProjection>( "setProjection" )
+				.method<&binds::update>( "update" )
+				.method<&make<uf::Camera>>( "new" )
+				.global( "Camera" )
+				.done();
+		} );
+	} );
+}
 #endif

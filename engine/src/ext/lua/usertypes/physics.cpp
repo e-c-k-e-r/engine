@@ -163,186 +163,149 @@ UF_LUA_REGISTER_ENUM(pod::ShapeType,
 	"CONVEX_HULL",	pod::ShapeType::CONVEX_HULL
 )
 
-UF_LUA_REGISTER_USERTYPE(pod::Collider,
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Collider::type),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Collider::category),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Collider::mask),
-
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asAabb, UF_LUA_C_FUN(::binds::collider::asAabb) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asObb, UF_LUA_C_FUN(::binds::collider::asObb) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asSphere, UF_LUA_C_FUN(::binds::collider::asSphere) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asPlane, UF_LUA_C_FUN(::binds::collider::asPlane) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asCapsule, UF_LUA_C_FUN(::binds::collider::asCapsule) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asMesh, UF_LUA_C_FUN(::binds::collider::asMesh) )
-)
-UF_LUA_REGISTER_USERTYPE(pod::CollisionEvent,
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::state),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::a),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::b),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::point),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::normal),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::impulse),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::approach),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::featureA),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::CollisionEvent::featureB)
-)
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::AABB,
-	sol::call_constructor, sol::initializers( 
-		[]( pod::AABB& self ) {
-			return self = {};
-		},
-		[]( pod::AABB& self, const pod::AABB& copy ) {
-			return self = copy;
-		},
-		[]( pod::AABB& self, const pod::Vector3f& min, const pod::Vector3f& max ) {
-			return self = pod::AABB{ min, max };
-		}
-	),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::AABB::min),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::AABB::max)
-)
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::OBB,
-	sol::call_constructor, sol::initializers( 
-		[]( pod::OBB& self ) {
-			return self = {};
-		},
-		[]( pod::OBB& self, const pod::OBB& copy ) {
-			return self = copy;
-		},
+// the shapes' constructors, as Sol's initializers were
+namespace binds {
+	namespace make {
+		pod::AABB aabb() { return {}; }
+		pod::AABB aabbCopy( const pod::AABB& copy ) { return copy; }
+		pod::AABB aabbOf( const pod::Vector3f& min, const pod::Vector3f& max ) { return pod::AABB{ min, max }; }
+		pod::OBB obb() { return {}; }
+		pod::OBB obbCopy( const pod::OBB& copy ) { return copy; }
 	#if OBB_EXTENT_CENTER
-		[]( pod::OBB& self, const pod::AABB& copy ) {
-			return self = pod::OBB{ .extent = uf::vector::abs(copy.max - copy.min) * 0.5f, .center = (copy.max + copy.min) * 0.5f };
-		},
-		[]( pod::OBB& self, const pod::Vector3f& extent, const pod::Vector3f& center ) {
-			return self = pod::OBB{ .extent = extent, .center = center };
-		}
+		pod::OBB obbOfAabb( const pod::AABB& copy ) { return pod::OBB{ .extent = uf::vector::abs(copy.max - copy.min) * 0.5f, .center = (copy.max + copy.min) * 0.5f }; }
+		pod::OBB obbOf( const pod::Vector3f& extent, const pod::Vector3f& center ) { return pod::OBB{ .extent = extent, .center = center }; }
 	#else
-		[]( pod::OBB& self, const pod::AABB& copy ) {
-			return self = pod::OBB{ .center = (copy.max + copy.min) * 0.5f, .extent = uf::vector::abs(copy.max - copy.min) * 0.5f };
-		},
-		[]( pod::OBB& self, const pod::Vector3f& center, const pod::Vector3f& extent ) {
-			return self = pod::OBB{ .center = center, .extent = extent };
-		}
+		pod::OBB obbOfAabb( const pod::AABB& copy ) { return pod::OBB{ .center = (copy.max + copy.min) * 0.5f, .extent = uf::vector::abs(copy.max - copy.min) * 0.5f }; }
+		pod::OBB obbOf( const pod::Vector3f& center, const pod::Vector3f& extent ) { return pod::OBB{ .center = center, .extent = extent }; }
 	#endif
-	),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::OBB::extent),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::OBB::center)
-)
-UF_LUA_REGISTER_USERTYPE(pod::Sphere,
-	sol::call_constructor, sol::initializers( 
-		[]( pod::Sphere& self ) {
-			return self = {};
-		},
-		[]( pod::Sphere& self, const pod::Sphere& copy ) {
-			return self = copy;
-		},
-		[]( pod::Sphere& self, float radius ) {
-			return self = pod::Sphere{ radius };
-		}
-	),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Sphere::radius)
-)
-UF_LUA_REGISTER_USERTYPE(pod::Capsule,
-	sol::call_constructor, sol::initializers( 
-		[]( pod::Capsule& self ) {
-			return self = {};
-		},
-		[]( pod::Capsule& self, const pod::Capsule& copy ) {
-			return self = copy;
-		},
-		[]( pod::Capsule& self, float radius, pod::Vector3f up ) {
-			//if ( up == pod::Vector3f{} ) up = pod::Vector3f{0,1,0};
-			return self = pod::Capsule{ .radius = radius, .up = up };
-		}
-	),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Capsule::radius),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Capsule::up)
-)
-UF_LUA_REGISTER_USERTYPE(pod::Plane,
-	sol::call_constructor, sol::initializers( 
-		[]( pod::Plane& self ) {
-			return self = {};
-		},
-		[]( pod::Plane& self, const pod::Plane& copy ) {
-			return self = copy;
-		},
-		[]( pod::Plane& self, const pod::Vector3f& normal, float offset ) {
-			return self = pod::Plane{ .normal = normal, .offset = offset };
-		}
-	),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Plane::normal),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Plane::offset)
-)
-UF_LUA_REGISTER_USERTYPE(pod::Ray,
-	sol::call_constructor, sol::initializers( 
-		[]( pod::Ray& self ) {
-			return self = {};
-		},
-		[]( pod::Ray& self, const pod::Ray& copy ) {
-			return self = copy;
-		},
-		[]( pod::Ray& self, const pod::Vector3f& origin, const pod::Vector3f& direction ) {
-			return self = pod::Ray{ origin, direction };
-		}
-	),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Ray::origin),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(pod::Ray::direction)
-)
+		pod::Sphere sphere() { return {}; }
+		pod::Sphere sphereCopy( const pod::Sphere& copy ) { return copy; }
+		pod::Sphere sphereOf( float radius ) { return pod::Sphere{ radius }; }
+		pod::Capsule capsule() { return {}; }
+		pod::Capsule capsuleCopy( const pod::Capsule& copy ) { return copy; }
+		pod::Capsule capsuleOf( float radius, pod::Vector3f up ) { return pod::Capsule{ .radius = radius, .up = up }; }
+		pod::Plane plane() { return {}; }
+		pod::Plane planeCopy( const pod::Plane& copy ) { return copy; }
+		pod::Plane planeOf( const pod::Vector3f& normal, float offset ) { return pod::Plane{ .normal = normal, .offset = offset }; }
+		pod::Ray ray() { return {}; }
+		pod::Ray rayCopy( const pod::Ray& copy ) { return copy; }
+		pod::Ray rayOf( const pod::Vector3f& origin, const pod::Vector3f& direction ) { return pod::Ray{ origin, direction }; }
+	}
+}
 
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::PhysicsBody,
-	UF_LUA_REGISTER_USERTYPE_DEFINE( initialized, UF_LUA_C_FUN(::binds::body::initialized) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getObject, UF_LUA_C_FUN(::binds::body::getObject) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getCollider, UF_LUA_C_FUN(::binds::body::getCollider) ),
-	
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getVelocity, UF_LUA_C_FUN(::binds::body::getVelocity) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( setVelocity, UF_LUA_C_FUN(::binds::body::setVelocity) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( applyVelocity, UF_LUA_C_FUN(::binds::body::applyVelocity) ),
-	
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getAngularVelocity, UF_LUA_C_FUN(::binds::body::getAngularVelocity) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getSubmerged, UF_LUA_C_FUN(::binds::body::getSubmerged) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getWaterDepth, UF_LUA_C_FUN(::binds::body::getWaterDepth) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( atLadder, UF_LUA_C_FUN(::binds::body::atLadder) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( isAwake, UF_LUA_C_FUN(::binds::body::isAwake) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getSleepTimer, UF_LUA_C_FUN(::binds::body::getSleepTimer) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( setAngularVelocity, UF_LUA_C_FUN(::binds::body::setAngularVelocity) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( applyAngularVelocity, UF_LUA_C_FUN(::binds::body::applyAngularVelocity) ),
+UF_LUA_REGISTER_COMPONENT(pod::Collider)
+UF_LUA_REGISTER_COMPONENT(pod::CollisionEvent)
+UF_LUA_REGISTER_COMPONENT(pod::AABB)
+UF_LUA_REGISTER_COMPONENT(pod::OBB)
+UF_LUA_REGISTER_COMPONENT(pod::Sphere)
+UF_LUA_REGISTER_COMPONENT(pod::Capsule)
+UF_LUA_REGISTER_COMPONENT(pod::Plane)
+UF_LUA_REGISTER_COMPONENT(pod::Ray)
+UF_LUA_REGISTER_COMPONENT(pod::PhysicsBody)
+UF_LUA_REGISTER_COMPONENT(pod::Constraint)
 
-	UF_LUA_REGISTER_USERTYPE_DEFINE( applyImpulse, UF_LUA_C_FUN(uf::physics::applyImpulse) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( applyRotation, UF_LUA_C_FUN(::binds::body::applyRotation) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getTransform, UF_LUA_C_FUN(::binds::body::getTransform) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getCollisionEvents, UF_LUA_C_FUN(::binds::body::getCollisionEvents) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( hasCollisionEvents, UF_LUA_C_FUN(::binds::body::hasCollisionEvents) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getTouching, UF_LUA_C_FUN(::binds::body::getTouching) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( setGravity, UF_LUA_C_FUN(::binds::body::setGravity) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( enableGravity, UF_LUA_C_FUN(::binds::body::enableGravity) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( rayCast, UF_LUA_C_FUN(::binds::body::rayCast) ),
-	
-	UF_LUA_REGISTER_USERTYPE_DEFINE( getMass, UF_LUA_C_FUN(::binds::body::getMass) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( setMass, UF_LUA_C_FUN(::binds::body::setMass) ),
-	
-	UF_LUA_REGISTER_USERTYPE_DEFINE( bounds, UF_LUA_C_FUN(::binds::body::bounds) ),
-
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asAabb, UF_LUA_C_FUN(::binds::body::asAabb) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asObb, UF_LUA_C_FUN(::binds::body::asObb) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asSphere, UF_LUA_C_FUN(::binds::body::asSphere) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asPlane, UF_LUA_C_FUN(::binds::body::asPlane) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asCapsule, UF_LUA_C_FUN(::binds::body::asCapsule) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asMesh, UF_LUA_C_FUN(::binds::body::asMesh) ),
-
-	UF_LUA_REGISTER_USERTYPE_DEFINE( constrain, UF_LUA_C_FUN(::binds::body::constrain) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( unconstrain, UF_LUA_C_FUN(::binds::body::unconstrain) )
-)
-
-UF_LUA_REGISTER_USERTYPE(pod::Constraint,
-	UF_LUA_REGISTER_USERTYPE_DEFINE( setLimits, UF_LUA_C_FUN(::binds::constraint::setLimits) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asBallSocket, UF_LUA_C_FUN(::binds::constraint::asBallSocket) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asConeTwist, UF_LUA_C_FUN(::binds::constraint::asConeTwist) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asDistance, UF_LUA_C_FUN(::binds::constraint::asDistance) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asHinge, UF_LUA_C_FUN(::binds::constraint::asHinge) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asMotor, UF_LUA_C_FUN(::binds::constraint::asMotor) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asSlider, UF_LUA_C_FUN(::binds::constraint::asSlider) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asSpring, UF_LUA_C_FUN(::binds::constraint::asSpring) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( asWeld, UF_LUA_C_FUN(::binds::constraint::asWeld) )
-)
-
+// bound by the Lua C API (native.h), as Sol had them: the types without constructors have Sol's default `new`
+namespace {
+	using namespace ext::lua::native;
+	static uf::StaticInitialization nativePhysics( []{
+		ext::lua::onInitialization( []{
+			lua_State* L = ext::lua::state.lua_state();
+			Class<pod::Collider>( L, "Collider" )
+				.field<&pod::Collider::type>( "type" ).field<&pod::Collider::category>( "category" ).field<&pod::Collider::mask>( "mask" )
+				.method<&binds::collider::asAabb>( "asAabb" )
+				.method<&binds::collider::asObb>( "asObb" )
+				.method<&binds::collider::asSphere>( "asSphere" )
+				.method<&binds::collider::asPlane>( "asPlane" )
+				.method<&binds::collider::asCapsule>( "asCapsule" )
+				.method<&binds::collider::asMesh>( "asMesh" )
+				.method<&make<pod::Collider>>( "new" )
+				.global( "Collider" )
+				.done();
+			Class<pod::CollisionEvent>( L, "CollisionEvent" )
+				.field<&pod::CollisionEvent::state>( "state" )
+				.field<&pod::CollisionEvent::a>( "a" ).field<&pod::CollisionEvent::b>( "b" )
+				.field<&pod::CollisionEvent::point>( "point" ).field<&pod::CollisionEvent::normal>( "normal" )
+				.field<&pod::CollisionEvent::impulse>( "impulse" ).field<&pod::CollisionEvent::approach>( "approach" )
+				.field<&pod::CollisionEvent::featureA>( "featureA" ).field<&pod::CollisionEvent::featureB>( "featureB" )
+				.method<&make<pod::CollisionEvent>>( "new" )
+				.global( "CollisionEvent" )
+				.done();
+			Class<pod::AABB>( L, "AABB" )
+				.field<&pod::AABB::min>( "min" ).field<&pod::AABB::max>( "max" )
+				.global( "AABB", &construct<&binds::make::aabb, &binds::make::aabbCopy, &binds::make::aabbOf> )
+				.done();
+			Class<pod::OBB>( L, "OBB" )
+				.field<&pod::OBB::extent>( "extent" ).field<&pod::OBB::center>( "center" )
+				.global( "OBB", &construct<&binds::make::obb, &binds::make::obbCopy, &binds::make::obbOfAabb, &binds::make::obbOf> )
+				.done();
+			Class<pod::Sphere>( L, "Sphere" )
+				.field<&pod::Sphere::radius>( "radius" )
+				.global( "Sphere", &construct<&binds::make::sphere, &binds::make::sphereCopy, &binds::make::sphereOf> )
+				.done();
+			Class<pod::Capsule>( L, "Capsule" )
+				.field<&pod::Capsule::radius>( "radius" ).field<&pod::Capsule::up>( "up" )
+				.global( "Capsule", &construct<&binds::make::capsule, &binds::make::capsuleCopy, &binds::make::capsuleOf> )
+				.done();
+			Class<pod::Plane>( L, "Plane" )
+				.field<&pod::Plane::normal>( "normal" ).field<&pod::Plane::offset>( "offset" )
+				.global( "Plane", &construct<&binds::make::plane, &binds::make::planeCopy, &binds::make::planeOf> )
+				.done();
+			Class<pod::Ray>( L, "Ray" )
+				.field<&pod::Ray::origin>( "origin" ).field<&pod::Ray::direction>( "direction" )
+				.global( "Ray", &construct<&binds::make::ray, &binds::make::rayCopy, &binds::make::rayOf> )
+				.done();
+			Class<pod::PhysicsBody>( L, "PhysicsBody" )
+				.method<&binds::body::initialized>( "initialized" )
+				.method<&binds::body::getObject>( "getObject" )
+				.method<&binds::body::getCollider>( "getCollider" )
+				.method<&binds::body::getVelocity>( "getVelocity" )
+				.method<&binds::body::setVelocity>( "setVelocity" )
+				.method<&binds::body::applyVelocity>( "applyVelocity" )
+				.method<&binds::body::getAngularVelocity>( "getAngularVelocity" )
+				.method<&binds::body::getSubmerged>( "getSubmerged" )
+				.method<&binds::body::getWaterDepth>( "getWaterDepth" )
+				.method<&binds::body::atLadder>( "atLadder" )
+				.method<&binds::body::isAwake>( "isAwake" )
+				.method<&binds::body::getSleepTimer>( "getSleepTimer" )
+				.method<&binds::body::setAngularVelocity>( "setAngularVelocity" )
+				.method<&binds::body::applyAngularVelocity>( "applyAngularVelocity" )
+				.method<&uf::physics::applyImpulse>( "applyImpulse" )
+				.method<&binds::body::applyRotation>( "applyRotation" )
+				.method<&binds::body::getTransform>( "getTransform" )
+				.method<&binds::body::getCollisionEvents>( "getCollisionEvents" )
+				.method<&binds::body::hasCollisionEvents>( "hasCollisionEvents" )
+				.method<&binds::body::getTouching>( "getTouching" )
+				.method<&binds::body::setGravity>( "setGravity" )
+				.method<&binds::body::enableGravity>( "enableGravity" )
+				.method<&binds::body::rayCast>( "rayCast" )
+				.method<&binds::body::getMass>( "getMass" )
+				.method<&binds::body::setMass>( "setMass" )
+				.method<&binds::body::bounds>( "bounds" )
+				.method<&binds::body::asAabb>( "asAabb" )
+				.method<&binds::body::asObb>( "asObb" )
+				.method<&binds::body::asSphere>( "asSphere" )
+				.method<&binds::body::asPlane>( "asPlane" )
+				.method<&binds::body::asCapsule>( "asCapsule" )
+				.method<&binds::body::asMesh>( "asMesh" )
+				.method<&binds::body::constrain>( "constrain" )
+				.method<&binds::body::unconstrain>( "unconstrain" )
+				.method<&make<pod::PhysicsBody>>( "new" )
+				.global( "PhysicsBody" )
+				.done();
+			Class<pod::Constraint>( L, "Constraint" )
+				.method<&binds::constraint::setLimits>( "setLimits" )
+				.method<&binds::constraint::asBallSocket>( "asBallSocket" )
+				.method<&binds::constraint::asConeTwist>( "asConeTwist" )
+				.method<&binds::constraint::asDistance>( "asDistance" )
+				.method<&binds::constraint::asHinge>( "asHinge" )
+				.method<&binds::constraint::asMotor>( "asMotor" )
+				.method<&binds::constraint::asSlider>( "asSlider" )
+				.method<&binds::constraint::asSpring>( "asSpring" )
+				.method<&binds::constraint::asWeld>( "asWeld" )
+				.method<&make<pod::Constraint>>( "new" )
+				.global( "Constraint" )
+				.done();
+		} );
+	} );
+}
 #endif

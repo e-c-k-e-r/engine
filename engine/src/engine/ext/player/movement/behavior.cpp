@@ -478,14 +478,24 @@ void ext::PlayerMovementBehavior::Metadata::deserialize( uf::Object& self, uf::S
 #undef this
 
 #include <uf/ext/lua/component.h>
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(ext::PlayerMovementBehavior::Metadata,
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::walking),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::running),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::crouching),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::floored),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::noclipped),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::deltaCrouch),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::swimming),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::climbing),
-	UF_LUA_REGISTER_USERTYPE_MEMBER(ext::PlayerMovementBehavior::Metadata::mounting)
-)
+// bound by the Lua C API (native.h), as Sol had it (its hooks only here: nothing else hands this type to Lua); Sol named all
+// four behaviors' metadata "Metadata", one global over the other, so there is no global, only the component
+UF_LUA_NATIVE( ext::PlayerMovementBehavior, Metadata )
+UF_LUA_REGISTER_COMPONENT(ext::PlayerMovementBehavior::Metadata)
+namespace {
+	static uf::StaticInitialization nativePlayerMovementBehaviorMetadata( []{
+		ext::lua::onInitialization( []{
+			ext::lua::native::Class<ext::PlayerMovementBehavior::Metadata>( ext::lua::state.lua_state(), "PlayerMovementBehavior::Metadata" )
+				.field<&ext::PlayerMovementBehavior::Metadata::walking>( "walking" )
+				.field<&ext::PlayerMovementBehavior::Metadata::running>( "running" )
+				.field<&ext::PlayerMovementBehavior::Metadata::crouching>( "crouching" )
+				.field<&ext::PlayerMovementBehavior::Metadata::floored>( "floored" )
+				.field<&ext::PlayerMovementBehavior::Metadata::noclipped>( "noclipped" )
+				.field<&ext::PlayerMovementBehavior::Metadata::deltaCrouch>( "deltaCrouch" )
+				.field<&ext::PlayerMovementBehavior::Metadata::swimming>( "swimming" )
+				.field<&ext::PlayerMovementBehavior::Metadata::climbing>( "climbing" )
+				.field<&ext::PlayerMovementBehavior::Metadata::mounting>( "mounting" )
+				.done();
+		} );
+	} );
+}

@@ -54,14 +54,30 @@ namespace binds {
 }
 
 #include <uf/ext/lua/component.h>
-UF_LUA_REGISTER_USERTYPE(uf::Mesh::View,
-	UF_LUA_REGISTER_USERTYPE_MEMBER(uf::Mesh::View::indirectIndex)
-)
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(uf::Mesh,
-	UF_LUA_REGISTER_USERTYPE_DEFINE( updateDescriptor, UF_LUA_C_FUN( ::binds::updateDescriptor ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( fetchView, UF_LUA_C_FUN( ::binds::fetchView ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( fetchDrawCommand, UF_LUA_C_FUN( ::binds::fetchDrawCommand ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( fetchIndex, UF_LUA_C_FUN( ::binds::fetchIndex ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( unpackID, UF_LUA_C_FUN( ::binds::unpackID ) )
-)
+UF_LUA_REGISTER_COMPONENT(uf::Mesh::View)
+UF_LUA_REGISTER_COMPONENT(uf::Mesh)
+
+// bound by the Lua C API (native.h), as Sol had them: no constructors but Sol's default `new`
+namespace {
+	using namespace ext::lua::native;
+	static uf::StaticInitialization nativeMesh( []{
+		ext::lua::onInitialization( []{
+			lua_State* L = ext::lua::state.lua_state();
+			Class<uf::Mesh::View>( L, "View" )
+				.field<&uf::Mesh::View::indirectIndex>( "indirectIndex" )
+				.method<&make<uf::Mesh::View>>( "new" )
+				.global( "View" )
+				.done();
+			Class<uf::Mesh>( L, "Mesh" )
+				.method<&binds::updateDescriptor>( "updateDescriptor" )
+				.method<&binds::fetchView>( "fetchView" )
+				.method<&binds::fetchDrawCommand>( "fetchDrawCommand" )
+				.method<&binds::fetchIndex>( "fetchIndex" )
+				.method<&binds::unpackID>( "unpackID" )
+				.method<&make<uf::Mesh>>( "new" )
+				.global( "Mesh" )
+				.done();
+		} );
+	} );
+}
 #endif

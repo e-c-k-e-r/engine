@@ -23,22 +23,30 @@ namespace binds {
 	}
 }
 
+namespace binds {
+	pod::Matrix4f identityMatrix() { return uf::matrix::identity(); }
+	pod::Matrix4f copy( const pod::Matrix4f& m ) { return m; }
+}
+
 #include <uf/ext/lua/component.h>
-UF_LUA_REGISTER_USERTYPE_AND_COMPONENT(pod::Matrix4f,
-	sol::call_constructor, sol::initializers( 
-		[]( pod::Matrix4f& self ) {
-			return self = uf::matrix::identity();
-		},
-		[]( pod::Matrix4f& self, const pod::Matrix4f& copy ) {
-			return self = copy;
-		}
-	),
-	sol::meta_function::multiplication, UF_LUA_C_FUN( ::binds::multiply ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( m, UF_LUA_C_FUN( ::binds::index ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( multiply, UF_LUA_C_FUN( ::binds::multiply ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( inverse, UF_LUA_C_FUN( ::binds::inverse ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( translate, UF_LUA_C_FUN( ::binds::translate ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( scale, UF_LUA_C_FUN( ::binds::scale ) ),
-	UF_LUA_REGISTER_USERTYPE_DEFINE( identity, UF_LUA_C_FUN(uf::matrix::identity<float>) )
-)
+UF_LUA_REGISTER_COMPONENT(pod::Matrix4f)
+
+// bound by the Lua C API (native.h), as Sol had it
+namespace {
+	using namespace ext::lua::native;
+	static uf::StaticInitialization nativeMatrix( []{
+		ext::lua::onInitialization( []{
+			Class<pod::Matrix4f>( ext::lua::state.lua_state(), "Matrix4f" )
+				.method<&binds::index>( "m" )
+				.method<&binds::multiply>( "multiply" )
+				.method<&binds::inverse>( "inverse" )
+				.method<&binds::translate>( "translate" )
+				.method<&binds::scale>( "scale" )
+				.method<&binds::identityMatrix>( "identity" )
+				.meta( "__mul", &bind<&binds::multiply> )
+				.global( "Matrix4f", &construct<&binds::identityMatrix, &binds::copy> )
+				.done();
+		} );
+	} );
+}
 #endif
