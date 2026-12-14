@@ -93,6 +93,7 @@ void impl::rotateAboutCenter( pod::PhysicsBody& body, const pod::Quaternion<>& d
 // get position of a body, uses bounds center or transform's position
 pod::Vector3f impl::getPosition( const pod::PhysicsBody& body, bool useTransform ) {
 	if ( !useTransform ) return impl::aabbCenter( body.bounds );
+	if ( body.solving.valid ) return body.solving.position;
 	return impl::getTransform( body ).position;
 }
 // applies a transform
@@ -189,6 +190,7 @@ bool impl::shouldCollide( const pod::PhysicsBody& a, const pod::PhysicsBody& b )
 // returns an inverse inertia matrix from an inertia tensor
 pod::Matrix3f impl::computeWorldInverseInertia( const pod::PhysicsBody& b ) {
 	if ( b.inverseMass == 0.0f ) return pod::Matrix3f{};
+	if ( b.solving.valid ) return b.solving.inverseInertia;
 
 	auto t = impl::getTransform( b );
 	// a locked axis (angularFactor 0) has no angular response, the solver used to take its share off the linear effect

@@ -4,10 +4,9 @@
 #include <uf/utils/math/physics/solvers/iterativeImpulse.h>
 
 void impl::iterativeImpulseSolver( pod::PhysicsBody& a, pod::PhysicsBody& b, pod::Contact& contact, float dt ) {
-	auto rA = contact.point - impl::getPosition( a, true );
-	auto rB = contact.point - impl::getPosition( b, true );
-
-	float invMassN = impl::computeEffectiveMass(a, b, rA, rB, contact.normal);
+	const auto& rA = contact.rA;
+	const auto& rB = contact.rB;
+	const float invMassN = contact.inverseMassNormal;
 
 	// normal impulse
 	{
@@ -97,6 +96,17 @@ void impl::prepareFriction( const pod::PhysicsBody& a, const pod::PhysicsBody& b
 	}
 	contact.tangent = t1;
 	contact.tangent2 = t2;
+
+	// what the iterations would otherwise make again each time
+	auto ctxA = impl::solverBodyContext( a );
+	auto ctxB = impl::solverBodyContext( b );
+	contact.rA = contact.point - impl::getPosition( a, true );
+	contact.rB = contact.point - impl::getPosition( b, true );
+	contact.inverseMassNormal = impl::computeEffectiveMass( ctxA, ctxB, pod::JacobianRow{ contact.rA, contact.rB, n } );
+	contact.inverseMassTangent = impl::computeEffectiveMass( ctxA, ctxB, pod::JacobianRow{ contact.rA, contact.rB, t1 } );
+	contact.inverseMassTangent2 = impl::computeEffectiveMass( ctxA, ctxB, pod::JacobianRow{ contact.rA, contact.rB, t2 } );
+	contact.staticFriction = impl::combineMaterial( a.material.frictionCombine, b.material.frictionCombine, a.material.staticFriction, b.material.staticFriction );
+	contact.dynamicFriction = std::min( contact.staticFriction, impl::combineMaterial( a.material.frictionCombine, b.material.frictionCombine, a.material.dynamicFriction, b.material.dynamicFriction ) );
 }
 
 void impl::solveFriction( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::Vector3f& rA, const pod::Vector3f& rB, pod::Contact& contact ) {
@@ -104,8 +114,8 @@ void impl::solveFriction( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::V
 	auto vB = b.velocity + uf::vector::cross( b.angularVelocity, rB );
 	auto rv = vB - vA;
 
-	float invMass1 = impl::computeEffectiveMass( a, b, rA, rB, contact.tangent );
-	float invMass2 = impl::computeEffectiveMass( a, b, rA, rB, contact.tangent2 );
+	const float invMass1 = contact.inverseMassTangent;
+	const float invMass2 = contact.inverseMassTangent2;
 	if ( invMass1 <= 0.0f || invMass2 <= 0.0f ) return; // nothing here can move
 
 	// what the accumulated friction would have to be to stop the slip along each direction...
@@ -114,8 +124,8 @@ void impl::solveFriction( pod::PhysicsBody& a, pod::PhysicsBody& b, const pod::V
 
 	// kept inside Coulomb's cone: up to mu_s * N holds, past it slips with mu_d * N
 	// coefficients combined by the bodies' material modes, average by default
-	float mu_s = impl::combineMaterial( a.material.frictionCombine, b.material.frictionCombine, a.material.staticFriction, b.material.staticFriction );
-	float mu_d = std::min( mu_s, impl::combineMaterial( a.material.frictionCombine, b.material.frictionCombine, a.material.dynamicFriction, b.material.dynamicFriction ) );
+	const float mu_s = contact.staticFriction;
+	const float mu_d = contact.dynamicFriction;
 	float normalImpulse = contact.accumulatedNormalImpulse;
 	float length = std::sqrt( next1 * next1 + next2 * next2 );
 	if ( length > mu_s * normalImpulse ) {

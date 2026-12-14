@@ -21,9 +21,6 @@ namespace {
 			if ( heldOnly && a.inverseMass != 0.0f && b.inverseMass != 0.0f ) continue;
 
 			for ( auto& c : manifold.points ) {
-				auto ctxA = impl::solverBodyContext( a );
-				auto ctxB = impl::solverBodyContext( b );
-
 				auto rA = uf::quaternion::rotate( tA.orientation, c.localA * tA.scale );
 				auto rB = uf::quaternion::rotate( tB.orientation, c.localB * tB.scale );
 
@@ -37,6 +34,9 @@ namespace {
 				float C = std::clamp( penetration - uf::physics::settings.baumgarteCorrectionSlop, 0.0f, limit );
 				if ( C <= 0.0f ) continue;
 
+				// (only for a contact to correct: the world inverse inertias are most of a pass)
+				auto ctxA = impl::solverBodyContext( a );
+				auto ctxB = impl::solverBodyContext( b );
 				float invMassN = impl::computeEffectiveMass( ctxA, ctxB, row );
 				float lambda = (C / invMassN) * percent;
 				pod::Vector3f P = c.normal * lambda;

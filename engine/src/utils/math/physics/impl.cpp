@@ -648,9 +648,16 @@ void uf::physics::step( pod::World& world, float dt ) {
 		activeCollisions.reserve(totalActive);
 		collisionEvents.reserve(collisionEvents.size() + totalEvents);
 
+		// touching something wakes the entities (see uf::scene::registerSleeper), a pair carried at rest below does not: nothing about it changed,
+		// and a script that reads it while it rests stays awake itself (waking them every step kept every entity resting on another awake)
+		auto wake = []( const pod::CollisionEvent& event ) {
+			if ( event.a && event.a->object ) event.a->object->wake();
+			if ( event.b && event.b->object ) event.b->object->wake();
+		};
 		for ( auto& island : islands ) {
 			activeCollisions.insert(activeCollisions.end(), island.active.begin(), island.active.end());
 			collisionEvents.insert(collisionEvents.end(), island.events.begin(), island.events.end());
+			for ( auto& event : island.events ) wake( event );
 		}
 
 		std::sort(activeCollisions.begin(), activeCollisions.end());
@@ -679,11 +686,11 @@ void uf::physics::step( pod::World& world, float dt ) {
 					});
 				} else {
 					// exiting
-					collisionEvents.emplace_back(pod::CollisionEvent{
+					wake( collisionEvents.emplace_back(pod::CollisionEvent{
 						.state = pod::CollisionState::EXIT,
 						.a = itPrev->a,
 						.b = itPrev->b,
-					});
+					}) );
 
 					if ( uf::physics::settings.warmupSolver ) uf::physics::settings.manifoldsCache.erase(itPrev->pairKey);
 				}
@@ -704,11 +711,6 @@ void uf::physics::step( pod::World& world, float dt ) {
 			std::sort( activeCollisions.begin(), activeCollisions.end() );
 		}
 		world.eventIndex.valid = false;
-		// touching something wakes the entities (see uf::scene::registerSleeper)
-		for ( auto& event : collisionEvents ) {
-			if ( event.a && event.a->object ) event.a->object->wake();
-			if ( event.b && event.b->object ) event.b->object->wake();
-		}
 		//for ( auto& event : collisionEvents ) {
 		//	UF_MSG_DEBUG("event: state={}, a={}, b={}, point={}, normal={}, impulse={}", (int) event.state, uf::string::toString( *event.a->object ), uf::string::toString( *event.b->object ), uf::string::toString( event.point ), uf::string::toString( event.normal ), event.impulse );
 		//}

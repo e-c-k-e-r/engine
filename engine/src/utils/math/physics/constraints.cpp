@@ -1,5 +1,6 @@
 #include <uf/engine/object/object.h>
 #include <uf/utils/math/physics/constraints.h>
+#include <uf/utils/math/physics/common.h>
 #include <uf/engine/ext.h>
 
 namespace {
@@ -67,6 +68,20 @@ void impl::solveConstraints( uf::stl::vector<pod::Constraint*>& constraints, flo
 // an island's contacts and constraints are solved together, each iteration does joints then contacts so each sees the other
 // before it was all contacts then all joints, which left the joints the last word on velocity
 void impl::solveIsland( uf::stl::vector<pod::Manifold>& manifolds, uf::stl::vector<pod::Constraint*>& constraints, float dt ) {
+	// what holds still while the velocities are solved: each dynamic body's world inverse inertia and centre, made once here
+	auto hold = []( pod::PhysicsBody& body, bool on ) {
+		if ( body.inverseMass == 0.0f || body.solving.valid == on ) return;
+		body.solving.valid = false;
+		if ( !on ) return;
+		body.solving.position = impl::getPosition( body, true );
+		body.solving.inverseInertia = impl::computeWorldInverseInertia( body );
+		body.solving.valid = true;
+	};
+	auto holdAll = [&]( bool on ) {
+		for ( auto& manifold : manifolds ) { hold( *manifold.a, on ); hold( *manifold.b, on ); }
+		for ( auto* constraint : constraints ) { hold( *constraint->a, on ); hold( *constraint->b, on ); }
+	};
+	holdAll( true );
 	impl::prepareManifolds( manifolds, dt );
 	impl::prepareConstraints( constraints );
 	const bool watch = watching();
@@ -90,6 +105,7 @@ void impl::solveIsland( uf::stl::vector<pod::Manifold>& manifolds, uf::stl::vect
 			}
 		}
 	}
+	holdAll( false );
 	// joint errors left over by their velocity solves, then the contacts
 	if ( uf::physics::settings.ngsPositionSolver && uf::physics::settings.baumgarteCorrectionPercent > 0.0f ) {
 		for ( uint32_t i = 0; i < 4; ++i ) for ( auto* constraint : constraints ) impl::solveConstraintPosition( *constraint );
