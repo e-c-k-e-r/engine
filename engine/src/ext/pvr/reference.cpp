@@ -132,10 +132,13 @@ namespace {
 		return { uf::raster::interpolate( f, a.r, b.r, c.r ), uf::raster::interpolate( f, a.g, b.g, c.g ), uf::raster::interpolate( f, a.b, b.b, c.b ), uf::raster::interpolate( f, a.a, b.a, c.a ) };
 	}
 
-	// what a pixel of a triangle is before it is blended: the vertex colour (gouraud, else the last vertex's), the texel shaded with it, the offset colour added
-	Color shade( const HeaderDesc& d, const Texture& t, const Corner* c[3], const uf::raster::Fragment& f, const Gradient& g ) {
+	// what a pixel of a triangle is before it is blended: the vertex colour (gouraud, else the last vertex's), the texel shaded with it, the offset colour added,
+	// fogged (Flycast's order: the second table mode's colour, the fog's, is the vertex colour)
+	struct Fogging { const FogTable& table; float scale; Color color, vertexColor; };
+	Color shade( const HeaderDesc& d, const Texture& t, const Corner* c[3], const uf::raster::Fragment& f, const Gradient& g, const Fogging& fog ) {
 		Color color = d.gouraud ? interpolate( f, c[0]->color, c[1]->color, c[2]->color ) : c[2]->color;
 		if ( !d.alpha ) color.a = 1.0f;
+		if ( d.fog == Fog::TABLE2 ) color = { fog.color.r, fog.color.g, fog.color.b, fog.table.at( f.z, fog.scale ) / 255.0f };
 		Color out = color;
 		if ( d.texture.enabled && t.valid ) {
 			const Color tx = sample( t, d, uf::raster::interpolate( f, c[0]->u, c[1]->u, c[2]->u ), uf::raster::interpolate( f, c[0]->v, c[1]->v, c[2]->v ), ::levelOf( g, f, t, d.texture.mipBias ) );
@@ -146,10 +149,14 @@ namespace {
 				case Shading::MODULATE_ALPHA: out = { color.r * tx.r, color.g * tx.g, color.b * tx.b, color.a * tx.a }; break;
 			}
 		}
+		Color o;
 		if ( d.offset ) {
-			const Color o = d.gouraud ? interpolate( f, c[0]->offset, c[1]->offset, c[2]->offset ) : c[2]->offset;
+			o = d.gouraud ? interpolate( f, c[0]->offset, c[1]->offset, c[2]->offset ) : c[2]->offset;
 			out.r = std::min( 1.0f, out.r + o.r ); out.g = std::min( 1.0f, out.g + o.g ); out.b = std::min( 1.0f, out.b + o.b );
 		}
+		auto toward = [&]( const Color& to, float k ) { out.r += ( to.r - out.r ) * k; out.g += ( to.g - out.g ) * k; out.b += ( to.b - out.b ) * k; };
+		if ( d.fog == Fog::TABLE ) toward( fog.color, fog.table.at( f.z, fog.scale ) / 255.0f );
+		else if ( d.fog == Fog::VERTEX && d.offset ) toward( fog.vertexColor, o.a );
 		return out;
 	}
 
@@ -232,6 +239,7 @@ namespace {
 
 void ext::pvr::reference::draw( const Frame& frame, const uint8_t* vram, uf::raster::Buffer<uint32_t>& out ) {
 	out.resize( frame.width, frame.height, frame.background );
+	const Fogging fog{ frame.fog, frame.fog.scale(), ::fromARGB( frame.fog.color ), ::fromARGB( frame.fog.vertexColor ) };
 	uf::raster::Buffer<float> depth;
 	depth.resize( frame.width, frame.height, 0.0f ); // the background's 1/w: anything in front of the eye is nearer
 	const uf::raster::Rect all = out.rect();
@@ -246,7 +254,7 @@ void ext::pvr::reference::draw( const Frame& frame, const uint8_t* vram, uf::ras
 			uf::raster::draw( t, all, [&]( const uf::raster::Fragment& f ) {
 				float& stored = depth.at( f.x, f.y );
 				if ( !::passes( d.depth, f.z, stored ) ) return;
-				const Color s = ::shade( d, texture, corners, f, gradient );
+				const Color s = ::shade( d, texture, corners, f, gradient, fog );
 				if ( list == List::PT && std::lround( s.a * 255.0f ) < frame.punchThrough ) return;
 				uint32_t& pixel = out.at( f.x, f.y );
 				pixel = ::toARGB( ::blend( d.source, d.destination, s, ::fromARGB( pixel ) ) );
@@ -276,7 +284,7 @@ void ext::pvr::reference::draw( const Frame& frame, const uint8_t* vram, uf::ras
 		++order;
 		uf::raster::draw( t, all, [&]( const uf::raster::Fragment& f ) {
 			if ( !::passes( d.depth, f.z, depth.at( f.x, f.y ) ) ) return;
-			layers.push_back( { (uint32_t) f.y * frame.width + f.x, f.z, order, ::shade( d, texture, corners, f, gradient ), d.source, d.destination } );
+			layers.push_back( { (uint32_t) f.y * frame.width + f.x, f.z, order, ::shade( d, texture, corners, f, gradient, fog ), d.source, d.destination } );
 		} );
 	} );
 	std::sort( layers.begin(), layers.end(), []( const Layer& a, const Layer& b ) {

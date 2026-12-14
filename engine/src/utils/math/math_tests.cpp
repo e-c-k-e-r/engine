@@ -17,6 +17,14 @@ TEST(Math_ATransformWeightedIsEachVertexsMultiplyWeighted, {
 		EXPECT_NEAR( out[v].x, expected.x, 1.0e-4f ); EXPECT_NEAR( out[v].y, expected.y, 1.0e-4f ); EXPECT_NEAR( out[v].z, expected.z, 1.0e-4f );
 	}
 	EXPECT_NEAR( out[2].x, 0.0f, 1.0e-6f ); // (what is not listed is not touched)
+	// a direction takes the turn only, not the move
+	pod::Vector3f turned[4] = {};
+	uf::matrix::transformWeighted( matrix, positions, vertices, weights, 3, turned, 0.0f );
+	for ( size_t i = 0; i < 3; ++i ) {
+		const auto v = vertices[i];
+		const pod::Vector3f expected = uf::matrix::multiply( matrix, positions[v], 0.0f ) * weights[i];
+		EXPECT_NEAR( turned[v].x, expected.x, 1.0e-4f ); EXPECT_NEAR( turned[v].y, expected.y, 1.0e-4f ); EXPECT_NEAR( turned[v].z, expected.z, 1.0e-4f );
+	}
 })
 
 // a comparison holds when it holds for every component, of a Vector2/3 as of a Vector4 (SSE's padding lane once made < and > false)

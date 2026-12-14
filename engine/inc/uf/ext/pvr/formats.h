@@ -3,6 +3,7 @@
 #include <uf/config.h>
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 
 // the PVR's own data: the tile accelerator's (TA) parameters, 32 bytes each, and the texture layouts the PVR reads
 // the bits are the hardware's (KallistiOS's dc/pvr/pvr_header.h names the same fields); nothing here needs KallistiOS, so the PC makes the same bytes the Dreamcast sends
@@ -93,6 +94,43 @@ namespace ext {
 		};
 		Header UF_API compile( const HeaderDesc& );
 		HeaderDesc UF_API describe( const Header& );
+
+		// fog: the colour a pixel goes to by its 1/w read in a table (table fog) or by its offset colour's alpha (vertex fog, the offset colour on)
+		// the table's 128 entries each span a range of 1/w times the density, clamped to 1-256 (1 the farthest): entry i from 2^(i / 16) (1 + (i % 16) / 16)
+		// to the next, its high byte the fog at its start and its low byte at its end (as Flycast reads it and KallistiOS's pvr_fog_table_custom writes it)
+		struct UF_API FogTable {
+			uint32_t color = 0; // FOG_COL_RAM: table fog's (RGB)
+			uint32_t vertexColor = 0; // FOG_COL_VERT: vertex fog's
+			uint16_t density = 0; // FOG_DENSITY: a 1.7 mantissa in its high byte, a signed exponent in its low
+			uint16_t table[128] = {}; // FOG_TABLE, a register each
+
+			// the density as a number, and the register for one (its mantissa cut to 7 bits, as KallistiOS's pvr_fog_far_depth does)
+			float scale() const;
+			static uint16_t densityOf( float scale );
+			// 0-255: the table at a 1/w (scale: scale(), read once)
+			FORCE_INLINE uint8_t at( float invW, float scale ) const {
+				float z = invW * scale;
+				if ( !( z > 1.0f ) ) z = 1.0f;
+				else if ( z > 255.99998f ) z = 255.99998f;
+				uint32_t bits;
+				memcpy( &bits, &z, sizeof( bits ) );
+				const uint32_t entry = ( ( ( bits >> 23 ) - 127 ) << 4 ) | ( ( bits >> 19 ) & 15 ); // its exponent, then its mantissa's top 4 bits
+				const float high = (float) ( table[entry] >> 8 ), low = (float) ( table[entry] & 255 );
+				return (uint8_t) ( high + ( low - high ) * ( ( bits & 0x7FFFF ) * ( 1.0f / 524288.0f ) ) + 0.5f );
+			}
+			// the table of a fog of the eye's depth (0-1 at a depth), as far as `far` (where the farthest entry starts), and the density that makes it so
+			template<typename F> void make( float far, F&& fog ) {
+				density = densityOf( far );
+				const float s = scale();
+				uint8_t value[129];
+				for ( uint32_t i = 0; i <= 128; ++i ) {
+					const float scaled = ( 1.0f + ( i & 15 ) / 16.0f ) * (float) ( 1u << ( i >> 4 ) ); // (where entry i starts, 128: where the last ends)
+					const float f = fog( s / scaled );
+					value[i] = (uint8_t) ( ( f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f ) * 255.0f + 0.5f );
+				}
+				for ( uint32_t i = 0; i < 128; ++i ) table[i] = (uint16_t) ( ( value[i] << 8 ) | value[i + 1] );
+			}
+		};
 
 		// a colour, 0-1 each, as the PVR's packed 32-bit ARGB
 		uint32_t UF_API argb( float r, float g, float b, float a );

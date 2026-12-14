@@ -142,6 +142,8 @@ namespace pod {
 			alignas(16) uint32_t sky = 0;
 			uint32_t fogColor = 0;
 			float fogStart = 0, fogEnd = 0;
+		#else
+			uint32_t ambient[6] = {}; // (the same as RGBE, uf::quant's: none when all are 0; read by the CPU, not a shader. uf::graph::ambientOf reads either)
 		#endif
 		};
 	//	Addresses addresses = {};

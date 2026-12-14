@@ -1,0 +1,137 @@
+#include <uf/utils/mesh/lighting.h>
+#include <uf/engine/graph/graph.h>
+#include <uf/utils/math/matrix.h>
+#include <algorithm>
+#include <cmath>
+
+uint8_t uf::mesh::lighting::displayedTable[256];
+namespace {
+	struct Displayed { Displayed() { for ( int i = 0; i < 256; ++i ) uf::mesh::lighting::displayedTable[i] = (uint8_t) ( std::pow( i / 255.0f, 1.0f / 2.2f ) * 255.0f + 0.5f ); } } const displayed;
+
+	FORCE_INLINE float dot( const pod::Vector3f& a, const pod::Vector3f& b ) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+	// the light's falloff at a squared distance (the world's), and its window to nothing at its radius
+	float falloff( const float a[3], float d2 ) {
+		if ( a[0] + a[1] + a[2] <= 0.0f ) return 1.0f / ( 1.0f + d2 );
+		const float d = std::max( std::sqrt( d2 ), 0.01f );
+		return 1.0f / ( a[0] + a[1] * d + a[2] * d * d );
+	}
+	float windowed( float radius2, float d2 ) {
+		if ( radius2 <= 0.0f ) return 1.0f;
+		const float x = d2 / radius2;
+		const float w = std::max( 0.0f, 1.0f - x * x );
+		return w * w;
+	}
+	pod::Vector3f point( const pod::Matrix4f& m, const pod::Vector3f& p ) { return { m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12], m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13], m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14] }; }
+	pod::Vector3f direction( const pod::Matrix4f& m, const pod::Vector3f& d ) {
+		const pod::Vector3f r = { m[0] * d.x + m[4] * d.y + m[8] * d.z, m[1] * d.x + m[5] * d.y + m[9] * d.z, m[2] * d.x + m[6] * d.y + m[10] * d.z };
+		const float l = ::dot( r, r );
+		return l > 0.0f ? r * ( 1.0f / std::sqrt( l ) ) : r;
+	}
+}
+
+void uf::mesh::Lighting::choose( const pod::Light* all, size_t count, const pod::Matrix4f& model, const pod::Vector3f& center, float radius, bool moving, size_t most ) {
+	lights.clear();
+	cubed = false;
+	for ( auto& face : cube ) face = {};
+	const float sx = std::sqrt( model[0] * model[0] + model[1] * model[1] + model[2] * model[2] );
+	scale = sx > 0.0f ? sx : 1.0f;
+	scale2 = scale * scale;
+	this->radius = radius;
+	this->center = center; // (made its object's below, when a light is chosen)
+	// the strongest at the draw, kept in order
+	constexpr size_t MOST = 8;
+	most = std::min( most, MOST );
+	struct Chosen { size_t index; float weight; } chosen[MOST];
+	size_t n = 0;
+	for ( size_t i = 0; i < count; ++i ) {
+		const auto& l = all[i];
+		if ( !( l.intensity > 0.0f ) || ( moving && l.type >= 0 ) ) continue;
+		const bool directional = std::abs( l.type ) == 4;
+		if ( directional && l.cascadeNear > 0.0f ) continue;
+		float weight = std::max( { l.color.x, l.color.y, l.color.z } ) * l.intensity;
+		if ( !directional ) {
+			const pod::Vector3f to = l.position - center;
+			const float gap = std::max( std::sqrt( ::dot( to, to ) ) - radius, 0.0f );
+			if ( l.range > 0.0f && gap >= l.range ) continue;
+			weight *= ::falloff( l.attenuation, gap * gap ) * ::windowed( l.range * l.range, gap * gap );
+		}
+		if ( !( weight > 0.0f ) ) continue;
+		size_t at = n < most ? n++ : most;
+		while ( at > 0 && chosen[at - 1].weight < weight ) { if ( at < most ) chosen[at] = chosen[at - 1]; --at; }
+		if ( at < most ) chosen[at] = { i, weight };
+	}
+	if ( n == 0 ) return;
+	const pod::Matrix4f inverse = uf::matrix::inverse( model );
+	this->center = ::point( inverse, center );
+	lights.reserve( n );
+	for ( size_t k = 0; k < n; ++k ) {
+		const auto& l = all[chosen[k].index];
+		Light light;
+		light.directional = std::abs( l.type ) == 4;
+		light.position = ::point( inverse, l.position );
+		light.direction = ::direction( inverse, light.directional ? l.direction * -1.0f : l.direction );
+		light.color = l.color * l.intensity;
+		light.inverseRadius2 = l.range > 0.0f ? 1.0f / ( l.range * l.range ) : 0.0f;
+		light.cosOuter = l.cosOuter; light.cosInner = l.cosInner; light.exponent = l.exponent;
+		light.falloff = l.attenuation[0] + l.attenuation[1] + l.attenuation[2] > 0.0f;
+		for ( int a = 0; a < 3; ++a ) light.attenuation[a] = l.attenuation[a];
+		lights.emplace_back( light );
+	}
+}
+
+namespace {
+	// a world-axes cube read along a direction, as at() reads one by a normal
+	pod::Vector3f readCube( const pod::Vector3f cube[6], const pod::Vector3f& d ) {
+		const float wx = d.x * d.x, wy = d.y * d.y, wz = d.z * d.z;
+		return cube[d.x >= 0.0f ? 0 : 1] * wx + cube[d.y >= 0.0f ? 2 : 3] * wy + cube[d.z >= 0.0f ? 4 : 5] * wz;
+	}
+}
+
+void uf::mesh::Lighting::ambient( const pod::Vector3f world[6], const pod::Matrix4f& model ) {
+	// (its object's axes in the world, each way: the world's cube read along them)
+	for ( int axis = 0; axis < 3; ++axis ) {
+		pod::Vector3f d = { model[axis * 4 + 0], model[axis * 4 + 1], model[axis * 4 + 2] };
+		const float l = ::dot( d, d );
+		if ( l > 0.0f ) d = d * ( 1.0f / std::sqrt( l ) );
+		cube[axis * 2 + 0] += ::readCube( world, d );
+		cube[axis * 2 + 1] += ::readCube( world, d * -1.0f );
+	}
+	cubed = true;
+}
+void uf::mesh::Lighting::ambient( const pod::Vector3f& color ) {
+	for ( auto& face : cube ) face += color;
+	cubed = true;
+}
+
+void uf::mesh::Lighting::simplify( Mode mode ) {
+	if ( mode == Mode::VERTEX ) return;
+	for ( auto& l : lights ) {
+		if ( l.directional ) continue;
+		const pod::Vector3f to = l.position - center;
+		const float o2 = ::dot( to, to );
+		const float d2 = o2 * scale2;
+		if ( mode == Mode::DIRECTIONAL && d2 < 4.0f * radius * radius ) continue; // (near: its light changes across the draw)
+		// what it gives the centre, from where it is
+		float k = 1.0f;
+		if ( l.inverseRadius2 > 0.0f ) { const float x = d2 * l.inverseRadius2; const float w = std::max( 0.0f, 1.0f - x * x ); k *= w * w; }
+		k *= l.falloff ? ::falloff( l.attenuation, d2 ) : 1.0f / ( 1.0f + d2 );
+		const float inv = o2 > 0.0f ? 1.0f / std::sqrt( o2 ) : 0.0f;
+		if ( l.cosOuter > -1.0f ) {
+			const float cosAngle = -::dot( to, l.direction ) * inv;
+			if ( cosAngle <= l.cosOuter ) k = 0.0f;
+			else if ( cosAngle < l.cosInner ) k *= std::pow( ( cosAngle - l.cosOuter ) / ( l.cosInner - l.cosOuter ), l.exponent );
+		}
+		l.color = l.color * k;
+		l.direction = o2 > 0.0f ? to * inv : pod::Vector3f{ 0, 1, 0 };
+		l.directional = true;
+		l.inverseRadius2 = 0.0f; l.cosOuter = -1.0f; l.falloff = false;
+	}
+	if ( mode != Mode::AMBIENT ) return;
+	// folded: a direction's light on the faces it looks at, by how far it looks along each
+	for ( const auto& l : lights ) {
+		const float* d = &l.direction.x;
+		for ( int axis = 0; axis < 3; ++axis ) cube[axis * 2 + ( d[axis] >= 0.0f ? 0 : 1 )] += l.color * std::fabs( d[axis] );
+	}
+	if ( !lights.empty() ) cubed = true;
+	lights.clear();
+}

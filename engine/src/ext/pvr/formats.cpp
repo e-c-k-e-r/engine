@@ -107,6 +107,18 @@ uint32_t ext::pvr::argb( float r, float g, float b, float a ) {
 	return ( byte( a ) << 24 ) | ( byte( r ) << 16 ) | ( byte( g ) << 8 ) | byte( b );
 }
 
+float ext::pvr::FogTable::scale() const {
+	return ( density >> 8 ) / 128.0f * std::ldexp( 1.0f, (int8_t) ( density & 255 ) );
+}
+uint16_t ext::pvr::FogTable::densityOf( float scale ) {
+	if ( !( scale >= 1.0e-30f ) ) scale = 1.0e-30f;
+	else if ( scale > 1.0e30f ) scale = 1.0e30f;
+	uint32_t bits;
+	memcpy( &bits, &scale, sizeof( bits ) );
+	const int8_t exponent = (int8_t) ( (int) ( ( bits >> 23 ) & 255 ) - 127 );
+	return (uint16_t) ( ( ( 0x80u | ( ( bits >> 16 ) & 0x7F ) ) << 8 ) | (uint8_t) exponent );
+}
+
 uint32_t ext::pvr::twiddled( uint32_t x, uint32_t y, uint32_t width, uint32_t height ) {
 	const uint32_t side = std::min( width, height );
 	uint32_t block = 0;

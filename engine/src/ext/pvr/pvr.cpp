@@ -13,17 +13,28 @@
 // the PVR backend: each frame, each view's draws as TA parameters; the PC draws them with its reference (its screenshot), the Dreamcast sends them to the PVR
 bool ext::pvr::settings::strips = true;
 bool ext::pvr::settings::dma = true;
+ext::pvr::settings::Lighting ext::pvr::settings::lighting = ext::pvr::settings::Lighting::DIRECTIONAL;
 
 namespace {
 	using namespace ext::pvr;
 
 #if UF_ENV_DREAMCAST
-	// a frame to the PVR: each list in turn through the store queues (no vertex DMA yet), drawn while the next is made
+	// a frame to the PVR: its registers, then each list in turn by DMA (or through the store queues), drawn while the next is made
 	void submit( const Frame& frame ) {
 		pvr_wait_ready();
 		pvr_scene_begin();
 		PVR_SET( PVR_PT_ALPHA_REF, frame.punchThrough );
 		pvr_set_bg_color( ( ( frame.background >> 16 ) & 255 ) / 255.0f, ( ( frame.background >> 8 ) & 255 ) / 255.0f, ( frame.background & 255 ) / 255.0f );
+		// the fog's, when they change (a frame still drawing may read the new ones: under water, a frame's worth)
+		static FogTable written;
+		const auto& fog = frame.fog;
+		if ( fog.color != written.color || fog.vertexColor != written.vertexColor || fog.density != written.density || memcmp( fog.table, written.table, sizeof( fog.table ) ) != 0 ) {
+			PVR_SET( PVR_FOG_TABLE_COLOR, fog.color );
+			PVR_SET( PVR_FOG_VERTEX_COLOR, fog.vertexColor );
+			PVR_SET( PVR_FOG_DENSITY, fog.density );
+			for ( uint32_t i = 0; i < 128; ++i ) PVR_SET( PVR_FOG_TABLE_BASE + i * 4, fog.table[i] );
+			written = fog;
+		}
 		for ( List list : { List::OP, List::PT, List::TR } ) {
 			const auto& parameters = frame.lists[(uint8_t) list];
 			pvr_list_begin( (pvr_list_t) list );
@@ -109,6 +120,13 @@ namespace {
 		.configure = []( ext::json::Value& json ) {
 			ext::pvr::settings::strips = json["strips"].as<bool>( ext::pvr::settings::strips );
 			ext::pvr::settings::dma = json["dma"].as<bool>( ext::pvr::settings::dma );
+			using L = ext::pvr::settings::Lighting;
+			const uf::stl::string lighting = json["lighting"].as<uf::stl::string>( "" );
+			if ( lighting == "flat" ) ext::pvr::settings::lighting = L::FLAT;
+			else if ( lighting == "ambient" ) ext::pvr::settings::lighting = L::AMBIENT;
+			else if ( lighting == "directional" ) ext::pvr::settings::lighting = L::DIRECTIONAL;
+			else if ( lighting == "vertex" ) ext::pvr::settings::lighting = L::VERTEX;
+			else if ( lighting != "" ) UF_MSG_WARNING( "pvr: lighting \"{}\" is none of flat, ambient, directional, vertex", lighting );
 		},
 		.initialize = initialize,
 		.tick = tick,
@@ -118,7 +136,8 @@ namespace {
 		.destroy = destroy,
 		.screenshot = screenshot,
 		.describe = describe,
-		.caps = { // (none of the features yet)
+		.caps = {
+			.lights = 4, // (a draw's strongest, on its vertices)
 			.streams = true,
 			.minified = true,
 		},

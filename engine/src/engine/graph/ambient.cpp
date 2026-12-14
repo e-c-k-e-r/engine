@@ -1,25 +1,41 @@
 // The ambient light of the place an object stands in (see common/ambient.slangh)
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/math/quant.h>
+
+void uf::graph::setAmbient( pod::Instance::Object& object, const pod::Vector3f cube[6] ) {
+#if UF_ENV_DREAMCAST
+	for ( size_t i = 0; i < 6; ++i ) object.ambient[i] = uf::quant::encodeRGBE( cube[i] );
+#else
+	for ( size_t i = 0; i < 6; ++i ) object.ambient[i] = { cube[i].x, cube[i].y, cube[i].z, 1.0f };
+#endif
+}
+bool uf::graph::ambientOf( const pod::Instance::Object& object, pod::Vector3f cube[6] ) {
+#if UF_ENV_DREAMCAST
+	bool any = false;
+	for ( size_t i = 0; i < 6; ++i ) { cube[i] = uf::quant::decodeRGBE( object.ambient[i] ); any = any || object.ambient[i] != 0; }
+	return any;
+#else
+	if ( object.ambient[0].w == 0.0f ) return false;
+	for ( size_t i = 0; i < 6; ++i ) cube[i] = { object.ambient[i].x, object.ambient[i].y, object.ambient[i].z };
+	return true;
+#endif
+}
 
 bool uf::graph::ambientFromMetadata( ext::json::Value& metadata, pod::Instance::Object& object ) {
-#if UF_ENV_DREAMCAST
-	return false;
-#else
 	// `valve.ambient` is where graphs made before the key was the node's own have it
 	ext::json::Value* cube = nullptr;
 	if ( ext::json::isArray( metadata["ambient"] ) ) cube = &metadata["ambient"];
 	else if ( ext::json::isObject( metadata["valve"] ) && ext::json::isArray( metadata["valve"]["ambient"] ) ) cube = &metadata["valve"]["ambient"];
 	if ( !cube || cube->size() != 6 ) return false;
 
-	pod::Vector4f colors[6];
+	pod::Vector3f colors[6];
 	for ( size_t i = 0; i < 6; ++i ) {
 		auto& color = (*cube)[i];
 		if ( !ext::json::isArray( color ) || color.size() < 3 ) return false;
-		colors[i] = { color[0].as<float>(), color[1].as<float>(), color[2].as<float>(), 1.0f };
+		colors[i] = { color[0].as<float>(), color[1].as<float>(), color[2].as<float>() };
 	}
-	for ( size_t i = 0; i < 6; ++i ) object.ambient[i] = colors[i];
+	uf::graph::setAmbient( object, colors );
 	return true;
-#endif
 }
 
 bool pod::AmbientProbes::sample( const pod::Vector3f& position, pod::Vector3f* cube, float radius ) const {
@@ -47,9 +63,6 @@ bool pod::AmbientProbes::sample( const pod::Vector3f& position, pod::Vector3f* c
 }
 
 bool uf::graph::followAmbient( const pod::AmbientProbes& probes, const pod::Vector3f& position, pod::Vector3f& at, bool& valid, pod::Instance::Object& object, float step ) {
-#if UF_ENV_DREAMCAST
-	return false;
-#else
 	if ( probes.empty() ) return false;
 	if ( valid ) {
 		const pod::Vector3f delta = position - at;
@@ -57,11 +70,10 @@ bool uf::graph::followAmbient( const pod::AmbientProbes& probes, const pod::Vect
 	}
 	pod::Vector3f cube[6];
 	if ( !probes.sample( position, cube ) ) return false;
-	for ( size_t i = 0; i < 6; ++i ) object.ambient[i] = { cube[i].x, cube[i].y, cube[i].z, 1.0f };
+	uf::graph::setAmbient( object, cube );
 	at = position;
 	valid = true;
 	return true;
-#endif
 }
 
 bool uf::graph::packAmbientProbes( const pod::AmbientProbes& probes, uf::stl::vector<uint8_t>& blob, uint32_t owner ) {

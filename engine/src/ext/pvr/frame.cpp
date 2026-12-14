@@ -2,6 +2,7 @@
 
 #include "backend.h"
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/mesh/lighting.h>
 #include <cmath>
 #if UF_USE_SH4ZAM
 #include <shz_xmtrx.h>
@@ -116,14 +117,47 @@ namespace {
 		return ext::pvr::argb( c[0], c[1], c[2], c[3] );
 	}
 	FORCE_INLINE uint32_t argbOf( const pod::Vector4f& c ) { return ext::pvr::argb( c.x, c.y, c.z, c.w ); }
+	// a packed colour times a hue (each at most 1)
+	FORCE_INLINE uint32_t tinted( uint32_t argb, const pod::Vector4f& hue ) {
+		return ( argb & 0xFF000000u ) | ( (uint32_t) ( ( ( argb >> 16 ) & 255 ) * hue.x ) << 16 ) | ( (uint32_t) ( ( ( argb >> 8 ) & 255 ) * hue.y ) << 8 ) | (uint32_t) ( ( argb & 255 ) * hue.z );
+	}
 
-	// what one pass of a draw is drawn with, and which of its UVs it reads
+	// what one pass of a draw is drawn with, and which of its UVs it reads (and, vertex fogged, the table its vertices' fog is read from)
 	struct Pass {
 		Header header;
 		List list = List::OP;
 		Cull cull = Cull::NONE;
 		bool st = false;
+		const FogTable* fog = NULL;
+		float fogScale = 0;
+		const struct Shade* shade = NULL;
 	};
+	// a draw's vertices lit as they are first sent (what is behind the eye, off the screen or facing away is never lit): where its positions and normals are,
+	// its lights; without a lightmap its colour is lit (with the ambient), with one its offset colour has the lights that move
+	enum : uint32_t { UNLIT = 32 }; // (a made vertex's word 0, past its codes: not lit yet)
+	struct Shade {
+		Attribute from, turned;
+		const uf::mesh::Lighting* lighting = NULL;
+		bool lit = false;
+		bool floats = false; // (both read as they are: floats, three or more)
+	};
+	void light( Made& m, uint32_t index, const Shade& shade ) {
+		m.words[0] &= ~UNLIT;
+		pod::Vector3f light;
+		if ( shade.floats ) light = shade.lighting->at( *(const pod::Vector3f*) ( shade.from.data + shade.from.stride * index ), *(const pod::Vector3f*) ( shade.turned.data + shade.turned.stride * index ) );
+		else {
+			float p[3] = { 0, 0, 0 }, n[3] = { 0, 0, 0 };
+			::fetch( shade.from, index, p, 3 );
+			::fetch( shade.turned, index, n, 3 );
+			light = shade.lighting->at( { p[0], p[1], p[2] }, { n[0], n[1], n[2] } );
+		}
+		Vertex& v = *(Vertex*) &m;
+		if ( shade.lit ) v.argb = uf::mesh::displayed( light, v.argb );
+		else v.oargb |= uf::mesh::displayed( light, 0x00FFFFFFu );
+	}
+	FORCE_INLINE void shaded( const Pass& pass, const Made* made, uint32_t index ) {
+		if ( pass.shade && ( made[index].words[0] & UNLIT ) ) ::light( const_cast<Made&>( made[index] ), index, *pass.shade );
+	}
 
 	// whether the PVR would draw it facing as it does (its CW is clockwise on the screen, y down)
 	FORCE_INLINE bool facing( const Vertex& a, const Vertex& b, const Vertex& c, Cull cull ) {
@@ -143,11 +177,11 @@ namespace {
 	}
 
 	// a triangle across the near plane: cut there (a triangle or a quad left), sent as one strip
-	struct Cut { float x, y, z, w, u, v, s, t; float color[4]; };
+	struct Cut { float x, y, z, w, u, v, s, t; float color[4], offset[4]; };
 	Cut cutOf( const Made& m, const Extra& e ) {
 		const Vertex& v = vertexOf( m );
 		Cut c{ e.cx, e.cy, e.cz, e.cw, v.u, v.v, e.s, e.t };
-		for ( int k = 0; k < 4; ++k ) c.color[k] = ( v.argb >> ( 8 * k ) ) & 255;
+		for ( int k = 0; k < 4; ++k ) { c.color[k] = ( v.argb >> ( 8 * k ) ) & 255; c.offset[k] = ( v.oargb >> ( 8 * k ) ) & 255; }
 		return c;
 	}
 	size_t cut( ParameterList& list, const Pass& pass, const Made* made, const Extra* extra, uint32_t ia, uint32_t ib, uint32_t ic, const Screen& screen ) {
@@ -163,7 +197,7 @@ namespace {
 			const float t = d[e] / ( d[e] - d[f] );
 			Cut& m = out[n++];
 			const float* p = &in[e].x; const float* q = &in[f].x; float* r = &m.x;
-			for ( int k = 0; k < 12; ++k ) r[k] = p[k] + ( q[k] - p[k] ) * t;
+			for ( int k = 0; k < 16; ++k ) r[k] = p[k] + ( q[k] - p[k] ) * t;
 		}
 		if ( n < 3 ) return 0;
 		Vertex left[4];
@@ -173,9 +207,12 @@ namespace {
 			v.flags = pcw::VERTEX;
 			::project( v, out[i].x, out[i].y, out[i].w, screen );
 			v.u = pass.st ? out[i].s : out[i].u; v.v = pass.st ? out[i].t : out[i].v;
-			v.argb = 0;
-			for ( int k = 0; k < 4; ++k ) v.argb |= (uint32_t) ( std::clamp( out[i].color[k], 0.0f, 255.0f ) + 0.5f ) << ( 8 * k );
-			v.oargb = 0;
+			v.argb = v.oargb = 0;
+			for ( int k = 0; k < 4; ++k ) {
+				v.argb |= (uint32_t) ( std::clamp( out[i].color[k], 0.0f, 255.0f ) + 0.5f ) << ( 8 * k );
+				v.oargb |= (uint32_t) ( std::clamp( out[i].offset[k], 0.0f, 255.0f ) + 0.5f ) << ( 8 * k );
+			}
+			if ( pass.fog ) v.oargb = ( v.oargb & 0x00FFFFFFu ) | (uint32_t) pass.fog->at( v.z, pass.fogScale ) << 24; // (its fog at its own depth)
 		}
 		if ( !::facing( left[0], left[1], left[2], pass.cull ) ) return 0;
 		// a quad as a strip: 0 1 3 2 (its every other triangle turned back, so both wind as it does)
@@ -195,9 +232,10 @@ namespace {
 		const Made& c = made[ic];
 		const uint8_t all = codesOf( a ) & codesOf( b ) & codesOf( c ), any = codesOf( a ) | codesOf( b ) | codesOf( c );
 		if ( all & NEAR_PLANE ) return 0; // behind the eye
-		if ( any & NEAR_PLANE ) return ::cut( out, pass, made, extra, ia, ib, ic, screen );
+		if ( any & NEAR_PLANE ) { ::shaded( pass, made, ia ); ::shaded( pass, made, ib ); ::shaded( pass, made, ic ); return ::cut( out, pass, made, extra, ia, ib, ic, screen ); }
 		if ( all & OUTSIDE ) return 0; // past one edge of the screen
 		if ( !::facing( vertexOf( a ), vertexOf( b ), vertexOf( c ), pass.cull ) ) return 0;
+		::shaded( pass, made, ia ); ::shaded( pass, made, ib ); ::shaded( pass, made, ic );
 		Parameter* to = out.grow( 3 );
 		::put( to, a, pass.st ? &extra[ia] : NULL, false );
 		::put( to + 1, b, pass.st ? &extra[ib] : NULL, false );
@@ -225,6 +263,7 @@ namespace {
 				bool kept = !( all & ( NEAR_PLANE | OUTSIDE ) );
 				if ( kept && ( any & NEAR_PLANE ) ) {
 					if ( open ) { out[out.size() - 1].words[0] |= pcw::END_OF_STRIP; open = false; }
+					::shaded( pass, made, i0 ); ::shaded( pass, made, i1 ); ::shaded( pass, made, i2 );
 					sent += odd ? ::cut( out, pass, made, extra, i1, i0, i2, screen ) : ::cut( out, pass, made, extra, i0, i1, i2, screen );
 					continue;
 				}
@@ -238,10 +277,12 @@ namespace {
 					continue;
 				}
 				if ( open ) {
+					::shaded( pass, made, i2 );
 					::put( out.grow( 1 ), m2, pass.st ? &extra[i2] : NULL, false );
 					sent += 1;
 					continue;
 				}
+				::shaded( pass, made, i0 ); ::shaded( pass, made, i1 ); ::shaded( pass, made, i2 );
 				Parameter* to = out.grow( odd ? 4 : 3 );
 				if ( odd ) ::put( to++, m0, pass.st ? &extra[i0] : NULL, false );
 				::put( to, m0, pass.st ? &extra[i0] : NULL, false );
@@ -328,6 +369,22 @@ namespace {
 			s.counts.vertices += ::triangle( out, pass, made.data(), extra.data(), 0, 1, 2, screen );
 			s.counts.vertices += ::triangle( out, pass, made.data(), extra.data(), 0, 2, 3, screen );
 		}
+	}
+
+	// the fog of the water the eye is in, made again when it changes: each channel's light left after a depth is its colour to the depth over `end` (Vulkan's
+	// composite), the table the mean of the three, toward 1.5 times its colour (the light the water scatters back), as far as its brightest channel is a 255th
+	void underwater( State& s, const pod::Vector3f& color, float end, FogTable& fog ) {
+		const pod::Vector4f key = { color.x, color.y, color.z, end };
+		if ( s.underwater == key ) return;
+		s.underwater = key;
+		const float c[3] = { std::clamp( color.x, 0.01f, 0.99f ), std::clamp( color.y, 0.01f, 0.99f ), std::clamp( color.z, 0.01f, 0.99f ) };
+		fog.color = ext::pvr::argb( c[0] * 1.5f, c[1] * 1.5f, c[2] * 1.5f, 1.0f );
+		fog.vertexColor = 0xFFFFFFFF; // (a lightmap's pass multiplies what is there: fogged toward one, the fog the first pass left stays)
+		const float brightest = std::max( { c[0], c[1], c[2] } );
+		fog.make( end * std::min( 32.0f, std::log( 255.0f ) / -std::log( brightest ) ), [&]( float depth ) {
+			const float n = depth / end;
+			return 1.0f - ( std::pow( c[0], n ) + std::pow( c[1], n ) + std::pow( c[2], n ) ) / 3.0f;
+		} );
 	}
 
 	// quads of world-space corners (a, b, c, d in order), each corner's UV and colour, sent as two triangles of a pass
@@ -536,7 +593,25 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	const Screen screen{ frame.width * 0.5f, frame.height * 0.5f };
 	::sky( s, view, frame, screen );
 	bool cutoff = false;
-	static uf::stl::vector<pod::Vector3f> skinned; // (the renderer's thread's)
+	// under water, the world is fogged by its depth from the eye (Vulkan's fogs by the length of each ray in the water: what is past the surface is
+	// as fogged here as if it were in the water, but for the sky, which is not fogged, so it is seen through the surface), and its colours are
+	// the water's hue (Vulkan's tint as it is past a few metres)
+	const auto& water = view.settings.water;
+	const bool underwater = water.under && water.end > 0.0f;
+	pod::Vector4f hue = { 1, 1, 1, 1 };
+	if ( underwater ) {
+		::underwater( s, water.color, water.end, frame.fog );
+		const float most = std::max( { water.color.x, water.color.y, water.color.z, 1.0e-3f } );
+		hue = { 0.4f + 0.6f * std::max( water.color.x, 0.01f ) / most, 0.4f + 0.6f * std::max( water.color.y, 0.01f ) / most, 0.4f + 0.6f * std::max( water.color.z, 0.01f ) / most, 1.0f };
+	}
+	const float fogScale = frame.fog.scale();
+	// the scene's lights (its last entry empty: none past it) and the light everything has
+	const auto& lightBytes = scene->arrays[(size_t) A::LIGHTS];
+	const pod::Light* lights = (const pod::Light*) lightBytes.data();
+	const size_t lightCount = lightBytes.size() / sizeof( pod::Light );
+	const bool lighted = lightCount > 1;
+	static uf::stl::vector<pod::Vector3f> skinned, skinnedNormals; // (the renderer's thread's)
+	static uf::mesh::Lighting lighting;
 
 	s.drawables.each( [&]( uint32_t, Drawable& d ) {
 		if ( !d.visible || d.scene != view.scene || d.state.cull == uf::renderer::Cull::BOTH ) return;
@@ -547,21 +622,24 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 		const auto& eye = view.camera.eyes[0];
 		const pod::Matrix4f viewProjection = uf::matrix::multiply( eye.projection, d.state.sky ? view.camera.sky[0] : eye.view );
 		const Cull cull = ::cullOf( d.state );
+		const bool fogged = underwater && !d.state.sky;
 		// a map's sky geometry (seen by the sky's camera) behind the world and in front of the sky's cube: its 1/w scaled down as the cube's is, less
 		Screen placed = screen;
 		if ( d.state.sky ) placed.depth = 1.0e-3f;
 		if ( held->reached.size() != mesh.indirect.count ) held->reached.assign( mesh.indirect.count, ~0u );
 		// what skins it, when an instance of it has joints (the mesh's positions, joints and weights)
-		const uf::Mesh::Attribute* skinPosition = NULL, * skinJoints = NULL, * skinWeights = NULL;
+		const uf::Mesh::Attribute* skinPosition = NULL, * skinJoints = NULL, * skinWeights = NULL, * skinNormal = NULL;
 		for ( const auto& attribute : mesh.vertex.attributes ) {
 			if ( !attribute.pointer ) continue;
 			if ( attribute.descriptor.name == "position" ) skinPosition = &attribute;
 			else if ( attribute.descriptor.name == "joints" ) skinJoints = &attribute;
 			else if ( attribute.descriptor.name == "weights" ) skinWeights = &attribute;
+			else if ( attribute.descriptor.name == "normal" ) skinNormal = &attribute;
 		}
 		const auto& jointBytes = scene->arrays[(size_t) A::JOINTS];
 		const bool skinnable = skinPosition && skinJoints && skinWeights && !jointBytes.empty();
-		if ( skinnable ) held->skin.prepare( *skinPosition, *skinJoints, *skinWeights, commands, mesh.indirect.count, mesh.vertex.count );
+		const bool lightable = lighted && !d.state.sky && ext::pvr::settings::lighting != ext::pvr::settings::Lighting::FLAT; // (the sky's geometry is as it is painted)
+		if ( skinnable ) held->skin.prepare( *skinPosition, *skinJoints, *skinWeights, commands, mesh.indirect.count, mesh.vertex.count, lightable ? skinNormal : NULL );
 
 		for ( size_t i = 0; i < mesh.indirect.count && i < mesh.buffer_views.size(); ++i ) {
 			const auto& command = commands[i];
@@ -571,6 +649,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 			const Attribute uvs = ::attributeOf( mv, "uv", mv.vertex.first );
 			const Attribute sts = ::attributeOf( mv, "st", mv.vertex.first );
 			const Attribute colors = ::attributeOf( mv, "color", mv.vertex.first );
+			const Attribute normals = ::attributeOf( mv, "normal", mv.vertex.first );
 			const Attribute indices = ::attributeOf( mv, "index", mv.index.first );
 			if ( !positions.data || !indices.data ) continue;
 
@@ -608,12 +687,35 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				const pod::Vector4f constant = object->color * material->colorBase;
 				if ( constant.w == 0.0f ) continue;
 				const bool uniform = constant != pod::Vector4f{ 1, 1, 1, 1 };
-				const uint32_t constantARGB = ::argbOf( constant );
+				const uint32_t constantARGB = ::argbOf( fogged ? constant * hue : constant );
 
 				// what it is drawn with: its texture by its UVs (modulated by a colour), its lightmap by its STs as a second pass multiplying what is there (GLdc's)
 				const auto* albedo = ::textureOf( s, *scene, material->indexAlbedo );
 				const auto* lightmap = sts.data ? ::textureOf( s, *scene, instance->lightmapID ) : NULL;
-				const bool colored = uniform || colors.data;
+				// lit (Vulkan's Lambert): without a lightmap by the lights that reach it and the ambient, in its vertices' colours; with one by the lights that
+				// move alone, added to its lightmap in the offset colour of the pass that draws it
+				bool lit = false, offsetLit = false;
+				if ( lightable && normals.data ) {
+					const auto& bounds = instance->bounds;
+					const bool bounded = bounds.min.x <= bounds.max.x;
+					const pod::Vector4f middle = ::clipOf( object->model, bounded ? bounds.center : pod::Vector3f{} );
+					const pod::Vector3f center = { middle.x, middle.y, middle.z };
+					const float scale = std::sqrt( object->model[0] * object->model[0] + object->model[1] * object->model[1] + object->model[2] * object->model[2] );
+					const float radius = bounded ? std::sqrt( bounds.extent.x * bounds.extent.x + bounds.extent.y * bounds.extent.y + bounds.extent.z * bounds.extent.z ) * scale : 0.0f;
+					lighting.choose( lights, lightCount, object->model, center, radius, lightmap != NULL, uf::renderer::caps().lights );
+					// the light all around it (a lightmap has its own): its place's, else the scene's
+					if ( !lightmap ) {
+						pod::Vector3f world[6];
+						if ( uf::graph::ambientOf( *object, world ) ) lighting.ambient( world, object->model );
+						else lighting.ambient( view.settings.ambient );
+					}
+					using L = ext::pvr::settings::Lighting;
+					const auto mode = ext::pvr::settings::lighting;
+					lighting.simplify( mode == L::AMBIENT ? uf::mesh::Lighting::Mode::AMBIENT : mode == L::DIRECTIONAL ? uf::mesh::Lighting::Mode::DIRECTIONAL : uf::mesh::Lighting::Mode::VERTEX );
+					lit = lightmap == NULL;
+					offsetLit = lightmap != NULL && !lighting.empty();
+				}
+				const bool colored = uniform || colors.data || fogged || lit;
 				const List list = material->modeAlpha == pod::Material::AlphaMode::BLEND ? List::TR : material->modeAlpha == pod::Material::AlphaMode::MASK ? List::PT : List::OP;
 				if ( list == List::PT && !cutoff ) {
 					// one reference for the frame (a register): the first cut material's (GL's test is greater than it)
@@ -627,10 +729,11 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					desc.list = list;
 					desc.cull = cull;
 					desc.alpha = list != List::OP;
+					desc.fog = fogged ? Fog::TABLE : Fog::NONE;
 					if ( list != List::OP ) { desc.source = Blend::SOURCE_ALPHA; desc.destination = Blend::INVERSE_SOURCE_ALPHA; }
 					bool st = false;
 					if ( albedo && uvs.data ) ::sample( desc, *albedo, colored ? Shading::MODULATE_ALPHA : Shading::REPLACE );
-					else if ( lightmap ) { ::sample( desc, *lightmap, Shading::MODULATE_ALPHA ); st = true; lightmap = NULL; }
+					else if ( lightmap ) { ::sample( desc, *lightmap, Shading::MODULATE_ALPHA ); st = true; lightmap = NULL; desc.offset = offsetLit; }
 					passes[count++] = { compile( desc ), list, cull, st };
 				}
 				if ( lightmap && albedo && uvs.data ) {
@@ -641,16 +744,27 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					desc.depthWrite = false;
 					desc.source = Blend::ZERO; desc.destination = Blend::OTHER_COLOR; // what is there, times the lightmap
 					::sample( desc, *lightmap, Shading::REPLACE );
-					passes[count++] = { compile( desc ), List::TR, cull, true };
+					// (fogged by its vertices: the table's colour is the first pass's)
+					if ( fogged ) { desc.fog = Fog::VERTEX; desc.offset = true; }
+					if ( offsetLit ) desc.offset = true;
+					passes[count++] = { compile( desc ), List::TR, cull, true, fogged ? &frame.fog : NULL, fogScale };
 				}
+				const bool vertexFog = count == 2 && passes[1].fog;
 
-				// skinned on the CPU: its positions, the sum of its weighted joints, read instead of the mesh's
-				Attribute from = positions;
+				// skinned on the CPU: its positions (and normals, lit), the sum of its weighted joints, read instead of the mesh's
+				Attribute from = positions, turned = normals;
 				if ( skinnable && instance->jointID >= 0 ) {
+					const bool turning = ( lit || offsetLit ) && held->skin.normals.size() == held->skin.positions.size();
 					if ( skinned.size() < mesh.vertex.count ) skinned.resize( mesh.vertex.count );
-					held->skin.apply( i, command, (const pod::Matrix4f*) jointBytes.data(), jointBytes.size() / sizeof( pod::Matrix4f ), (size_t) instance->jointID, skinned.data(), skinned.size() );
+					if ( turning && skinnedNormals.size() < mesh.vertex.count ) skinnedNormals.resize( mesh.vertex.count );
+					held->skin.apply( i, command, (const pod::Matrix4f*) jointBytes.data(), jointBytes.size() / sizeof( pod::Matrix4f ), (size_t) instance->jointID, skinned.data(), skinned.size(), turning ? skinnedNormals.data() : NULL );
 					from = Attribute{ (const uint8_t*) ( skinned.data() + mv.vertex.first ), sizeof( pod::Vector3f ), Type::FLOAT, 3 };
+					if ( turning ) turned = Attribute{ (const uint8_t*) ( skinnedNormals.data() + mv.vertex.first ), sizeof( pod::Vector3f ), Type::FLOAT, 3 };
 				}
+				Shade shade;
+				shade.from = from; shade.turned = turned; shade.lighting = &lighting; shade.lit = lit;
+				shade.floats = from.type == Type::FLOAT && turned.type == Type::FLOAT && from.components >= 3 && turned.components >= 3;
+				for ( uint32_t p = 0; p < count; ++p ) passes[p].shade = lit || offsetLit ? &shade : NULL;
 
 				// its vertices, made once for all its passes
 				const pod::Matrix4f clip = uf::matrix::multiply( viewProjection, object->model );
@@ -674,8 +788,9 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					if ( uvs.data ) ::fetch( uvs, v, uv, 2 );
 					if ( sts.data ) ::fetch( sts, v, &::extra[v].s, 2 );
 					m.u = uv[0]; m.v = uv[1];
-					m.argb = uniform || !colors.data ? constantARGB : ::colorAt( colors, v );
-					m.oargb = 0;
+					m.argb = uniform || !colors.data ? constantARGB : fogged ? ::tinted( ::colorAt( colors, v ), hue ) : ::colorAt( colors, v );
+					m.oargb = vertexFog ? (uint32_t) frame.fog.at( m.z, fogScale ) << 24 : 0; // (its fog in the offset colour's alpha)
+					if ( lit || offsetLit ) m.flags |= UNLIT; // (lit as it is first sent)
 				}
 
 				for ( uint32_t p = 0; p < count; ++p ) {

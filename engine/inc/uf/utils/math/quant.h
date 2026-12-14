@@ -2,6 +2,7 @@
 
 #include <uf/config.h>
 #include <uf/utils/math/vector.h>
+#include <cstring>
 
 namespace uf {
 	namespace quant {
@@ -11,5 +12,18 @@ namespace uf {
 
 		inline uint16_t quantize( float f ) { return quantize_f32u16( f ); }
 		inline float dequantize( uint16_t h ) { return dequantize_u16f32( h ); }
+
+		// a colour of any brightness as RGBE: three 8-bit mantissas (bytes 0-2) over a shared exponent (byte 3), as the lightmaps keep it:
+		// a channel is m / 255 x 2^(e - 128); 0 is black
+		uint32_t UF_API encodeRGBE( const pod::Vector3f& );
+		inline pod::Vector3f decodeRGBE( uint32_t c ) {
+			const uint32_t e = c >> 24;
+			if ( e < 2 ) return { 0, 0, 0 };
+			const uint32_t bits = ( e - 1 ) << 23; // (2^(e - 128) as a float)
+			float scale;
+			memcpy( &scale, &bits, sizeof( scale ) );
+			scale *= 1.0f / 255.0f;
+			return { ( c & 255 ) * scale, ( ( c >> 8 ) & 255 ) * scale, ( ( c >> 16 ) & 255 ) * scale };
+		}
 	}
 }

@@ -115,6 +115,7 @@ namespace ext {
 				TextureLayout edge, fill;
 				uint32_t edgeMemory = vram::NONE, fillMemory = vram::NONE;
 			} textMasks;
+			pod::Vector4f underwater = { 0, 0, 0, -1 }; // what the frame's fog table was made of: the water's colour and end
 			Frame frame; // the last one sent
 			uf::raster::Buffer<uint32_t> image; // what the reference drew of it (the PC's)
 			struct { size_t headers = 0, vertices = 0, items = 0; } counts; // the last frame's
@@ -124,6 +125,10 @@ namespace ext {
 		namespace settings {
 			extern bool strips; // a draw's triangles sent as strips (meshopt's), else as a list
 			extern bool dma; // (Dreamcast) a list sent to the TA by DMA, else through the store queues
+			// how draws are lit: not at all (their textures as they are); by the light all around them (an ambient cube: their place's probes, the scene's
+			// ambient, their lights folded in); and their lights as directions from where they are; and each light at each vertex
+			enum class Lighting : uint8_t { FLAT, AMBIENT, DIRECTIONAL, VERTEX };
+			extern Lighting lighting; // "flat", "ambient", "directional", "vertex"
 		}
 
 		// resources.cpp

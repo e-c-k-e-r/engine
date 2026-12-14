@@ -327,6 +327,9 @@ namespace uf {
 		float UF_API lightLevel( int32_t id );
 		// ambient of an object's place from node metadata, six colours (+x -x +y -y +z -z), false when none
 		bool UF_API ambientFromMetadata( ext::json::Value& metadata, pod::Instance::Object& object );
+		// an object's ambient cube (world axes) as the platform keeps it (floats for a shader, RGBE on the Dreamcast): set, and read back (false: none)
+		void UF_API setAmbient( pod::Instance::Object& object, const pod::Vector3f cube[6] );
+		bool UF_API ambientOf( const pod::Instance::Object& object, pod::Vector3f cube[6] );
 		// gives a mover the ambient light of its place once it is `step` metres from where it last got it
 		bool UF_API packAmbientProbes( const pod::AmbientProbes& probes, uf::stl::vector<uint8_t>& blob, uint32_t owner = 0 );
 		bool UF_API unpackAmbientProbes( const uf::stl::vector<uint8_t>& blob, pod::AmbientProbes& probes, uint32_t owner = 0 );

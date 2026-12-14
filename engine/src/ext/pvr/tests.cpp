@@ -111,6 +111,34 @@ TEST(PVR_TexelsConvertAndUnpack, {
 	EXPECT_EQ( ext::pvr::argb( 2.0f, -1.0f, 0.0f, 0.0f ), 0x00FF0000u );
 })
 
+// the fog's density (a 1.7 mantissa over a signed exponent) and its table: an entry for each sixteenth of each power of two of 1/w times the density,
+// read from its high byte at its start to its low byte at its end; a table made of a fog reads back as that fog at each depth
+TEST(PVR_FogTableReadsAsTheHardware, {
+	using ext::pvr::FogTable;
+	EXPECT_EQ( FogTable::densityOf( 1.0f ), 0x8000u );
+	EXPECT_EQ( FogTable::densityOf( 100.0f ), 0xC806u ); // 1.5625 x 2^6
+	EXPECT_EQ( FogTable::densityOf( 0.375f ), 0xC0FEu ); // 1.5 x 2^-2
+	FogTable fog;
+	fog.density = FogTable::densityOf( 100.0f );
+	EXPECT_EQ( fog.scale(), 100.0f );
+	for ( uint32_t i = 0; i < 128; ++i ) fog.table[i] = (uint16_t) ( ( i << 8 ) | ( i + 1 ) );
+	EXPECT_EQ( fog.at( 0.5f, 1.0f ), 0 ); // (past the farthest: the farthest)
+	EXPECT_EQ( fog.at( 1.0f, 1.0f ), 0 );
+	EXPECT_EQ( fog.at( 2.0f, 1.0f ), 16 );
+	EXPECT_EQ( fog.at( 3.0f, 1.0f ), 24 ); // 2 x ( 1 + 8 / 16 )
+	EXPECT_EQ( fog.at( 2.0625f, 1.0f ), 17 ); // half way through entry 16, rounded
+	EXPECT_EQ( fog.at( 1000.0f, 1.0f ), 128 ); // (nearer than the nearest: the end of the last)
+
+	fog.make( 100.0f, []( float depth ) { return depth / 100.0f; } );
+	EXPECT_EQ( fog.density, FogTable::densityOf( 100.0f ) );
+	int worst = 0;
+	for ( float depth = 0.5f; depth <= 200.0f; depth *= 1.1f ) {
+		const int expected = (int) ( std::min( 1.0f, depth / 100.0f ) * 255.0f + 0.5f );
+		worst = std::max( worst, std::abs( (int) fog.at( 1.0f / depth, fog.scale() ) - expected ) );
+	}
+	EXPECT_LE( worst, 2 );
+})
+
 #if !UF_ENV_DREAMCAST
 // video memory: 32-byte places, first fit, neighbours merged when let go, written where it says (the PC's arena)
 TEST(PVR_VideoMemoryArena, {
@@ -155,6 +183,31 @@ namespace {
 	ext::pvr::Frame small() { ext::pvr::Frame frame; frame.width = 64; frame.height = 64; return frame; }
 	int channel( uint32_t argb, int shift ) { return ( argb >> shift ) & 255; }
 }
+
+// table fog takes a pixel toward the table's colour by the table at its 1/w, vertex fog toward the vertex fog's colour by its offset colour's alpha
+TEST(PVRReference_FogsByTableAndByVertex, {
+	auto frame = small();
+	frame.fog.color = 0xFF0000FF; frame.fog.vertexColor = 0xFFFFFFFF;
+	frame.fog.make( 10.0f, []( float depth ) { return depth > 4.0f ? 1.0f : 0.0f; } );
+	ext::pvr::HeaderDesc table;
+	table.fog = ext::pvr::Fog::TABLE;
+	rectangle( frame, table, 0, 0, 20, 20, 1.0f / 2.0f, 0xFFFF0000 ); // 2 away: none
+	rectangle( frame, table, 20, 0, 40, 20, 1.0f / 8.0f, 0xFFFF0000 ); // 8 away: all of it
+	ext::pvr::HeaderDesc vertex;
+	vertex.fog = ext::pvr::Fog::VERTEX; vertex.offset = true;
+	frame.add( vertex.list, ext::pvr::compile( vertex ) );
+	const float box[4][2] = { { 40, 0 }, { 60, 0 }, { 40, 20 }, { 60, 20 } };
+	for ( int k = 0; k < 4; ++k ) {
+		auto v = corner( box[k][0], box[k][1], 0.5f, 0xFFFF0000, 0, 0, k == 3 );
+		v.oargb = 0x80000000; // (half way, nothing added)
+		frame.add( vertex.list, v );
+	}
+	uf::raster::Buffer<uint32_t> image;
+	ext::pvr::reference::draw( frame, NULL, image );
+	EXPECT_EQ( image.at( 10, 10 ), 0xFFFF0000u );
+	EXPECT_EQ( image.at( 30, 10 ), 0xFF0000FFu );
+	EXPECT_EQ( image.at( 50, 10 ), 0xFFFF8080u );
+})
 
 // a strip of an opaque rectangle covers its pixels and nothing else
 TEST(PVRReference_OpaqueStripFillsItsRectangle, {
@@ -460,7 +513,7 @@ TEST(PVR_HeaderWordsAreKallistiOSs, {
 	}
 	{
 		auto& d = descs[2];
-		d.list = ext::pvr::List::PT; d.depth = ext::pvr::Depth::LEQUAL; d.cull = ext::pvr::Cull::CW; d.offset = true; d.colorClamp = true; d.clip = 2; d.stripLength = 3;
+		d.list = ext::pvr::List::PT; d.depth = ext::pvr::Depth::LEQUAL; d.cull = ext::pvr::Cull::CW; d.offset = true; d.fog = ext::pvr::Fog::VERTEX; d.colorClamp = true; d.clip = 2; d.stripLength = 3;
 		d.gouraud = false; d.sourceAccumulator = true; d.destinationAccumulator = true; d.destination = ext::pvr::Blend::OTHER_COLOR;
 		d.texture.enabled = true; d.texture.layout = { 0x123460, 256, 32, ext::pvr::Pixel::ARGB4444, false, false, false, true };
 		d.texture.ignoreAlpha = true; d.texture.filter = ext::pvr::Filter::NEAREST; d.texture.shading = ext::pvr::Shading::DECAL;
@@ -475,6 +528,15 @@ TEST(PVR_HeaderWordsAreKallistiOSs, {
 		EXPECT_EQ( ours.mode2, (uint32_t) theirs.mode2 );
 		EXPECT_EQ( ours.mode3, (uint32_t) theirs.mode3 );
 	}
+})
+// the fog's density register is KallistiOS's for the same depth (pvr_fog_far_depth's, read back)
+TEST(PVR_FogDensityIsKallistiOSs, {
+	const uint32_t before = PVR_GET( PVR_FOG_DENSITY );
+	for ( float depth : { 1.0f, 3.81f, 100.0f, 259.999f, 0.375f, 12345.0f } ) {
+		pvr_fog_far_depth( depth );
+		EXPECT_EQ( PVR_GET( PVR_FOG_DENSITY ) & 0xFFFF, (uint32_t) ext::pvr::FogTable::densityOf( depth ) );
+	}
+	PVR_SET( PVR_FOG_DENSITY, before );
 })
 #endif
 

@@ -200,7 +200,7 @@ void ext::pvr::destroyScene( uf::renderer::SceneId id ) {
 }
 bool ext::pvr::uploadArray( uf::renderer::SceneId id, uf::renderer::SceneArray array, const void* data, size_t bytes, const uf::stl::vector<uf::renderer::ByteRange>& changed ) {
 	using A = uf::renderer::SceneArray;
-	if ( array != A::INSTANCES && array != A::OBJECTS && array != A::MATERIALS && array != A::TEXTURES && array != A::JOINTS ) return false;
+	if ( array != A::INSTANCES && array != A::OBJECTS && array != A::MATERIALS && array != A::TEXTURES && array != A::JOINTS && array != A::LIGHTS ) return false;
 	auto& s = state();
 	std::lock_guard<std::mutex> lock( s.mutex );
 	auto* scene = s.scenes.get( id );

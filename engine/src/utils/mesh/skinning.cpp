@@ -29,12 +29,18 @@ namespace {
 	}
 }
 
-bool uf::mesh::Skin::prepare( const uf::Mesh::Attribute& position, const uf::Mesh::Attribute& jointsOf, const uf::Mesh::Attribute& weights, const pod::DrawCommand* commands, size_t drawCount, size_t vertexCount ) {
+bool uf::mesh::Skin::prepare( const uf::Mesh::Attribute& position, const uf::Mesh::Attribute& jointsOf, const uf::Mesh::Attribute& weights, const pod::DrawCommand* commands, size_t drawCount, size_t vertexCount, const uf::Mesh::Attribute* normal ) {
 	// (the attributes as they are stored, quantized or interleaved, read and turned once, not each frame)
-	if ( source == position.pointer && count == vertexCount && draws.size() == drawCount ) return false;
+	const bool wantsNormals = normal && normal->pointer;
+	if ( source == position.pointer && count == vertexCount && draws.size() == drawCount && ( !wantsNormals || normals.size() == vertexCount ) ) return false;
 	source = position.pointer; count = vertexCount;
 	positions.resize( vertexCount );
 	for ( size_t v = 0; v < vertexCount; ++v ) { float p[3]; readAttribute<float, 3>( position, v, p ); positions[v] = { p[0], p[1], p[2] }; }
+	normals.clear();
+	if ( wantsNormals ) {
+		normals.resize( vertexCount );
+		for ( size_t v = 0; v < vertexCount; ++v ) { float n[3]; readAttribute<float, 3>( *normal, v, n ); normals[v] = { n[0], n[1], n[2] }; }
+	}
 	draws.assign( drawCount, {} );
 	for ( size_t d = 0; d < drawCount; ++d ) {
 		auto& draw = draws[d];
@@ -64,15 +70,23 @@ bool uf::mesh::Skin::prepare( const uf::Mesh::Attribute& position, const uf::Mes
 	return true;
 }
 
-void uf::mesh::Skin::apply( size_t d, const pod::DrawCommand& command, const pod::Matrix4f* joints, size_t jointCount, size_t base, pod::Vector3f* out, size_t outCount ) const {
+void uf::mesh::Skin::apply( size_t d, const pod::DrawCommand& command, const pod::Matrix4f* joints, size_t jointCount, size_t base, pod::Vector3f* out, size_t outCount, pod::Vector3f* normalsOut ) const {
 	if ( d >= draws.size() || positions.size() > outCount ) return;
 	const auto& draw = draws[d];
 	const size_t end = std::min<size_t>( (size_t) command.vertexID + command.vertices, outCount );
+	const bool turning = normalsOut && normals.size() == positions.size();
 	std::fill( out + std::min<size_t>( command.vertexID, end ), out + end, pod::Vector3f{} );
-	// a joint at a time, over the vertices it moves
+	if ( turning ) std::fill( normalsOut + std::min<size_t>( command.vertexID, end ), normalsOut + end, pod::Vector3f{} );
+	// a joint at a time, over the vertices it moves (and their normals by its turn)
 	for ( size_t k = 0; k < draw.joints.size(); ++k ) {
 		if ( base + draw.joints[k] >= jointCount ) continue;
-		uf::matrix::transformWeighted( joints[base + draw.joints[k]], positions.data(), draw.vertices.data() + draw.offsets[k], draw.weights.data() + draw.offsets[k], draw.offsets[k + 1] - draw.offsets[k], out );
+		const auto& joint = joints[base + draw.joints[k]];
+		const uint32_t* vertices = draw.vertices.data() + draw.offsets[k];
+		const float* weights = draw.weights.data() + draw.offsets[k];
+		const size_t n = draw.offsets[k + 1] - draw.offsets[k];
+		uf::matrix::transformWeighted( joint, positions.data(), vertices, weights, n, out );
+		if ( turning ) uf::matrix::transformWeighted( joint, normals.data(), vertices, weights, n, normalsOut, 0.0f );
 	}
 	for ( auto v : draw.unweighted ) out[v] = positions[v];
+	if ( turning ) for ( auto v : draw.unweighted ) normalsOut[v] = normals[v];
 }

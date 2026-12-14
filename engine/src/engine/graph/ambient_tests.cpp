@@ -1,6 +1,8 @@
 // The ambient light an object is given (`test Ambient`)
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/tests/tests.h>
+#include <uf/utils/math/quant.h>
+#include <algorithm>
 
 #if !UF_ENV_DREAMCAST
 
@@ -176,3 +178,24 @@ TEST(Ambient_TheProbesOfAGraphComeBackFromWhatIsSavedOfThem, {
 	EXPECT_FALSE( uf::graph::packAmbientProbes( pod::AmbientProbes{}, blob ) );
 })
 #endif
+
+// an object's cube reads back as it was set, whichever way the platform keeps it (RGBE on the Dreamcast: to a 255th of its brightest channel)
+TEST(Ambient_ACubeReadsBackAsItWasSet, {
+	pod::Instance::Object object;
+	pod::Vector3f cube[6];
+	EXPECT_FALSE( uf::graph::ambientOf( object, cube ) );
+	const pod::Vector3f set[6] = { { 0.1f, 0.2f, 0.3f }, { 2.0f, 1.0f, 0.5f }, { 0, 0, 0.05f }, { 7.5f, 7.5f, 7.5f }, { 0.01f, 0.5f, 1.0f }, { 1, 0, 0 } };
+	uf::graph::setAmbient( object, set );
+	EXPECT_TRUE( uf::graph::ambientOf( object, cube ) );
+	for ( size_t i = 0; i < 6; ++i ) {
+		const float most = std::max( { set[i].x, set[i].y, set[i].z } );
+		EXPECT_NEAR( cube[i].x, set[i].x, most / 255.0f + 1.0e-6f ); EXPECT_NEAR( cube[i].y, set[i].y, most / 255.0f + 1.0e-6f ); EXPECT_NEAR( cube[i].z, set[i].z, most / 255.0f + 1.0e-6f );
+	}
+	// RGBE itself, on every platform
+	for ( const auto& c : set ) {
+		const pod::Vector3f back = uf::quant::decodeRGBE( uf::quant::encodeRGBE( c ) );
+		const float most = std::max( { c.x, c.y, c.z } );
+		EXPECT_NEAR( back.x, c.x, most / 255.0f + 1.0e-6f ); EXPECT_NEAR( back.y, c.y, most / 255.0f + 1.0e-6f ); EXPECT_NEAR( back.z, c.z, most / 255.0f + 1.0e-6f );
+	}
+	EXPECT_EQ( uf::quant::encodeRGBE( { 0, 0, 0 } ), 0u );
+})

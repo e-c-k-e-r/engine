@@ -70,6 +70,7 @@ namespace ext {
 			uint32_t background = 0xFF000000; // ARGB, behind everything
 			uint8_t punchThrough = 0; // PT_ALPHA_REF: a punch-through pixel is drawn when its alpha is at least this
 			bool autosort = true; // the translucent list sorted for each pixel (else drawn in the order sent)
+			FogTable fog; // what a fogged polygon is fogged with
 
 			void clear() { for ( auto& list : lists ) list.clear(); }
 			void add( List list, const Header& h ) { *lists[(uint8_t) list].grow( 1 ) = Parameter( h ); }
