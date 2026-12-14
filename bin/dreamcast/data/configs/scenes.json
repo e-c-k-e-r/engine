@@ -2,7 +2,7 @@
 	"engine": {
 		"scenes": {
 			"start": "StartMenu",
-			"play": "dev", // what the start menu's Start loads
+			"play": "dctest", // what the start menu's Start loads: the Dreamcast test scene
 			"lights": { "enabled": false,
 				"lightmaps": true,
 				"max": 1

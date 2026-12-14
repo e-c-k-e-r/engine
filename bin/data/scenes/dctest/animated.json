@@ -1,0 +1,18 @@
+// the skinned station: CesiumMan, from his exported graph (no glTF on the Dreamcast; models/cesiumman/CesiumMan/: export it once from /cesiumman/CesiumMan.glb with the exporter on), whole (normals: for lights that move)
+{
+	"type": "Object",
+	"name": "Animated",
+	"import": "/model.json",
+	"assets": [ "/cesiumman/CesiumMan/graph.json" ],
+	"transform": { "position": [ -3, 0, 2 ], "rotation": { "axis": [ 0, 1, 0 ], "angle": 0 }, "scale": [ 1, 1, 1 ] },
+	"metadata": {
+		"graph": {
+			"key": "CesiumManTest",
+			"debug": { "simple": false },
+			"exporter": { "enabled": false },
+			"baking": { "enabled": false },
+			"renderer": { "minified": false, "cull mode": "front", "filter": "linear", "flip textures": false, "invert": false, "skinned": true },
+			"animations": { "animation": "Anim_0", "speed": 1.0 }
+		}
+	}
+}

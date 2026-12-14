@@ -1,0 +1,18 @@
+// the Dreamcast test scene: what GLdc draws (textures made here and from files, alpha tested and blended, vertex colours, emissive, a lightmap, a skinned model) and the physics (stairs, a ramp, a block, crates, a ball): engine.scenes.play on the Dreamcast
+{
+	"imports": [ "/scene.json", "./world.json" ],
+	"assets": [
+		{ "filename": "./props.json", "delay": 1 },
+		{ "filename": "./sun.json" },
+		{ "filename": "./lamp.json" },
+		{ "filename": "./animated.json", "delay": 1 }
+	],
+	"metadata": {
+		"light": {
+			"shadows": { "enabled": true, "samples": 4 },
+			"ambient": [ 0.25, 0.25, 0.28 ],
+			"exposure": 1.0,
+			"gamma": 1.0
+		}
+	}
+}

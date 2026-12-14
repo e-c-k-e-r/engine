@@ -1,0 +1,12 @@
+{
+	"import": "/light.json",
+	"name": "Test Sun",
+	// a directional light from high and to the right (static: what the lightmap is baked from)
+	"transform": {
+		"position": [ 0, 20, 0 ],
+		"rotation": { "axis": [ 0.9, -0.3, 0.3 ], "angle": 1.1 }
+	},
+	"metadata": {
+		"light": { "type": "directional", "color": [ 1, 0.96, 0.88 ], "power": 0.8, "cascades": [ 8, 24, 60, 180 ], "resolution": 2048, "shadows": true, "dynamic": false, "global": true }
+	}
+}

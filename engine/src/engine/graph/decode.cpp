@@ -679,7 +679,7 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 		graph.meshes.reserve( serializer["meshes"].size() );
 		storage.meshes.reserve( serializer["meshes"].size() );
 
-		bool preferMinified = uf::renderer::caps().minified;
+		bool preferMinified = uf::renderer::caps().minified && graph.metadata["renderer"]["minified"].as<bool>( true ); // (a graph that wants all of its meshes, normals too: `renderer.minified` false)
 		graph.settings.minified = preferMinified;
 
 		ext::json::forEach( serializer["meshes"], [&]( ext::json::Value& value ){

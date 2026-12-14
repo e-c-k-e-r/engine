@@ -168,7 +168,7 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 			// downscale with bilinear interpolation
 			auto converted = image.scale( {128, 128} );
 			auto dtex = ext::texconv::convert( converted, "RGB565" );
-			ext::texconv::save( dtex, uf::string::replace( filename, ".png", "" ), false );
+			ext::texconv::save( dtex, filename, false ); // (lightmap.N.dtex: it takes the name's last extension for its own)
 		#endif
 		});
 	}

@@ -1,0 +1,9 @@
+{
+	"import": "/light.json",
+	"name": "Test Lamp",
+	// a warm point light over the middle of the room (static: in the lightmap)
+	"transform": { "position": [ 0, 2.6, -2 ] },
+	"metadata": {
+		"light": { "type": "point", "color": [ 1, 0.8, 0.55 ], "power": 8, "shadows": true, "dynamic": false }
+	}
+}

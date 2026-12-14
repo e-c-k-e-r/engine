@@ -1,0 +1,22 @@
+// the world's graph (world.shapes): static, lightmapped; baked on the PC (the renderer's bake) when its lightmap is missing or older than world.shapes, then read as it is
+{
+	"import": "/model.json",
+	"assets": [ { "filename": "./world.shapes" } ],
+	"metadata": {
+		"graph": {
+			"renderer": { "separate": false, "minified": false },
+			"debug": { "simple": false },
+			"exporter": { "enabled": false },
+			"baking": { "enabled": true, "resolution": 512, "shadows": 16, "layers": 1, "frames": 30, "trigger": { "mode": "rendered", "quits": false }, "output": "./lightmap.%i.png" },
+			"lights": { "lightmap": "auto", "shadows": true },
+			"tags": {
+				"floor": { "physics": { "type": "mesh", "static": true, "mass": 0 } },
+				"/^wall/": { "physics": { "type": "mesh", "static": true, "mass": 0 } },
+				"ramp": { "physics": { "type": "mesh", "static": true, "mass": 0 } },
+				"stairs": { "physics": { "type": "mesh", "static": true, "mass": 0 } },
+				"block": { "physics": { "type": "mesh", "static": true, "mass": 0 } },
+				"/^panel/": { "physics": { "type": "mesh", "static": true, "mass": 0 } }
+			}
+		}
+	}
+}

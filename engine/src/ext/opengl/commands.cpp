@@ -662,30 +662,34 @@ void ext::opengl::CommandBuffer::drawIndexed( const ext::opengl::CommandBuffer::
 		::shadowState.colorArrayEnabled = false;
 	}
 
-	if ( drawInfo.textures.primary.image && drawInfo.attributes.uv.pointer ) {
+	// a lightmap with no texture under it (a material of a colour only) is the first unit's, by its st, modulating the colour
+	const bool lightmapOnly = !drawInfo.textures.primary.image && drawInfo.textures.secondary.image && drawInfo.attributes.st.pointer;
+	const auto& texture0 = lightmapOnly ? drawInfo.textures.secondary : drawInfo.textures.primary;
+	if ( texture0.image && ( lightmapOnly || drawInfo.attributes.uv.pointer ) ) {
 		GL_ERROR_CHECK(glClientActiveTexture(GL_TEXTURE0));
 		GL_ERROR_CHECK(glActiveTexture(GL_TEXTURE0));
 
-		if ( !::shadowState.tex0Enabled || ::shadowState.tex0Target != drawInfo.textures.primary.viewType ) {
+		if ( !::shadowState.tex0Enabled || ::shadowState.tex0Target != texture0.viewType ) {
 			if ( ::shadowState.tex0Enabled ) {
 				GL_ERROR_CHECK(glDisable(::shadowState.tex0Target));
 			}
-			GL_ERROR_CHECK(glEnable(drawInfo.textures.primary.viewType));
+			GL_ERROR_CHECK(glEnable(texture0.viewType));
 			::shadowState.tex0Enabled = true;
-			::shadowState.tex0Target = drawInfo.textures.primary.viewType;
+			::shadowState.tex0Target = texture0.viewType;
 		}
 
 		if ( !::shadowState.texCoord0ArrayEnabled ) {
 			GL_ERROR_CHECK(glEnableClientState(GL_TEXTURE_COORD_ARRAY));
 			::shadowState.texCoord0ArrayEnabled = true;
 		}
-		if ( ::shadowState.boundTexture0 != drawInfo.textures.primary.image ) {
-			GL_ERROR_CHECK(glBindTexture(drawInfo.textures.primary.viewType, drawInfo.textures.primary.image));
-			::shadowState.boundTexture0 = drawInfo.textures.primary.image;
+		if ( ::shadowState.boundTexture0 != texture0.image ) {
+			GL_ERROR_CHECK(glBindTexture(texture0.viewType, texture0.image));
+			::shadowState.boundTexture0 = texture0.image;
 		}
 
-		GLenum texEnv = (drawInfo.attributes.color.pointer || drawInfo.color.enabled) ? GL_MODULATE : GL_REPLACE;
-		GL_ERROR_CHECK(glTexCoordPointer(2, uvType, uvStride, uvPtr));
+		GLenum texEnv = (lightmapOnly || drawInfo.attributes.color.pointer || drawInfo.color.enabled) ? GL_MODULATE : GL_REPLACE;
+		if ( lightmapOnly ) { GL_ERROR_CHECK(glTexCoordPointer(2, stType, stStride, stPtr)); }
+		else { GL_ERROR_CHECK(glTexCoordPointer(2, uvType, uvStride, uvPtr)); }
 		GL_ERROR_CHECK(glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, texEnv));
 	} else {
 		if ( ::shadowState.tex0Enabled ) {
