@@ -1,0 +1,107 @@
+#pragma once
+
+#include <uf/config.h>
+#include <cstdint>
+#include <cstddef>
+
+// the PVR's own data (.agents/PVR.md): the tile accelerator's (TA) parameters, 32 bytes each, and the texture layouts the PVR reads
+// the bits are the hardware's (KallistiOS's dc/pvr/pvr_header.h names the same fields); nothing here needs KallistiOS, so the PC makes the same bytes the Dreamcast sends
+namespace ext {
+	namespace pvr {
+		enum class List : uint8_t { OPAQUE = 0, OPAQUE_MODIFIER = 1, TRANSLUCENT = 2, TRANSLUCENT_MODIFIER = 3, PUNCH_THROUGH = 4 };
+		enum class Depth : uint8_t { NEVER, LESS, EQUAL, LEQUAL, GREATER, NOTEQUAL, GEQUAL, ALWAYS }; // a pixel's 1/w against the one there
+		enum class Cull : uint8_t { NONE, SMALL, CCW, CW }; // as wound on the screen (y down)
+		enum class Blend : uint8_t { ZERO, ONE, OTHER_COLOR, INVERSE_OTHER_COLOR, SOURCE_ALPHA, INVERSE_SOURCE_ALPHA, DESTINATION_ALPHA, INVERSE_DESTINATION_ALPHA }; // (OTHER_COLOR: the destination's for the source factor, the source's for the destination's)
+		enum class Fog : uint8_t { TABLE, VERTEX, NONE, TABLE2 };
+		// what a textured pixel is made of: t the texel, c the vertex colour (KallistiOS's names)
+		enum class Shading : uint8_t {
+			REPLACE, // t
+			MODULATE, // rgb: c t, a: t
+			DECAL, // rgb: t a(t) + c (1 - a(t)), a: c
+			MODULATE_ALPHA, // c t
+		};
+		enum class Filter : uint8_t { NEAREST, BILINEAR, TRILINEAR1, TRILINEAR2 };
+		enum class Pixel : uint8_t { ARGB1555, RGB565, ARGB4444, YUV422, BUMP, PAL4, PAL8 };
+
+		// a parameter's control word, the first of its 32 bytes
+		namespace pcw {
+			constexpr uint32_t TYPE_SHIFT = 29, TYPE_MASK = 7u << 29;
+			constexpr uint32_t END_OF_LIST = 0u << 29, USER_CLIP = 1u << 29, OBJECT_LIST_SET = 2u << 29, POLYGON = 4u << 29, SPRITE = 5u << 29, VERTEX = 7u << 29;
+			constexpr uint32_t END_OF_STRIP = 1u << 28;
+			constexpr uint32_t LIST_SHIFT = 24, LIST_MASK = 7u << 24;
+			constexpr uint32_t GROUP = 1u << 23; // the strip length and clip mode that follow are taken
+			constexpr uint32_t STRIP_LENGTH_SHIFT = 18, STRIP_LENGTH_MASK = 3u << 18;
+			constexpr uint32_t CLIP_SHIFT = 16, CLIP_MASK = 3u << 16;
+			constexpr uint32_t MODIFIER = 1u << 7, MODIFIER_NORMAL = 1u << 6;
+			constexpr uint32_t COLOR_SHIFT = 4, COLOR_MASK = 3u << 4; // 0: packed ARGB, 1: floats, 2: intensity, 3: the last intensity
+			constexpr uint32_t TEXTURE = 1u << 3, OFFSET = 1u << 2, GOURAUD = 1u << 1, UV16 = 1u << 0;
+		}
+
+		// a polygon header: what the vertices after it are drawn with
+		struct UF_API Header {
+			uint32_t cmd = 0; // control word
+			uint32_t mode1 = 0; // ISP: depth compare, culling, depth write
+			uint32_t mode2 = 0; // TSP: blending, fog, texture sampling, shading, texture size
+			uint32_t mode3 = 0; // texture: format, layout, address
+			uint32_t extra[4] = {}; // (intensity colours, the inside of a modifier volume, a sprite's colours)
+		};
+		// a vertex: packed colours, 32-bit UVs; z is 1/w
+		struct UF_API Vertex {
+			uint32_t flags = 0; // pcw::VERTEX, | pcw::END_OF_STRIP on a strip's last
+			float x = 0.0f, y = 0.0f, z = 0.0f;
+			float u = 0.0f, v = 0.0f;
+			uint32_t argb = 0, oargb = 0; // colour, offset colour
+		};
+		static_assert( sizeof( Header ) == 32 && sizeof( Vertex ) == 32, "the TA takes 32 bytes a parameter" );
+
+		// a texture as the PVR reads it: where it is in video memory and how it is laid out
+		struct UF_API TextureLayout {
+			uint32_t address = 0; // in video memory, a multiple of 8
+			uint16_t width = 0, height = 0; // powers of two, 8 to 1024
+			Pixel pixel = Pixel::ARGB1555;
+			bool twiddled = true;
+			bool vq = false; // a 2 KB codebook of 2x2 texels, then a byte for each 2x2
+			bool mipmap = false; // its levels, smallest first, before it
+			bool stride = false; // (not twiddled) its row length is the frame's texture stride
+		};
+		// a header, field by field (compile makes its words, describe reads them back)
+		struct UF_API HeaderDesc {
+			List list = List::OPAQUE;
+			uint8_t stripLength = 1; // 0-3: 1, 2, 4 or 6 triangles the TA keeps a piece (KallistiOS's default 2)
+			uint8_t clip = 0; // user clip: 0 off, 2 inside, 3 outside
+			bool gouraud = true;
+			bool offset = false; // the vertices' offset colour is added
+			bool modifier = false; // modifier volumes change it
+			Depth depth = Depth::GEQUAL;
+			bool depthWrite = true;
+			Cull cull = Cull::NONE;
+			Blend source = Blend::ONE, destination = Blend::ZERO;
+			bool sourceAccumulator = false, destinationAccumulator = false; // (the second accumulation buffer)
+			Fog fog = Fog::NONE;
+			bool colorClamp = false;
+			bool alpha = false; // the vertex colours' alpha is used (else 1)
+			struct {
+				bool enabled = false;
+				TextureLayout layout;
+				Shading shading = Shading::MODULATE;
+				Filter filter = Filter::BILINEAR;
+				bool ignoreAlpha = false; // its alpha is taken as 1
+				bool clampU = false, clampV = false, flipU = false, flipV = false;
+				uint8_t mipBias = 4; // 0-15, 4: none (the D adjust's 1.0)
+				bool supersample = false;
+			} texture;
+		};
+		Header UF_API compile( const HeaderDesc& );
+		HeaderDesc UF_API describe( const Header& );
+
+		// a colour, 0-1 each, as the PVR's packed 32-bit ARGB
+		uint32_t UF_API argb( float r, float g, float b, float a );
+
+		// texel (x, y)'s place in a twiddled texture: square blocks of the shorter side, each in Morton order with y the lower bit
+		uint32_t UF_API twiddled( uint32_t x, uint32_t y, uint32_t width, uint32_t height );
+		// RGBA8 pixels into 16-bit texels of a pixel format (ARGB1555, RGB565, ARGB4444), twiddled or row by row
+		void UF_API convert( const uint8_t* rgba, uint32_t width, uint32_t height, Pixel pixel, bool twiddle, uint16_t* out );
+		// one 16-bit texel back to RGBA8
+		void UF_API unpack( uint16_t texel, Pixel pixel, uint8_t rgba[4] );
+	}
+}
