@@ -295,7 +295,7 @@ void ext::opengl::tick(){
 	}
 
 	auto renderModes = ::fetchRenderModes();
-	for ( auto& renderMode : renderModes ) {
+	for ( auto& renderMode : renderModes ) { UF_PROFILE_ZONE("gl mode tick");
 		if ( !renderMode ) continue;
 		if ( renderMode->executed && !renderMode->execute ) continue;
 		if ( !renderMode->device ) {
@@ -305,7 +305,7 @@ void ext::opengl::tick(){
 		renderMode->tick();
 	}
 
-	{
+	{ UF_PROFILE_ZONE("gl new graphics");
 		uf::stl::vector<ext::opengl::Graphic*> made;
 		ext::opengl::immediateGraphics( made, false );
 		for ( auto* graphic : made ) { graphic->initializePipeline(); ext::opengl::states::rebuild = true; }
@@ -672,7 +672,7 @@ namespace {
 		.name = "opengl",
 		.configure = configure,
 		.initialize = []{ ext::opengl::initialize(); ext::opengl::initializeOverlay(); },
-		.tick = []{ ext::opengl::tickDrawables(); ext::opengl::tickImmediates(); ext::opengl::tick(); ext::opengl::tickViews(); }, // (drawables bound again to arrays the engine's tick made bigger before anything is recorded)
+		.tick = []{ { UF_PROFILE_ZONE("gl drawables tick"); ext::opengl::tickDrawables(); ext::opengl::tickImmediates(); } ext::opengl::tick(); { UF_PROFILE_ZONE("gl views tick"); ext::opengl::tickViews(); } }, // (drawables bound again to arrays the engine's tick made bigger before anything is recorded)
 		.render = ext::opengl::render,
 		.synchronize = ext::opengl::synchronize,
 		.flush = []{},

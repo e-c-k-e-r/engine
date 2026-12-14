@@ -177,20 +177,40 @@ void ext::opengl::updateDraws( uf::renderer::MeshId meshId, const uf::Mesh& mesh
 }
 void ext::opengl::drawableGraphics( uf::stl::vector<ext::opengl::Graphic*>& out, bool initialized ) {
 	std::lock_guard<std::mutex> lock( ::drawablesMutex );
+	uf::renderer::SceneId scene = 0; bool live = false; // (the last one's scene asked again only when it is another: each ask takes the scenes' lock)
 	for ( auto* d : ::drawables ) {
-		if ( !d || !d->visible || !d->graphic.process || d->graphic.initialized != initialized || !ext::opengl::sceneLive( d->scene ) || !::meshOf( d->mesh ) ) continue; // (a scene or a mesh let go of: its drawables go with its entities, a frame on)
+		if ( !d || !d->visible || !d->graphic.process || d->graphic.initialized != initialized || !::meshOf( d->mesh ) ) continue;
+		if ( d->scene != scene ) { scene = d->scene; live = ext::opengl::sceneLive( scene ); }
+		if ( !live ) continue; // (a scene or a mesh let go of: its drawables go with its entities, a frame on)
 		out.emplace_back( &d->graphic );
 	}
 }
 // each tick: bound again to a scene's arrays that were made again, given its scene's images again when they changed; the ones given up a while ago destroyed; at the end, every one
 void ext::opengl::tickDrawables( bool all ) {
 	std::lock_guard<std::mutex> lock( ::drawablesMutex );
+	// each scene's arrays and images asked once a tick, not for each drawable: each ask takes the scenes' lock, and with the many arrays that was
+	// most of the renderer's tick on the Dreamcast
+	struct Seen { uf::renderer::SceneId scene = 0; bool live = false; uint32_t images = 0; uint64_t arrays[(size_t) A::COUNT] = {}; };
+	static uf::stl::vector<Seen> seen; // (the renderer's tick is one thread's)
+	seen.clear();
+	auto seenOf = []( uf::renderer::SceneId id ) -> const Seen& {
+		for ( auto& s : seen ) if ( s.scene == id ) return s;
+		auto& s = seen.emplace_back();
+		s.scene = id;
+		s.live = ext::opengl::sceneLive( id );
+		if ( !s.live ) return s;
+		for ( size_t i = 0; i < (size_t) A::COUNT; ++i ) s.arrays[i] = (uint64_t) ext::opengl::sceneArray( id, (A) i ).buffer;
+		s.images = ext::opengl::sceneImagesVersion( id );
+		return s;
+	};
 	if ( !all ) for ( auto* d : ::drawables ) {
-		if ( !d || !ext::opengl::sceneLive( d->scene ) || !::meshOf( d->mesh ) ) continue;
+		if ( !d || !::meshOf( d->mesh ) ) continue;
+		const Seen& s = seenOf( d->scene );
+		if ( !s.live ) continue;
 		bool same = d->bound.size() == (size_t) A::COUNT;
-		for ( size_t i = 0; same && i < (size_t) A::COUNT; ++i ) same = d->bound[i] == (uint64_t) ::arrayOf( *d, (A) i ).buffer;
+		for ( size_t i = 0; same && i < (size_t) A::COUNT; ++i ) same = d->bound[i] == s.arrays[i];
 		if ( !same ) { ::bindBuffers( *d ); ext::opengl::states::rebuild = true; }
-		if ( d->images != ext::opengl::sceneImagesVersion( d->scene ) ) { ::bindTextures( *d ); ext::opengl::states::rebuild = true; }
+		if ( d->images != s.images ) { ::bindTextures( *d ); ext::opengl::states::rebuild = true; }
 	}
 	for ( size_t i = 0; i < ::graveyard.size(); ) {
 		auto& b = ::graveyard[i];
