@@ -4,6 +4,7 @@
 #include <uf/utils/window/window.h>
 #include <uf/utils/thread/thread.h>
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/instantiator/instantiator.h>
 #include <uf/ext/texconv/texconv.h>
 
 #include "../scene/behavior.h"
@@ -183,11 +184,14 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 
 	UF_MSG_DEBUG_IN(Scene, "Reverted shadow limits");
 
-	ext::json::Value payload;
-	payload["uid"] = this->getUid();
-	uf::scene::getCurrentScene().queueHook("system:Destroy", payload);
+	// done: it takes itself off what it is on (a graph's root, or a baker made for it, which whoever made it takes out), once the tick it is in is over
+	const size_t uid = this->getUid();
+	uf::thread::queue( uf::thread::mainThreadName, [uid]{
+		if ( auto* entity = uf::Entity::find( uid ) ) uf::instantiator::unbind( "BakingBehavior", *entity );
+	});
 
 	if ( metadata.trigger.quits ) {
+		ext::json::Value payload;
 		payload["message"] = "Termination after lightmap baking requested.";
 		uf::scene::getCurrentScene().queueHook("system:Quit", payload);
 	}

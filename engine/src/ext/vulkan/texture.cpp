@@ -1,6 +1,7 @@
 #if UF_USE_VULKAN
 #include <bitset>
 #include <uf/ext/vulkan/texture.h>
+#include <uf/ext/vulkan/texturetable.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/utils/image/image.h>
 #include "./readback.inl" // shared with RenderMode::screenshot: same readback, same traps
@@ -135,6 +136,7 @@ void ext::vulkan::Sampler::destroy( bool defer ) {
 	if ( sampler != VK_NULL_HANDLE ) {
 		vkDestroySampler(device->logicalDevice, sampler, nullptr);
 		VK_UNREGISTER_HANDLE( sampler );
+		ext::vulkan::textureTable().forgetSampler( sampler );
 		sampler = VK_NULL_HANDLE;
 	}
 }
@@ -226,6 +228,7 @@ void ext::vulkan::Texture::destroy( bool defer ) {
 	if ( view != VK_NULL_HANDLE ) {
 		vkDestroyImageView(device->logicalDevice, view, nullptr);
 		VK_UNREGISTER_HANDLE( view );
+		ext::vulkan::textureTable().forgetView( view );
 		view = VK_NULL_HANDLE;
 	}
 	if ( image != VK_NULL_HANDLE ) {

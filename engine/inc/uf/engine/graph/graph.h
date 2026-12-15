@@ -289,9 +289,6 @@ namespace uf {
 		void UF_API initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>&, const uf::stl::string& key );
 		// what draws a graph made again, its states read from its metadata again (`renderer`, `shaders`, `baking`): each of the scene's drawables of it; how many
 		size_t UF_API redraw( pod::Graph& graph );
-		// a bake asked for (the editor's Bake, which loads the scene again): the graph of that name is baked as it is processed next, as one that says
-		// it bakes is (`settings` over its `baking`), its lightmaps of before not read
-		void UF_API requestBake( const uf::stl::string& name, const ext::json::Value& settings );
 		void UF_API process( pod::Graph& graph );
 		void UF_API process( pod::Graph& graph, int32_t, uf::Object& parent );
 		void UF_API reload( pod::Graph& );

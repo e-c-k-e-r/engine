@@ -2,6 +2,7 @@
 
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/rendertarget.h>
+#include <uf/ext/vulkan/texturetable.h>
 #include <uf/ext/vulkan/initializers.h>
 
 void ext::vulkan::RenderTarget::addPass( VkPipelineStageFlags stage, VkAccessFlags access, const uf::stl::vector<size_t>& colors, const uf::stl::vector<size_t>& inputs, const uf::stl::vector<size_t>& resolves, size_t depth, size_t layer, bool autoBuildPipeline ) {
@@ -32,12 +33,14 @@ size_t ext::vulkan::RenderTarget::attach( const Attachment::Descriptor& descript
 		for ( auto& view : attachment->views ) {
 			vkDestroyImageView(*device, view, nullptr);
 			VK_UNREGISTER_HANDLE( view );
+			ext::vulkan::textureTable().forgetView( view );
 		}
 		attachment->views.clear();
 		// view and framebufferView are distinct handles not covered by views[]
 		if ( attachment->view ) {
 			vkDestroyImageView( *device, attachment->view, nullptr );
 			VK_UNREGISTER_HANDLE( attachment->view );
+			ext::vulkan::textureTable().forgetView( attachment->view );
 			attachment->view = VK_NULL_HANDLE;
 		}
 		if ( attachment->framebufferView ) {
@@ -503,12 +506,14 @@ void ext::vulkan::RenderTarget::destroy() {
 			if ( attachment.view != attachment.views.front() ) {
 				vkDestroyImageView(*device, attachment.view, nullptr);
 				VK_UNREGISTER_HANDLE( attachment.view );
+				ext::vulkan::textureTable().forgetView( attachment.view );
 				attachment.view = VK_NULL_HANDLE;
 			}
 		}
 		for ( size_t i = 0; i < attachment.views.size(); ++i ) {
 			vkDestroyImageView(*device, attachment.views[i], nullptr);
 			VK_UNREGISTER_HANDLE( attachment.views[i] );
+			ext::vulkan::textureTable().forgetView( attachment.views[i] );
 		}
 		attachment.views.clear();
 	//	vkDestroyImage( *device, attachment.image, nullptr );

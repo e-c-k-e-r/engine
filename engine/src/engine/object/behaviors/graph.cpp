@@ -63,7 +63,7 @@ void uf::GraphBehavior::initialize( uf::Object& self ) {
 		*to = *from;
 		uf::graph::metadataChanged( graph );
 		const auto second = path[1].as<uf::stl::string>( "" );
-		if ( second == "renderer" || second == "shaders" ) uf::graph::redraw( graph ); // (not `baking`: a bake of draws made again after the load faults the GPU; a bake is asked for as the scene loads, uf::graph::requestBake)
+		if ( second == "renderer" || second == "shaders" ) uf::graph::redraw( graph );
 		if ( path[1].as<uf::stl::string>( "" ) == "animations" && graph.metadata["renderer"]["skinned"].as<bool>() ) {
 			uf::graph::animate( graph, graph.metadata["animations"]["animation"].as<uf::stl::string>(), graph.metadata["animations"]["speed"].as<float>( 1.0f ) );
 		}

@@ -556,15 +556,16 @@ void ext::vulkan::tick() {
 	}
 
 	{
+		// the world text's and the debug's, then the graph's drawables (the backend's): made once the render mode they name is there, not against
+		// the one a missing name falls back to (the debug's lines asked for the scene's view before it was made, got the Gui's pass, and kept it)
 		uf::stl::vector<ext::vulkan::Graphic*> made;
 		ext::vulkan::immediateGraphics( made, false );
-		for ( auto* graphic : made ) { graphic->update(); ext::vulkan::states::rebuild = true; }
-	}
-	{
-		// (the graph's drawables, the backend's)
-		uf::stl::vector<ext::vulkan::Graphic*> made;
 		ext::vulkan::drawableGraphics( made, false );
-		for ( auto* graphic : made ) { graphic->update(); ext::vulkan::states::rebuild = true; }
+		for ( auto* graphic : made ) {
+			if ( !ext::vulkan::hasRenderMode( graphic->descriptor.renderMode, true ) ) continue;
+			graphic->update();
+			ext::vulkan::states::rebuild = true;
+		}
 	}
 
 	auto tasks = uf::thread::schedule( settings::invariant::multithreadedRecording );

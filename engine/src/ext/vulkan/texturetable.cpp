@@ -69,6 +69,18 @@ VkDescriptorSet ext::vulkan::TextureTable::handle() {
 	std::lock_guard<std::mutex> lock( m_mutex );
 	return m_set;
 }
+void ext::vulkan::TextureTable::forgetView( VkImageView view ) {
+	if ( view == VK_NULL_HANDLE ) return;
+	std::lock_guard<std::mutex> lock( m_mutex );
+	if ( layout == VK_NULL_HANDLE ) return;
+	for ( auto* held : { &m_written2D, &m_writtenCube } ) for ( auto& entry : *held ) if ( entry.imageView == view ) entry = {};
+}
+void ext::vulkan::TextureTable::forgetSampler( VkSampler sampler ) {
+	if ( sampler == VK_NULL_HANDLE ) return;
+	std::lock_guard<std::mutex> lock( m_mutex );
+	if ( layout == VK_NULL_HANDLE ) return;
+	for ( auto* held : { &m_written2D, &m_writtenCube } ) for ( auto& entry : *held ) if ( entry.sampler == sampler ) entry = {};
+}
 bool ext::vulkan::TextureTable::update( const uf::stl::vector<VkDescriptorImageInfo>& textures2D, const uf::stl::vector<VkDescriptorImageInfo>& cubemaps ) {
 	std::lock_guard<std::mutex> lock( m_mutex );
 	if ( layout == VK_NULL_HANDLE ) return false;

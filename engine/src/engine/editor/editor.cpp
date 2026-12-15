@@ -1820,10 +1820,9 @@ namespace {
 	}
 
 	// the Bake tab: a model's lightmaps baked (the selection's, else the scene's own, else its first) with the scene's settings (its metadata's `bake`,
-	// saved into its file as any change is): the scene loaded again with the bake asked for (uf::graph::requestBake), so it is baked as a graph that says
-	// it bakes is, as it loads; done when its lightmaps are written, then loaded again to use them
-	// (not by a baker of its own over what is drawn now: drawing made again for a bake after the load faults the GPU)
-	struct { bool waiting = false; size_t layers = 0; uf::stl::string dir, result; size_t started = 0; bool reload = false; } baking;
+	// saved into its file as any change is), as it is drawn now: by a baker of its own (ext::BakingBehavior), its drawing made again to draw into
+	// the bake if it was not; done when its lightmaps are written, then the scene loaded again to use them
+	struct { size_t baker = 0, layers = 0; uf::stl::string dir, result; size_t started = 0; bool reload = false; } baking;
 	ext::json::Value bakeSettings() {
 		ext::json::Value settings = ::parsed( R"({ "resolution": 512, "frames": 16, "lights": 16 })" ); // (a frame of a bake is slow: each texel lit by each light, its shadows traced)
 		auto& scene = uf::scene::getCurrentScene();
@@ -1854,25 +1853,33 @@ namespace {
 		if ( !uf::vfs::isPhysical( graph.name ) ) return FMT_FORMAT( "{}: not baked, nothing can be written beside it (it is in an archive or a pack)", graph.name );
 		const size_t layers = graph.metadata.contains( "baking" ) && graph.metadata["baking"].contains( "layers" ) ? graph.metadata["baking"]["layers"].as<size_t>( 0 ) : 0;
 		if ( !layers ) return FMT_FORMAT( "{}: not baked, it has no lightmap's UVs (its exporter.unwrap)", graph.name );
+		// (drawn into the bake only if what draws it was made to: a graph whose lightmaps were read was made not to)
+		if ( !graph.metadata["baking"]["enabled"].as<bool>( false ) ) {
+			graph.metadata["baking"]["enabled"] = true;
+			uf::graph::redraw( graph );
+			graph.metadata["baking"]["enabled"] = false;
+		}
 		const auto settings = ::bakeSettings();
-		ext::json::Value b;
+		uf::Serializer definition;
+		definition["name"] = "Baker";
+		definition["type"] = "Object";
+		definition["behaviors"].emplace_back( "BakingBehavior" );
+		auto& b = definition["metadata"]["baking"];
 		b["resolution"] = settings["resolution"];
 		b["frames"] = settings["frames"];
 		b["shadows"] = settings["lights"];
 		b["layers"] = layers;
+		b["root"] = uf::io::directory( graph.name );
 		b["output"] = "./lightmap.%i.png";
 		b["trigger"]["mode"] = "rendered";
 		b["trigger"]["quits"] = false;
-		uf::graph::requestBake( graph.name, b );
-		::baking.waiting = true;
+		auto& baker = uf::scene::getCurrentScene().loadChild( definition, true );
+		::baking.baker = baker.getUid();
 		::baking.layers = layers;
 		::baking.dir = uf::io::directory( graph.name );
 		::baking.started = (size_t) std::time( nullptr );
 		::baking.reload = false;
-		ext::json::Value payload;
-		payload["scene"] = ::sceneName();
-		uf::hooks.call( "game:Scene.Load", payload );
-		return FMT_FORMAT( "baking {} lightmaps of {} into {} (the scene loaded again for it)...", layers, owner->getName(), uf::io::directory( graph.name ) );
+		return FMT_FORMAT( "baking {} lightmaps of {} into {}...", layers, owner->getName(), uf::io::directory( graph.name ) );
 	}
 	void syncBake() {
 		const auto settings = ::bakeSettings();
@@ -1880,17 +1887,19 @@ namespace {
 		show( "bake.resolution", settings["resolution"] );
 		show( "bake.frames", settings["frames"] );
 		show( "bake.lights", settings["lights"] );
-		if ( ::baking.waiting ) {
+		if ( ::baking.baker ) {
 			// (the files' times as they are: uf::io::mtime remembers the last it was asked)
 			bool written = true;
 			for ( size_t i = 0; i < ::baking.layers && written; ++i ) written = uf::vfs::mtime( uf::io::resolveURI( FMT_FORMAT( "{}/lightmap.{}.png", ::baking.dir, i ) ) ) >= ::baking.started;
-			if ( written ) {
-				::baking.result = FMT_FORMAT( "baked {} lightmaps into {}: load the scene again to use them", ::baking.layers, ::baking.dir );
-				::baking.reload = true;
-				::baking.waiting = false;
+			auto* baker = ::byUid( ::baking.baker );
+			if ( written || !baker ) {
+				if ( baker ) baker->queueDeletion();
+				::baking.result = written ? FMT_FORMAT( "baked {} lightmaps into {}: load the scene again to use them", ::baking.layers, ::baking.dir ) : uf::stl::string( "the bake was stopped (the scene went)" );
+				::baking.reload = written;
+				::baking.baker = 0;
 			}
 		}
-		const bool busy = ::baking.waiting;
+		const bool busy = ::baking.baker != 0;
 		if ( auto* p = ::widget<uf::gui::Label>( "bake.target" ) ) {
 			auto* owner = ::bakeTarget();
 			p->text = owner ? FMT_FORMAT( "Bakes {} ({})", owner->getName(), owner->getComponent<pod::Graph>().name ) : uf::stl::string( "Nothing in the scene to bake" );

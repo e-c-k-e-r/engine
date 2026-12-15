@@ -133,29 +133,8 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 	else storage.stale = true;
 }
 
-namespace {
-	std::mutex bakeRequestsMutex;
-	uf::stl::unordered_map<uf::stl::string, ext::json::Value> bakeRequests;
-}
-void uf::graph::requestBake( const uf::stl::string& name, const ext::json::Value& settings ) {
-	std::lock_guard<std::mutex> lock( ::bakeRequestsMutex );
-	::bakeRequests[name] = settings;
-}
-
 void uf::graph::process( pod::Graph& graph ) {
 	UF_DEBUG_TIMER_MULTITRACE_START("Processing {}", graph.name);
-	// a bake asked for: baked as it is processed (its drawing made for it), its lightmaps of before not read
-	{
-		std::lock_guard<std::mutex> lock( ::bakeRequestsMutex );
-		if ( auto it = ::bakeRequests.find( graph.name ); it != ::bakeRequests.end() ) {
-			auto& baking = graph.metadata["baking"];
-			ext::json::forEach( it->second, [&]( const uf::stl::string& key, const ext::json::Value& value ) { baking[key] = value; } );
-			baking["enabled"] = true;
-			baking["force"] = true;
-			graph.metadata["lights"]["lightmap"] = false;
-			::bakeRequests.erase( it );
-		}
-	}
 
 	// root entity should already be bound, but just in case
 	if ( !graph.root.entity ) {
@@ -270,7 +249,7 @@ void uf::graph::process( pod::Graph& graph ) {
 			}
 		}
 
-		if ( graphMetadataJson["lights"]["lightmap"].is<bool>() && !graphMetadataJson["lights"]["lightmap"].as<bool>() && !graphMetadataJson["baking"]["force"].as<bool>( false ) ) {
+		if ( graphMetadataJson["lights"]["lightmap"].is<bool>() && !graphMetadataJson["lights"]["lightmap"].as<bool>() ) {
 			graphMetadataJson["baking"]["enabled"] = false;
 		}
 		if ( !sceneMetadataJson["light"]["lightmaps"].as<bool>(true) ) {

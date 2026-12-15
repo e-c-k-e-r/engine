@@ -338,13 +338,13 @@ void ext::vulkan::drawableGraphics( uf::stl::vector<ext::vulkan::Graphic*>& out,
 		out.emplace_back( &d->graphic );
 	}
 }
-// a scene's drawables bound again (what they bake into changed)
+// a scene's drawables bound again (what they bake into changed): the ones not made yet too, which are made with what they are bound to now
 void ext::vulkan::rebindDrawables( uf::renderer::SceneId scene ) {
 	std::lock_guard<std::mutex> lock( ::drawablesMutex );
 	for ( auto* d : ::drawables ) {
-		if ( !d || d->scene != scene || !d->graphic.initialized || !::meshOf( d->mesh ) ) continue;
+		if ( !d || d->scene != scene || !::meshOf( d->mesh ) ) continue;
 		::bindBuffers( *d, *::meshOf( d->mesh )->mesh );
-		d->graphic.updateAllDescriptorSets();
+		if ( d->graphic.initialized ) d->graphic.updateAllDescriptorSets();
 	}
 }
 // a render mode that is gone (a bake's): every drawable's pipelines and sets for it dropped
