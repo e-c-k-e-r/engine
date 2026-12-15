@@ -8,7 +8,6 @@
 	"metadata": {
 		"graph": {
 			"key": "CesiumManTest",
-			"debug": { "simple": false },
 			"exporter": { "enabled": false },
 			"baking": { "enabled": false },
 			"renderer": { "minified": false, "cull mode": "front", "filter": "linear", "flip textures": false, "invert": false, "skinned": true },

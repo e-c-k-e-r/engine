@@ -5,7 +5,6 @@
 	"metadata": {
 		"graph": {
 			"renderer": { "separate": false, "minified": false },
-			"debug": { "simple": false },
 			"exporter": { "enabled": false },
 			"baking": { "enabled": false },
 			"tags": {

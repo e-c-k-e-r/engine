@@ -153,11 +153,6 @@ void uf::graph::process( pod::Graph& graph ) {
 	graph.homeAlive = storage.mutex;
 	graph.released = false;
 
-	// set simple on dreamcast for debugging purposes (only the worldspawn's mesh), unless the graph says (`debug.simple`)
-#if UF_ENV_DREAMCAST
-	if ( ext::json::isNull( graphMetadataJson["debug"]["simple"] ) ) graphMetadataJson["debug"]["simple"] = true;
-#endif
-	
 	std::lock_guard<std::mutex> lock(*storage.mutex);
 	uf::graph::initialize( storage );
 
