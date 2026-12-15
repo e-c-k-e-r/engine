@@ -212,6 +212,23 @@ TEST(Strips_HoldTheTrianglesOfTheirList, {
 	EXPECT_TRUE( trianglesOf( list ) == trianglesOf( strips ) );
 	EXPECT_TRUE( !ext::meshopt::stripify( strips ) ); // (strips already)
 })
+// a mesh with no normals given its geometry's: a floor's all along y, and its strips' the same as its list's (every other one of a strip turned)
+TEST(Strips_HaveTheNormalsOfTheirList, {
+	uf::Mesh list = floorMesh( 8, 4.0f ), strips = floorMesh( 8, 4.0f );
+	EXPECT_TRUE( ext::meshopt::stripify( strips ) );
+	uf::stl::vector<pod::Vector3f> fromList, fromStrips;
+	uf::mesh::normalsOf( list, fromList );
+	uf::mesh::normalsOf( strips, fromStrips );
+	EXPECT_EQ( fromList.size(), (size_t) 81 );
+	EXPECT_EQ( fromStrips.size(), fromList.size() );
+	size_t same = 0, upright = 0;
+	for ( size_t v = 0; v < fromList.size() && v < fromStrips.size(); ++v ) {
+		same += uf::vector::dot( fromList[v], fromStrips[v] ) > 0.9999f;
+		upright += std::fabs( fromList[v].y ) > 0.9999f;
+	}
+	EXPECT_EQ( same, fromList.size() );
+	EXPECT_EQ( upright, fromList.size() );
+})
 TEST(Strips_ABoxRestsOnAFloorOfStrips, {
 	auto r = land( 8, { 0.2f, 0.06f, 0.06f }, 0.3f, 0.3f, 3.0f, true );
 	EXPECT_NEAR( r.height, 0.06f, 0.01f );

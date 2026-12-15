@@ -933,6 +933,29 @@ pod::TriangleWithNormal uf::mesh::fetchTriangle( const uf::Mesh& mesh, size_t vi
 	return tri;
 }
 
+void uf::mesh::normalsOf( const uf::Mesh& mesh, uf::stl::vector<pod::Vector3f>& normals ) {
+	normals.assign( mesh.vertex.count, pod::Vector3f{} );
+	for ( const auto& view : mesh.buffer_views ) {
+		if ( !view.has( "position" ) || !view.has( "index" ) ) continue;
+		const auto& positions = view["position"];
+		const auto& indices = view["index"];
+		const bool strip = view.topology == uf::mesh::Topology::STRIP;
+		const size_t slots = uf::mesh::triangleSlots( view );
+		for ( size_t t = 0; t < slots; ++t ) {
+			if ( !uf::mesh::isTriangle( view, indices, t ) ) continue;
+			const size_t first = strip ? t : t * 3, odd = strip ? ( t & 1 ) : 0; // (a strip's every other one turned, as fetchTriangle's)
+			const size_t at[3] = { uf::mesh::fetchIndex( view, indices, first + odd ), uf::mesh::fetchIndex( view, indices, first + 1 - odd ), uf::mesh::fetchIndex( view, indices, first + 2 ) };
+			const pod::Vector3f a = uf::mesh::fetchVertex( view, positions, at[0] );
+			const pod::Vector3f n = uf::vector::cross( uf::mesh::fetchVertex( view, positions, at[1] ) - a, uf::mesh::fetchVertex( view, positions, at[2] ) - a ); // (twice its area long)
+			for ( size_t k = 0; k < 3; ++k ) if ( view.vertex.first + at[k] < normals.size() ) normals[view.vertex.first + at[k]] += n;
+		}
+	}
+	for ( auto& n : normals ) {
+		const float length = uf::vector::dot( n, n );
+		n = length > 1.0e-24f ? n * ( 1.0f / std::sqrt( length ) ) : pod::Vector3f{ 0, 1, 0 };
+	}
+}
+
 const uf::Mesh::View* uf::mesh::fetchView( const uf::Mesh& mesh, size_t& triID ) {
 	const auto& views = mesh.buffer_views;
 	UF_ASSERT(!views.empty());

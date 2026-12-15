@@ -10,7 +10,7 @@
 			"key": "CesiumManTest",
 			"exporter": { "enabled": false },
 			"baking": { "enabled": false },
-			"renderer": { "minified": false, "cull mode": "front", "filter": "linear", "flip textures": false, "invert": false, "skinned": true },
+			"renderer": { "cull mode": "front", "filter": "linear", "flip textures": false, "invert": false, "skinned": true },
 			"animations": { "animation": "Anim_0", "speed": 1.0 }
 		}
 	}

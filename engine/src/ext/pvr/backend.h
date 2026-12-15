@@ -67,6 +67,7 @@ namespace ext {
 			const uf::Mesh* mesh = NULL; // the engine's, alive and as it was given until updateMesh or destroyMesh
 			uf::stl::vector<uint32_t> reached; // each draw's: how many of its vertices its indices reach (made at its first frame)
 			uf::mesh::Skin skin; // (a skinned one's, made at its first frame)
+			uf::stl::vector<pod::Vector3f> normals; // its geometry's, when it has none (a minified one) and is lit, made at its first lit frame (uf::mesh::normalsOf)
 			uf::stl::vector<uf::stl::vector<uint32_t>> strips; // each draw's triangles as strips (meshopt's, a restart between two), made at its first frame; a mesh of strips' own, widened when its indices are narrower
 			// each draw's triangles, fewer (meshopt's simplified), as a shadow map draws it, made at its first: its corners (the draw's vertices it uses) and its
 			// triangles of them

@@ -573,6 +573,9 @@ namespace uf {
 		pod::Triangle UF_API fetchTriangle( const uf::Mesh::View& view, const uf::Mesh::AttributeView& indices, const uf::Mesh::AttributeView& positions, size_t triID );
 		pod::TriangleWithNormal UF_API fetchTriangle( const uf::Mesh& mesh, size_t triID );
 		pod::TriangleWithNormal UF_API fetchTriangle( const uf::Mesh& mesh, size_t viewID, size_t triID );
+		// its geometry's normals, for a mesh with none (a minified one): each vertex's triangles' by their area, by its place in the mesh (as many as it has
+		// vertices); a vertex the mesh splits (a hard edge, a seam) has its side's
+		void UF_API normalsOf( const uf::Mesh& mesh, uf::stl::vector<pod::Vector3f>& normals );
 
 		const pod::DrawCommand& UF_API fetchDrawCommand( const uf::Mesh& mesh, const uf::Mesh::View& view );
 		const pod::DrawCommand& UF_API fetchDrawCommand( const uf::Mesh& mesh, size_t triID );

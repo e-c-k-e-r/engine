@@ -1122,6 +1122,17 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 		const auto& jointBytes = scene->arrays[(size_t) A::JOINTS];
 		const bool skinnable = skinPosition && skinJoints && skinWeights && !jointBytes.empty();
 		const bool lightable = lighted && !d.state.sky && ext::pvr::settings::lighting != ext::pvr::settings::Lighting::FLAT; // (the sky's geometry is as it is painted)
+		// lit with no normals (a minified mesh: they are left out): its geometry's, made once
+		uf::Mesh::Attribute geometryNormal;
+		if ( lightable && !skinNormal && mesh.vertex.count > 0 ) {
+			if ( held->normals.size() != mesh.vertex.count ) uf::mesh::normalsOf( mesh, held->normals );
+			geometryNormal.descriptor.name = "normal";
+			geometryNormal.descriptor.type = uf::renderer::enums::Type::FLOAT;
+			geometryNormal.descriptor.components = 3;
+			geometryNormal.stride = sizeof( pod::Vector3f );
+			geometryNormal.pointer = (uint8_t*) held->normals.data();
+			skinNormal = &geometryNormal;
+		}
 		if ( skinnable ) held->skin.prepare( *skinPosition, *skinJoints, *skinWeights, commands, mesh.indirect.count, mesh.vertex.count, lightable ? skinNormal : NULL );
 
 		for ( size_t i = 0; i < mesh.indirect.count && i < mesh.buffer_views.size(); ++i ) {
@@ -1132,7 +1143,8 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 			const Attribute uvs = ::attributeOf( mv, "uv", mv.vertex.first );
 			const Attribute sts = ::attributeOf( mv, "st", mv.vertex.first );
 			const Attribute colors = ::attributeOf( mv, "color", mv.vertex.first );
-			const Attribute normals = ::attributeOf( mv, "normal", mv.vertex.first );
+			Attribute normals = ::attributeOf( mv, "normal", mv.vertex.first );
+			if ( !normals.data && skinNormal == &geometryNormal ) normals = Attribute{ (const uint8_t*) ( held->normals.data() + mv.vertex.first ), sizeof( pod::Vector3f ), Type::FLOAT, 3 };
 			const Attribute indices = ::attributeOf( mv, "index", mv.index.first );
 			if ( !positions.data || !indices.data ) continue;
 
