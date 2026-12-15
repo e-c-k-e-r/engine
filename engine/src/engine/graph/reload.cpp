@@ -35,7 +35,7 @@
 using namespace graphdetail;
 
 namespace {
-	size_t outstanding = 0; // what reloads asked to be read and has not arrived (its last steps are the main thread's)
+	size_t outstanding = 0; // what every graph's reloads asked to be read and has not arrived (its last steps are the main thread's)
 	// image halved `times`, no fewer than 8 texels on the shorter side
 	int detailFor( const pod::Image& image, int wanted ) {
 		int level = std::max( wanted, 0 );
@@ -136,17 +136,21 @@ void uf::graph::reload( pod::Graph& graph ) {
 	uf::stl::unordered_map<uf::stl::string, TextureDescriptor> textureDescriptors;
 	uf::stl::unordered_map<uf::stl::string, uf::stl::vector<int32_t>> textureDeps;
 
-	// what a reload asked to be read (mesh draws, buffers, textures) is outstanding until it arrives, nothing is asked again meanwhile
-	// a count, since both kinds of work are in it; a texture only reload used to set a flag that a mesh's came back to clear
-	auto& outstanding = ::outstanding;
-	static double outstandingSince = 0.0;
+	// what a reload asked to be read (mesh draws, buffers, textures) is outstanding until it arrives, nothing of this graph is asked again meanwhile
+	// a count, since both kinds of work are in it; a texture only reload used to set a flag that a mesh's came back to clear. The graph's own: a
+	// graph reloaded once (not the world's, which is reloaded as it streams) was never made when another's reads held them all back
+	auto& outstanding = graph.streams.outstanding;
 	if ( outstanding > 0 ) {
-		if ( uf::time::current - outstandingSince < 15.0 ) return;
-		UF_MSG_WARNING( "Graph: what a reload asked to be read has not arrived in 15 s: it is asked for again" );
+		if ( uf::time::current - graph.streams.outstandingSince < 15.0 ) return;
+		UF_MSG_WARNING( "Graph: what a reload of {} asked to be read has not arrived in 15 s: it is asked for again", graph.name );
+		::outstanding -= std::min( ::outstanding, outstanding );
 		outstanding = 0;
 	}
-	auto begin = [&]() { if ( outstanding++ == 0 ) outstandingSince = uf::time::current; };
-	auto arrived = []() { if ( ::outstanding > 0 ) --::outstanding; };
+	auto begin = [&]() { if ( outstanding++ == 0 ) graph.streams.outstandingSince = uf::time::current; ++::outstanding; };
+	auto arrived = [&graph]() {
+		if ( graph.streams.outstanding > 0 ) --graph.streams.outstanding;
+		if ( ::outstanding > 0 ) --::outstanding;
+	};
 
 	struct PendingMeshWork {
 		bool needsFullLoad = false;

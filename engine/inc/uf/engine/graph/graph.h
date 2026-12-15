@@ -129,6 +129,9 @@ namespace pod {
 			uf::stl::unordered_map<uf::stl::string, pod::BvhStream> bvhs;
 
 			uf::asset::Read::container_t queue;
+			// what its reloads asked to be read and has not arrived: none is asked again meanwhile (another graph's do not hold its back)
+			size_t outstanding = 0;
+			double outstandingSince = 0;
 		} streams;
 
 		// Local storage, used for save/load
