@@ -350,6 +350,12 @@ namespace uf {
 		// an image as the Dreamcast reads it (64 px ARGB4444; a lightmap's 128 px RGB565, RGBE tone-mapped); false: no converter in this build
 		bool UF_API dtexOf( const uf::Image& image, const uf::stl::string& name, uf::stl::vector<uint8_t>& out, uf::stl::string& format );
 		uf::stl::string UF_API dtexFormatOf( const uf::Image& image, const uf::stl::string& name ); // (which of those it is)
+
+		// what an entity's graphs are read from: its assets that are graphs (from its file's folder), not a pack or a graph's cache
+		uf::stl::vector<uf::stl::string> UF_API sourcesOf( uf::Object& entity );
+		// a graph read again from its source into one of its own (nothing of the scene's touched) and exported, with `exporter` over its metadata's;
+		// one from a game's archives is written under `archives` (they are not written to); what was written, "" when nothing was
+		uf::stl::string UF_API exportFrom( const uf::stl::string& source, const ext::json::Value& metadata, const ext::json::Value& exporter, const uf::stl::string& archives );
 		bool UF_API followAmbient( const pod::AmbientProbes& probes, const pod::Vector3f& position, pod::Vector3f& at, bool& valid, pod::Instance::Object& object, float step = 0.5f );
 		size_t UF_API updateLightmaps( pod::Graph::Storage&, bool upload = true );
 		void UF_API override( pod::Graph& );

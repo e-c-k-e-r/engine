@@ -204,7 +204,8 @@ void ext::LightBehavior::initialize( uf::Object& self ) {
 	auto& metadataJson = this->getComponent<uf::Serializer>();
 	auto& transform = this->getComponent<pod::Transform<>>();
 	auto& camera = this->getComponent<uf::Camera>();
-	auto& scene = uf::scene::getCurrentScene();
+	auto& scene = uf::scene::getCurrentScene();
+
 	// a restart: its map went with the renderer's casters, drawn again by the next
 	this->addHook( "renderer:Lost", [&](){ metadata.drawn = {}; metadata.renderer.rendered = false; });
 	this->addHook( "renderer:Gained", [&](){ ::shadowMap( self ); }); // (another one may draw shadows where the last did not, or not)
@@ -235,6 +236,19 @@ void ext::LightBehavior::initialize( uf::Object& self ) {
 		metadataJson["light"]["shadows"] = false;
 	}
 	::shadowMap( self );
+	// its shadow map made again when what it is made from is changed (the editor's property section)
+	this->addHook( "object:MetadataChanged.%UID%", [&]( ext::json::Value& payload ){
+		auto& path = payload["path"];
+		const auto first = path.size() > 0 ? path[0].as<uf::stl::string>( "" ) : uf::stl::string( "" );
+		const auto second = path.size() > 1 ? path[1].as<uf::stl::string>( "" ) : uf::stl::string( "" );
+		if ( !first.empty() && first != "light" ) return;
+		static const char* made[] = { "shadows", "type", "fov", "radius", "resolution", "cascades", "bias" };
+		if ( !second.empty() && std::find_if( std::begin( made ), std::end( made ), [&]( const char* key ) { return second == key; } ) == std::end( made ) ) return;
+		metadata.map.enabled = false;
+		::shadowMap( self );
+		metadata.drawn.dirty = true;
+		++ext::LightBehavior::revision;
+	});
 
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
 }

@@ -46,6 +46,26 @@ UF_BEHAVIOR_TRAITS_CPP(uf::GraphBehavior, ticks = true, renders = false, thread 
 #define this (&self)
 void uf::GraphBehavior::initialize( uf::Object& self ) {	
 	auto& metadata = this->getComponent<uf::Serializer>();
+	// a change to its metadata's `graph`: the graph has its own copy (made at its load), so what changed is put there too, and what is made from it made
+	// again (its flags, its rig, its animation)
+	this->addHook( "object:MetadataChanged.%UID%", [&]( ext::json::Value& payload ){
+		auto& path = payload["path"];
+		if ( !this->hasComponent<pod::Graph>() || path.size() < 2 || path[0].as<uf::stl::string>( "" ) != "graph" ) return;
+		auto& graph = this->getComponent<pod::Graph>();
+		const ext::json::Value* from = &(const ext::json::Value&) metadata;
+		ext::json::Value* to = &graph.metadata;
+		for ( size_t i = 0; i < path.size(); ++i ) {
+			const auto key = path[i].as<uf::stl::string>( "" );
+			if ( !from->contains( key ) ) return;
+			from = &(*from)[key];
+			if ( i > 0 ) to = &(*to)[key];
+		}
+		*to = *from;
+		uf::graph::metadataChanged( graph );
+		if ( path[1].as<uf::stl::string>( "" ) == "animations" && graph.metadata["renderer"]["skinned"].as<bool>() ) {
+			uf::graph::animate( graph, graph.metadata["animations"]["animation"].as<uf::stl::string>(), graph.metadata["animations"]["speed"].as<float>( 1.0f ) );
+		}
+	});
 	this->addHook( "animation:Set.%UID%", [&](ext::json::Value& json){
 		auto name = json["name"].as<uf::stl::string>();
 		auto loop = json["loop"].as<bool>();

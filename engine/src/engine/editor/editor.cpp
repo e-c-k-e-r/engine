@@ -621,6 +621,32 @@ namespace {
 		if ( first ) made.transform = before;
 		made.moved = true;
 	}
+	// what was built from its metadata (a body, a shadow map, a graph's copy of it) made again where it was changed: `object:MetadataChanged` with the path
+	void changed( uf::Object& entity, const uf::stl::vector<uf::stl::string>& path ) {
+		ext::json::Value payload;
+		payload["path"] = ext::json::array();
+		for ( const auto& key : path ) payload["path"].emplace_back( key );
+		entity.callHook( "object:MetadataChanged.%UID%", payload );
+	}
+	// all of it put back (a revert, an undo): each of its top keys that is not what it was (a graph's by its own keys: its copy is kept by them)
+	void changedBetween( uf::Object& entity, const ext::json::Value& before, const ext::json::Value& after ) {
+		const auto differs = []( const ext::json::Value& a, const ext::json::Value& b, const uf::stl::string& key ) {
+			const bool inA = a.contains( key ), inB = b.contains( key );
+			return inA != inB || ( inA && a[key] != b[key] );
+		};
+		uf::stl::unordered_set<uf::stl::string> keys;
+		for ( const auto* side : { &before, &after } ) if ( ext::json::isObject( *side ) ) ext::json::forEach( *side, [&]( const uf::stl::string& key, const ext::json::Value& ) { keys.insert( key ); } );
+		for ( const auto& key : keys ) {
+			if ( key == "system" || !differs( before, after, key ) ) continue;
+			if ( key == "graph" && before.contains( key ) && after.contains( key ) && ext::json::isObject( before[key] ) && ext::json::isObject( after[key] ) ) {
+				uf::stl::unordered_set<uf::stl::string> inner;
+				for ( const auto* side : { &before[key], &after[key] } ) ext::json::forEach( *side, [&]( const uf::stl::string& k, const ext::json::Value& ) { inner.insert( k ); } );
+				for ( const auto& k : inner ) if ( differs( before[key], after[key], k ) ) ::changed( entity, { key, k } );
+				continue;
+			}
+			::changed( entity, { key } );
+		}
+	}
 	void revert( uf::Object& entity ) {
 		auto it = ::edits.find( entity.getUid() );
 		if ( it == ::edits.end() ) return;
@@ -631,8 +657,10 @@ namespace {
 			transform.reference = reference;
 		}
 		if ( entity.hasComponent<uf::Serializer>() ) {
+			const ext::json::Value was = entity.getComponent<uf::Serializer>();
 			(ext::json::Value&) entity.getComponent<uf::Serializer>() = it->second.metadata;
 			entity.callHook( "object:Deserialize.%UID%" );
+			::changedBetween( entity, was, it->second.metadata );
 		}
 		uf::graph::letGo( entity ); // (a bone that was put somewhere goes back to its animation)
 		::edits.erase( it );
@@ -685,8 +713,10 @@ namespace {
 			transform.position = state.transform.position; transform.orientation = state.transform.orientation; transform.scale = state.transform.scale;
 		}
 		if ( entity.hasComponent<uf::Serializer>() ) {
+			const ext::json::Value was = entity.getComponent<uf::Serializer>();
 			(ext::json::Value&) entity.getComponent<uf::Serializer>() = state.metadata;
 			entity.callHook( "object:Deserialize.%UID%" );
+			::changedBetween( entity, was, state.metadata );
 		}
 		if ( !state.held ) uf::graph::letGo( entity );
 	}
@@ -1042,6 +1072,7 @@ namespace {
 		const uf::stl::vector<uf::stl::string> where( path.begin() + 1, path.end() );
 		if ( std::find( made.paths.begin(), made.paths.end(), where ) == made.paths.end() ) made.paths.emplace_back( where );
 		entity.callHook( "object:Deserialize.%UID%" );
+		::changed( entity, where );
 		return true;
 	}
 
@@ -1191,7 +1222,7 @@ namespace {
 	ext::json::Value parsed( const uf::stl::string& text ) { ext::json::Value j; ext::json::decode( j, text ); return j; }
 	uf::gui::Panel* made( uf::gui::Panel& into, const uf::stl::string& definition ) { return into.add( uf::gui::make( ::parsed( definition ) ) ); }
 	void mix( size_t& seed, size_t value ) { seed ^= value + 0x9e3779b9 + ( seed << 6 ) + ( seed >> 2 ); }
-	const char* LAYOUT = R"({ "name": "editor", "mouse": false, "children": [
+	const char* LAYOUT = R"layout({ "name": "editor", "mouse": false, "children": [
 		{ "name": "bar", "dock": "top", "ground": true, "padding": [ 8, 4, 8, 4 ], "children": [
 			{ "kind": "label", "name": "scene", "dock": "left", "margin": [ 0, 0, 24, 0 ] },
 			{ "kind": "button", "name": "play", "text": "Pause", "dock": "left", "margin": [ 0, 0, 4, 0 ] },
@@ -1210,15 +1241,38 @@ namespace {
 			{ "kind": "label", "name": "hint", "text": "F1 leaves", "dock": "right", "textColor": [ 0.55, 0.57, 0.62, 1 ] }
 		] },
 		{ "name": "outline", "dock": "left", "width": 300, "resizable": [ 160, 0 ], "ground": true, "padding": 6, "children": [
-			{ "kind": "entry", "name": "filter", "hint": "filter", "dock": "top", "margin": [ 0, 0, 0, 6 ] },
-			{ "kind": "tree", "name": "entities", "dock": "fill", "scroll": "both", "menu": [ "Duplicate", "Delete", "Frame" ] },
-			{ "kind": "list", "name": "found", "dock": "fill", "visible": false }
+			{ "kind": "tabs", "name": "sidebar", "dock": "fill", "children": [
+				{ "name": "scenePage", "title": "Scene", "padding": [ 0, 6, 0, 0 ], "children": [
+					{ "kind": "entry", "name": "filter", "hint": "filter", "dock": "top", "margin": [ 0, 0, 0, 6 ] },
+					{ "kind": "tree", "name": "entities", "dock": "fill", "scroll": "both", "menu": [ "Duplicate", "Delete", "Frame" ] },
+					{ "kind": "list", "name": "found", "dock": "fill", "visible": false }
+				] },
+				{ "name": "bakePage", "title": "Bake", "padding": [ 0, 6, 0, 0 ], "children": [
+					{ "kind": "label", "dock": "top", "wrap": true, "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "Lightmaps and probes, baked into the scene's export: not built yet." }
+				] },
+				{ "name": "exportPage", "title": "Export", "padding": [ 0, 6, 0, 0 ], "scroll": true, "children": [
+					{ "kind": "label", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 8 ], "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "Each model the scene loads, read again from its source and written beside it (one from a game's archives: in the scene's folder). An entity's own exporter settings are kept unless these say otherwise." },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "As a pack", "dock": "left", "width": "45%" }, { "kind": "checkbox", "name": "export.pack", "dock": "left", "tooltip": "One file (<name>.pack), not a folder of them" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Materials", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.materials", "items": [ "inside", "apart" ], "dock": "fill", "tooltip": "In the model's export, or each a pack of its own that any model can share" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Apart, under", "dock": "left", "width": "45%" }, { "kind": "entry", "name": "export.root", "dock": "fill", "tooltip": "Where materials apart are written (by their names)" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "For", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.target", "items": [ "both", "pc", "dreamcast" ], "dock": "fill", "tooltip": "What its variants are kept for (the disc's staging)" } ] },
+					{ "kind": "button", "name": "export.go", "text": "Export", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ] },
+					{ "kind": "label", "name": "export.result", "dock": "top", "wrap": true }
+				] }
+			] }
 		] },
 		{ "name": "inspector", "dock": "right", "width": 345, "resizable": [ 200, 0 ], "ground": true, "padding": 6, "children": [
-			{ "kind": "label", "name": "nothing", "text": "Nothing selected: click something in the world, or in the scene's tree.", "wrap": true, "dock": "top" },
-			{ "name": "chosen", "dock": "fill", "scroll": true, "padding": [ 0, 0, 4, 0 ] }
+			{ "kind": "tabs", "name": "inspect", "dock": "fill", "children": [
+				{ "name": "entityPage", "title": "Entity", "padding": [ 0, 6, 0, 0 ], "children": [
+					{ "kind": "label", "name": "nothing", "text": "Nothing selected: click something in the world, or in the scene's tree.", "wrap": true, "dock": "top" },
+					{ "name": "chosen", "dock": "fill", "scroll": true, "padding": [ 0, 0, 4, 0 ] }
+				] },
+				{ "name": "materialsPage", "title": "Materials", "padding": [ 0, 6, 0, 0 ], "children": [
+					{ "kind": "label", "dock": "top", "wrap": true, "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "The selection's materials, to view and change: not built yet." }
+				] }
+			] }
 		] }
-	] })";
+	] })layout"; // (a delimiter of its own: text in it ends in `)"`)
 
 	// the scene's entities by parent (from the graph's snapshot: what is ticked and drawn), or those of a name; made again when they change, what was open kept open
 	struct { size_t signature = 0, chosen = 0, reveal = 0; uf::stl::string filter; bool made = false; } listed;
@@ -1354,6 +1408,7 @@ namespace {
 		auto& made = ::edited( entity );
 		if ( std::find( made.paths.begin(), made.paths.end(), where ) == made.paths.end() ) made.paths.emplace_back( where );
 		entity.callHook( "object:Deserialize.%UID%" );
+		::changed( entity, where );
 	}
 	uf::stl::string joined( const uf::stl::vector<uf::stl::string>& path ) { uf::stl::string out; for ( const auto& k : path ) out += "/" + k; return out; }
 	// a value's widget, beside its key: a box to check, a number, a line of text, numbers side by side, a colour
@@ -1533,6 +1588,65 @@ namespace {
 		if ( items.empty() ) { ::saveStatus = "nothing to add: engine.editor.add lists none"; return; }
 		uf::gui::popup( owner, items, under, -1, [list]( int i ) { if ( i >= 0 && i < (int) list.size() ) ::saveStatus = ::addTemplate( list[i] ); } );
 	}
+	// the Export tab: the scene's exporter settings (its metadata's `exporter`, saved into its file as any change is), every model it loads exported with them
+	const char* EXPORT_MATERIALS[] = { "inside", "apart" };
+	const char* EXPORT_TARGETS[] = { "both", "pc", "dreamcast" };
+	uf::stl::string exportResult;
+	bool exportPending = false;
+	ext::json::Value exportSettings() {
+		ext::json::Value settings = ::parsed( R"({ "pack": true, "materials": "inside", "materials root": "tex://", "target": "both" })" );
+		auto& scene = uf::scene::getCurrentScene();
+		if ( !scene.hasComponent<uf::Serializer>() ) return settings;
+		const ext::json::Value& metadata = scene.getComponent<uf::Serializer>();
+		if ( metadata.contains( "exporter" ) && ext::json::isObject( metadata["exporter"] ) ) ext::json::forEach( metadata["exporter"], [&]( const uf::stl::string& key, const ext::json::Value& value ) { settings[key] = value; } );
+		return settings;
+	}
+	void setExport( const uf::stl::string& key, const ext::json::Value& value ) {
+		auto settings = ::exportSettings();
+		settings[key] = value;
+		::set( uf::scene::getCurrentScene(), { "metadata", "exporter" }, settings );
+	}
+	uf::stl::string exportScene() {
+		auto& scene = uf::scene::getCurrentScene();
+		const auto settings = ::exportSettings();
+		ext::json::Value exporter;
+		for ( const char* key : { "pack", "materials", "materials root" } ) exporter[key] = settings[key];
+		const auto file = scene.hasComponent<uf::ObjectBehavior::Metadata>() ? scene.getComponent<uf::ObjectBehavior::Metadata>().system.filename : uf::stl::string( "" );
+		const auto folder = file.empty() ? uf::stl::string( "scene://" ) : uf::io::directory( file );
+		uf::stl::vector<uf::stl::string> written, failed;
+		uf::stl::unordered_set<uf::stl::string> seen;
+		scene.process( [&]( uf::Entity* e ) {
+			auto& entity = e->as<uf::Object>();
+			if ( !entity.hasComponent<pod::Graph>() ) return;
+			const ext::json::Value& metadata = entity.getComponent<uf::Serializer>();
+			const ext::json::Value graph = metadata.contains( "graph" ) ? metadata["graph"] : ext::json::object();
+			for ( const auto& source : uf::graph::sourcesOf( entity ) ) {
+				if ( !seen.insert( source ).second ) continue;
+				const auto to = uf::graph::exportFrom( source, graph, exporter, folder );
+				if ( to.empty() ) failed.emplace_back( source ); else written.emplace_back( to );
+			}
+		});
+		uf::stl::string out = written.empty() && failed.empty() ? "nothing to export: no model the scene loads has a source" : FMT_FORMAT( "{} exported", written.size() );
+		for ( const auto& w : written ) out += "\n  " + w;
+		if ( !failed.empty() ) { out += FMT_FORMAT( "\n{} not:", failed.size() ); for ( const auto& f : failed ) out += "\n  " + f; }
+		return out;
+	}
+	void syncExport() {
+		const auto settings = ::exportSettings();
+		if ( auto* p = ::widget<uf::gui::Checkbox>( "export.pack" ) ) p->checked = settings["pack"].as<bool>( true );
+		const auto indexOf = []( const char* const* items, size_t count, const uf::stl::string& value ) { for ( size_t i = 0; i < count; ++i ) if ( value == items[i] ) return (int) i; return 0; };
+		if ( auto* p = ::widget<uf::gui::Dropdown>( "export.materials" ) ) if ( !p->popup ) p->choose( indexOf( ::EXPORT_MATERIALS, 2, settings["materials"].as<uf::stl::string>( "inside" ) ), false );
+		if ( auto* p = ::widget<uf::gui::Dropdown>( "export.target" ) ) if ( !p->popup ) p->choose( indexOf( ::EXPORT_TARGETS, 3, settings["target"].as<uf::stl::string>( "both" ) ), false );
+		if ( auto* p = ::widget<uf::gui::Entry>( "export.root" ) ) if ( !p->typing() ) p->text = settings["materials root"].as<uf::stl::string>( "tex://" );
+		if ( auto* p = ::widget<uf::gui::Label>( "export.result" ) ) p->text = ::exportResult;
+		if ( auto* p = ::widget( "export.go" ) ) p->enabled = !::exportPending;
+		// (the export is done a frame after it is asked for: what it says it is doing is drawn first)
+		if ( ::exportPending ) {
+			if ( ::exportResult == "exporting..." ) { ::exportResult = ::exportScene(); ::exportPending = false; }
+			else ::exportResult = "exporting...";
+		}
+	}
+
 	void buildGui() {
 		::gui = new uf::gui::Root;
 		::gui->panel = uf::gui::make( ::parsed( ::LAYOUT ) );
@@ -1566,12 +1680,18 @@ namespace {
 			} );
 		}
 		if ( auto* p = ::widget( "found" ) ) p->on( "change", [chooseUid]( uf::gui::Panel& list, const uf::gui::Event& ) { chooseUid( list.get( "value" ).as<size_t>( 0 ) ); } );
+		if ( auto* p = ::widget( "export.pack" ) ) p->on( "change", []( uf::gui::Panel& box, const uf::gui::Event& ) { ext::json::Value v; v = ( (uf::gui::Checkbox&) box ).checked; ::setExport( "pack", v ); } );
+		if ( auto* p = ::widget( "export.materials" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { const int i = e.value.as<int>( 0 ); if ( 0 <= i && i < 2 ) { ext::json::Value v; v = uf::stl::string( ::EXPORT_MATERIALS[i] ); ::setExport( "materials", v ); } } );
+		if ( auto* p = ::widget( "export.target" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { const int i = e.value.as<int>( 0 ); if ( 0 <= i && i < 3 ) { ext::json::Value v; v = uf::stl::string( ::EXPORT_TARGETS[i] ); ::setExport( "target", v ); } } );
+		if ( auto* p = ::widget( "export.root" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { ::setExport( "materials root", e.value ); } );
+		on( "export.go", []{ ::exportPending = true; } );
 	}
 	void syncGui() {
 		if ( !::gui ) ::buildGui();
 		::syncBar();
 		::syncOutline();
 		::syncInspector();
+		::syncExport();
 	}
 
 	uf::stl::string status() {
@@ -1632,7 +1752,7 @@ void uf::editor::open( bool on ) {
 
 void uf::editor::initialize() {
 	::lookOf( uf::config["engine"]["editor"]["selection"].as<uf::stl::string>( ::nameOf( ::look ) ) );
-	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const uf::stl::string verb = arguments.empty() ? "" : arguments[0];
 		if ( verb == "on" || verb == "off" || verb == "toggle" ) uf::editor::open( verb == "toggle" ? !uf::editor::editing() : verb == "on" );
 		else if ( !verb.empty() && !uf::editor::editing() ) return "error: not editing (editor on)";
@@ -1679,6 +1799,7 @@ void uf::editor::initialize() {
 		}
 		else if ( verb == "selection" ) { if ( arguments.size() < 2 || !::lookOf( arguments[1] ) ) return "invalid invocation: editor selection shape|outline|both"; }
 		else if ( verb == "save" ) return ( ::saveStatus = ::save() );
+		else if ( verb == "export" ) return ( ::exportResult = ::exportScene() );
 		else if ( verb == "add" && arguments.size() >= 2 ) {
 			// one of engine.editor.add's by its name, or a file
 			const auto list = uf::config["engine"]["editor"]["add"];

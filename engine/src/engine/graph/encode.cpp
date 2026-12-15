@@ -231,6 +231,15 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 
 	if ( !settings.combined ) uf::io::mkdir(directory);
 	serializer["metadata"] = graph.metadata;
+	// what an export's own load was made to do (uf::graph::exportFrom: a storage of its own, nothing baked or streamed) is not written: its source's is
+	if ( graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "restore" ) ) {
+		auto& written = serializer["metadata"];
+		ext::json::forEach( graph.metadata["exporter"]["restore"], [&]( const uf::stl::string& key, const ext::json::Value& value ) {
+			if ( ext::json::isNull( value ) ) written.erase( key );
+			else written[key] = value;
+		});
+		written["exporter"].erase( "restore" );
+	}
 
 #if UF_GRAPH_LOAD_MULTITHREAD
 	auto tasks = uf::thread::schedule(true);

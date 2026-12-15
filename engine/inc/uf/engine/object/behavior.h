@@ -17,6 +17,8 @@ namespace uf {
 		UF_BEHAVIOR_DEFINE_FUNCTIONS();
 		// its body from its metadata's `physics` (initialize makes it; a box of no size given on what loads a model of its own waits for the model: GraphBehavior fits it)
 		void UF_API body( uf::Object& );
+		void UF_API rebody( uf::Object& ); // (made again, from what its metadata says now)
+		void UF_API media( uf::Object& ); // the volumes it is, from its metadata's `medium`
 		bool UF_API fitsItsModel( uf::Object& );
 		UF_BEHAVIOR_DEFINE_METADATA(
 			struct Queued {

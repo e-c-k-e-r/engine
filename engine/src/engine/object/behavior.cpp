@@ -97,35 +97,66 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 		}
 	});
 
-	// what the entity is a volume of: water that holds a body up and slows it, or a ladder (see pod::Medium)
-	// `medium` is one or a list, in the world
-	{
-		auto addMedium = [&]( ext::json::Value& v ) {
-			if ( !ext::json::isObject( v ) ) return;
-			pod::Medium medium;
-			const auto kind = uf::string::lowercase( v["kind"].as<uf::stl::string>( "water" ) );
-			medium.kind = ( kind == "climb" || kind == "ladder" ) ? pod::Medium::CLIMB : pod::Medium::WATER;
-			medium.min = uf::vector::decode( v["min"], pod::Vector3f{} );
-			medium.max = uf::vector::decode( v["max"], pod::Vector3f{} );
-			medium.surface = v["surface"].as<float>( medium.max.y );
-			medium.density = v["density"].as<float>( medium.density );
-			medium.drag = v["drag"].as<float>( medium.drag );
-			medium.angularDrag = v["angularDrag"].as<float>( medium.angularDrag );
-			medium.flow = uf::vector::decode( v["flow"], pod::Vector3f{} );
-			medium.fog = uf::vector::decode( v["fog"], medium.fog );
-			medium.fogEnd = v["fogEnd"].as<float>( medium.fogEnd );
-			medium.normal = uf::vector::decode( v["normal"], pod::Vector3f{} );
-			uf::physics::addMedium( *this, medium );
-		};
-		auto& metadataJsonMedium = metadataJson["medium"];
-		if ( ext::json::isArray( metadataJsonMedium ) ) ext::json::forEach( metadataJsonMedium, addMedium );
-		else addMedium( metadataJsonMedium );
-	}
+	uf::ObjectBehavior::media( self );
 
 	// a box of no size given on what loads a model of its own waits for it (GraphBehavior fits it to it)
 	if ( !uf::ObjectBehavior::fitsItsModel( self ) ) uf::ObjectBehavior::body( self );
 
+	// what its metadata built (its body, the volumes it is) made again when what it was built from is changed (the editor's property section)
+	this->addHook( "object:MetadataChanged.%UID%", [&]( ext::json::Value& payload ){
+		const auto first = payload["path"].size() > 0 ? payload["path"][0].as<uf::stl::string>( "" ) : uf::stl::string( "" );
+		if ( first.empty() || first == "physics" ) uf::ObjectBehavior::rebody( self );
+		if ( first.empty() || first == "medium" ) { uf::physics::removeMedia( self ); uf::ObjectBehavior::media( self ); }
+	});
+
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+}
+// what the entity is a volume of: water that holds a body up and slows it, or a ladder (see pod::Medium); `medium` is one or a list, in the world
+void uf::ObjectBehavior::media( uf::Object& self ) {
+	auto& metadataJson = this->getComponent<uf::Serializer>();
+	if ( !metadataJson.contains( "medium" ) ) return;
+	auto addMedium = [&]( ext::json::Value& v ) {
+		if ( !ext::json::isObject( v ) ) return;
+		pod::Medium medium;
+		const auto kind = uf::string::lowercase( v["kind"].as<uf::stl::string>( "water" ) );
+		medium.kind = ( kind == "climb" || kind == "ladder" ) ? pod::Medium::CLIMB : pod::Medium::WATER;
+		medium.min = uf::vector::decode( v["min"], pod::Vector3f{} );
+		medium.max = uf::vector::decode( v["max"], pod::Vector3f{} );
+		medium.surface = v["surface"].as<float>( medium.max.y );
+		medium.density = v["density"].as<float>( medium.density );
+		medium.drag = v["drag"].as<float>( medium.drag );
+		medium.angularDrag = v["angularDrag"].as<float>( medium.angularDrag );
+		medium.flow = uf::vector::decode( v["flow"], pod::Vector3f{} );
+		medium.fog = uf::vector::decode( v["fog"], medium.fog );
+		medium.fogEnd = v["fogEnd"].as<float>( medium.fogEnd );
+		medium.normal = uf::vector::decode( v["normal"], pod::Vector3f{} );
+		uf::physics::addMedium( *this, medium );
+	};
+	auto& metadataJsonMedium = metadataJson["medium"];
+	if ( ext::json::isArray( metadataJsonMedium ) ) ext::json::forEach( metadataJsonMedium, addMedium );
+	else addMedium( metadataJsonMedium );
+}
+// its body made again from its metadata's `physics` (as it is now): a shape's by body(); a mesh's or a hull's (a graph's node's, its mesh's) by its
+// graph, from the node's tag, which is what the graph reads it from
+void uf::ObjectBehavior::rebody( uf::Object& self ) {
+	auto& metadataJson = this->getComponent<uf::Serializer>();
+	if ( !metadataJson.contains( "physics" ) || !ext::json::isObject( metadataJson["physics"] ) ) {
+		uf::physics::destroy( self );
+		return;
+	}
+	const auto type = metadataJson["physics"]["type"].as<uf::stl::string>( "" );
+	if ( type == "mesh" || type == "hull" ) {
+		pod::Graph* graph = NULL;
+		auto* node = uf::graph::nodeOf( self, &graph );
+		if ( !node || !graph ) return;
+		if ( ext::json::isObject( node->metadata["tag"]["physics"] ) ) node->metadata["tag"]["physics"] = metadataJson["physics"];
+		uf::physics::destroy( self );
+		this->deleteComponent<pod::PhysicsBody>(); // (the graph makes one where there is none)
+		uf::graph::reload( *graph, *node );
+		return;
+	}
+	uf::physics::destroy( self );
+	uf::ObjectBehavior::body( self );
 }
 // its body from its metadata's `physics`
 void uf::ObjectBehavior::body( uf::Object& self ) {
