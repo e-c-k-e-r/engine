@@ -148,6 +148,10 @@ void ext::pvr::releaseAll() {
 	if ( s.textMasks.edgeMemory != vram::NONE ) s.retired.push_back( { s.textMasks.edgeMemory } );
 	if ( s.textMasks.fillMemory != vram::NONE ) s.retired.push_back( { s.textMasks.fillMemory } );
 	s.textMasks = {};
+	if ( s.blob.memory != vram::NONE ) s.retired.push_back( { s.blob.memory } );
+	s.blob = {};
+	if ( s.shadowMap.memory != vram::NONE ) s.retired.push_back( { s.shadowMap.memory } );
+	s.shadowMap.memory = vram::NONE; s.shadowMap.drawn = false; s.shadowMap.frame.clear();
 	s.overlay = {}; s.worldText = {}; s.debug = {};
 	ext::pvr::tickRetired( true );
 	s.textures.clear(); s.scenes.clear(); s.meshes.clear(); s.drawables.clear(); s.views.clear();
@@ -233,7 +237,7 @@ uf::renderer::MeshId ext::pvr::registerMesh( const uf::Mesh& mesh ) {
 bool ext::pvr::updateMesh( uf::renderer::MeshId id, const uf::Mesh& mesh ) {
 	auto& s = state();
 	std::lock_guard<std::mutex> lock( s.mutex );
-	if ( auto* m = s.meshes.get( id ) ) { m->mesh = &mesh; m->reached.clear(); m->strips.clear(); }
+	if ( auto* m = s.meshes.get( id ) ) { m->mesh = &mesh; m->reached.clear(); m->strips.clear(); m->silhouettes.clear(); }
 	return false; // (each frame reads it as it is: nothing recorded)
 }
 void ext::pvr::destroyMesh( uf::renderer::MeshId id ) {

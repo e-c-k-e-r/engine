@@ -68,6 +68,10 @@ namespace ext {
 			uf::stl::vector<uint32_t> reached; // each draw's: how many of its vertices its indices reach (made at its first frame)
 			uf::mesh::Skin skin; // (a skinned one's, made at its first frame)
 			uf::stl::vector<uf::stl::vector<uint32_t>> strips; // each draw's triangles as strips (meshopt's, a restart between two), made at its first frame
+			// each draw's triangles, fewer (meshopt's simplified), as a shadow map draws it, made at its first: its corners (the draw's vertices it uses) and its
+			// triangles of them
+			struct Silhouette { uf::stl::vector<uint32_t> corners, triangles; };
+			uf::stl::vector<Silhouette> silhouettes;
 		};
 		struct Drawable {
 			uf::renderer::SceneId scene = 0;
@@ -116,6 +120,10 @@ namespace ext {
 				uint32_t edgeMemory = vram::NONE, fillMemory = vram::NONE;
 			} textMasks;
 			pod::Vector4f underwater = { 0, 0, 0, -1 }; // what the frame's fog table was made of: the water's colour and end
+			// blob shadows' texture: a soft dark disc (its middle the shadow scale), white past its edge
+			struct { uint8_t scale = 0; TextureLayout layout; uint32_t memory = vram::NONE; } blob;
+			// render-to-texture shadows' map: a frame of its own (the casters flat on white), drawn into its texture before the frame that reads it
+			struct { Frame frame; TextureLayout layout; uint32_t memory = vram::NONE; bool drawn = false; } shadowMap;
 			Frame frame; // the last one sent
 			uf::raster::Buffer<uint32_t> image; // what the reference drew of it (the PC's)
 			struct { size_t headers = 0, vertices = 0, items = 0; } counts; // the last frame's
@@ -129,6 +137,15 @@ namespace ext {
 			// ambient, their lights folded in); and their lights as directions from where they are; and each light at each vertex
 			enum class Lighting : uint8_t { FLAT, AMBIENT, DIRECTIONAL, VERTEX };
 			extern Lighting lighting; // "flat", "ambient", "directional", "vertex"
+			// how moving things cast shadows: not at all; blobs (what is under each drawn again, multiplied by a soft dark disc laid on it from above, less as the
+			// caster is higher); shadow volumes (their bounds pushed away from their light as modifier volumes: what is in one is drawn darker); render-to-texture
+			// shadows (the casters drawn flat into a map along the light, what is under the map and looks at the light drawn again multiplied by it). Each is as
+			// dark as `shadowScale` (0-1) at its darkest
+			// shadow maps (the casters' depth along the light drawn by the SH4, read by the vertices its light lights: only its share taken, a caster shadowing
+			// itself; what is not lit by its vertices takes shadow volumes)
+			enum class Shadows : uint8_t { OFF, BLOB, VOLUMES, PROJECTED, MAPS };
+			extern Shadows shadows; // "off", "blob", "volumes", "projected", "maps"
+			extern float shadowScale;
 		}
 
 		// resources.cpp

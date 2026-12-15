@@ -106,3 +106,23 @@ TEST(Lighting_FarLightsAreDirectionsAtTheCentre, {
 	EXPECT_NEAR( lighting.at( { 3, 0, 0 }, { 0, 1, 0 } ).x, 1.0f / 101.0f + 1.0f / 3.25f, 1.0e-4f );
 	EXPECT_NEAR( lighting.at( { 3, 0, 0 }, { 0, -1, 0 } ).x, 0.0f, 1.0e-6f );
 })
+
+// a shadow map's light reaches a vertex as much as the map says, the other lights whatever it says; folded into the cube, none is shadowed
+TEST(Lighting_AShadowMapTakesOnlyItsLightsShare, {
+	pod::Light sun = pointLight( {}, 1.0f, 4 ); sun.direction = { 0, -1, 0 };
+	const pod::Light lights[2] = { sun, pointLight( { 0, 2, 0 }, 1.0f ) };
+	uf::mesh::Lighting lighting;
+	lighting.choose( lights, 2, uf::matrix::identity(), { 0, 0, 0 }, 0.5f, false, 4 );
+	lighting.shadow( 0 );
+	EXPECT_TRUE( lighting.shadowed >= 0 && lighting.lights[lighting.shadowed].source == 0 );
+	const float both = lighting.at( { 0, 0, 0 }, { 0, 1, 0 } ).x;
+	EXPECT_NEAR( both, 1.0f + 0.2f, 1.0e-4f );
+	EXPECT_NEAR( lighting.at( { 0, 0, 0 }, { 0, 1, 0 }, 0.0f ).x, 0.2f, 1.0e-4f );
+	EXPECT_NEAR( lighting.at( { 0, 0, 0 }, { 0, 1, 0 }, 0.5f ).x, 0.5f + 0.2f, 1.0e-4f );
+	lighting.shadow( 7 );
+	EXPECT_EQ( lighting.shadowed, -1 );
+	lighting.choose( lights, 2, uf::matrix::identity(), { 0, 0, 0 }, 0.5f, false, 4 );
+	lighting.simplify( uf::mesh::Lighting::Mode::AMBIENT );
+	lighting.shadow( 0 );
+	EXPECT_EQ( lighting.shadowed, -1 );
+})

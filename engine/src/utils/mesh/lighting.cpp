@@ -29,8 +29,33 @@ namespace {
 	}
 }
 
+namespace {
+	// what a light gives a draw within `radius` of `center`, the strongest of its colour's channels: 0, it does not reach it (an empty entry, off, past its range)
+	float weightOf( const pod::Light& l, const pod::Vector3f& center, float radius ) {
+		if ( !( l.intensity > 0.0f ) ) return 0.0f;
+		float weight = std::max( { l.color.x, l.color.y, l.color.z } ) * l.intensity;
+		if ( std::abs( l.type ) == 4 ) return weight;
+		const pod::Vector3f to = l.position - center;
+		const float gap = std::max( std::sqrt( ::dot( to, to ) ) - radius, 0.0f );
+		if ( l.range > 0.0f && gap >= l.range ) return 0.0f;
+		return weight * ::falloff( l.attenuation, gap * gap ) * ::windowed( l.range * l.range, gap * gap );
+	}
+}
+
+int uf::mesh::Lighting::strongest( const pod::Light* all, size_t count, const pod::Vector3f& center, float radius ) {
+	int best = -1;
+	float most = 0.0f;
+	for ( size_t i = 0; i < count; ++i ) {
+		if ( std::abs( all[i].type ) == 4 && all[i].cascadeNear > 0.0f ) continue;
+		const float weight = ::weightOf( all[i], center, radius );
+		if ( weight > most ) { most = weight; best = (int) i; }
+	}
+	return best;
+}
+
 void uf::mesh::Lighting::choose( const pod::Light* all, size_t count, const pod::Matrix4f& model, const pod::Vector3f& center, float radius, bool moving, size_t most ) {
 	lights.clear();
+	shadowed = -1;
 	cubed = false;
 	for ( auto& face : cube ) face = {};
 	const float sx = std::sqrt( model[0] * model[0] + model[1] * model[1] + model[2] * model[2] );
@@ -45,16 +70,9 @@ void uf::mesh::Lighting::choose( const pod::Light* all, size_t count, const pod:
 	size_t n = 0;
 	for ( size_t i = 0; i < count; ++i ) {
 		const auto& l = all[i];
-		if ( !( l.intensity > 0.0f ) || ( moving && l.type >= 0 ) ) continue;
-		const bool directional = std::abs( l.type ) == 4;
-		if ( directional && l.cascadeNear > 0.0f ) continue;
-		float weight = std::max( { l.color.x, l.color.y, l.color.z } ) * l.intensity;
-		if ( !directional ) {
-			const pod::Vector3f to = l.position - center;
-			const float gap = std::max( std::sqrt( ::dot( to, to ) ) - radius, 0.0f );
-			if ( l.range > 0.0f && gap >= l.range ) continue;
-			weight *= ::falloff( l.attenuation, gap * gap ) * ::windowed( l.range * l.range, gap * gap );
-		}
+		if ( moving && l.type >= 0 ) continue;
+		if ( std::abs( l.type ) == 4 && l.cascadeNear > 0.0f ) continue;
+		const float weight = ::weightOf( l, center, radius );
 		if ( !( weight > 0.0f ) ) continue;
 		size_t at = n < most ? n++ : most;
 		while ( at > 0 && chosen[at - 1].weight < weight ) { if ( at < most ) chosen[at] = chosen[at - 1]; --at; }
@@ -75,6 +93,7 @@ void uf::mesh::Lighting::choose( const pod::Light* all, size_t count, const pod:
 		light.cosOuter = l.cosOuter; light.cosInner = l.cosInner; light.exponent = l.exponent;
 		light.falloff = l.attenuation[0] + l.attenuation[1] + l.attenuation[2] > 0.0f;
 		for ( int a = 0; a < 3; ++a ) light.attenuation[a] = l.attenuation[a];
+		light.source = (int32_t) chosen[k].index;
 		lights.emplace_back( light );
 	}
 }
@@ -134,4 +153,5 @@ void uf::mesh::Lighting::simplify( Mode mode ) {
 	}
 	if ( !lights.empty() ) cubed = true;
 	lights.clear();
+	shadowed = -1;
 }

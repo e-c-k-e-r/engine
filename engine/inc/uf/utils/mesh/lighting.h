@@ -49,8 +49,10 @@ namespace uf {
 				float cosOuter = -1.0f, cosInner = -1.0f, exponent = 1.0f; // (cosOuter -1: no cone)
 				float attenuation[3] = {};
 				bool directional = false, falloff = false; // (falloff: its own attenuation, else 1 / (1 + d^2))
+				int32_t source = -1; // (its place in the scene's LIGHTS)
 			};
 			uf::stl::vector<Light> lights;
+			int32_t shadowed = -1; // the one of `lights` a shadow map is of: at() takes how much of it reaches a vertex
 			float scale = 1.0f, scale2 = 1.0f; // its object's lengths in the world's (its matrix's first column), and squared
 			pod::Vector3f center = {}; // the draw's centre in its object's space, and its radius in the world's (choose's)
 			float radius = 0.0f;
@@ -60,6 +62,8 @@ namespace uf {
 			// the lights of a scene's LIGHTS that reach a draw whose bounds are a sphere in the world, at most `most` of them, those that give it the most;
 			// `moving`: only the ones that move (a lightmap has the rest). A sun's later cascades are the same light, and an empty entry ends the array
 			void choose( const pod::Light* all, size_t count, const pod::Matrix4f& model, const pod::Vector3f& center, float radius, bool moving, size_t most );
+			// the one of them that gives such a draw the most (as choose weighs them), -1: none
+			static int strongest( const pod::Light* all, size_t count, const pod::Vector3f& center, float radius );
 			// then the light all around it: a cube of the world's axes (probes') read along its object's axes, or one colour every way
 			void ambient( const pod::Vector3f world[6], const pod::Matrix4f& model );
 			void ambient( const pod::Vector3f& color );
@@ -67,9 +71,11 @@ namespace uf {
 			// (DIRECTIONAL: a near one stays as it is); all of them so and folded into the cube (AMBIENT)
 			enum class Mode : uint8_t { VERTEX, DIRECTIONAL, AMBIENT };
 			void simplify( Mode mode );
+			// then which of them a shadow map is of (its place in LIGHTS; -1, or folded into the cube: none)
+			void shadow( int32_t source ) { shadowed = -1; for ( size_t k = 0; k < lights.size(); ++k ) if ( lights[k].source == source ) shadowed = (int32_t) k; }
 			bool empty() const { return lights.empty() && !cubed; }
-			// the light at a vertex: its position and normal (of any length) in its object's space
-			FORCE_INLINE pod::Vector3f at( const pod::Vector3f& position, const pod::Vector3f& normal ) const {
+			// the light at a vertex: its position and normal (of any length) in its object's space; `visibility`: how much of the shadowed light reaches it
+			FORCE_INLINE pod::Vector3f at( const pod::Vector3f& position, const pod::Vector3f& normal, float visibility = 1.0f ) const {
 				using namespace uf::mesh::lighting;
 				float r = 0.0f, g = 0.0f, b = 0.0f;
 				const float n2 = dot( normal, normal );
@@ -83,18 +89,23 @@ namespace uf {
 					const pod::Vector3f& fz = cube[normal.z >= 0.0f ? 4 : 5];
 					r = wx * fx.x + wy * fy.x + wz * fz.x; g = wx * fx.y + wy * fy.y + wz * fz.y; b = wx * fx.z + wy * fy.z + wz * fz.z;
 				}
-				for ( const auto& l : lights ) {
-					float k;
+				for ( size_t index = 0; index < lights.size(); ++index ) {
+					const auto& l = lights[index];
+					float k = (int32_t) index == shadowed ? visibility : 1.0f;
+					if ( !( k > 0.0f ) ) continue;
+					float c;
 					if ( l.directional ) {
-						k = dot( normal, l.direction ) * unit;
-						if ( !( k > 0.0f ) ) continue;
+						c = dot( normal, l.direction ) * unit;
+						if ( !( c > 0.0f ) ) continue;
+						k *= c;
 					} else {
 						const pod::Vector3f to = { l.position.x - position.x, l.position.y - position.y, l.position.z - position.z };
 						const float o2 = dot( to, to );
 						if ( !( o2 > 0.0f ) ) continue;
 						const float inv = inverseRoot( o2 );
-						k = dot( normal, to ) * inv * unit;
-						if ( !( k > 0.0f ) ) continue;
+						c = dot( normal, to ) * inv * unit;
+						if ( !( c > 0.0f ) ) continue;
+						k *= c;
 						const float d2 = o2 * scale2;
 						if ( l.inverseRadius2 > 0.0f ) {
 							const float x = d2 * l.inverseRadius2;

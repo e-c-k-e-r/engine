@@ -14,11 +14,31 @@
 bool ext::pvr::settings::strips = true;
 bool ext::pvr::settings::dma = true;
 ext::pvr::settings::Lighting ext::pvr::settings::lighting = ext::pvr::settings::Lighting::DIRECTIONAL;
+ext::pvr::settings::Shadows ext::pvr::settings::shadows = ext::pvr::settings::Shadows::VOLUMES;
+float ext::pvr::settings::shadowScale = 0.5f;
 
 namespace {
 	using namespace ext::pvr;
 
 #if UF_ENV_DREAMCAST
+	// a frame drawn into a texture (16-bit rows at `address`), before the frame that reads it (the PVR draws the two in turn); then the TA polled until it is
+	// ready again, as KallistiOS's wait sleeps until its 100 Hz tick. (A render writes its last 32 bytes a render late: the frame's last row must not change,
+	// as a shadow map's white edge does not; rendering rows more than the texture keeps Flycast's own render targets from finding it)
+	void submitTexture( const Frame& frame, uint32_t address ) {
+		pvr_wait_ready();
+		pvr_scene_begin_rtt( (pvr_ptr_t) ( PVR_RAM_INT_BASE + address ), frame.width, frame.height, frame.width );
+		for ( List list : { List::OP, List::OP_MODIFIER, List::PT, List::TR } ) {
+			const auto& parameters = frame.lists[(uint8_t) list];
+			pvr_list_begin( (pvr_list_t) list );
+			if ( !parameters.empty() ) {
+				if ( ext::pvr::settings::dma ) pvr_dma_load_ta( parameters.data(), parameters.size() * sizeof( Parameter ), true, NULL, NULL );
+				else pvr_prim( parameters.data(), parameters.size() * sizeof( Parameter ) );
+			}
+			pvr_list_finish();
+		}
+		pvr_scene_finish();
+		while ( pvr_check_ready() < 0 ) thd_pass();
+	}
 	// a frame to the PVR: its registers, then each list in turn by DMA (or through the store queues), drawn while the next is made
 	void submit( const Frame& frame ) {
 		pvr_wait_ready();
@@ -35,7 +55,11 @@ namespace {
 			for ( uint32_t i = 0; i < 128; ++i ) PVR_SET( PVR_FOG_TABLE_BASE + i * 4, fog.table[i] );
 			written = fog;
 		}
-		for ( List list : { List::OP, List::PT, List::TR } ) {
+		// cheap shadow: what a polygon with `modifier` is multiplied by inside a volume
+		static uint32_t shadow = ~0u;
+		const uint32_t scale = ( frame.shadows ? 1u << 8 : 0u ) | frame.shadowScale;
+		if ( scale != shadow ) { PVR_SET( PVR_CHEAP_SHADOW, scale ); shadow = scale; }
+		for ( List list : { List::OP, List::OP_MODIFIER, List::PT, List::TR } ) {
 			const auto& parameters = frame.lists[(uint8_t) list];
 			pvr_list_begin( (pvr_list_t) list );
 			if ( !parameters.empty() ) {
@@ -50,8 +74,8 @@ namespace {
 
 	void initialize() {
 	#if UF_ENV_DREAMCAST
-		// GLdc's sizes: opaque, translucent and punch-through bins of 32, a 640 KB vertex buffer, two overflow bins; the translucent list sorted
-		pvr_init_params_t params = { { PVR_BINSIZE_32, PVR_BINSIZE_0, PVR_BINSIZE_32, PVR_BINSIZE_0, PVR_BINSIZE_32 }, 2560 * 256, 0, 0, 0, 2, 0 };
+		// GLdc's sizes (opaque, translucent and punch-through bins of 32, a 640 KB vertex buffer, two overflow bins; the translucent list sorted), and bins of 16 for the opaque modifier volumes
+		pvr_init_params_t params = { { PVR_BINSIZE_32, PVR_BINSIZE_16, PVR_BINSIZE_32, PVR_BINSIZE_0, PVR_BINSIZE_32 }, 2560 * 256, 0, 0, 0, 2, 0 };
 		pvr_init( &params );
 		pvr_set_zclip( 0.0f ); // (the background's 1/w, KallistiOS's 0.0001: what is past 10 km, and the sky, would be behind it; the reference's is 0)
 	#endif
@@ -78,11 +102,24 @@ namespace {
 	#if UF_ENV_DREAMCAST
 		{
 			UF_PROFILE_ZONE( "pvr submit" );
+			if ( s.shadowMap.drawn ) submitTexture( s.shadowMap.frame, s.shadowMap.layout.address );
 			submit( s.frame );
 		}
 	#else
 		{
 			UF_PROFILE_ZONE( "pvr reference" );
+			// the shadow map first, into its texture as the PVR writes one (16-bit rows), then the frame that reads it
+			if ( s.shadowMap.drawn ) {
+				static uf::raster::Buffer<uint32_t> map;
+				static uf::stl::vector<uint16_t> rows;
+				reference::draw( s.shadowMap.frame, vram::memory(), map );
+				rows.resize( map.data.size() );
+				for ( size_t i = 0; i < rows.size(); ++i ) {
+					const uint32_t c = map.data[i];
+					rows[i] = (uint16_t) ( ( ( ( c >> 19 ) & 31 ) << 11 ) | ( ( ( c >> 10 ) & 63 ) << 5 ) | ( ( c >> 3 ) & 31 ) );
+				}
+				vram::write( s.shadowMap.memory, rows.data(), rows.size() * 2 );
+			}
 			reference::draw( s.frame, vram::memory(), s.image );
 			if ( uf::renderer::window ) uf::renderer::window->blit( s.image.data.data(), { (int32_t) s.image.width, (int32_t) s.image.height } );
 		}
@@ -127,6 +164,15 @@ namespace {
 			else if ( lighting == "directional" ) ext::pvr::settings::lighting = L::DIRECTIONAL;
 			else if ( lighting == "vertex" ) ext::pvr::settings::lighting = L::VERTEX;
 			else if ( lighting != "" ) UF_MSG_WARNING( "pvr: lighting \"{}\" is none of flat, ambient, directional, vertex", lighting );
+			using S = ext::pvr::settings::Shadows;
+			const uf::stl::string shadows = json["shadows"].as<uf::stl::string>( "" );
+			if ( shadows == "off" ) ext::pvr::settings::shadows = S::OFF;
+			else if ( shadows == "blob" ) ext::pvr::settings::shadows = S::BLOB;
+			else if ( shadows == "volumes" ) ext::pvr::settings::shadows = S::VOLUMES;
+			else if ( shadows == "projected" ) ext::pvr::settings::shadows = S::PROJECTED;
+			else if ( shadows == "maps" ) ext::pvr::settings::shadows = S::MAPS;
+			else if ( shadows != "" ) UF_MSG_WARNING( "pvr: shadows \"{}\" is none of off, blob, volumes, projected, maps", shadows );
+			ext::pvr::settings::shadowScale = std::clamp( json["shadowScale"].as<float>( ext::pvr::settings::shadowScale ), 0.0f, 1.0f );
 		},
 		.initialize = initialize,
 		.tick = tick,

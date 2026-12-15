@@ -6,8 +6,9 @@
 // the PC's PVR: draws a frame of TA parameters as the PVR would, with uf::raster (its background at 1/w 0, as the device sets the PVR's)
 // what it does: strips (every other triangle turned, so a strip winds one way), depth on 1/w, culling as wound on the screen, the opaque list,
 // then punch-through (alpha against the reference), then translucent (sorted for each pixel, or as sent); textures read from video memory
-// (16-bit texels, twiddled or not, VQ, mipmapped ones at the nearest level to a pixel's size; nearest or bilinear), the four shading modes, the offset colour, fog, blending
-// not yet: trilinear, modifier volumes, palettes, YUV, bump maps, sprites, intensity colours, 16-bit UVs, user clipping
+// (16-bit texels, twiddled or not, VQ, mipmapped ones at the nearest level to a pixel's size; nearest or bilinear), the four shading modes, the offset colour, fog, blending,
+// the opaque list's inclusion modifier volumes as cheap shadow
+// not yet: trilinear, exclusion and translucent modifier volumes, two-parameter volumes, palettes, YUV, bump maps, sprites, intensity colours, 16-bit UVs, user clipping
 namespace ext {
 	namespace pvr {
 		namespace reference {

@@ -135,22 +135,114 @@ namespace {
 	// a draw's vertices lit as they are first sent (what is behind the eye, off the screen or facing away is never lit): where its positions and normals are,
 	// its lights; without a lightmap its colour is lit (with the ambient), with one its offset colour has the lights that move
 	enum : uint32_t { UNLIT = 32 }; // (a made vertex's word 0, past its codes: not lit yet)
+
+	// a map's square in the world along a light (its axes across the light, where its middle is along them, its side): render-to-texture shadows' and shadow maps'
+	struct Projection { pod::Vector3f u = {}, v = {}, light = {}; float u0 = 0, v0 = 0, size = 16; };
+	FORCE_INLINE pod::Vector2f onMap( const Projection& p, const pod::Vector3f& w ) { return { ( uf::vector::dot( w, p.u ) - p.u0 ) / p.size + 0.5f, ( uf::vector::dot( w, p.v ) - p.v0 ) / p.size + 0.5f }; }
+	// along the light that gives `eye` the most (a sun's way, or from the light to the eye), `size` metres round the eye, snapped to its texels so what it shows
+	// does not crawl as the eye moves; the light's place in LIGHTS, -1: none
+	int32_t projectionOf( Projection& p, const pod::Light* lights, size_t count, const pod::Vector3f& eye, float size, uint32_t side ) {
+		const int strongest = uf::mesh::Lighting::strongest( lights, count, eye, 0.0f );
+		if ( strongest < 0 ) return -1;
+		pod::Vector3f light = std::abs( lights[strongest].type ) == 4 ? lights[strongest].direction : eye - lights[strongest].position;
+		const float l = uf::vector::dot( light, light );
+		if ( !( l > 1.0e-8f ) ) return -1;
+		light = light * ( 1.0f / std::sqrt( l ) );
+		const pod::Vector3f across = std::fabs( light.y ) > 0.9f ? pod::Vector3f{ 0, 0, 1 } : pod::Vector3f{ 0, 1, 0 };
+		p.u = uf::vector::normalize( uf::vector::cross( light, across ) );
+		p.v = uf::vector::cross( p.u, light );
+		p.light = light;
+		p.size = size;
+		const float texel = size / side;
+		p.u0 = std::floor( uf::vector::dot( eye, p.u ) / texel ) * texel;
+		p.v0 = std::floor( uf::vector::dot( eye, p.v ) / texel ) * texel;
+		return strongest;
+	}
+
+	// shadow maps: the depth along the strongest light of what is nearest it, in a map round the eye drawn by the SH4 (uf::raster), made as a frame's casters
+	// are drawn and read by the next frame's vertices (two: one made while the other is read)
+	// (depths as 16 bits over RANGE metres either side of the eye along the light: a few millimetres a step, half a float map's memory)
+	struct DepthMap {
+		static constexpr float RANGE = 64.0f;
+		uf::raster::Buffer<uint16_t> depth;
+		Projection projection;
+		float near = 0, scale = 1; // (a depth along the light: ( d - near ) * scale)
+		int32_t light = -1;
+		float bias = 0;
+		bool valid = false;
+		FORCE_INLINE float stepOf( float d ) const { return std::clamp( ( d - near ) * scale, 0.0f, 65535.0f ); }
+	};
+	DepthMap depthMaps[2];
+	uint32_t depthMade = 0;
+	// how much of its light reaches a place in the world: the four texels round it, each lit when nothing in it is nearer the light than the place, less a bias
+	float visibilityOf( const DepthMap& map, const pod::Vector3f& w ) {
+		const pod::Vector2f st = ::onMap( map.projection, w );
+		const float side = (float) map.depth.width, x = st.x * side - 0.5f, y = st.y * side - 0.5f;
+		if ( !( x >= 0.0f && y >= 0.0f && x < side - 1.0f && y < side - 1.0f ) ) return 1.0f;
+		const int ix = (int) x, iy = (int) y;
+		const float fx = x - ix, fy = y - iy, d = map.stepOf( uf::vector::dot( w, map.projection.light ) - map.bias );
+		const float a = d <= map.depth.at( ix, iy ) ? 1.0f : 0.0f, b = d <= map.depth.at( ix + 1, iy ) ? 1.0f : 0.0f;
+		const float c = d <= map.depth.at( ix, iy + 1 ) ? 1.0f : 0.0f, e = d <= map.depth.at( ix + 1, iy + 1 ) ? 1.0f : 0.0f;
+		return ( a + ( b - a ) * fx ) * ( 1.0f - fy ) + ( c + ( e - c ) * fx ) * fy;
+	}
+	// a triangle (its corners in the world) drawn into a map: its depth along the light, the nearest kept. Floats stepped over its bounds, not uf::raster's
+	// 64-bit edges (the SH4 multiplies those in software, and a map's triangles are a few texels each, their shared edges drawn twice no harm to a minimum)
+	void rasterize( DepthMap& map, const pod::Vector3f& wa, const pod::Vector3f& wb, const pod::Vector3f& wc ) {
+		const float side = (float) map.depth.width;
+		float x[3], y[3], z[3];
+		const pod::Vector3f* w[3] = { &wa, &wb, &wc };
+		for ( int k = 0; k < 3; ++k ) {
+			const pod::Vector2f st = ::onMap( map.projection, *w[k] );
+			x[k] = st.x * side; y[k] = st.y * side; z[k] = map.stepOf( uf::vector::dot( *w[k], map.projection.light ) );
+		}
+		const float area = ( x[1] - x[0] ) * ( y[2] - y[0] ) - ( y[1] - y[0] ) * ( x[2] - x[0] );
+		if ( !( std::fabs( area ) > 1.0e-6f ) ) return;
+		const int x0 = std::max( 0, (int) std::floor( std::min( { x[0], x[1], x[2] } ) ) ), x1 = std::min( (int) map.depth.width - 1, (int) std::ceil( std::max( { x[0], x[1], x[2] } ) ) );
+		const int y0 = std::max( 0, (int) std::floor( std::min( { y[0], y[1], y[2] } ) ) ), y1 = std::min( (int) map.depth.height - 1, (int) std::ceil( std::max( { y[0], y[1], y[2] } ) ) );
+		if ( x0 > x1 || y0 > y1 ) return;
+		// the corners' weights at a texel's middle (over the area, so each is 0-1 inside), and how they change a texel across and down
+		const float inv = 1.0f / area;
+		const float ax = ( y[1] - y[2] ) * inv, ay = ( x[2] - x[1] ) * inv, bx = ( y[2] - y[0] ) * inv, by = ( x[0] - x[2] ) * inv;
+		const float px = x0 + 0.5f, py = y0 + 0.5f;
+		float rowA = ( ( x[2] - x[1] ) * ( py - y[1] ) - ( y[2] - y[1] ) * ( px - x[1] ) ) * inv, rowB = ( ( x[0] - x[2] ) * ( py - y[2] ) - ( y[0] - y[2] ) * ( px - x[2] ) ) * inv;
+		for ( int ty = y0; ty <= y1; ++ty, rowA += ay, rowB += by ) {
+			float a = rowA, b = rowB;
+			uint16_t* row = &map.depth.at( 0, ty );
+			for ( int tx = x0; tx <= x1; ++tx, a += ax, b += bx ) {
+				const float c = 1.0f - a - b;
+				if ( a < 0.0f || b < 0.0f || c < 0.0f ) continue;
+				const float d = a * z[0] + b * z[1] + c * z[2];
+				if ( d < row[tx] ) row[tx] = (uint16_t) d;
+			}
+		}
+	}
+
 	struct Shade {
 		Attribute from, turned;
 		const uf::mesh::Lighting* lighting = NULL;
 		bool lit = false;
 		bool floats = false; // (both read as they are: floats, three or more)
+		const DepthMap* map = NULL; // (the shadowed light's, and where the object is in the world)
+		const pod::Matrix4f* model = NULL;
 	};
 	void light( Made& m, uint32_t index, const Shade& shade ) {
 		m.words[0] &= ~UNLIT;
-		pod::Vector3f light;
-		if ( shade.floats ) light = shade.lighting->at( *(const pod::Vector3f*) ( shade.from.data + shade.from.stride * index ), *(const pod::Vector3f*) ( shade.turned.data + shade.turned.stride * index ) );
-		else {
-			float p[3] = { 0, 0, 0 }, n[3] = { 0, 0, 0 };
-			::fetch( shade.from, index, p, 3 );
-			::fetch( shade.turned, index, n, 3 );
-			light = shade.lighting->at( { p[0], p[1], p[2] }, { n[0], n[1], n[2] } );
+		pod::Vector3f p, n;
+		if ( shade.floats ) {
+			p = *(const pod::Vector3f*) ( shade.from.data + shade.from.stride * index );
+			n = *(const pod::Vector3f*) ( shade.turned.data + shade.turned.stride * index );
+		} else {
+			float a[3] = { 0, 0, 0 }, b[3] = { 0, 0, 0 };
+			::fetch( shade.from, index, a, 3 );
+			::fetch( shade.turned, index, b, 3 );
+			p = { a[0], a[1], a[2] }; n = { b[0], b[1], b[2] };
 		}
+		float visibility = 1.0f;
+		if ( shade.map ) {
+			const pod::Vector4f w = ::clipOf( *shade.model, p );
+			visibility = ::visibilityOf( *shade.map, { w.x, w.y, w.z } );
+		}
+		const pod::Vector3f light = shade.lighting->at( p, n, visibility );
 		Vertex& v = *(Vertex*) &m;
 		if ( shade.lit ) v.argb = uf::mesh::displayed( light, v.argb );
 		else v.oargb |= uf::mesh::displayed( light, 0x00FFFFFFu );
@@ -387,6 +479,292 @@ namespace {
 		} );
 	}
 
+	// a convex shape round what casts a shadow, in its object's space: its corners and its faces (each a convex loop of corners)
+	struct Shape {
+		static constexpr uint8_t CORNERS = 16, FACES = 10, LOOP = 8;
+		pod::Vector3f corners[CORNERS];
+		uint8_t faces[FACES][LOOP], sizes[FACES];
+		uint8_t count = 0, faceCount = 0;
+	};
+	// its bounds: a box, or (round, `prism`) an eight-sided prism up its y inside the box
+	Shape shapeOf( const pod::Vector3f& min, const pod::Vector3f& max, bool prism ) {
+		Shape shape;
+		if ( !prism ) {
+			static const uint8_t faces[6][4] = { { 0, 2, 6, 4 }, { 1, 5, 7, 3 }, { 0, 4, 5, 1 }, { 2, 3, 7, 6 }, { 0, 1, 3, 2 }, { 4, 6, 7, 5 } }; // (corner i: x i&1, y i&2, z i&4)
+			for ( int i = 0; i < 8; ++i ) shape.corners[i] = { i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z };
+			shape.count = 8;
+			for ( int f = 0; f < 6; ++f ) { for ( int k = 0; k < 4; ++k ) shape.faces[f][k] = faces[f][k]; shape.sizes[f] = 4; }
+			shape.faceCount = 6;
+			return shape;
+		}
+		const float cx = ( min.x + max.x ) * 0.5f, cz = ( min.z + max.z ) * 0.5f, rx = ( max.x - min.x ) * 0.5f, rz = ( max.z - min.z ) * 0.5f;
+		for ( int k = 0; k < 8; ++k ) {
+			const float a = ( k + 0.5f ) * 0.78539816f;
+			shape.corners[k] = { cx + rx * std::cos( a ), min.y, cz + rz * std::sin( a ) };
+			shape.corners[k + 8] = { cx + rx * std::cos( a ), max.y, cz + rz * std::sin( a ) };
+		}
+		shape.count = 16;
+		for ( int k = 0; k < 8; ++k ) {
+			const uint8_t q[4] = { (uint8_t) k, (uint8_t) ( ( k + 1 ) % 8 ), (uint8_t) ( ( k + 1 ) % 8 + 8 ), (uint8_t) ( k + 8 ) };
+			for ( int c = 0; c < 4; ++c ) shape.faces[k][c] = q[c];
+			shape.sizes[k] = 4;
+		}
+		for ( int k = 0; k < 8; ++k ) { shape.faces[8][k] = (uint8_t) k; shape.faces[9][k] = (uint8_t) ( k + 8 ); }
+		shape.sizes[8] = shape.sizes[9] = 8;
+		shape.faceCount = 10;
+		return shape;
+	}
+
+	// a caster's shadow volume, in the opaque modifier list: its shape pushed `length` away from its light, closed: the faces that look at the light where
+	// they are, the others where they were pushed to, and between them a quad on each edge where one kind meets the other. Pushed no further than the near
+	// plane; not sent when the eye is in it, which would turn it inside out (the PVR counts what is in front of a pixel), nor when it is off the screen
+	size_t volume( Frame& frame, const pod::Matrix4f& viewProjection, const pod::Matrix4f& model, const Shape& shape, const pod::Light& light, const pod::Vector3f& eye, float length, const Screen& screen ) {
+		const bool directional = std::abs( light.type ) == 4;
+		const uint8_t n = shape.count;
+		pod::Vector3f at[2 * Shape::CORNERS]; // (its corners where they are, then pushed)
+		pod::Vector3f middle = {};
+		for ( uint8_t i = 0; i < n; ++i ) {
+			const pod::Vector4f p = ::clipOf( model, shape.corners[i] );
+			at[i] = { p.x, p.y, p.z };
+			middle += at[i] * ( 1.0f / n );
+		}
+		// pushed as far as `length`, but no further than the near plane (where it is linear along the push: each corner's room is one division)
+		pod::Vector3f away[Shape::CORNERS];
+		for ( uint8_t i = 0; i < n; ++i ) {
+			away[i] = directional ? light.direction : at[i] - light.position;
+			const float l = uf::vector::dot( away[i], away[i] );
+			if ( !( l > 0.0f ) ) return 0;
+			away[i] = away[i] * ( 1.0f / std::sqrt( l ) );
+			const pod::Vector4f c = ::clipOf( viewProjection, at[i] ), d = ::clipOf( viewProjection, at[i] + away[i] );
+			const float room = ::inside( c.z, c.w ), toward = ::inside( d.z, d.w ) - room;
+			if ( room < 0.0f ) return 0;
+			if ( toward < 0.0f ) length = std::min( length, 0.95f * room / -toward );
+		}
+		if ( length < 0.05f ) return 0;
+		for ( uint8_t i = 0; i < n; ++i ) at[i + n] = at[i] + away[i] * length;
+		bool lit[Shape::FACES];
+		for ( uint8_t f = 0; f < shape.faceCount; ++f ) {
+			pod::Vector3f centre = {};
+			for ( uint8_t k = 0; k < shape.sizes[f]; ++k ) centre += at[shape.faces[f][k]] * ( 1.0f / shape.sizes[f] );
+			const pod::Vector3f toward = directional ? light.direction * -1.0f : light.position - centre;
+			lit[f] = uf::vector::dot( centre - middle, toward ) > 0.0f;
+		}
+		uint8_t triangles[96][3];
+		size_t count = 0;
+		for ( uint8_t f = 0; f < shape.faceCount; ++f ) {
+			const uint8_t o = lit[f] ? 0 : n;
+			for ( uint8_t k = 1; k + 1 < shape.sizes[f]; ++k ) {
+				triangles[count][0] = shape.faces[f][0] + o; triangles[count][1] = shape.faces[f][k] + o; triangles[count][2] = shape.faces[f][k + 1] + o;
+				++count;
+			}
+		}
+		// each edge (of one face, met again in another): a quad where one looks at the light and the other does not
+		for ( uint8_t f = 0; f < shape.faceCount; ++f ) for ( uint8_t k = 0; k < shape.sizes[f]; ++k ) {
+			const uint8_t a = shape.faces[f][k], b = shape.faces[f][( k + 1 ) % shape.sizes[f]];
+			for ( uint8_t g = f + 1; g < shape.faceCount; ++g ) for ( uint8_t j = 0; j < shape.sizes[g]; ++j ) {
+				const uint8_t c = shape.faces[g][j], d = shape.faces[g][( j + 1 ) % shape.sizes[g]];
+				if ( !( ( a == c && b == d ) || ( a == d && b == c ) ) || lit[f] == lit[g] || count + 2 > 96 ) continue;
+				triangles[count][0] = a; triangles[count][1] = b; triangles[count][2] = b + n; ++count;
+				triangles[count][0] = a; triangles[count][1] = b + n; triangles[count][2] = a + n; ++count;
+			}
+		}
+		// the eye inside: on the same side as its middle of every face it has
+		pod::Vector3f centroid = {};
+		for ( uint8_t i = 0; i < 2 * n; ++i ) centroid += at[i] * ( 0.5f / n );
+		bool inside = true;
+		for ( size_t t = 0; t < count && inside; ++t ) {
+			const pod::Vector3f& a = at[triangles[t][0]];
+			const pod::Vector3f normal = uf::vector::cross( at[triangles[t][1]] - a, at[triangles[t][2]] - a );
+			const float side = uf::vector::dot( normal, centroid - a );
+			if ( side != 0.0f && side * uf::vector::dot( normal, eye - a ) < 0.0f ) inside = false;
+		}
+		if ( inside ) return 0;
+		// on the screen (not all past one edge)
+		float screenAt[2 * Shape::CORNERS][3];
+		uint8_t all = OUTSIDE;
+		for ( uint8_t i = 0; i < 2 * n; ++i ) {
+			const pod::Vector4f c = ::clipOf( viewProjection, at[i] );
+			if ( !( c.w > 1.0e-6f ) ) return 0;
+			uint8_t codes = 0;
+			if ( c.x < -c.w ) codes |= LEFT;
+			if ( c.x > c.w ) codes |= RIGHT;
+			if ( c.y < -c.w ) codes |= BELOW;
+			if ( c.y > c.w ) codes |= ABOVE;
+			all &= codes;
+			Vertex v;
+			::project( v, c.x, c.y, c.w, screen );
+			screenAt[i][0] = v.x; screenAt[i][1] = v.y; screenAt[i][2] = v.z;
+		}
+		if ( all ) return 0;
+		for ( size_t t = 0; t < count; ++t ) {
+			if ( t == 0 ) frame.add( List::OP_MODIFIER, compileVolume( List::OP_MODIFIER, Volume::OTHER ) );
+			if ( t + 1 == count ) frame.add( List::OP_MODIFIER, compileVolume( List::OP_MODIFIER, Volume::INCLUDE_LAST ) );
+			VolumeTriangle v;
+			memcpy( v.a, screenAt[triangles[t][0]], sizeof( v.a ) );
+			memcpy( v.b, screenAt[triangles[t][1]], sizeof( v.b ) );
+			memcpy( v.c, screenAt[triangles[t][2]], sizeof( v.c ) );
+			frame.add( List::OP_MODIFIER, v );
+		}
+		return count;
+	}
+
+	// blob shadows: where a caster stands (its bounds' middle across, how far it reaches across, its lowest point), and its texture, a soft dark disc (its
+	// middle `scale` 256ths, white past its edge: what is multiplied by it there is as it was)
+	struct Blob { float x = 0, z = 0, radius = 0, bottom = 0; };
+	bool blobTexture( State& s, uint8_t scale ) {
+		auto& b = s.blob;
+		if ( b.memory != vram::NONE && b.scale == scale ) return true;
+		if ( b.memory != vram::NONE ) s.retired.push_back( { b.memory } );
+		b.memory = vram::NONE;
+		b.scale = scale;
+		constexpr uint32_t SIDE = 32;
+		uint8_t rgba[SIDE * SIDE * 4];
+		uint16_t texels[SIDE * SIDE];
+		for ( uint32_t y = 0; y < SIDE; ++y ) for ( uint32_t x = 0; x < SIDE; ++x ) {
+			const float dx = ( x + 0.5f ) / SIDE * 2.0f - 1.0f, dy = ( y + 0.5f ) / SIDE * 2.0f - 1.0f, r2 = std::min( 1.0f, ( dx * dx + dy * dy ) * 1.1f );
+			const float dark = ( 1.0f - r2 ) * ( 1.0f - r2 ); // (1 in its middle, 0 at its edge and past it)
+			const uint8_t v = (uint8_t) ( 255.0f * ( 1.0f - ( 1.0f - scale / 256.0f ) * dark ) + 0.5f );
+			uint8_t* p = &rgba[( y * SIDE + x ) * 4];
+			p[0] = p[1] = p[2] = v; p[3] = 255;
+		}
+		ext::pvr::convert( rgba, SIDE, SIDE, Pixel::RGB565, true, texels );
+		b.memory = vram::allocate( sizeof( texels ) );
+		if ( b.memory == vram::NONE ) return false;
+		vram::write( b.memory, texels, sizeof( texels ) );
+		b.layout = { b.memory, (uint16_t) SIDE, (uint16_t) SIDE, Pixel::RGB565 };
+		return true;
+	}
+	// a receiver's triangles under blobs drawn again over what is there, multiplied by each one's texture laid on them from above (a vertex's place under its
+	// middle), the less the further below the caster's feet a vertex is (none `below` metres under them, nor above them); its triangles walked once
+	size_t blobbed( ParameterList& out, const Header& header, const Made* made, const pod::Vector3f* worlds, const Attribute& indices, size_t n, Cull cull, const Blob* const* blobs, size_t count, float below ) {
+		size_t sent = 0;
+		bool headed = false;
+		for ( size_t t = 0; t + 2 < n; t += 3 ) {
+			const uint32_t i[3] = { ::indexAt( indices.data, indices.stride, t ), ::indexAt( indices.data, indices.stride, t + 1 ), ::indexAt( indices.data, indices.stride, t + 2 ) };
+			const pod::Vector3f& w0 = worlds[i[0]];
+			const pod::Vector3f& w1 = worlds[i[1]];
+			const pod::Vector3f& w2 = worlds[i[2]];
+			const float x0 = std::min( { w0.x, w1.x, w2.x } ), x1 = std::max( { w0.x, w1.x, w2.x } );
+			const float z0 = std::min( { w0.z, w1.z, w2.z } ), z1 = std::max( { w0.z, w1.z, w2.z } );
+			const float y0 = std::min( { w0.y, w1.y, w2.y } ), y1 = std::max( { w0.y, w1.y, w2.y } );
+			bool tested = false, shown = false;
+			for ( size_t b = 0; b < count; ++b ) {
+				const Blob& blob = *blobs[b];
+				if ( x1 < blob.x - blob.radius || x0 > blob.x + blob.radius || z1 < blob.z - blob.radius || z0 > blob.z + blob.radius ) continue;
+				if ( y0 > blob.bottom + 0.1f || y1 < blob.bottom - below ) continue;
+				if ( !tested ) {
+					tested = true;
+					const uint8_t all = codesOf( made[i[0]] ) & codesOf( made[i[1]] ) & codesOf( made[i[2]] ), any = codesOf( made[i[0]] ) | codesOf( made[i[1]] ) | codesOf( made[i[2]] );
+					shown = !( any & NEAR_PLANE ) && !( all & OUTSIDE ) && ::facing( vertexOf( made[i[0]] ), vertexOf( made[i[1]] ), vertexOf( made[i[2]] ), cull );
+				}
+				if ( !shown ) break;
+				if ( !headed ) { *out.grow( 1 ) = Parameter( header ); headed = true; }
+				Parameter* to = out.grow( 3 );
+				for ( int k = 0; k < 3; ++k ) {
+					const pod::Vector3f& w = worlds[i[k]];
+					Vertex v = vertexOf( made[i[k]] );
+					v.flags = pcw::VERTEX | ( k == 2 ? pcw::END_OF_STRIP : 0 );
+					v.z *= 1.0005f; // (a hair nearer, tested GEQUAL: its triangles are not the receiver's strips, so their depths differ in the last bits)
+					v.u = 0.5f + ( w.x - blob.x ) / ( 2.0f * blob.radius );
+					v.v = 0.5f + ( w.z - blob.z ) / ( 2.0f * blob.radius );
+					const float strength = w.y > blob.bottom + 0.1f ? 0.0f : std::clamp( 1.0f - ( blob.bottom - w.y ) / below, 0.0f, 1.0f );
+					const uint32_t c = (uint32_t) ( strength * 255.0f + 0.5f );
+					v.argb = 0xFF000000u | ( c << 16 ) | ( c << 8 ) | c; // (texel x strength + (1 - strength): as much of the blob as it is near)
+					v.oargb = ( ( 255 - c ) << 16 ) | ( ( 255 - c ) << 8 ) | ( 255 - c );
+					to[k] = Parameter( v );
+				}
+				sent += 3;
+			}
+		}
+		return sent;
+	}
+
+	// render-to-texture shadows' texture (128 x 128, 16-bit rows as the PVR renders them)
+	bool shadowMapTexture( State& s, uint32_t side ) {
+		auto& m = s.shadowMap;
+		if ( m.memory != vram::NONE ) return true;
+		m.memory = vram::allocate( side * side * 2 );
+		if ( m.memory == vram::NONE ) return false;
+		m.layout = { m.memory, (uint16_t) side, (uint16_t) side, Pixel::RGB565, false };
+		return true;
+	}
+	// the map's polygons: flat, each over what is there (depth ALWAYS: the last sent wins)
+	Header flatHeader() {
+		HeaderDesc d;
+		d.list = List::OP; d.depth = Depth::ALWAYS; d.gouraud = false;
+		return compile( d );
+	}
+	void flatRectangle( Frame& f, float x0, float y0, float x1, float y1, uint32_t argb ) {
+		f.add( List::OP, flatHeader() );
+		const float corners[4][2] = { { x0, y0 }, { x1, y0 }, { x0, y1 }, { x1, y1 } };
+		for ( int k = 0; k < 4; ++k ) {
+			Vertex v;
+			v.flags = pcw::VERTEX | ( k == 3 ? pcw::END_OF_STRIP : 0 );
+			v.x = corners[k][0]; v.y = corners[k][1]; v.z = 1.0f; v.argb = argb;
+			f.add( List::OP, v );
+		}
+	}
+	// a receiver's triangles under a caster's square in the map, looking at the light, drawn again over what is there multiplied by the map (each vertex
+	// where it is along the light: `onMaps`; how it looks at the light: `facings`, below 0 toward it)
+	size_t projected( ParameterList& out, const Header& header, const Made* made, const pod::Vector2f* onMaps, const float* facings, const Attribute& indices, size_t n, Cull cull, const pod::Vector4f* casters, size_t count ) {
+		size_t sent = 0;
+		bool headed = false;
+		for ( size_t t = 0; t + 2 < n; t += 3 ) {
+			const uint32_t i[3] = { ::indexAt( indices.data, indices.stride, t ), ::indexAt( indices.data, indices.stride, t + 1 ), ::indexAt( indices.data, indices.stride, t + 2 ) };
+			if ( facings && facings[i[0]] + facings[i[1]] + facings[i[2]] >= 0.0f ) continue;
+			const pod::Vector2f& a = onMaps[i[0]];
+			const pod::Vector2f& b = onMaps[i[1]];
+			const pod::Vector2f& c = onMaps[i[2]];
+			const float s0 = std::min( { a.x, b.x, c.x } ), s1 = std::max( { a.x, b.x, c.x } ), t0 = std::min( { a.y, b.y, c.y } ), t1 = std::max( { a.y, b.y, c.y } );
+			bool under = false;
+			for ( size_t k = 0; k < count && !under; ++k ) under = !( s1 < casters[k].x || s0 > casters[k].z || t1 < casters[k].y || t0 > casters[k].w );
+			if ( !under ) continue;
+			const uint8_t all = codesOf( made[i[0]] ) & codesOf( made[i[1]] ) & codesOf( made[i[2]] ), any = codesOf( made[i[0]] ) | codesOf( made[i[1]] ) | codesOf( made[i[2]] );
+			if ( ( any & NEAR_PLANE ) || ( all & OUTSIDE ) || !::facing( vertexOf( made[i[0]] ), vertexOf( made[i[1]] ), vertexOf( made[i[2]] ), cull ) ) continue;
+			if ( !headed ) { *out.grow( 1 ) = Parameter( header ); headed = true; }
+			Parameter* to = out.grow( 3 );
+			for ( int k = 0; k < 3; ++k ) {
+				Vertex v = vertexOf( made[i[k]] );
+				v.flags = pcw::VERTEX | ( k == 2 ? pcw::END_OF_STRIP : 0 );
+				v.z *= 1.0005f; // (a hair nearer, tested GEQUAL, as a blob's)
+				v.u = onMaps[i[k]].x; v.v = onMaps[i[k]].y;
+				v.argb = 0xFFFFFFFF; v.oargb = 0;
+				to[k] = Parameter( v );
+			}
+			sent += 3;
+		}
+		return sent;
+	}
+
+	// a draw's silhouette, as a map draws it: its triangles fewer (a map's texel is MAP_SIZE / MAP_SIDE across, a caster a few dozen of them), and the
+	// vertices they use; made once
+	const ext::pvr::Mesh::Silhouette& silhouetteOf( ext::pvr::Mesh& held, size_t draw, size_t draws, const Attribute& positions, const Attribute& indices, size_t count, uint32_t reached ) {
+		if ( held.silhouettes.size() != draws ) held.silhouettes.assign( draws, {} );
+		auto& silhouette = held.silhouettes[draw];
+		if ( !silhouette.triangles.empty() ) return silhouette;
+		uf::stl::vector<uint32_t> list( count - count % 3 );
+		for ( size_t t = 0; t < list.size(); ++t ) list[t] = ::indexAt( indices.data, indices.stride, t );
+	#if UF_USE_MESHOPT
+		constexpr size_t MOST = 256 * 3;
+		if ( list.size() > MOST ) {
+			uf::stl::vector<float> at( (size_t) reached * 3 );
+			for ( uint32_t v = 0; v < reached; ++v ) ::fetch( positions, v, &at[v * 3], 3 );
+			uf::stl::vector<uint32_t> fewer( list.size() );
+			fewer.resize( meshopt_simplify( fewer.data(), list.data(), list.size(), at.data(), reached, sizeof( float ) * 3, MOST, 1.0f, 0, NULL ) );
+			// (seams keep a mesh from going as far as asked: a silhouette need not keep them)
+			if ( fewer.size() > MOST ) fewer.resize( meshopt_simplifySloppy( fewer.data(), list.data(), list.size(), at.data(), reached, sizeof( float ) * 3, MOST, 1.0f ) );
+			if ( !fewer.empty() ) list.swap( fewer );
+		}
+	#endif
+		uf::stl::unordered_map<uint32_t, uint32_t> corner;
+		for ( auto v : list ) {
+			auto it = corner.find( v );
+			if ( it == corner.end() ) { it = corner.emplace( v, (uint32_t) silhouette.corners.size() ).first; silhouette.corners.push_back( v ); }
+			silhouette.triangles.push_back( it->second );
+		}
+		return silhouette;
+	}
+
 	// quads of world-space corners (a, b, c, d in order), each corner's UV and colour, sent as two triangles of a pass
 	struct Corner { pod::Vector3f position; pod::Vector2f uv; uint32_t argb; };
 	size_t quad( ParameterList& out, const Pass& pass, const pod::Matrix4f& clip, const Corner corners[4], const Screen& screen ) {
@@ -605,11 +983,94 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 		hue = { 0.4f + 0.6f * std::max( water.color.x, 0.01f ) / most, 0.4f + 0.6f * std::max( water.color.y, 0.01f ) / most, 0.4f + 0.6f * std::max( water.color.z, 0.01f ) / most, 1.0f };
 	}
 	const float fogScale = frame.fog.scale();
+	// shadow volumes: what moves (not lightmapped, not too big) casts its bounds away from the light that gives it the most, and what is in them (but the
+	// casters themselves, which their own would darken) is drawn darker
+	using S = ext::pvr::settings::Shadows;
+	constexpr float CASTER_RADIUS = 8.0f, VOLUME_LENGTH = 20.0f;
 	// the scene's lights (its last entry empty: none past it) and the light everything has
 	const auto& lightBytes = scene->arrays[(size_t) A::LIGHTS];
 	const pod::Light* lights = (const pod::Light*) lightBytes.data();
 	const size_t lightCount = lightBytes.size() / sizeof( pod::Light );
 	const bool lighted = lightCount > 1;
+	const bool shadowing = ( ext::pvr::settings::shadows == S::VOLUMES || ext::pvr::settings::shadows == S::MAPS ) && lighted; // (maps: volumes on what is not lit by its vertices)
+	frame.shadows = shadowing;
+	frame.shadowScale = (uint8_t) std::min( 255.0f, ext::pvr::settings::shadowScale * 256.0f );
+	// render-to-texture shadows: one map a frame, along the light that gives the eye's place the most, MAP_SIZE metres square round the eye (snapped to its
+	// texels, so shadows do not crawl as it moves): white, the casters drawn flat into it, a white edge (past the square is lit); what is under a caster in
+	// it and looks at the light drawn again multiplied by it
+	constexpr uint32_t MAP_SIDE = 128;
+	constexpr float MAP_SIZE = 16.0f;
+	Projection projection;
+	static uf::stl::vector<pod::Vector4f> shadowed; // (each caster's square in the map: s, t from, s, t to)
+	shadowed.clear();
+	auto& shadowMap = s.shadowMap;
+	shadowMap.drawn = false;
+	shadowMap.frame.clear();
+	bool projecting = ext::pvr::settings::shadows == S::PROJECTED && lighted && ::shadowMapTexture( s, MAP_SIDE );
+	if ( projecting ) {
+		projecting = ::projectionOf( projection, lights, lightCount, view.camera.position, MAP_SIZE, MAP_SIDE ) >= 0;
+		if ( projecting ) {
+			auto& f = shadowMap.frame;
+			f.width = f.height = MAP_SIDE;
+			f.background = 0xFFFFFFFF;
+			::flatRectangle( f, 0, 0, (float) MAP_SIDE, (float) MAP_SIDE, 0xFFFFFFFF );
+		}
+	}
+	// shadow maps: this frame's casters drawn into one (a texel MAP_SIZE / DEPTH_SIDE across), the one before read by the vertices its light lights, less what is
+	// in front of them by two texels (the silhouettes are simplified)
+	constexpr uint32_t DEPTH_SIDE = 128;
+	const bool mapping = ext::pvr::settings::shadows == S::MAPS && lighted;
+	DepthMap& making = depthMaps[depthMade];
+	const DepthMap& reading = depthMaps[depthMade ^ 1];
+	depthMade ^= 1;
+	making.valid = false;
+	if ( mapping && ( making.light = ::projectionOf( making.projection, lights, lightCount, view.camera.position, MAP_SIZE, DEPTH_SIDE ) ) >= 0 ) {
+		making.depth.resize( DEPTH_SIDE, DEPTH_SIDE, 0xFFFF );
+		making.near = uf::vector::dot( view.camera.position, making.projection.light ) - DepthMap::RANGE;
+		making.scale = 65535.0f / ( 2.0f * DepthMap::RANGE );
+		making.bias = 2.0f * MAP_SIZE / DEPTH_SIDE;
+		making.valid = true;
+	}
+	const bool shadowRead = mapping && reading.valid;
+	// blobs: where each caster stands, gathered first so that what is under it is drawn again as it comes (no light needed); a map's casters' squares likewise
+	constexpr float BLOB_BELOW = 2.0f;
+	static uf::stl::vector<Blob> blobs; // (the renderer's thread's)
+	blobs.clear();
+	const bool blobbing = ext::pvr::settings::shadows == S::BLOB && ::blobTexture( s, frame.shadowScale );
+	if ( blobbing || projecting ) s.drawables.each( [&]( uint32_t, Drawable& d ) {
+		if ( !d.visible || d.scene != view.scene || d.state.sky || d.state.cull == uf::renderer::Cull::BOTH ) return;
+		auto* held = s.meshes.get( d.mesh );
+		if ( !held || !held->mesh || held->mesh->indirect.count == 0 ) return;
+		const uf::Mesh& mesh = *held->mesh;
+		const auto* commands = (const pod::DrawCommand*) mesh.getBuffer( mesh.indirect ).data();
+		for ( size_t i = 0; i < mesh.indirect.count && i < mesh.buffer_views.size(); ++i ) {
+			const bool sts = ::attributeOf( mesh.buffer_views[i], "st", mesh.buffer_views[i].vertex.first ).data != NULL;
+			for ( uint32_t k = 0; k < commands[i].instances; ++k ) {
+				const auto* instance = element<pod::Instance>( *scene, A::INSTANCES, commands[i].instanceID + k );
+				const auto* object = instance ? element<pod::Instance::Object>( *scene, A::OBJECTS, instance->objectID ) : NULL;
+				if ( !object || ( sts && ::textureOf( s, *scene, instance->lightmapID ) ) ) continue;
+				const auto& bounds = instance->bounds;
+				if ( !( bounds.min.x <= bounds.max.x ) ) continue;
+				pod::Vector3f lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
+				for ( int c = 0; c < 8; ++c ) {
+					const pod::Vector4f p = ::clipOf( object->model, { c & 1 ? bounds.max.x : bounds.min.x, c & 2 ? bounds.max.y : bounds.min.y, c & 4 ? bounds.max.z : bounds.min.z } );
+					lo = { std::min( lo.x, p.x ), std::min( lo.y, p.y ), std::min( lo.z, p.z ) }; hi = { std::max( hi.x, p.x ), std::max( hi.y, p.y ), std::max( hi.z, p.z ) };
+				}
+				const pod::Vector3f half = ( hi - lo ) * 0.5f;
+				const float scale = std::sqrt( object->model[0] * object->model[0] + object->model[1] * object->model[1] + object->model[2] * object->model[2] );
+				if ( uf::vector::dot( bounds.extent, bounds.extent ) * scale * scale > CASTER_RADIUS * CASTER_RADIUS ) continue; // (as the draw's own loop measures it)
+				if ( blobbing ) blobs.push_back( { ( lo.x + hi.x ) * 0.5f, ( lo.z + hi.z ) * 0.5f, std::max( half.x, half.z ) * 1.1f, lo.y } );
+				if ( projecting ) {
+					pod::Vector4f square = { 1e30f, 1e30f, -1e30f, -1e30f };
+					for ( int c = 0; c < 8; ++c ) {
+						const pod::Vector2f m = ::onMap( projection, { c & 1 ? hi.x : lo.x, c & 2 ? hi.y : lo.y, c & 4 ? hi.z : lo.z } );
+						square = { std::min( square.x, m.x ), std::min( square.y, m.y ), std::max( square.z, m.x ), std::max( square.w, m.y ) };
+					}
+					if ( square.z >= 0.0f && square.x <= 1.0f && square.w >= 0.0f && square.y <= 1.0f ) shadowed.push_back( square );
+				}
+			}
+		}
+	} );
 	static uf::stl::vector<pod::Vector3f> skinned, skinnedNormals; // (the renderer's thread's)
 	static uf::mesh::Lighting lighting;
 
@@ -694,14 +1155,16 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				const auto* lightmap = sts.data ? ::textureOf( s, *scene, instance->lightmapID ) : NULL;
 				// lit (Vulkan's Lambert): without a lightmap by the lights that reach it and the ambient, in its vertices' colours; with one by the lights that
 				// move alone, added to its lightmap in the offset colour of the pass that draws it
+				// where it is: its bounds' centre in the world and its radius
+				const auto& bounds = instance->bounds;
+				const bool bounded = bounds.min.x <= bounds.max.x;
+				const pod::Vector4f middle = ::clipOf( object->model, bounded ? bounds.center : pod::Vector3f{} );
+				const pod::Vector3f center = { middle.x, middle.y, middle.z };
+				const float scale = std::sqrt( object->model[0] * object->model[0] + object->model[1] * object->model[1] + object->model[2] * object->model[2] );
+				const float radius = bounded ? std::sqrt( bounds.extent.x * bounds.extent.x + bounds.extent.y * bounds.extent.y + bounds.extent.z * bounds.extent.z ) * scale : 0.0f;
+				const bool caster = ( shadowing || blobbing || projecting || mapping ) && !lightmap && !d.state.sky && bounded && radius <= CASTER_RADIUS;
 				bool lit = false, offsetLit = false;
 				if ( lightable && normals.data ) {
-					const auto& bounds = instance->bounds;
-					const bool bounded = bounds.min.x <= bounds.max.x;
-					const pod::Vector4f middle = ::clipOf( object->model, bounded ? bounds.center : pod::Vector3f{} );
-					const pod::Vector3f center = { middle.x, middle.y, middle.z };
-					const float scale = std::sqrt( object->model[0] * object->model[0] + object->model[1] * object->model[1] + object->model[2] * object->model[2] );
-					const float radius = bounded ? std::sqrt( bounds.extent.x * bounds.extent.x + bounds.extent.y * bounds.extent.y + bounds.extent.z * bounds.extent.z ) * scale : 0.0f;
 					lighting.choose( lights, lightCount, object->model, center, radius, lightmap != NULL, uf::renderer::caps().lights );
 					// the light all around it (a lightmap has its own): its place's, else the scene's
 					if ( !lightmap ) {
@@ -712,6 +1175,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					using L = ext::pvr::settings::Lighting;
 					const auto mode = ext::pvr::settings::lighting;
 					lighting.simplify( mode == L::AMBIENT ? uf::mesh::Lighting::Mode::AMBIENT : mode == L::DIRECTIONAL ? uf::mesh::Lighting::Mode::DIRECTIONAL : uf::mesh::Lighting::Mode::VERTEX );
+					if ( shadowRead ) lighting.shadow( reading.light );
 					lit = lightmap == NULL;
 					offsetLit = lightmap != NULL && !lighting.empty();
 				}
@@ -730,6 +1194,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					desc.cull = cull;
 					desc.alpha = list != List::OP;
 					desc.fog = fogged ? Fog::TABLE : Fog::NONE;
+					desc.modifier = shadowing && !caster && !d.state.sky && list != List::TR && !( mapping && lit ); // (in a shadow volume: darker)
 					if ( list != List::OP ) { desc.source = Blend::SOURCE_ALPHA; desc.destination = Blend::INVERSE_SOURCE_ALPHA; }
 					bool st = false;
 					if ( albedo && uvs.data ) ::sample( desc, *albedo, colored ? Shading::MODULATE_ALPHA : Shading::REPLACE );
@@ -764,6 +1229,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				Shade shade;
 				shade.from = from; shade.turned = turned; shade.lighting = &lighting; shade.lit = lit;
 				shade.floats = from.type == Type::FLOAT && turned.type == Type::FLOAT && from.components >= 3 && turned.components >= 3;
+				if ( shadowRead && lighting.shadowed >= 0 ) { shade.map = &reading; shade.model = &object->model; }
 				for ( uint32_t p = 0; p < count; ++p ) passes[p].shade = lit || offsetLit ? &shade : NULL;
 
 				// its vertices, made once for all its passes
@@ -803,10 +1269,134 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 						s.counts.vertices += ::triangle( out, pass, ::made.data(), ::extra.data(), ::indexAt( indices.data, indices.stride, t ), ::indexAt( indices.data, indices.stride, t + 1 ), ::indexAt( indices.data, indices.stride, t + 2 ), placed );
 					}
 				}
+				// the blobs over it, as a receiver
+				if ( blobbing && !caster && !d.state.sky && list != List::TR && !blobs.empty() ) {
+					pod::Vector3f lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
+					if ( bounded ) for ( int c = 0; c < 8; ++c ) {
+						const pod::Vector4f p = ::clipOf( object->model, { c & 1 ? bounds.max.x : bounds.min.x, c & 2 ? bounds.max.y : bounds.min.y, c & 4 ? bounds.max.z : bounds.min.z } );
+						lo = { std::min( lo.x, p.x ), std::min( lo.y, p.y ), std::min( lo.z, p.z ) }; hi = { std::max( hi.x, p.x ), std::max( hi.y, p.y ), std::max( hi.z, p.z ) };
+					}
+					// the blobs that reach it, then its vertices in the world, then its triangles under them
+					static uf::stl::vector<const Blob*> reaching;
+					reaching.clear();
+					for ( const auto& blob : blobs ) {
+						if ( bounded && ( hi.x < blob.x - blob.radius || lo.x > blob.x + blob.radius || hi.z < blob.z - blob.radius || lo.z > blob.z + blob.radius || lo.y > blob.bottom + 0.1f || hi.y < blob.bottom - BLOB_BELOW ) ) continue;
+						reaching.push_back( &blob );
+					}
+					if ( !reaching.empty() ) {
+						static uf::stl::vector<pod::Vector3f> worlds;
+						if ( worlds.size() < reached ) worlds.resize( reached );
+						for ( uint32_t v = 0; v < reached; ++v ) {
+							float p[3] = { 0, 0, 0 };
+							::fetch( from, v, p, 3 );
+							const pod::Vector4f c = ::clipOf( object->model, { p[0], p[1], p[2] } );
+							worlds[v] = { c.x, c.y, c.z };
+						}
+						HeaderDesc desc;
+						desc.list = List::TR; desc.cull = cull; desc.depth = Depth::GEQUAL; desc.depthWrite = false; desc.offset = true;
+						desc.source = Blend::ZERO; desc.destination = Blend::OTHER_COLOR; // (what is there, times the blob)
+						desc.texture.enabled = true; desc.texture.layout = s.blob.layout; desc.texture.shading = Shading::MODULATE;
+						desc.texture.clampU = desc.texture.clampV = true;
+						const size_t sent = ::blobbed( frame.lists[(uint8_t) List::TR], compile( desc ), ::made.data(), worlds.data(), indices, command.indices, cull, reaching.data(), reaching.size(), BLOB_BELOW );
+						if ( sent ) { ++s.counts.headers; s.counts.vertices += sent; }
+					}
+				}
+				// the map's casters over it, as a receiver (its vertices along the light, how each looks at it)
+				bool underMap = false;
+				if ( projecting && !caster && !d.state.sky && list != List::TR && !shadowed.empty() ) {
+					// (its bounds along the light first: under no caster's square, nothing to do)
+					pod::Vector4f square = { 1e30f, 1e30f, -1e30f, -1e30f };
+					for ( int c = 0; c < 8 && bounded; ++c ) {
+						const pod::Vector4f p = ::clipOf( object->model, { c & 1 ? bounds.max.x : bounds.min.x, c & 2 ? bounds.max.y : bounds.min.y, c & 4 ? bounds.max.z : bounds.min.z } );
+						const pod::Vector2f m = ::onMap( projection, { p.x, p.y, p.z } );
+						square = { std::min( square.x, m.x ), std::min( square.y, m.y ), std::max( square.z, m.x ), std::max( square.w, m.y ) };
+					}
+					for ( const auto& other : shadowed ) underMap = underMap || !bounded || !( square.z < other.x || square.x > other.z || square.w < other.y || square.y > other.w );
+				}
+				if ( underMap ) {
+					static uf::stl::vector<pod::Vector2f> onMaps;
+					static uf::stl::vector<float> facings;
+					if ( onMaps.size() < reached ) { onMaps.resize( reached ); facings.resize( reached ); }
+					for ( uint32_t v = 0; v < reached; ++v ) {
+						float p[3] = { 0, 0, 0 }, n[3] = { 0, 0, 0 };
+						::fetch( from, v, p, 3 );
+						const pod::Vector4f c = ::clipOf( object->model, { p[0], p[1], p[2] } );
+						onMaps[v] = ::onMap( projection, { c.x, c.y, c.z } );
+						if ( turned.data ) {
+							::fetch( turned, v, n, 3 );
+							const auto& m = object->model;
+							const pod::Vector3f world = { m[0] * n[0] + m[4] * n[1] + m[8] * n[2], m[1] * n[0] + m[5] * n[1] + m[9] * n[2], m[2] * n[0] + m[6] * n[1] + m[10] * n[2] };
+							facings[v] = uf::vector::dot( world, projection.light );
+						}
+					}
+					HeaderDesc desc;
+					desc.list = List::TR; desc.cull = cull; desc.depth = Depth::GEQUAL; desc.depthWrite = false;
+					desc.source = Blend::ZERO; desc.destination = Blend::OTHER_COLOR; // (what is there, times the map)
+					desc.texture.enabled = true; desc.texture.layout = shadowMap.layout; desc.texture.shading = Shading::REPLACE;
+					desc.texture.clampU = desc.texture.clampV = true;
+					const size_t sent = ::projected( frame.lists[(uint8_t) List::TR], compile( desc ), ::made.data(), onMaps.data(), turned.data ? facings.data() : NULL, indices, command.indices, cull, shadowed.data(), shadowed.size() );
+					if ( sent ) { ++s.counts.headers; s.counts.vertices += sent; }
+				}
+				// its silhouette in the map
+				if ( caster && projecting ) {
+					const auto& silhouette = ::silhouetteOf( *held, i, mesh.indirect.count, positions, indices, command.indices, reached );
+					// each corner along the light, flat (a triangle wholly off the map not sent)
+					static uf::stl::vector<pod::Vector2f> pixels;
+					if ( pixels.size() < silhouette.corners.size() ) pixels.resize( silhouette.corners.size() );
+					for ( size_t k = 0; k < silhouette.corners.size(); ++k ) {
+						float p[3] = { 0, 0, 0 };
+						::fetch( from, silhouette.corners[k], p, 3 );
+						const pod::Vector4f c = ::clipOf( object->model, { p[0], p[1], p[2] } );
+						pixels[k] = ::onMap( projection, { c.x, c.y, c.z } ) * (float) MAP_SIDE;
+					}
+					auto& out = shadowMap.frame.lists[(uint8_t) List::OP];
+					const uint32_t grey = ext::pvr::argb( frame.shadowScale / 256.0f, frame.shadowScale / 256.0f, frame.shadowScale / 256.0f, 1.0f );
+					bool headed = false;
+					for ( size_t t = 0; t + 2 < silhouette.triangles.size(); t += 3 ) {
+						const uint32_t* tri = &silhouette.triangles[t];
+						const pod::Vector2f& a = pixels[tri[0]];
+						const pod::Vector2f& b = pixels[tri[1]];
+						const pod::Vector2f& c = pixels[tri[2]];
+						if ( std::max( { a.x, b.x, c.x } ) < 0.0f || std::min( { a.x, b.x, c.x } ) > MAP_SIDE || std::max( { a.y, b.y, c.y } ) < 0.0f || std::min( { a.y, b.y, c.y } ) > MAP_SIDE ) continue;
+						if ( !headed ) { *out.grow( 1 ) = Parameter( ::flatHeader() ); headed = true; }
+						Parameter* to = out.grow( 3 );
+						for ( int k = 0; k < 3; ++k ) {
+							Vertex v;
+							v.flags = pcw::VERTEX | ( k == 2 ? pcw::END_OF_STRIP : 0 );
+							v.x = pixels[tri[k]].x; v.y = pixels[tri[k]].y; v.z = 1.0f; v.argb = grey;
+							to[k] = Parameter( v );
+						}
+					}
+				}
+				// its silhouette's depth in this frame's shadow map
+				if ( caster && mapping && making.valid ) {
+					const auto& silhouette = ::silhouetteOf( *held, i, mesh.indirect.count, positions, indices, command.indices, reached );
+					static uf::stl::vector<pod::Vector3f> corners;
+					if ( corners.size() < silhouette.corners.size() ) corners.resize( silhouette.corners.size() );
+					for ( size_t k = 0; k < silhouette.corners.size(); ++k ) {
+						float p[3] = { 0, 0, 0 };
+						::fetch( from, silhouette.corners[k], p, 3 );
+						const pod::Vector4f c = ::clipOf( object->model, { p[0], p[1], p[2] } );
+						corners[k] = { c.x, c.y, c.z };
+					}
+					for ( size_t t = 0; t + 2 < silhouette.triangles.size(); t += 3 ) ::rasterize( making, corners[silhouette.triangles[t]], corners[silhouette.triangles[t + 1]], corners[silhouette.triangles[t + 2]] );
+				}
+				// its shadow
+				if ( caster && shadowing ) {
+					const int strongest = uf::mesh::Lighting::strongest( lights, lightCount, center, radius );
+					if ( strongest >= 0 ) s.counts.vertices += ::volume( frame, viewProjection, object->model, ::shapeOf( bounds.min, bounds.max, instance->jointID >= 0 ), lights[strongest], view.camera.position, VOLUME_LENGTH, placed );
+				}
 				++s.counts.items;
 			}
 		}
 	} );
+	// the map's white edge, over its casters (drawn whenever a caster is in it: what is under it was drawn again reading it)
+	shadowMap.drawn = projecting && !shadowed.empty();
+	if ( shadowMap.drawn ) {
+		const float side = (float) MAP_SIDE;
+		::flatRectangle( shadowMap.frame, 0, 0, side, 1, 0xFFFFFFFF ); ::flatRectangle( shadowMap.frame, 0, side - 1, side, side, 0xFFFFFFFF );
+		::flatRectangle( shadowMap.frame, 0, 0, 1, side, 0xFFFFFFFF ); ::flatRectangle( shadowMap.frame, side - 1, 0, side, side, 0xFFFFFFFF );
+	}
 }
 
 size_t ext::pvr::sendForTests( ParameterList& out, const pod::Vector4f* clip, const uint32_t* colors, size_t count, const uint32_t* indices, size_t n, bool strip, Cull cull, uint32_t width, uint32_t height ) {

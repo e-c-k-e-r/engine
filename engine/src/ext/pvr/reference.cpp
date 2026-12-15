@@ -235,6 +235,50 @@ namespace {
 		auto at = []( const Corner& k ) { uf::raster::Vertex v; v.x = k.x; v.y = k.y; v.z = k.z; v.invW = k.z; return v; };
 		return uf::raster::setup( t, at( a ), at( b ), at( c ), cullOf( d.cull ) );
 	}
+
+	// the opaque modifier list's volumes: a pixel is inside one when an odd number of its triangles are in front of what is there; what was drawn there
+	// with `modifier` is darker inside, by the frame's shadow scale (inclusion volumes: an exclusion volume is not drawn)
+	void shadow( const Frame& frame, const uf::raster::Buffer<float>& depth, const uf::raster::Buffer<uint8_t>& affected, uf::raster::Buffer<uint32_t>& out ) {
+		const auto& list = frame.lists[(uint8_t) List::OP_MODIFIER];
+		if ( list.empty() ) return;
+		uf::raster::Buffer<uint8_t> parity, inside;
+		parity.resize( out.width, out.height, 0 );
+		inside.resize( out.width, out.height, 0 );
+		const uf::raster::Rect all = out.rect();
+		Volume instruction = Volume::OTHER;
+		Cull cull = Cull::NONE;
+		for ( size_t i = 0; i < list.size(); ++i ) {
+			const auto& parameter = list[i];
+			if ( parameter.type() == pcw::POLYGON ) {
+				const Header h = parameter.header();
+				instruction = volumeOf( h );
+				cull = (Cull) ( ( h.mode1 >> 27 ) & 3 );
+				continue;
+			}
+			if ( parameter.type() != pcw::VERTEX || i + 1 >= list.size() ) continue;
+			VolumeTriangle t;
+			memcpy( &t, &list[i], sizeof( t ) );
+			++i;
+			auto at = []( const float* k ) { uf::raster::Vertex v; v.x = k[0]; v.y = k[1]; v.z = k[2]; v.invW = k[2]; return v; };
+			uf::raster::Triangle triangle;
+			if ( uf::raster::setup( triangle, at( t.a ), at( t.b ), at( t.c ), cullOf( cull ) ) ) {
+				uf::raster::draw( triangle, all, [&]( const uf::raster::Fragment& f ) { if ( f.z > depth.at( f.x, f.y ) ) parity.at( f.x, f.y ) ^= 1; } );
+			}
+			if ( instruction == Volume::OTHER ) continue;
+			for ( size_t k = 0; k < parity.data.size(); ++k ) {
+				if ( instruction == Volume::INCLUDE_LAST ) inside.data[k] |= parity.data[k];
+				parity.data[k] = 0;
+			}
+			instruction = Volume::OTHER;
+		}
+		const float scale = frame.shadowScale / 256.0f;
+		for ( size_t k = 0; k < out.data.size(); ++k ) {
+			if ( !inside.data[k] || !affected.data[k] ) continue;
+			Color c = ::fromARGB( out.data[k] );
+			c.r *= scale; c.g *= scale; c.b *= scale;
+			out.data[k] = ::toARGB( c );
+		}
+	}
 }
 
 void ext::pvr::reference::draw( const Frame& frame, const uint8_t* vram, uf::raster::Buffer<uint32_t>& out ) {
@@ -242,6 +286,8 @@ void ext::pvr::reference::draw( const Frame& frame, const uint8_t* vram, uf::ras
 	const Fogging fog{ frame.fog, frame.fog.scale(), ::fromARGB( frame.fog.color ), ::fromARGB( frame.fog.vertexColor ) };
 	uf::raster::Buffer<float> depth;
 	depth.resize( frame.width, frame.height, 0.0f ); // the background's 1/w: anything in front of the eye is nearer
+	uf::raster::Buffer<uint8_t> affected; // (what modifier volumes darken: the pixel's polygon has `modifier`)
+	affected.resize( frame.width, frame.height, 0 );
 	const uf::raster::Rect all = out.rect();
 
 	// opaque, then punch-through: each pixel drawn as it comes and kept by the depth test
@@ -258,12 +304,13 @@ void ext::pvr::reference::draw( const Frame& frame, const uint8_t* vram, uf::ras
 				if ( list == List::PT && std::lround( s.a * 255.0f ) < frame.punchThrough ) return;
 				uint32_t& pixel = out.at( f.x, f.y );
 				pixel = ::toARGB( ::blend( d.source, d.destination, s, ::fromARGB( pixel ) ) );
-				if ( d.depthWrite ) stored = f.z;
+				if ( d.depthWrite ) { stored = f.z; affected.at( f.x, f.y ) = d.modifier; }
 			} );
 		} );
 	};
 	solid( List::OP );
 	solid( List::PT );
+	if ( frame.shadows ) ::shadow( frame, depth, affected, out );
 	if ( !frame.autosort ) { solid( List::TR ); return; }
 
 	// translucent, sorted: each pixel's layers that pass the depth test, blended farthest first (a tie in the order sent)

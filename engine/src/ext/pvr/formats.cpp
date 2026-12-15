@@ -102,6 +102,15 @@ ext::pvr::HeaderDesc ext::pvr::describe( const Header& h ) {
 	return desc;
 }
 
+// the same words as KallistiOS's pvr_mod_compile
+ext::pvr::Header ext::pvr::compileVolume( List list, Volume instruction, Cull cull ) {
+	Header h;
+	h.cmd = pcw::POLYGON | field( (uint32_t) list, pcw::LIST_SHIFT, 3 ) | ( instruction != Volume::OTHER ? pcw::MODIFIER_NORMAL : 0 ); // (bit 6: the next triangle is the volume's last)
+	h.mode1 = field( (uint32_t) instruction, 29, 2 ) | field( (uint32_t) cull, 27, 2 );
+	return h;
+}
+ext::pvr::Volume ext::pvr::volumeOf( const Header& h ) { return (Volume) get( h.mode1, 29, 2 ); }
+
 uint32_t ext::pvr::argb( float r, float g, float b, float a ) {
 	auto byte = []( float v ) -> uint32_t { return (uint32_t) ( std::clamp( v, 0.0f, 1.0f ) * 255.0f + 0.5f ); }; // (rounded without lround: a call on the SH4)
 	return ( byte( a ) << 24 ) | ( byte( r ) << 16 ) | ( byte( g ) << 8 ) | byte( b );

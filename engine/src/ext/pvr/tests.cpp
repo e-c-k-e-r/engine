@@ -209,6 +209,43 @@ TEST(PVRReference_FogsByTableAndByVertex, {
 	EXPECT_EQ( image.at( 50, 10 ), 0xFFFF8080u );
 })
 
+// a modifier volume darkens what was drawn with `modifier` inside it, by the shadow scale: a closed box (in the screen's x, y and 1/w) round part of a surface;
+// the same where the surface has no `modifier`, and a box wholly behind the surface, change nothing
+TEST(PVRReference_ModifierVolumesShadowWhatIsInside, {
+	auto frame = small();
+	frame.shadows = true; frame.shadowScale = 128;
+	ext::pvr::HeaderDesc shaded;
+	shaded.modifier = true;
+	rectangle( frame, shaded, 0, 0, 64, 32, 0.5f, 0xFFFFFFFF );
+	ext::pvr::HeaderDesc plain;
+	rectangle( frame, plain, 0, 32, 64, 64, 0.5f, 0xFFFFFFFF );
+	auto triangle = []( float ax, float ay, float az, float bx, float by, float bz, float cx, float cy, float cz ) {
+		ext::pvr::VolumeTriangle t;
+		t.a[0] = ax; t.a[1] = ay; t.a[2] = az; t.b[0] = bx; t.b[1] = by; t.b[2] = bz; t.c[0] = cx; t.c[1] = cy; t.c[2] = cz;
+		return t;
+	};
+	// a box's faces with area on the screen: its near and far quads (its sides are edge-on)
+	auto box = [&]( float x0, float x1, float near, float far ) {
+		const ext::pvr::VolumeTriangle faces[4] = {
+			triangle( x0, 0, near, x1, 0, near, x0, 64, near ), triangle( x1, 0, near, x1, 64, near, x0, 64, near ),
+			triangle( x0, 0, far, x1, 0, far, x0, 64, far ), triangle( x1, 0, far, x1, 64, far, x0, 64, far ),
+		};
+		frame.add( ext::pvr::List::OP_MODIFIER, ext::pvr::compileVolume( ext::pvr::List::OP_MODIFIER, ext::pvr::Volume::OTHER ) );
+		for ( int k = 0; k < 3; ++k ) frame.add( ext::pvr::List::OP_MODIFIER, faces[k] );
+		frame.add( ext::pvr::List::OP_MODIFIER, ext::pvr::compileVolume( ext::pvr::List::OP_MODIFIER, ext::pvr::Volume::INCLUDE_LAST ) );
+		frame.add( ext::pvr::List::OP_MODIFIER, faces[3] );
+	};
+	box( 10, 30, 0.75f, 0.25f ); // round the surface (1/w 0.5)
+	box( 40, 60, 0.2f, 0.1f ); // behind it
+	uf::raster::Buffer<uint32_t> image;
+	ext::pvr::reference::draw( frame, NULL, image );
+	EXPECT_EQ( image.at( 20, 10 ), 0xFF808080u );
+	EXPECT_EQ( image.at( 20, 40 ), 0xFFFFFFFFu );
+	EXPECT_EQ( image.at( 50, 10 ), 0xFFFFFFFFu );
+	EXPECT_EQ( image.at( 5, 10 ), 0xFFFFFFFFu );
+	EXPECT_EQ( (int) ext::pvr::volumeOf( ext::pvr::compileVolume( ext::pvr::List::OP_MODIFIER, ext::pvr::Volume::INCLUDE_LAST ) ), (int) ext::pvr::Volume::INCLUDE_LAST );
+})
+
 // a strip of an opaque rectangle covers its pixels and nothing else
 TEST(PVRReference_OpaqueStripFillsItsRectangle, {
 	auto frame = small();
@@ -527,6 +564,18 @@ TEST(PVR_HeaderWordsAreKallistiOSs, {
 		EXPECT_EQ( ours.mode1, (uint32_t) theirs.mode1 );
 		EXPECT_EQ( ours.mode2, (uint32_t) theirs.mode2 );
 		EXPECT_EQ( ours.mode3, (uint32_t) theirs.mode3 );
+	}
+})
+// a modifier volume's header is KallistiOS's pvr_mod_compile's for the same list, instruction and culling
+TEST(PVR_VolumeHeaderWordsAreKallistiOSs, {
+	const ext::pvr::Volume instructions[3] = { ext::pvr::Volume::OTHER, ext::pvr::Volume::INCLUDE_LAST, ext::pvr::Volume::EXCLUDE_LAST };
+	const ext::pvr::Cull culls[2] = { ext::pvr::Cull::NONE, ext::pvr::Cull::CCW };
+	for ( auto instruction : instructions ) for ( auto cull : culls ) {
+		const auto ours = ext::pvr::compileVolume( ext::pvr::List::OP_MODIFIER, instruction, cull );
+		pvr_mod_hdr_t theirs;
+		pvr_mod_compile( &theirs, PVR_LIST_OP_MOD, (uint32_t) instruction, (uint32_t) cull );
+		EXPECT_EQ( ours.cmd, (uint32_t) theirs.cmd );
+		EXPECT_EQ( ours.mode1, (uint32_t) theirs.mode1 );
 	}
 })
 // the fog's density register is KallistiOS's for the same depth (pvr_fog_far_depth's, read back)

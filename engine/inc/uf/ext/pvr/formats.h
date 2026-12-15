@@ -95,6 +95,20 @@ namespace ext {
 		Header UF_API compile( const HeaderDesc& );
 		HeaderDesc UF_API describe( const Header& );
 
+		// modifier volumes: closed meshes of triangles in a modifier list that mark the pixels inside them, against what its list (opaque and
+		// punch-through for OP_MODIFIER) left there: each triangle in front of a pixel's surface turns it over, and at a volume's last triangle the
+		// pixels turned an odd number of times are inside. A polygon with `modifier` is drawn darker inside one, by the frame's shadow scale ("cheap shadow")
+		enum class Volume : uint8_t { OTHER, INCLUDE_LAST, EXCLUDE_LAST }; // (the header's: the triangle after it is the last of an inclusion / exclusion volume)
+		Header UF_API compileVolume( List list, Volume instruction, Cull cull = Cull::NONE );
+		Volume UF_API volumeOf( const Header& );
+		// a volume's triangle: its corners' screen x, y and 1/w; 64 bytes, two parameters
+		struct UF_API VolumeTriangle {
+			uint32_t flags = pcw::VERTEX | pcw::END_OF_STRIP;
+			float a[3] = {}, b[3] = {}, c[3] = {};
+			uint32_t pad[6] = {};
+		};
+		static_assert( sizeof( VolumeTriangle ) == 64, "the TA takes a modifier volume's triangle in 64 bytes" );
+
 		// fog: the colour a pixel goes to by its 1/w read in a table (table fog) or by its offset colour's alpha (vertex fog, the offset colour on)
 		// the table's 128 entries each span a range of 1/w times the density, clamped to 1-256 (1 the farthest): entry i from 2^(i / 16) (1 + (i % 16) / 16)
 		// to the next, its high byte the fog at its start and its low byte at its end (as Flycast reads it and KallistiOS's pvr_fog_table_custom writes it)
