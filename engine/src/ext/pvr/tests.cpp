@@ -465,6 +465,7 @@ TEST(PVRBackend_WorldTextOutlinesAndFills, {
 
 #if UF_USE_MESHOPT
 #include <meshoptimizer.h>
+#include <uf/ext/meshopt/meshopt.h>
 // a draw's triangles sent as strips draw what they draw as a list: the ones facing away or off the screen dropped, the strips broken there
 TEST(PVRBackend_StripsDrawWhatListsDraw, {
 	// a grid past the screen's edges, folded so some of it faces away, coloured by place
@@ -486,13 +487,25 @@ TEST(PVRBackend_StripsDrawWhatListsDraw, {
 	uf::stl::vector<uint32_t> ordered( list.size() ), strip( meshopt_stripifyBound( list.size() ) );
 	meshopt_optimizeVertexCacheStrip( ordered.data(), list.data(), list.size(), clip.size() );
 	strip.resize( meshopt_stripify( strip.data(), ordered.data(), ordered.size(), clip.size(), ~0u ) );
+	// and an export's (a mesh's, ext::meshopt::stripify: every strip at an even place, so more ends between them)
+	uf::Mesh mesh;
+	mesh.bind<pod::Vertex_3F, uint32_t>();
+	uf::stl::vector<pod::Vertex_3F> corners;
+	for ( const auto& c : clip ) corners.push_back( { pod::Vector3f{ c.x, c.y, c.z } } );
+	mesh.insertVertices<pod::Vertex_3F>( corners );
+	mesh.insertIndices<uint32_t>( list );
+	mesh.updateDescriptor();
+	EXPECT_TRUE( ext::meshopt::stripify( mesh ) );
+	const auto& bytes = mesh.getBuffer( mesh.index );
+	const uf::stl::vector<uint32_t> exported( (const uint32_t*) bytes.data(), (const uint32_t*) bytes.data() + mesh.index.count );
 
 	const ext::pvr::Cull culls[] = { ext::pvr::Cull::NONE, ext::pvr::Cull::CW, ext::pvr::Cull::CCW };
-	for ( auto cull : culls ) {
+	const uf::stl::vector<uint32_t>* sources[] = { &strip, &exported };
+	for ( auto cull : culls ) for ( const auto* strips : sources ) {
 		ext::pvr::Frame asList, asStrips;
 		asList.width = asStrips.width = asList.height = asStrips.height = 64;
 		const size_t listed = ext::pvr::sendForTests( asList.lists[0], clip.data(), colors.data(), clip.size(), list.data(), list.size(), false, cull, 64, 64 );
-		const size_t stripped = ext::pvr::sendForTests( asStrips.lists[0], clip.data(), colors.data(), clip.size(), strip.data(), strip.size(), true, cull, 64, 64 );
+		const size_t stripped = ext::pvr::sendForTests( asStrips.lists[0], clip.data(), colors.data(), clip.size(), strips->data(), strips->size(), true, cull, 64, 64 );
 		uf::raster::Buffer<uint32_t> a, b;
 		ext::pvr::reference::draw( asList, NULL, a );
 		ext::pvr::reference::draw( asStrips, NULL, b );

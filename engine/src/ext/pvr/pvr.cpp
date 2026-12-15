@@ -186,6 +186,7 @@ namespace {
 			.lights = 4, // (a draw's strongest, on its vertices)
 			.streams = true,
 			.minified = true,
+			.strips = true,
 		},
 		.createTexture = ext::pvr::createTexture,
 		.updateTexture = ext::pvr::updateTexture,

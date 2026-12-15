@@ -6,6 +6,7 @@
 #include <uf/ext/texconv/texconv.h>
 #include <uf/utils/math/physics/broadphase/bvh.h>
 #include <uf/engine/asset/pack.h>
+#include <uf/ext/meshopt/meshopt.h>
 #include <atomic>
 
 #if !UF_ENV_DREAMCAST
@@ -157,6 +158,43 @@ namespace {
 
 		return json;
 	}
+	// a mesh's strips (ext::meshopt::stripify): its index and draw-command inputs and their buffers alone, read in place of those of whichever of its meshes
+	// is read (the whole one or the minified: the same vertices in the same order)
+	uf::Serializer encodeStrips( const uf::Mesh& mesh, uf::stl::vector<uint8_t>& outBuffer, const uf::stl::string& binFilename ) {
+		uf::Serializer json;
+		json["topology"] = "strip";
+		uf::stl::vector<int32_t> written; // the mesh's buffers it writes, in the order of its own list
+		auto input = [&]( const char* name, const uf::Mesh::Input& in ) {
+			auto& out = json["inputs"][name];
+			out["count"] = in.count; out["first"] = in.first; out["size"] = in.size; out["offset"] = in.offset;
+			out["attributes"] = ext::json::array();
+			for ( auto& attribute : in.attributes ) {
+				auto at = std::find( written.begin(), written.end(), attribute.buffer );
+				if ( at == written.end() ) at = written.insert( written.end(), attribute.buffer );
+				auto& a = out["attributes"].emplace_back();
+				a["descriptor"]["offset"] = attribute.descriptor.offset;
+				a["descriptor"]["size"] = attribute.descriptor.size;
+				a["descriptor"]["format"] = attribute.descriptor.format;
+				a["descriptor"]["name"] = attribute.descriptor.name;
+				a["descriptor"]["type"] = attribute.descriptor.type;
+				a["descriptor"]["components"] = attribute.descriptor.components;
+				a["buffer"] = (int32_t) ( at - written.begin() );
+				a["offset"] = attribute.offset;
+				a["stride"] = attribute.stride;
+				a["length"] = attribute.length;
+			}
+		};
+		input( "index", mesh.index );
+		input( "indirect", mesh.indirect );
+		for ( auto buffer : written ) {
+			auto& b = json["buffers"].emplace_back();
+			b["filename"] = binFilename;
+			b["offset"] = outBuffer.size();
+			b["length"] = mesh.buffers[buffer].size();
+			outBuffer.insert( outBuffer.end(), mesh.buffers[buffer].begin(), mesh.buffers[buffer].end() );
+		}
+		return json;
+	}
 	uf::Serializer encode( const pod::Node& node, const EncodingSettings& settings, const pod::Graph& graph ) {
 		uf::Serializer json;
 		json["name"] = node.name;
@@ -230,6 +268,23 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	};
 
 	if ( !settings.combined ) uf::io::mkdir(directory);
+
+	// exporter.strips (on): a mesh's draws as strips too (what the PVR draws), with the BVH of them; not a mesh with levels of detail past its first (theirs
+	// are of its list's indices; the first is its draw, which a reader of the strips makes theirs)
+	const bool stripsWanted = !( graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "strips" ) ) || graph.metadata["exporter"]["strips"].as<bool>( true );
+	auto stripsOf = [&]( const uf::stl::string& name, const uf::Mesh& mesh, uf::Mesh& strips ) -> bool {
+	#if UF_USE_MESHOPT
+		if ( !stripsWanted || mesh.topology != uf::mesh::Topology::TRIANGLES ) return false;
+		const auto& primitives = uf::graph::getStorage( graph ).primitives.map;
+		if ( auto found = primitives.find( name ); found != primitives.end() ) {
+			for ( const auto& primitive : found->second ) for ( size_t level = 1; level < 4; ++level ) if ( primitive.lod.levels[level].indices > 0 ) return false;
+		}
+		strips = mesh.copy();
+		return ext::meshopt::stripify( strips );
+	#else
+		return false;
+	#endif
+	};
 	serializer["metadata"] = graph.metadata;
 	// what an export's own load was made to do (uf::graph::exportFrom: a storage of its own, nothing baked or streamed) is not written: its source's is
 	if ( graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "restore" ) ) {
@@ -430,9 +485,11 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 
 		uf::stl::vector<uint8_t> meshesBuffer;
 		uf::stl::vector<uint8_t> minBuffer;
+		uf::stl::vector<uint8_t> stripBuffer;
 		
 		uf::stl::string binName = "meshes." + (settings.compression == "none" ? "bin" : settings.compression);
 		uf::stl::string minBinName = "meshes.min." + (settings.compression == "none" ? "bin" : settings.compression);
+		uf::stl::string stripBinName = "meshes.strip." + (settings.compression == "none" ? "bin" : settings.compression);
 
 		for ( auto& name : graph.meshes ) {
 			auto& mesh = storage.meshes.map.at(name);
@@ -449,6 +506,8 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 
 				json["min"] = encode( minMesh, settings, graph, minBuffer, minBinName );
 			}
+			uf::Mesh strips;
+			if ( stripsOf( name, mesh, strips ) ) json["strip"] = encodeStrips( strips, stripBuffer, stripBinName );
 
 			serializer["meshes"].emplace_back(json);
 		}
@@ -459,15 +518,20 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 		if ( !minBuffer.empty() ) {
 			uf::io::write(directory + "/" + minBinName, minBuffer);
 		}
+		if ( !stripBuffer.empty() ) {
+			uf::io::write(directory + "/" + stripBinName, stripBuffer);
+		}
 	});
 
 	tasks.queue([&]{
 		ext::json::reserve( serializer["bvhs"], graph.meshes.size() );
 
-		uf::stl::vector<uint8_t> buffer;
+		uf::stl::vector<uint8_t> buffer, stripBuffer;
 		uf::stl::string binName = "bvhs." + (settings.compression == "none" ? "bin" : settings.compression);
+		uf::stl::string stripBinName = "bvhs.strip." + (settings.compression == "none" ? "bin" : settings.compression);
 
 		auto offset = 0;
+		size_t stripOffset = 0;
 		for ( auto& name : graph.meshes ) {
 			auto& mesh = storage.meshes.map.at(name);
 			pod::BVH bvh;
@@ -480,6 +544,18 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 			json["filename"] = binName;
 			json["offset"] = offset;
 			json["length"] = length;
+
+			// (its strips' are made again as the meshes' are: the same strips)
+			uf::Mesh strips;
+			if ( stripsOf( name, mesh, strips ) ) {
+				pod::BVH stripBvh;
+				uf::bvh::build( stripBvh, strips );
+				auto stripLength = uf::bvh::serialize( stripBvh, stripBuffer, stripOffset );
+				json["strip"]["filename"] = stripBinName;
+				json["strip"]["offset"] = stripOffset;
+				json["strip"]["length"] = stripLength;
+				stripOffset += stripLength;
+			}
 			serializer["bvhs"].emplace_back(json);
 
 			offset += length;
@@ -487,6 +563,9 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 
 		if ( !buffer.empty() ) {
 			uf::io::write(directory + "/" + binName, buffer);
+		}
+		if ( !stripBuffer.empty() ) {
+			uf::io::write(directory + "/" + stripBinName, stripBuffer);
 		}
 	});
 

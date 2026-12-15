@@ -431,4 +431,68 @@ uf::stl::vector<pod::LODMetadata> ext::meshopt::generateLODs( uf::Mesh& mesh, co
 	mesh.updateDescriptor();
 	return lodMetadata;
 }
+bool ext::meshopt::stripify( uf::Mesh& mesh ) {
+	if ( mesh.topology == uf::mesh::Topology::STRIP ) return false;
+	mesh.updateDescriptor();
+	const auto& views = mesh.buffer_views;
+	if ( views.empty() || mesh.index.count == 0 ) return false; // (a mesh without draw commands is one draw)
+
+	const uint8_t* srcIndexData = mesh.getBuffer(mesh.index).data();
+	const size_t size = mesh.index.size;
+	const uint32_t restart = (uint32_t) uf::mesh::restartOf( size );
+
+	// each draw's: its triangles in the order that makes the strips long, then strung together, every strip at an even place from where the draw's start
+	// (one more end before one that would not be), so a triangle's place says how it turns
+	struct Made { uint32_t first = 0, count = 0; };
+	uf::stl::vector<Made> made( views.size() );
+	uf::stl::vector<uint32_t> outIndices;
+	for ( size_t viewIdx = 0; viewIdx < views.size(); ++viewIdx ) {
+		const auto& view = views[viewIdx];
+		const size_t count = view.index.count - view.index.count % 3;
+		made[viewIdx].first = (uint32_t) outIndices.size();
+		if ( count == 0 ) continue;
+
+		uf::stl::vector<Index> list( count ), ordered( count );
+		uint32_t reached = 0;
+		for ( size_t i = 0; i < count; ++i ) {
+			list[i] = readIndex( srcIndexData, view.index.first + i, size );
+			reached = std::max<uint32_t>( reached, list[i] + 1 );
+		}
+		if ( reached > restart ) return false; // (its last index would read as an end)
+		meshopt_optimizeVertexCacheStrip( ordered.data(), list.data(), count, reached );
+		uf::stl::vector<Index> strips( meshopt_stripifyBound( count ) );
+		strips.resize( meshopt_stripify( strips.data(), ordered.data(), count, reached, ~0u ) );
+
+		const size_t first = outIndices.size();
+		for ( size_t start = 0; start < strips.size(); ) {
+			size_t end = start;
+			while ( end < strips.size() && strips[end] != ~0u ) ++end;
+			if ( end > start ) {
+				if ( outIndices.size() > first ) {
+					outIndices.emplace_back( restart );
+					if ( ( outIndices.size() - first ) & 1 ) outIndices.emplace_back( restart );
+				}
+				outIndices.insert( outIndices.end(), strips.begin() + start, strips.begin() + end );
+			}
+			start = end + 1;
+		}
+		made[viewIdx].count = (uint32_t) ( outIndices.size() - first );
+	}
+
+	pod::DrawCommand* drawCommands = mesh.indirect.count > 0 ? (pod::DrawCommand*) mesh.getBuffer(mesh.indirect).data() : nullptr;
+	for ( size_t viewIdx = 0; drawCommands && viewIdx < views.size(); ++viewIdx ) {
+		if ( views[viewIdx].indirectIndex < 0 ) continue;
+		auto& command = drawCommands[views[viewIdx].indirectIndex];
+		command.indexID = made[viewIdx].first;
+		command.indices = made[viewIdx].count;
+	}
+	mesh.index.count = outIndices.size();
+	mesh.resizeIndices( mesh.index.count );
+	uint8_t* dstIdx = mesh.getBuffer(mesh.index).data();
+	for ( size_t i = 0; i < outIndices.size(); ++i ) writeIndex( dstIdx, i, size, outIndices[i] );
+	mesh.topology = uf::mesh::Topology::STRIP;
+	mesh.buffer_views.clear(); // (made again: a mesh without draw commands keeps its one view as it was otherwise)
+	mesh.updateDescriptor();
+	return true;
+}
 #endif

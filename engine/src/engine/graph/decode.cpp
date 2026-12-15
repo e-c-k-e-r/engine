@@ -219,6 +219,7 @@ namespace {
 		DESERIALIZE_MESH(instance);
 		DESERIALIZE_MESH(indirect);
 		#undef DESERIALIZE_MESH
+		mesh.topology = json.contains( "topology" ) && json["topology"].as<uf::stl::string>( "" ) == "strip" ? uf::mesh::Topology::STRIP : uf::mesh::Topology::TRIANGLES;
 
 		auto& storage = uf::graph::getStorage(graph);
 		auto& meshStream = graph.streams.meshes[meshName];
@@ -486,6 +487,9 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 	if ( key != "" ) key += ":";
 	
 	uf::stl::vector<uf::stl::string> meshesToMinify;
+	// a renderer that draws strips reads a mesh's strips where it has them (their indices and draw commands, over the vertices of whichever mesh it reads), and
+	// the BVH made of them (its triangles are where the strips have them)
+	const bool preferStrips = uf::renderer::caps().strips && graph.metadata["renderer"]["strips"].as<bool>( true );
 	tasks.queue([&]{
 		UF_DEBUG_TIMER_MULTITRACE("Reading material information...");
 		auto& node = serializer["materials"];
@@ -687,7 +691,18 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 			bool hasMinifiedAsset = value["min"].isObject();
 			auto& json = ( preferMinified && hasMinifiedAsset ) ? value["min"] : value;
 
-			decodeMesh( json, graph, name, storage.meshes[name] );
+			if ( preferStrips && value["strip"].isObject() ) {
+				ext::json::Value stripped = json;
+				auto& strips = value["strip"];
+				const int32_t base = (int32_t) stripped["buffers"].size();
+				ext::json::forEach( strips["buffers"], [&]( const ext::json::Value& buffer ){ stripped["buffers"].emplace_back( buffer ); });
+				for ( const char* input : { "index", "indirect" } ) {
+					stripped["inputs"][input] = strips["inputs"][input];
+					ext::json::forEach( stripped["inputs"][input]["attributes"], [&]( ext::json::Value& attribute ){ attribute["buffer"] = attribute["buffer"].as<int32_t>( 0 ) + base; });
+				}
+				stripped["topology"] = "strip";
+				decodeMesh( stripped, graph, name, storage.meshes[name] );
+			} else decodeMesh( json, graph, name, storage.meshes[name] );
 			graph.meshes.emplace_back(name);
 
 			if ( preferMinified && !hasMinifiedAsset && !graph.settings.stream.enabled )
@@ -702,7 +717,7 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 		storage.bvhs.reserve( serializer["bvhs"].size() );
 		ext::json::forEach( serializer["bvhs"], [&]( ext::json::Value& value ){
 			auto name = key + value["name"].as<uf::stl::string>();
-			decodeBvh( value, graph, name, storage.bvhs[name] );
+			decodeBvh( preferStrips && value["strip"].isObject() ? value["strip"] : value, graph, name, storage.bvhs[name] );
 		});
 
 		UF_DEBUG_TIMER_MULTITRACE("Read BVHs");
@@ -808,6 +823,18 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 	}
 	UF_DEBUG_TIMER_MULTITRACE("Processing IO");
 	uf::asset::processIO( graph.streams.queue, false, true );
+
+	// a mesh read as strips: its primitives' draws, and their first level of detail (what streaming reads its indices by), are where its strips are
+	for ( size_t m = 0; m < graph.meshes.size() && m < graph.primitives.size(); ++m ) {
+		auto& mesh = storage.meshes[graph.meshes[m]];
+		if ( mesh.topology != uf::mesh::Topology::STRIP || mesh.indirect.count == 0 || mesh.getBuffer( mesh.indirect ).empty() ) continue;
+		const auto* commands = (const pod::DrawCommand*) mesh.getBuffer( mesh.indirect ).data();
+		auto& primitives = storage.primitives[graph.primitives[m]];
+		for ( size_t i = 0; i < primitives.size() && i < mesh.indirect.count; ++i ) {
+			primitives[i].drawCommand.indices = primitives[i].lod.levels[0].indices = commands[i].indices;
+			primitives[i].drawCommand.indexID = primitives[i].lod.levels[0].indexID = commands[i].indexID;
+		}
+	}
 
 	// process meshes that need to be minified because I can't easily tie it to the callback
 	UF_DEBUG_TIMER_MULTITRACE("Processing meshes for minification");

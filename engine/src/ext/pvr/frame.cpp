@@ -106,6 +106,26 @@ namespace {
 			default: return ( (const uint32_t*) indices )[i];
 		}
 	}
+	// a draw's next triangle from `t` on, its corners in `i`: three indices each, or along its strips (uf::mesh::Topology::STRIP: none across an end or with
+	// two corners the same, every other one turned back, a strip starting at an even place); false past its last
+	FORCE_INLINE bool nextTriangle( const Attribute& indices, size_t n, bool strips, size_t& t, uint32_t i[3] ) {
+		if ( !strips ) {
+			if ( t + 2 >= n ) return false;
+			i[0] = ::indexAt( indices.data, indices.stride, t ); i[1] = ::indexAt( indices.data, indices.stride, t + 1 ); i[2] = ::indexAt( indices.data, indices.stride, t + 2 );
+			t += 3;
+			return true;
+		}
+		const uint32_t end = (uint32_t) uf::mesh::restartOf( indices.stride );
+		for ( ; t + 2 < n; ++t ) {
+			const uint32_t a = ::indexAt( indices.data, indices.stride, t ), b = ::indexAt( indices.data, indices.stride, t + 1 ), c = ::indexAt( indices.data, indices.stride, t + 2 );
+			if ( a == end || b == end || c == end || a == b || b == c || a == c ) continue;
+			const bool odd = t & 1;
+			i[0] = odd ? b : a; i[1] = odd ? a : b; i[2] = c;
+			++t;
+			return true;
+		}
+		return false;
+	}
 	// a colour attribute as packed ARGB: bytes as they are, else 0-1 each
 	FORCE_INLINE uint32_t colorAt( const Attribute& a, size_t i ) {
 		if ( a.type == Type::UBYTE ) {
@@ -636,11 +656,11 @@ namespace {
 	}
 	// a receiver's triangles under blobs drawn again over what is there, multiplied by each one's texture laid on them from above (a vertex's place under its
 	// middle), the less the further below the caster's feet a vertex is (none `below` metres under them, nor above them); its triangles walked once
-	size_t blobbed( ParameterList& out, const Header& header, const Made* made, const pod::Vector3f* worlds, const Attribute& indices, size_t n, Cull cull, const Blob* const* blobs, size_t count, float below ) {
+	size_t blobbed( ParameterList& out, const Header& header, const Made* made, const pod::Vector3f* worlds, const Attribute& indices, size_t n, bool strips, Cull cull, const Blob* const* blobs, size_t count, float below ) {
 		size_t sent = 0;
 		bool headed = false;
-		for ( size_t t = 0; t + 2 < n; t += 3 ) {
-			const uint32_t i[3] = { ::indexAt( indices.data, indices.stride, t ), ::indexAt( indices.data, indices.stride, t + 1 ), ::indexAt( indices.data, indices.stride, t + 2 ) };
+		uint32_t i[3];
+		for ( size_t t = 0; ::nextTriangle( indices, n, strips, t, i ); ) {
 			const pod::Vector3f& w0 = worlds[i[0]];
 			const pod::Vector3f& w1 = worlds[i[1]];
 			const pod::Vector3f& w2 = worlds[i[2]];
@@ -706,11 +726,11 @@ namespace {
 	}
 	// a receiver's triangles under a caster's square in the map, looking at the light, drawn again over what is there multiplied by the map (each vertex
 	// where it is along the light: `onMaps`; how it looks at the light: `facings`, below 0 toward it)
-	size_t projected( ParameterList& out, const Header& header, const Made* made, const pod::Vector2f* onMaps, const float* facings, const Attribute& indices, size_t n, Cull cull, const pod::Vector4f* casters, size_t count ) {
+	size_t projected( ParameterList& out, const Header& header, const Made* made, const pod::Vector2f* onMaps, const float* facings, const Attribute& indices, size_t n, bool strips, Cull cull, const pod::Vector4f* casters, size_t count ) {
 		size_t sent = 0;
 		bool headed = false;
-		for ( size_t t = 0; t + 2 < n; t += 3 ) {
-			const uint32_t i[3] = { ::indexAt( indices.data, indices.stride, t ), ::indexAt( indices.data, indices.stride, t + 1 ), ::indexAt( indices.data, indices.stride, t + 2 ) };
+		uint32_t i[3];
+		for ( size_t t = 0; ::nextTriangle( indices, n, strips, t, i ); ) {
 			if ( facings && facings[i[0]] + facings[i[1]] + facings[i[2]] >= 0.0f ) continue;
 			const pod::Vector2f& a = onMaps[i[0]];
 			const pod::Vector2f& b = onMaps[i[1]];
@@ -738,12 +758,14 @@ namespace {
 
 	// a draw's silhouette, as a map draws it: its triangles fewer (a map's texel is MAP_SIZE / MAP_SIDE across, a caster a few dozen of them), and the
 	// vertices they use; made once
-	const ext::pvr::Mesh::Silhouette& silhouetteOf( ext::pvr::Mesh& held, size_t draw, size_t draws, const Attribute& positions, const Attribute& indices, size_t count, uint32_t reached ) {
+	const ext::pvr::Mesh::Silhouette& silhouetteOf( ext::pvr::Mesh& held, size_t draw, size_t draws, const Attribute& positions, const Attribute& indices, size_t count, bool strips, uint32_t reached ) {
 		if ( held.silhouettes.size() != draws ) held.silhouettes.assign( draws, {} );
 		auto& silhouette = held.silhouettes[draw];
 		if ( !silhouette.triangles.empty() ) return silhouette;
-		uf::stl::vector<uint32_t> list( count - count % 3 );
-		for ( size_t t = 0; t < list.size(); ++t ) list[t] = ::indexAt( indices.data, indices.stride, t );
+		uf::stl::vector<uint32_t> list;
+		list.reserve( count );
+		uint32_t corners[3];
+		for ( size_t t = 0; ::nextTriangle( indices, count, strips, t, corners ); ) list.insert( list.end(), { corners[0], corners[1], corners[2] } );
 	#if UF_USE_MESHOPT
 		constexpr size_t MOST = 256 * 3;
 		if ( list.size() > MOST ) {
@@ -1115,15 +1137,35 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 			if ( !positions.data || !indices.data ) continue;
 
 			// as many vertices as its indices reach (a draw's vertex count is not kept by every mesh), found once
+			const bool stripMesh = mv.topology == uf::mesh::Topology::STRIP; // (made of strips already: an export's)
 			uint32_t& reached = held->reached[i];
 			if ( reached == ~0u ) {
 				reached = 0;
-				for ( size_t t = 0; t < command.indices; ++t ) reached = std::max( reached, ::indexAt( indices.data, indices.stride, t ) + 1 );
+				const uint32_t end = stripMesh ? (uint32_t) uf::mesh::restartOf( indices.stride ) : ~0u;
+				for ( size_t t = 0; t < command.indices; ++t ) {
+					const uint32_t index = ::indexAt( indices.data, indices.stride, t );
+					if ( !stripMesh || index != end ) reached = std::max( reached, index + 1 );
+				}
 			}
-			// its triangles as strips, made once: in the order that makes them long, then strung together (each kept triangle a vertex instead of three)
-			const uf::stl::vector<uint32_t>* strip = NULL;
+			// its triangles as strips, made once: in the order that makes them long, then strung together (each kept triangle a vertex instead of three); a
+			// mesh of strips is sent as it is (32-bit indices read where they are: their ends are the walker's, ~0; narrower ones widened once)
+			const uint32_t* strip = NULL;
+			size_t stripLength = 0;
+			if ( stripMesh && command.indices > 0 ) {
+				if ( indices.stride == sizeof( uint32_t ) ) { strip = (const uint32_t*) indices.data; stripLength = command.indices; }
+				else {
+					if ( held->strips.size() != mesh.indirect.count ) held->strips.assign( mesh.indirect.count, {} );
+					auto& own = held->strips[i];
+					if ( own.empty() ) {
+						const uint32_t end = (uint32_t) uf::mesh::restartOf( indices.stride );
+						own.resize( command.indices );
+						for ( size_t t = 0; t < command.indices; ++t ) { const uint32_t index = ::indexAt( indices.data, indices.stride, t ); own[t] = index == end ? ~0u : index; }
+					}
+					strip = own.data(); stripLength = own.size();
+				}
+			}
 		#if UF_USE_MESHOPT
-			if ( ext::pvr::settings::strips ) {
+			if ( !stripMesh && ext::pvr::settings::strips ) {
 				if ( held->strips.size() != mesh.indirect.count ) held->strips.assign( mesh.indirect.count, {} );
 				auto& stripped = held->strips[i];
 				if ( stripped.empty() ) {
@@ -1133,7 +1175,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					stripped.resize( meshopt_stripifyBound( ordered.size() ) );
 					stripped.resize( meshopt_stripify( stripped.data(), ordered.data(), ordered.size(), reached, (uint32_t) ~0u ) );
 				}
-				if ( !stripped.empty() ) strip = &stripped;
+				if ( !stripped.empty() ) { strip = stripped.data(); stripLength = stripped.size(); }
 			}
 		#endif
 
@@ -1264,7 +1306,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					auto& out = frame.lists[(uint8_t) pass.list];
 					*out.grow( 1 ) = Parameter( pass.header );
 					++s.counts.headers;
-					if ( strip ) { s.counts.vertices += ::strips( out, pass, ::made.data(), ::extra.data(), strip->data(), strip->size(), placed ); continue; }
+					if ( strip ) { s.counts.vertices += ::strips( out, pass, ::made.data(), ::extra.data(), strip, stripLength, placed ); continue; }
 					for ( size_t t = 0; t + 2 < command.indices; t += 3 ) {
 						s.counts.vertices += ::triangle( out, pass, ::made.data(), ::extra.data(), ::indexAt( indices.data, indices.stride, t ), ::indexAt( indices.data, indices.stride, t + 1 ), ::indexAt( indices.data, indices.stride, t + 2 ), placed );
 					}
@@ -1297,7 +1339,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 						desc.source = Blend::ZERO; desc.destination = Blend::OTHER_COLOR; // (what is there, times the blob)
 						desc.texture.enabled = true; desc.texture.layout = s.blob.layout; desc.texture.shading = Shading::MODULATE;
 						desc.texture.clampU = desc.texture.clampV = true;
-						const size_t sent = ::blobbed( frame.lists[(uint8_t) List::TR], compile( desc ), ::made.data(), worlds.data(), indices, command.indices, cull, reaching.data(), reaching.size(), BLOB_BELOW );
+						const size_t sent = ::blobbed( frame.lists[(uint8_t) List::TR], compile( desc ), ::made.data(), worlds.data(), indices, command.indices, stripMesh, cull, reaching.data(), reaching.size(), BLOB_BELOW );
 						if ( sent ) { ++s.counts.headers; s.counts.vertices += sent; }
 					}
 				}
@@ -1334,12 +1376,12 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					desc.source = Blend::ZERO; desc.destination = Blend::OTHER_COLOR; // (what is there, times the map)
 					desc.texture.enabled = true; desc.texture.layout = shadowMap.layout; desc.texture.shading = Shading::REPLACE;
 					desc.texture.clampU = desc.texture.clampV = true;
-					const size_t sent = ::projected( frame.lists[(uint8_t) List::TR], compile( desc ), ::made.data(), onMaps.data(), turned.data ? facings.data() : NULL, indices, command.indices, cull, shadowed.data(), shadowed.size() );
+					const size_t sent = ::projected( frame.lists[(uint8_t) List::TR], compile( desc ), ::made.data(), onMaps.data(), turned.data ? facings.data() : NULL, indices, command.indices, stripMesh, cull, shadowed.data(), shadowed.size() );
 					if ( sent ) { ++s.counts.headers; s.counts.vertices += sent; }
 				}
 				// its silhouette in the map
 				if ( caster && projecting ) {
-					const auto& silhouette = ::silhouetteOf( *held, i, mesh.indirect.count, positions, indices, command.indices, reached );
+					const auto& silhouette = ::silhouetteOf( *held, i, mesh.indirect.count, positions, indices, command.indices, stripMesh, reached );
 					// each corner along the light, flat (a triangle wholly off the map not sent)
 					static uf::stl::vector<pod::Vector2f> pixels;
 					if ( pixels.size() < silhouette.corners.size() ) pixels.resize( silhouette.corners.size() );
@@ -1370,7 +1412,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				}
 				// its silhouette's depth in this frame's shadow map
 				if ( caster && mapping && making.valid ) {
-					const auto& silhouette = ::silhouetteOf( *held, i, mesh.indirect.count, positions, indices, command.indices, reached );
+					const auto& silhouette = ::silhouetteOf( *held, i, mesh.indirect.count, positions, indices, command.indices, stripMesh, reached );
 					static uf::stl::vector<pod::Vector3f> corners;
 					if ( corners.size() < silhouette.corners.size() ) corners.resize( silhouette.corners.size() );
 					for ( size_t k = 0; k < silhouette.corners.size(); ++k ) {

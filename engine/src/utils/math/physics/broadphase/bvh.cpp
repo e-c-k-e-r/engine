@@ -256,9 +256,10 @@ void impl::buildMeshBVH( pod::BVH& bvh, const uf::Mesh& mesh, pod::BVH::index_t 
 		auto& indices   = view["index"];
 		auto& positions = view["position"];
 
-		auto tris = view.index.count / 3;
+		auto tris = uf::mesh::triangleSlots( view );
 
 		for ( auto triIndexID = 0; triIndexID < tris; ++triIndexID ) {
+			if ( !uf::mesh::isTriangle( view, indices, triIndexID ) ) continue; // (a strip's place that is not one)
 			auto tri = uf::mesh::fetchTriangle( view, indices, positions, triIndexID );
 			auto aabb = impl::computeTriangleAABB( tri );
 			bounds.emplace_back( aabb );
@@ -525,8 +526,9 @@ void impl::refitBVH( pod::BVH& bvh, const uf::Mesh& mesh ) {
 		auto& indices   = view["index"];
 		auto& positions = view["position"];
 
-		auto tris = view.index.count / 3;
+		auto tris = uf::mesh::triangleSlots( view );
 		for ( auto triIndexID = 0; triIndexID < tris; ++triIndexID ) {
+			if ( !uf::mesh::isTriangle( view, indices, triIndexID ) ) continue; // (as the build skipped it)
 			auto tri = uf::mesh::fetchTriangle( view, indices, positions, triIndexID );
 			auto aabb = impl::computeTriangleAABB( tri );
 			bounds.emplace_back(aabb);

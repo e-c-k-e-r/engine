@@ -231,9 +231,10 @@ void impl::drawMesh( const pod::PhysicsBody& body ) {
 	}
 
 	size_t totalTriangles = 0;
-	for ( const auto& view : meshData->buffer_views ) totalTriangles += view.index.count / 3;
+	for ( const auto& view : meshData->buffer_views ) totalTriangles += uf::mesh::triangleSlots( view );
 
 	for ( size_t i = 0; i < totalTriangles; ++i ) {
+		if ( !uf::mesh::isTriangle( *meshData, i ) ) continue;
 		auto tri = uf::mesh::fetchTriangle( *meshData, i );
 	#if 1
 		uf::debug::drawShape( tri, transform );

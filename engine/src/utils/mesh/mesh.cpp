@@ -184,11 +184,13 @@ void uf::Mesh::bind( const uf::Mesh& mesh ) {
 	index.attributes = mesh.index.attributes;
 	instance.attributes = mesh.instance.attributes;
 	indirect.attributes = mesh.indirect.attributes;
+	topology = mesh.topology;
 
 	_bind();
 }
 void uf::Mesh::insert( const uf::Mesh& mesh ) {
 	if ( vertex.attributes.empty() && index.attributes.empty() && instance.attributes.empty() && indirect.attributes.empty() ) bind( mesh );
+	UF_ASSERT_MSG( topology == mesh.topology, "a mesh of strips and one of triangles are not put together" );
 	
 	insertVertices(mesh);
 	insertIndices(mesh);
@@ -423,6 +425,7 @@ const uf::Mesh::buffer_t& uf::Mesh::getBuffer( const uf::Mesh::Input& input, con
 
 uf::Mesh::View uf::Mesh::makeView( const uf::stl::vector<uf::stl::string>& wanted, size_t lod ) const {
 	uf::Mesh::View view;
+	view.topology = topology;
 	view.vertex = vertex;
 	view.index  = index;
 
@@ -453,6 +456,7 @@ uf::Mesh::View uf::Mesh::makeView( const uf::stl::vector<uf::stl::string>& wante
 }
 uf::Mesh::View uf::Mesh::makeView( size_t i, const uf::stl::vector<uf::stl::string>& wanted, size_t lod ) const {
 	uf::Mesh::View view;
+	view.topology = topology;
 	view.vertex = remapVertexInput(i, lod);
 	view.index  = remapIndexInput(i, lod);
 	view.indirectIndex = i;
@@ -628,6 +632,7 @@ void uf::Mesh::_updateViewPointers() {
 
 			view.index.first = drawCommand.indexID;
 			view.index.count = drawCommand.indices;
+			view.topology = topology;
 
 			for ( auto& attr : view.vertex.attributes ) {
 				if ( attr.buffer >= 0 && attr.buffer < buffers.size() && !buffers[attr.buffer].empty() ) {
@@ -879,9 +884,31 @@ pod::Vector3f uf::mesh::fetchVertex( const uf::Mesh::View& view, const uf::Mesh:
 	return uf::mesh::fetchVertexAttribute<pod::Vector3f>( view, positions, index );
 }
 
+size_t uf::mesh::triangleSlots( const uf::Mesh::View& view ) {
+	if ( view.topology == uf::mesh::Topology::STRIP ) return view.index.count > 2 ? view.index.count - 2 : 0;
+	return view.index.count / 3;
+}
+bool uf::mesh::isTriangle( const uf::Mesh::View& view, const uf::Mesh::AttributeView& indices, size_t triID ) {
+	if ( view.topology != uf::mesh::Topology::STRIP ) return true;
+	const size_t restart = uf::mesh::restartOf( indices.stride() );
+	const size_t a = uf::mesh::fetchIndex( view, indices, triID ), b = uf::mesh::fetchIndex( view, indices, triID + 1 ), c = uf::mesh::fetchIndex( view, indices, triID + 2 );
+	return a != restart && b != restart && c != restart && a != b && b != c && a != c; // (two corners the same: a strip turned on itself, nothing)
+}
+bool uf::mesh::isTriangle( const uf::Mesh& mesh, size_t triID ) {
+	const auto* view = uf::mesh::fetchView( mesh, triID );
+	return view && uf::mesh::isTriangle( *view, (*view)["index"], triID );
+}
 pod::Triangle uf::mesh::fetchTriangle( const uf::Mesh::View& view, const uf::Mesh::AttributeView& indices, const uf::Mesh::AttributeView& positions, size_t triID ) {
-	auto index = triID * 3;
 	pod::Triangle tri;
+	if ( view.topology == uf::mesh::Topology::STRIP ) {
+		// (every other one turned, so all wind as the first: a strip starts at an even place)
+		const bool odd = triID & 1;
+		tri.points[0] = uf::mesh::fetchVertex( view, positions, uf::mesh::fetchIndex( view, indices, triID + ( odd ? 1 : 0 ) ) );
+		tri.points[1] = uf::mesh::fetchVertex( view, positions, uf::mesh::fetchIndex( view, indices, triID + ( odd ? 0 : 1 ) ) );
+		tri.points[2] = uf::mesh::fetchVertex( view, positions, uf::mesh::fetchIndex( view, indices, triID + 2 ) );
+		return tri;
+	}
+	auto index = triID * 3;
 	FOR_EACH(3, {
 		tri.points[i] = uf::mesh::fetchVertex( view, positions, uf::mesh::fetchIndex( view, indices, index + i ) );
 	});
@@ -914,7 +941,7 @@ const uf::Mesh::View* uf::mesh::fetchView( const uf::Mesh& mesh, size_t& triID )
 	size_t triBase = 0;
 	const uf::Mesh::View* view = nullptr;
 	for ( auto& v : views ) {
-		auto trisInView = v.index.count / 3;
+		auto trisInView = uf::mesh::triangleSlots( v );
 		if (triID < triBase + trisInView) {
 			view = &v;
 			triID -= triBase; // local triangle index inside this view

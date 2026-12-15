@@ -166,7 +166,8 @@ void impl::getSupportFace( const pod::PhysicsBody& body, const pod::Vector3f& di
 				const auto& view = mesh.buffer_views[viewIdx];
 				auto& indices = view["index"];
 				auto& positions = view["position"];
-				for ( size_t i = 0; i < view.index.count / 3; ++i ) {
+				for ( size_t i = 0, slots = uf::mesh::triangleSlots( view ); i < slots; ++i ) {
+					if ( !uf::mesh::isTriangle( view, indices, i ) ) continue;
 					pod::Triangle tri = uf::mesh::fetchTriangle( view, indices, positions, i );
 					pod::Vector3f normal = impl::triangleNormal( tri );
 					float d = uf::vector::dot( normal, localDir );
@@ -191,7 +192,8 @@ void impl::getSupportFace( const pod::PhysicsBody& body, const pod::Vector3f& di
 				const auto& view = mesh.buffer_views[viewIdx];
 				auto& indices = view["index"];
 				auto& positions = view["position"];
-				for ( size_t i = 0; i < view.index.count / 3; ++i ) {
+				for ( size_t i = 0, slots = uf::mesh::triangleSlots( view ); i < slots; ++i ) {
+					if ( !uf::mesh::isTriangle( view, indices, i ) ) continue;
 					pod::Triangle tri = uf::mesh::fetchTriangle( view, indices, positions, i );
 					if ( uf::vector::dot( impl::triangleNormal( tri ), bestNormal ) < 0.9995f ) continue;
 					bool coplanar = true;

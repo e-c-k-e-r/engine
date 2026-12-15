@@ -159,6 +159,11 @@ namespace pod {
 }
 
 namespace uf {
+	namespace mesh {
+		// how a mesh's indices make its triangles: three each, or strips (a triangle at each index but a strip's last two, made of it and the two after it, every
+		// other one turned; a strip starts at an even place, and an index of all ones ends one: so a triangle is found by its place alone)
+		enum class Topology : uint8_t { TRIANGLES, STRIP };
+	}
 	struct UF_API Mesh {
 	public:
 		typedef uf::stl::vector<uint8_t> buffer_t;
@@ -203,6 +208,7 @@ namespace uf {
 			uf::Mesh::Input vertex;
 			uf::Mesh::Input index;
 			int32_t indirectIndex = -1;
+			uf::mesh::Topology topology = uf::mesh::Topology::TRIANGLES;
 
 			uf::stl::static_vector<uf::Mesh::AttributeView> attributes;
 
@@ -228,6 +234,7 @@ namespace uf {
 		};
 
 		uf::stl::vector<buffer_t> buffers;
+		uf::mesh::Topology topology = uf::mesh::Topology::TRIANGLES;
 
 		// mega cringe, but i'd like to have a way to cache it
 		uf::stl::vector<uf::Mesh::View> buffer_views;
@@ -557,6 +564,12 @@ namespace uf {
 
 		size_t UF_API fetchIndex( const void* pointer, size_t stride, size_t index );
 		pod::Vector3f UF_API fetchVertex( const uf::Mesh::View& view, const uf::Mesh::AttributeView& positions, size_t index );
+		// a triangle's place in a view: a list's every third index, a strip's every index but the last two (some of which are not a triangle: `isTriangle`)
+		size_t UF_API triangleSlots( const uf::Mesh::View& view );
+		bool UF_API isTriangle( const uf::Mesh::View& view, const uf::Mesh::AttributeView& indices, size_t triID );
+		bool UF_API isTriangle( const uf::Mesh& mesh, size_t triID ); // (its place among all of its views', as fetchTriangle( mesh, triID ) takes it)
+		// what ends a strip: an index of all ones, of its size
+		inline size_t restartOf( size_t stride ) { return stride >= sizeof(uint32_t) ? (size_t) 0xFFFFFFFFu : ( (size_t) 1 << ( stride * 8 ) ) - 1; }
 		pod::Triangle UF_API fetchTriangle( const uf::Mesh::View& view, const uf::Mesh::AttributeView& indices, const uf::Mesh::AttributeView& positions, size_t triID );
 		pod::TriangleWithNormal UF_API fetchTriangle( const uf::Mesh& mesh, size_t triID );
 		pod::TriangleWithNormal UF_API fetchTriangle( const uf::Mesh& mesh, size_t viewID, size_t triID );
