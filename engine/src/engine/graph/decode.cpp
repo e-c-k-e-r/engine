@@ -356,6 +356,16 @@ bool uf::graph::registerReader( const uf::stl::vector<uf::stl::string>& keys, co
 	} );
 }
 void uf::graph::load( pod::Graph& graph, const uf::stl::string& filename, const uf::Serializer& metadata ) {
+#if !UF_ENV_DREAMCAST
+	// to be exported: what it is given is kept, for the export to leave out (uf::graph::save writes what reading it made)
+	if ( metadata.contains( "exporter" ) && metadata["exporter"].contains( "enabled" ) && metadata["exporter"]["enabled"].as<bool>( false ) && !metadata["exporter"].contains( "given" ) ) {
+		uf::Serializer keeping = metadata;
+		keeping["exporter"]["given"] = (const ext::json::Value&) metadata;
+		uf::graph::load( graph, filename, keeping );
+		if ( graph.metadata.contains( "exporter" ) && ext::json::isObject( graph.metadata["exporter"] ) ) graph.metadata["exporter"].erase( "given" ); // (written by now: a reader exports as it ends)
+		return;
+	}
+#endif
 	const uf::stl::string basename = uf::string::lowercase( uf::string::replace( uf::io::filename( filename ), "/.(?:gz|lz4?)$/", "" ) );
 	if ( auto it = ::readers().find( basename ); it != ::readers().end() ) return it->second( graph, filename, metadata );
 	if ( auto it = ::readers().find( uf::string::lowercase( uf::io::extension( filename ) ) ); it != ::readers().end() ) return it->second( graph, filename, metadata );
@@ -427,8 +437,22 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 	UF_DEBUG_TIMER_MULTITRACE_START("Reading {}", filename);
 	serializer.readFromFile( filename );
 	graph.name = filename;
+	// what reading its source made (an export holds only that: uf::graph::save), put over what loads it as that reading put it, so it is read as its
+	// source is; but its key, which is what loads it's when it says one (the names in it are given up for it)
 	graph.metadata = metadata;
-	graph.metadata.import( serializer["metadata"] );
+	{
+		std::function<void(ext::json::Value&, const ext::json::Value&)> over = [&]( ext::json::Value& at, const ext::json::Value& made ) {
+			ext::json::forEach( made, [&]( const uf::stl::string& key, const ext::json::Value& value ) {
+				if ( ext::json::isObject( value ) && at.contains( key ) && ext::json::isObject( at[key] ) ) over( at[key], value );
+				else at[key] = value;
+			});
+		};
+		ext::json::Value made = serializer["metadata"];
+		if ( ext::json::isObject( made ) ) {
+			if ( made.contains( "key" ) && graph.metadata.contains( "key" ) && !ext::json::isNull( graph.metadata["key"] ) ) made.erase( "key" );
+			over( graph.metadata, made );
+		}
+	}
 	uf::graph::metadataChanged( graph );
 
 #if UF_GRAPH_LOAD_MULTITHREAD

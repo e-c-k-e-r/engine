@@ -35,8 +35,7 @@ uf::stl::string uf::graph::exportFrom( const uf::stl::string& source, const ext:
 	ext::json::forEach( exporter, [&]( const uf::stl::string& key, const ext::json::Value& value ) { settings[key] = value; } );
 	settings["enabled"] = true;
 	if ( !uf::vfs::isPhysical( source ) && !settings["path"].is<uf::stl::string>() ) settings["path"] = uf::io::normalize( archives + "/" + uf::io::filename( source ) );
-	// what this load is made to do (below) is not what the graph is: the one written says what its source says (null: nothing)
-	for ( const char* key : { "storage", "baking", "stream" } ) settings["restore"][key] = graphMetadata.contains( key ) ? graphMetadata[key] : ext::json::Value();
+	// (what this load is made to do is not written: the export leaves out what its load was given)
 	metadata["storage"]["own"] = true; // (not handed to the scene's storage)
 	metadata["baking"]["enabled"] = false;
 	metadata["stream"]["enabled"] = false;

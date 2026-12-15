@@ -209,6 +209,28 @@ namespace {
 		json["metadata"] = node.metadata;
 		return json;
 	}
+	// what `json` says that `given` says too, taken out of it (objects key by key, what is left of one kept)
+	void leaveOut( ext::json::Value& json, const ext::json::Value& given ) {
+		if ( !ext::json::isObject( json ) || !ext::json::isObject( given ) ) return;
+		ext::json::forEach( given, [&]( const uf::stl::string& key, const ext::json::Value& value ) {
+			if ( !json.contains( key ) ) return;
+			auto& mine = json[key];
+			if ( ext::json::isObject( mine ) && ext::json::isObject( value ) ) {
+				::leaveOut( mine, value );
+				if ( mine.empty() ) json.erase( key );
+			} else if ( mine == value ) json.erase( key );
+		});
+	}
+	// what says nothing (a null: what reading a key that was not there made it), taken out, and what is left empty of it
+	void leaveOutNothing( ext::json::Value& json ) {
+		if ( !ext::json::isObject( json ) ) return;
+		uf::stl::vector<uf::stl::string> nothing;
+		ext::json::forEach( json, [&]( const uf::stl::string& key, ext::json::Value& value ) {
+			::leaveOutNothing( value );
+			if ( ext::json::isNull( value ) || ( ext::json::isObject( value ) && value.empty() ) ) nothing.emplace_back( key );
+		});
+		for ( const auto& key : nothing ) json.erase( key );
+	}
 }
 uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string& filename ) {
 	uf::stl::string directory = uf::io::directory( filename ) + "/" + uf::io::basename(filename) + "/";
@@ -286,14 +308,15 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	#endif
 	};
 	serializer["metadata"] = graph.metadata;
-	// what an export's own load was made to do (uf::graph::exportFrom: a storage of its own, nothing baked or streamed) is not written: its source's is
-	if ( graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "restore" ) ) {
+	// what its reading made, not what it was read with: what the load was given (its entity's, uf::graph::load) is left out, so what loads the export
+	// says its own (two entities of one model, one a ragdoll, are each what they say) with what the reading made put over it, as the reading did; and
+	// its key, which names what is in it
+	if ( graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "given" ) ) {
 		auto& written = serializer["metadata"];
-		ext::json::forEach( graph.metadata["exporter"]["restore"], [&]( const uf::stl::string& key, const ext::json::Value& value ) {
-			if ( ext::json::isNull( value ) ) written.erase( key );
-			else written[key] = value;
-		});
-		written["exporter"].erase( "restore" );
+		::leaveOut( written, graph.metadata["exporter"]["given"] );
+		if ( written.contains( "exporter" ) && ext::json::isObject( written["exporter"] ) ) written["exporter"].erase( "given" );
+		::leaveOutNothing( written );
+		if ( graph.metadata.contains( "key" ) && graph.metadata["key"].is<uf::stl::string>() ) written["key"] = graph.metadata["key"];
 	}
 
 #if UF_GRAPH_LOAD_MULTITHREAD
