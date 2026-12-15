@@ -296,6 +296,14 @@ void ext::LightBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer
 	/*this->*/coneInner = serializer["light"]["cone"]["inner"].as( /*this->*/coneOuter * 0.75f );
 	/*this->*/coneExponent = serializer["light"]["cone"]["exponent"].as(/*this->*/coneExponent);
 	/*this->*/spread = serializer["light"]["spread"].as(/*this->*/spread);
+	// how far it reaches (the scene's range of it): `range` when it says, else its shadow camera's planes (`radius`, as the projection takes them:
+	// [ its range, near ] as an importer writes it) when they are bounded; [ near, 0 ] is a far plane at infinity, which says nothing of its reach
+	if ( serializer["light"]["range"].is<float>() ) {
+		/*this->*/radius = { 0.001f, serializer["light"]["range"].as<float>() };
+	} else if ( ext::json::isArray( serializer["light"]["radius"] ) ) {
+		const auto planes = uf::vector::decode( serializer["light"]["radius"], pod::Vector2f{ 0.0f, 0.0f } );
+		if ( planes.x > 0.0f && planes.y > 0.0f ) /*this->*/radius = planes;
+	}
 	if ( ext::json::isArray( serializer["light"]["attenuation"] ) ) for ( size_t i = 0; i < 3; ++i ) /*this->*/attenuation[i] = serializer["light"]["attenuation"][i].as<float>( 0.0f );
 	if ( ext::json::isArray( serializer["light"]["cascades"] ) ) {
 		/*this->*/cascades.clear();

@@ -84,3 +84,20 @@ TEST(Shadows_WhatChangedIsFoundWhereItWas, {
 	storage.changed.all = true;
 	EXPECT_TRUE( uf::graph::changedWithin( storage, pod::Vector4f{ 1000, 0, 0, 1 } ) ); // what has no place is everywhere
 })
+
+// how far a light reaches (the scene's range of it): `range`, or its shadow camera's planes when they are bounded; [ near, 0 ] (a far plane at
+// infinity, the default light's) leaves it as it was (`test Shadows`)
+TEST(Shadows_ALightReachesAsItsRangeOrItsBoundedPlanesSay, {
+	uf::Object self;
+	const auto reach = [&]( const char* text ) {
+		ext::LightBehavior::Metadata metadata;
+		uf::Serializer json;
+		json.deserialize( uf::stl::string( text ) );
+		metadata.deserialize( self, json );
+		return std::max( metadata.radius.x, metadata.radius.y );
+	};
+	EXPECT_NEAR( reach( R"({ "light": { "radius": [ 0.5, 0 ] } })" ), 32.0f, 1.0e-4f ); // (unbounded: the default)
+	EXPECT_NEAR( reach( R"({ "light": { "radius": [ 12, 0.001 ] } })" ), 12.0f, 1.0e-4f ); // (an importer's: its range, its near)
+	EXPECT_NEAR( reach( R"({ "light": { "radius": [ 0.5, 0 ], "range": 7 } })" ), 7.0f, 1.0e-4f );
+	EXPECT_NEAR( reach( R"({ "light": {} })" ), 32.0f, 1.0e-4f );
+})
