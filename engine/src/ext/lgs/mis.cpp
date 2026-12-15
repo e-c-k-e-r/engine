@@ -537,7 +537,7 @@ void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, cons
 	}
 
 	// disable postprocessing flags
-	if ( filename.starts_with("game://") ) graph.metadata["exporter"]["enabled"] = false; // disable exporting if loaded from a VPK
+	if ( filename.starts_with("game://") && !graph.metadata["exporter"]["path"].is<uf::stl::string>() ) graph.metadata["exporter"]["enabled"] = false; // disable exporting if loaded from a game's archives (unless to an `exporter.path`)
 	graph.metadata["exporter"]["unwrap"] = false; // do not unwrap UVs for baking (we already have those)
 	graph.metadata["baking"]["enabled"] = false; // disable lightmap baking (we already have those)
 	graph.metadata["debug"]["parent node transforms"] = false; // disable parenting node transforms

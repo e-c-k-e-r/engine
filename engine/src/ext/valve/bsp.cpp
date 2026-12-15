@@ -2136,7 +2136,7 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	graph.source = pakfile; // (its cubemaps and packed files read again as pakfile://<map>/... while the map is loaded)
 
 	// disable postprocessing flags
-	if ( filename.starts_with("valve://") ) graph.metadata["exporter"]["enabled"] = false; // disable exporting if loaded from a VPK
+	if ( filename.starts_with("valve://") && !graph.metadata["exporter"]["path"].is<uf::stl::string>() ) graph.metadata["exporter"]["enabled"] = false; // disable exporting if loaded from a VPK (unless to an `exporter.path`)
 	graph.metadata["exporter"]["unwrap"] = false; // do not unwrap UVs for baking (we already have those)
 	graph.metadata["baking"]["enabled"] = false; // disable lightmap baking (we already have those)
 

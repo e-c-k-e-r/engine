@@ -378,7 +378,9 @@ namespace impl {
 		}
 	}
 
-	// extract LOD0 vertices from VVD
+	// the LOD it is read at (`valve.lod`: the model's own lower ones, fewer triangles for a cheaper renderer), and that LOD's vertices from the VVD: through
+	// the fixups that reach it (each fixup is of its LOD and every one before), else one list for every LOD
+	const int32_t lod = std::clamp( graph.metadata["valve"]["lod"].as<int32_t>( 0 ), 0, std::max( 0, vvdHdr->numLODs - 1 ) );
 	const impl::mstudiovertex_t* vvdVertices = (const impl::mstudiovertex_t*)(vvdBuffer.data() + vvdHdr->vertexDataStart);
 	const pod::Vector4f* vvdTangents = nullptr;
 	if ( vvdHdr->tangentDataStart != 0 ) vvdTangents = (const pod::Vector4f*)(vvdBuffer.data() + vvdHdr->tangentDataStart);
@@ -391,13 +393,13 @@ namespace impl {
 		if (vvdTangents) lod0Tangents.assign(vvdTangents, vvdTangents + vvdHdr->numLODVertexes[0]);
 
 	} else {
-		lod0Vertices.resize(vvdHdr->numLODVertexes[0]);
-		if (vvdTangents) lod0Tangents.resize(vvdHdr->numLODVertexes[0]);
+		lod0Vertices.resize(vvdHdr->numLODVertexes[lod]);
+		if (vvdTangents) lod0Tangents.resize(vvdHdr->numLODVertexes[lod]);
 
 		const impl::vertexFileFixup_t* fixups = (const impl::vertexFileFixup_t*)(vvdBuffer.data() + vvdHdr->fixupTableStart);
 		int targetIndex = 0;
 		for ( int i = 0; i < vvdHdr->numFixups; ++i ) {
-			if ( fixups[i].lod >= 0 ) {
+			if ( fixups[i].lod >= lod ) {
 				uf::stl::memcpy(&lod0Vertices[targetIndex], &vvdVertices[fixups[i].sourceVertexID], fixups[i].numVertexes * sizeof(impl::mstudiovertex_t));
 				if ( vvdTangents ) uf::stl::memcpy(&lod0Tangents[targetIndex], &vvdTangents[fixups[i].sourceVertexID], fixups[i].numVertexes * sizeof(pod::Vector4f));
 				targetIndex += fixups[i].numVertexes;
@@ -422,13 +424,15 @@ namespace impl {
 	const impl::vtxBodyPart_t* bodyParts = (const impl::vtxBodyPart_t*)(vtxBuffer.data() + vtxHdr->bodyPartOffset);
 	const impl::mstudiobodyparts_t* mdlBodyParts = (const impl::mstudiobodyparts_t*)((uint8_t*)mdlHdr + mdlHdr->bodypartindex);
 
+	// (a lower LOD's meshes are one after another in its vertices, each as many as it has at that LOD)
+	int32_t lodVertexStart = 0;
 	for ( int bp = 0; bp < vtxHdr->numBodyParts; ++bp ) {
 		const impl::vtxModel_t* models = (const impl::vtxModel_t*)((uint8_t*)&bodyParts[bp] + bodyParts[bp].modelOffset);
 		const impl::mstudiomodel_t* mdlModels = (const impl::mstudiomodel_t*)((uint8_t*)&mdlBodyParts[bp] + mdlBodyParts[bp].modelindex);
 
 		for ( int m = 0; m < bodyParts[bp].numModels; ++m ) {
 			const impl::vtxModelLOD_t* lods = (const impl::vtxModelLOD_t*)((uint8_t*)&models[m] + models[m].lodOffset);
-			const impl::vtxModelLOD_t& lod0 = lods[0];
+			const impl::vtxModelLOD_t& lod0 = lods[std::min( lod, std::max( 0, models[m].numLODs - 1 ) )];
 
 			const impl::vtxMesh_t* meshes = (const impl::vtxMesh_t*)((uint8_t*)&lod0 + lod0.meshOffset);
 			const impl::mstudiomesh_t* mdlMeshes = (const impl::mstudiomesh_t*)((uint8_t*)&mdlModels[m] + mdlModels[m].meshindex);
@@ -436,6 +440,8 @@ namespace impl {
 			for ( int meshID = 0; meshID < lod0.numMeshes; ++meshID ) {
 				const impl::vtxMesh_t& mesh = meshes[meshID];
 				const impl::mstudiomesh_t& mdlMesh = mdlMeshes[meshID];
+				const int32_t vertexBase = lod > 0 && vvdHdr->numFixups > 0 ? lodVertexStart : mdlMesh.vertexoffset;
+				lodVertexStart += mdlMesh.vertexdata_lod[lod];
 
 				auto& meshlet = meshlets.emplace_back();
 				uf::stl::unordered_map<uint16_t, uint32_t> vertRemap;
@@ -458,14 +464,14 @@ namespace impl {
 								vertRemap[originalVvdID] = meshlet.vertices.size();
 								auto& vert = meshlet.vertices.emplace_back();
 
-								const auto& srcVert = lod0Vertices[mdlMesh.vertexoffset + originalVvdID];
+								const auto& srcVert = lod0Vertices[vertexBase + originalVvdID];
 
 								vert.position = impl::convertPos( srcVert.m_vecPosition, scale );
 								vert.normal = uf::vector::normalize( impl::convertPos( srcVert.m_vecNormal, 1.0f ) );
 								vert.tangent = {0.0f, 0.0f, 0.0f, 1.0f};
 
 								if ( !lod0Tangents.empty() ) {
-									auto srcTangent = lod0Tangents[mdlMesh.vertexoffset + originalVvdID];
+									auto srcTangent = lod0Tangents[vertexBase + originalVvdID];
 									pod::Vector3f tangent = uf::vector::normalize( impl::convertPos( srcTangent, 1.0f ) );
 									vert.tangent = { tangent.x, tangent.y, tangent.z, srcTangent.w }; // might need to -w
 								}
@@ -521,6 +527,11 @@ namespace impl {
 		}
 	}
 
+	{
+		size_t triangles = 0, vertices = 0;
+		for ( const auto& meshlet : meshlets ) { triangles += meshlet.indices.size() / 3; vertices += meshlet.vertices.size(); }
+		UF_MSG_DEBUG_IN(Asset, "{}: LOD {} of {}, {} triangles, {} vertices", filename, lod, vvdHdr->numLODs, triangles, vertices);
+	}
 	if ( meshlets.empty() ) {
 		UF_MSG_DEBUG_IN(Asset, "Empty mesh={}", filename);
 		return false;
@@ -1177,7 +1188,7 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 
 	graph.metadata["exporter"]["unwrap"] = false;
 	graph.metadata["baking"]["enabled"] = false;
-	if ( filename.starts_with("valve://") ) graph.metadata["exporter"]["enabled"] = false;
+	if ( filename.starts_with("valve://") && !graph.metadata["exporter"]["path"].is<uf::stl::string>() ) graph.metadata["exporter"]["enabled"] = false; // (a game's archive is not written to: only to an `exporter.path`)
 
 	uf::graph::postprocess( graph );
 }

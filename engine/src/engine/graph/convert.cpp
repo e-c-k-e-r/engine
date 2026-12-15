@@ -374,7 +374,8 @@ void uf::graph::postprocess( pod::Graph& graph ) {
 
 	if ( graph.metadata["exporter"]["enabled"].as<bool>() ) {
 	#if !UF_ENV_DREAMCAST
-		graph.name = uf::graph::save( graph, graph.name );
+		// beside what it was read from, else at `exporter.path` (a file's path from the working directory, as if it were the source: a game's archives are not written to)
+		graph.name = uf::graph::save( graph, graph.metadata["exporter"]["path"].as<uf::stl::string>( graph.name ) );
 	#endif
 		
 	// 	disable baking, doesn't output right if baking from a gltf imported model
