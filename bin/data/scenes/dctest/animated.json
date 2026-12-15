@@ -1,9 +1,9 @@
-// the skinned station: CesiumMan, from his exported graph (no glTF on the Dreamcast; models/cesiumman/CesiumMan.pack: export it once from /cesiumman/CesiumMan.glb with the exporter on and `"pack": true`), whole (normals: for lights that move)
+// the skinned station: CesiumMan (where glTF is not read, as on the Dreamcast, from his export beside it: models/cesiumman/CesiumMan.pack, the editor's Export)
 {
 	"type": "Object",
 	"name": "Animated",
 	"import": "/model.json",
-	"assets": [ "mdl://cesiumman/CesiumMan.pack" ],
+	"assets": [ "mdl://cesiumman/CesiumMan.glb" ],
 	"transform": { "position": [ -3, 0, 2 ], "rotation": { "axis": [ 0, 1, 0 ], "angle": 0 }, "scale": [ 1, 1, 1 ] },
 	"metadata": {
 		"graph": {

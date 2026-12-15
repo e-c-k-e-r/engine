@@ -2011,7 +2011,9 @@ namespace {
 			const ext::json::Value graph = metadata.contains( "graph" ) ? metadata["graph"] : ext::json::object();
 			for ( const auto& source : uf::graph::sourcesOf( entity ) ) {
 				if ( !seen.insert( source ).second ) continue;
-				const auto to = uf::graph::exportFrom( source, graph, exporter, folder );
+				// (one of a source in an archive beside the file that loads it, where it is looked for: uf::asset::readable)
+				const auto& root = entity.getComponent<uf::ObjectBehavior::Metadata>().system.root;
+				const auto to = uf::graph::exportFrom( source, graph, exporter, root.empty() ? folder : root );
 				if ( to.empty() ) failed.emplace_back( source ); else written.emplace_back( to );
 			}
 		});

@@ -341,7 +341,20 @@ static uf::StaticInitialization assetCoreLoaders( []{
 #endif
 } );
 
-uf::asset::Payload uf::asset::resolveToPayload( const uf::stl::string& uri, const uf::stl::string& mime ) {
+uf::stl::string uf::asset::readable( const uf::stl::string& uri, const uf::stl::string& folder ) {
+	if ( uf::string::lowercase( uf::io::extension( uri, -1 ) ) == "pack" ) return uri; // (an export already)
+	const auto* loader = uf::asset::loaderOf( uri );
+	if ( loader && ( loader->type != uf::asset::Type::GRAPH || uf::io::exists( uri ) ) ) return uri;
+	const auto name = uf::io::basename( uri ) + ".pack";
+	for ( const auto& where : { uf::io::directory( uri ), folder } ) {
+		if ( where.empty() ) continue;
+		const auto exported = uf::io::normalize( where + ( where.back() == '/' ? "" : "/" ) + name );
+		if ( uf::io::exists( exported ) ) return exported;
+	}
+	return uri;
+}
+uf::asset::Payload uf::asset::resolveToPayload( const uf::stl::string& _uri, const uf::stl::string& mime ) {
+	const auto uri = uf::asset::readable( _uri );
 	// a pack is what its manifest says loading it loads (its root: a graph, a prefab)
 	if ( uf::string::lowercase( uf::io::extension( uri, -1 ) ) == "pack" ) {
 		const auto root = uf::pack::rootOf( uri );
