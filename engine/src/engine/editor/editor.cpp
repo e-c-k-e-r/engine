@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <ctime>
 
 
 bool uf::editor::enabled = false;
@@ -720,10 +721,11 @@ namespace {
 		}
 		if ( !state.held ) uf::graph::letGo( entity );
 	}
+	uf::Object* byUid( size_t uid );
 	void commit() {
 		if ( !::open ) return;
 		::open = false;
-		auto* entity = (uf::Object*) uf::scene::getCurrentScene().findByUid( ::pending.uid );
+		auto* entity = ::byUid( ::pending.uid ); // (the scene too: a graph it has is changed as its)
 		if ( !entity ) return;
 		::pending.after = ::stateOf( *entity );
 		if ( ::same( ::pending.before, ::pending.after ) ) return;
@@ -753,7 +755,7 @@ namespace {
 		auto change = std::move( from.back() );
 		from.pop_back();
 		if ( change.kind != Change::CHANGED ) { ::restructure( change, back ); to.emplace_back( std::move( change ) ); return; }
-		auto* entity = (uf::Object*) uf::scene::getCurrentScene().findByUid( change.uid );
+		auto* entity = ::byUid( change.uid );
 		if ( !entity ) return; // (gone)
 		auto& made = ::edited( *entity );
 		made.moved = made.moved || change.moved;
@@ -830,7 +832,7 @@ namespace {
 	}
 	// whether an asset entry of a file names another file (as it is read: from its folder)
 	bool names( const ext::json::Value& entry, const uf::stl::string& listing, const uf::stl::string& file ) {
-		const auto name = ext::json::isObject( entry ) ? entry["filename"].as<uf::stl::string>( "" ) : entry.as<uf::stl::string>( "" );
+		const auto name = ext::json::isObject( entry ) ? ( entry.contains( "filename" ) ? entry["filename"].as<uf::stl::string>( "" ) : uf::stl::string() ) : entry.as<uf::stl::string>( "" );
 		return !name.empty() && uf::io::resolveURI( name, uf::io::directory( listing ) ) == file;
 	}
 	ext::json::Value fileJson( const uf::stl::string& file ) {
@@ -847,9 +849,9 @@ namespace {
 			if ( !at->hasComponent<uf::ObjectBehavior::Metadata>() ) continue;
 			const auto listing = at->getComponent<uf::ObjectBehavior::Metadata>().system.filename;
 			if ( listing.empty() ) continue;
-			const auto json = ::fileJson( listing );
+			auto json = ::fileJson( listing ); // (not const: a const index of a key that is not there asserts)
 			bool found = false;
-			if ( ext::json::isArray( json["assets"] ) ) ext::json::forEach( json["assets"], [&]( const ext::json::Value& entry ) { found = found || ::names( entry, listing, file ); } );
+			if ( json.contains( "assets" ) && ext::json::isArray( json["assets"] ) ) ext::json::forEach( json["assets"], [&]( const ext::json::Value& entry ) { found = found || ::names( entry, listing, file ); } );
 			if ( found ) return listing;
 		}
 		return "";
@@ -1132,8 +1134,8 @@ namespace {
 				texts[s.made.file] = "{\r\n" + text + "\r\n}\r\n";
 				// (beside the scene's: by its name; the delay its other entities have)
 				float delay = 0.0f;
-				const auto listed = ::fileJson( s.made.listing );
-				if ( ext::json::isArray( listed["assets"] ) ) ext::json::forEach( listed["assets"], [&]( const ext::json::Value& entry ) { if ( ext::json::isObject( entry ) ) delay = std::max( delay, entry["delay"].as<float>( 0.0f ) ); } );
+				auto listed = ::fileJson( s.made.listing );
+				if ( listed.contains( "assets" ) && ext::json::isArray( listed["assets"] ) ) ext::json::forEach( listed["assets"], [&]( const ext::json::Value& entry ) { if ( ext::json::isObject( entry ) && entry.contains( "delay" ) ) delay = std::max( delay, entry["delay"].as<float>( 0.0f ) ); } );
 				const auto name = ::directoryOf( s.made.file ) == ::directoryOf( s.made.listing ) ? "./" + s.made.file.substr( ::directoryOf( s.made.file ).size() ) : s.made.file;
 				ext::json::Value quoted; quoted = name;
 				uf::editor::append( *listing, { "assets" }, FMT_FORMAT( "{{ \"filename\": {}{} }}", uf::editor::dump( quoted ), delay > 0.0f ? FMT_FORMAT( ", \"delay\": {}", delay ) : uf::stl::string() ) );
@@ -1154,11 +1156,59 @@ namespace {
 			}
 		}
 		::structure = unwritten;
+		// the scene's own files: what is in its folder
+		const auto sceneFile = scene.hasComponent<uf::ObjectBehavior::Metadata>() ? scene.getComponent<uf::ObjectBehavior::Metadata>().system.filename : uf::stl::string( "" );
+		const auto sceneFolder = ::directoryOf( sceneFile );
+		const auto inScene = [&]( const uf::stl::string& file ) {
+			if ( sceneFolder.empty() ) return true; // (nowhere else to put it)
+			return uf::io::normalize( uf::vfs::resolveBase( file ) ).starts_with( uf::io::normalize( uf::vfs::resolveBase( sceneFolder ) ) );
+		};
 		for ( auto& [ uid, edit ] : ::edits ) {
-			auto* entity = (uf::Object*) scene.findByUid( uid );
+			auto* entity = ::byUid( uid );
 			if ( !entity ) { saved.emplace_back( uid ); continue; } // (gone)
-			const auto target = ::targetOf( *entity );
+			auto target = ::targetOf( *entity );
 			if ( target.file.empty() ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {}", entity->getName(), target.why ) ); continue; }
+			// a template's (entities/player.json, which other scenes have too): what was changed of it goes into a file of the scene's own that imports it
+			// (its name, or another when that is something else's), which the scene lists instead; the world spawns the scene's own player.json
+			if ( target.node.empty() && !inScene( target.file ) ) {
+				const auto from = target.file;
+				const auto importsIt = [&]( const uf::stl::string& file ) {
+					auto json = ::fileJson( file );
+					return json.contains( "import" ) && json["import"].is<uf::stl::string>() && uf::io::resolveURI( json["import"].as<uf::stl::string>(), uf::io::directory( file ) ) == from;
+				};
+				// (only where the scene can stand in for it: listed by its files, or its player, which its world spawns from its own player.json; what a script
+				// or a graph made from a template is made from it again)
+				const auto listing = ::listingOf( *entity );
+				const bool player = (uf::Entity*) entity == &scene.getPlayer();
+				if ( !player && ( listing.empty() || !inScene( listing ) ) ) {
+					said.emplace_back( FMT_FORMAT( "{}: not saved, it is made from {} by {}", entity->getName(), from, listing.empty() ? uf::stl::string( "a script or a graph" ) : listing + " (not the scene's)" ) );
+					continue;
+				}
+				uf::stl::string own = sceneFolder + uf::io::filename( from );
+				if ( ( uf::vfs::exists( own ) || texts.count( own ) ) && !importsIt( own ) && !texts.count( own ) ) own = ::unused( sceneFolder, ::stemOf( from ) );
+				if ( own.empty() ) { said.emplace_back( FMT_FORMAT( "{}: not saved, no name for it in {}", entity->getName(), sceneFolder ) ); continue; }
+				if ( !uf::vfs::exists( own ) && !texts.count( own ) ) {
+					ext::json::Value quoted; quoted = from;
+					texts[own] = "{\r\n\t\"import\": " + uf::editor::dump( quoted ) + "\r\n}\r\n";
+					said.emplace_back( FMT_FORMAT( "made {}, {} with what was changed of it", own, from ) );
+				}
+				if ( !listing.empty() && inScene( listing ) ) {
+					if ( auto* text = textOf( listing ) ) {
+						float delay = -1.0f;
+						auto listed = ::fileJson( listing );
+						if ( listed.contains( "assets" ) && ext::json::isArray( listed["assets"] ) ) ext::json::forEach( listed["assets"], [&]( const ext::json::Value& entry ) { if ( ::names( entry, listing, from ) && ext::json::isObject( entry ) && entry.contains( "delay" ) ) delay = entry["delay"].as<float>( -1.0f ); } );
+						const auto name = ::directoryOf( own ) == ::directoryOf( listing ) ? "./" + own.substr( ::directoryOf( own ).size() ) : own;
+						ext::json::Value quoted; quoted = name;
+						if ( uf::editor::erase( *text, { "assets" }, [&]( const ext::json::Value& entry ) { return ::names( entry, listing, from ); } ) ) {
+							uf::editor::append( *text, { "assets" }, delay >= 0.0f ? FMT_FORMAT( "{{ \"filename\": {}, \"delay\": {} }}", uf::editor::dump( quoted ), delay ) : uf::editor::dump( quoted ) );
+							said.emplace_back( FMT_FORMAT( "{} lists {} instead of {}", listing, own, from ) );
+						}
+					}
+				}
+				entity->getComponent<uf::ObjectBehavior::Metadata>().system.filename = own; // (its root kept: what it says is read from where it was)
+				target.file = own;
+				if ( !texts.count( own ) && !textOf( own ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} cannot be read", entity->getName(), own ) ); continue; }
+			}
 			if ( !uf::vfs::isPhysical( target.file ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} is in an archive", entity->getName(), target.file ) ); continue; }
 			if ( !textOf( target.file ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} cannot be read", entity->getName(), target.file ) ); continue; }
 			auto& text = texts[target.file];
@@ -1191,10 +1241,17 @@ namespace {
 					put( { "transform", "rotation" }, rotation );
 				}
 			}
-			if ( !edit.paths.empty() && !target.node.empty() ) said.emplace_back( FMT_FORMAT( "{}: its metadata is not saved (a graph's node: only where it is)", entity->getName() ) );
-			else for ( const auto& path : edit.paths ) {
+			for ( const auto& path : edit.paths ) {
 				uf::stl::vector<uf::stl::string> full = { "metadata" };
 				full.insert( full.end(), path.begin(), path.end() );
+				if ( !target.node.empty() ) {
+					// a graph's node's: into its tag, its body and its light as the tag says them (what the graph makes them from), the rest under the tag's
+					// `metadata`, which is put over what the node's entity is made with
+					const bool understood = !path.empty() && ( path[0] == "physics" || path[0] == "light" );
+					uf::stl::vector<uf::stl::string> into = understood ? path : full;
+					put( into, ::get( *entity, full ) );
+					continue;
+				}
 				put( full, ::get( *entity, full ) );
 			}
 			if ( !ok ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} is not what was expected", entity->getName(), target.file ) ); texts.erase( target.file ); continue; }
@@ -1247,8 +1304,15 @@ namespace {
 					{ "kind": "tree", "name": "entities", "dock": "fill", "scroll": "both", "menu": [ "Duplicate", "Delete", "Frame" ] },
 					{ "kind": "list", "name": "found", "dock": "fill", "visible": false }
 				] },
-				{ "name": "bakePage", "title": "Bake", "padding": [ 0, 6, 0, 0 ], "children": [
-					{ "kind": "label", "dock": "top", "wrap": true, "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "Lightmaps and probes, baked into the scene's export: not built yet." }
+				{ "name": "bakePage", "title": "Bake", "padding": [ 0, 6, 0, 0 ], "scroll": true, "children": [
+					{ "kind": "label", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 8 ], "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "A model's lightmaps, drawn by the renderer from the scene's lights that stay where they are, written beside it (lightmap.N.png, and the Dreamcast's .dtex). It needs its lightmap's UVs (exporter.unwrap)." },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Resolution", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.resolution", "integer": true, "speed": 4, "min": 64, "max": 8192, "dock": "fill", "tooltip": "Each lightmap's width and height" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Frames", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.frames", "integer": true, "speed": 1, "min": 1, "max": 4096, "dock": "fill", "tooltip": "How many it is drawn over (more is smoother)" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "Lights", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.lights", "integer": true, "speed": 1, "min": 1, "max": 8192, "dock": "fill", "tooltip": "How many of the scene's lights (and their shadows) it is lit by" } ] },
+					{ "kind": "label", "name": "bake.target", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 6 ] },
+					{ "kind": "button", "name": "bake.go", "text": "Bake", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ] },
+					{ "kind": "label", "name": "bake.result", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 6 ] },
+					{ "kind": "button", "name": "bake.reload", "text": "Load the scene again (to use them)", "dock": "top", "height": 30, "visible": false }
 				] },
 				{ "name": "exportPage", "title": "Export", "padding": [ 0, 6, 0, 0 ], "scroll": true, "children": [
 					{ "kind": "label", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 8 ], "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "Each model the scene loads, read again from its source and written beside it (one from a game's archives: in the scene's folder). An entity's own exporter settings are kept unless these say otherwise." },
@@ -1258,6 +1322,12 @@ namespace {
 					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "For", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.target", "items": [ "both", "pc", "dreamcast" ], "dock": "fill", "tooltip": "What its variants are kept for (the disc's staging)" } ] },
 					{ "kind": "button", "name": "export.go", "text": "Export", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ] },
 					{ "kind": "label", "name": "export.result", "dock": "top", "wrap": true }
+				] },
+				{ "name": "assetsPage", "title": "Assets", "padding": [ 0, 6, 0, 0 ], "children": [
+					{ "kind": "dropdown", "name": "assets.kind", "items": [ "Prefabs", "Models", "The games' models" ], "dock": "top", "margin": [ 0, 0, 0, 6 ], "tooltip": "What is mounted: data/, addons, packs (prefabs: entities/; models: models/)" },
+					{ "kind": "entry", "name": "assets.filter", "hint": "filter", "dock": "top", "margin": [ 0, 0, 0, 6 ] },
+					{ "kind": "button", "name": "assets.add", "text": "Add at the pivot", "dock": "bottom", "height": 32, "margin": [ 0, 6, 0, 0 ], "tooltip": "Or twice on it" },
+					{ "kind": "list", "name": "assets.list", "dock": "fill" }
 				] }
 			] }
 		] },
@@ -1268,7 +1338,8 @@ namespace {
 					{ "name": "chosen", "dock": "fill", "scroll": true, "padding": [ 0, 0, 4, 0 ] }
 				] },
 				{ "name": "materialsPage", "title": "Materials", "padding": [ 0, 6, 0, 0 ], "children": [
-					{ "kind": "label", "dock": "top", "wrap": true, "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "The selection's materials, to view and change: not built yet." }
+					{ "kind": "label", "name": "materials.none", "dock": "top", "wrap": true, "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "Select something drawn with materials: a model (all of its), or one of its meshes." },
+					{ "name": "materials.list", "dock": "fill", "scroll": true, "padding": [ 0, 0, 4, 0 ] }
 				] }
 			] }
 		] }
@@ -1588,6 +1659,315 @@ namespace {
 		if ( items.empty() ) { ::saveStatus = "nothing to add: engine.editor.add lists none"; return; }
 		uf::gui::popup( owner, items, under, -1, [list]( int i ) { if ( i >= 0 && i < (int) list.size() ) ::saveStatus = ::addTemplate( list[i] ); } );
 	}
+	// the Materials tab: what the selection is drawn with (a model's: all of its; a node's: its mesh's), each to change, as it is drawn now
+	// a model's own material is saved as its graph's tag (`tags.<material>.material`, which its graph puts over it as it is made); one that is an asset
+	// of its own (apart: shared by any model that uses it) is written into its pack by its button, a tag of one model would be all of theirs
+	struct MaterialField { const char* tag; const char* title; int kind; size_t offset; }; // kind: 0 a number, 1 a colour, 2 an emissive colour, 3 the alpha mode
+	const MaterialField MATERIAL_FIELDS[] = {
+		{ "base", "Colour", 1, offsetof( pod::Material, colorBase ) },
+		{ "emissive", "Emissive", 2, offsetof( pod::Material, colorEmissive ) },
+		{ "fMetallic", "Metallic", 0, offsetof( pod::Material, factorMetallic ) },
+		{ "fRoughness", "Roughness", 0, offsetof( pod::Material, factorRoughness ) },
+		{ "fOcclusion", "Occlusion", 0, offsetof( pod::Material, factorOcclusion ) },
+		{ "modeAlpha", "Alpha", 3, offsetof( pod::Material, modeAlpha ) },
+		{ "fAlphaCutoff", "Alpha cutoff", 0, offsetof( pod::Material, factorAlphaCutoff ) },
+		{ "fTransmission", "Transmission", 0, offsetof( pod::Material, factorTransmission ) },
+		{ "fIor", "IOR", 0, offsetof( pod::Material, factorIor ) },
+		{ "fThickness", "Thickness", 0, offsetof( pod::Material, factorThickness ) },
+	};
+	struct { size_t uid = 0; size_t revision = 0; } materialsShown;
+	uf::stl::unordered_set<uf::stl::string> materialsUnsaved; // apart, changed and not written into their packs
+	// a model's own material as it was before the tab changed it, by its key (and its model's uid): what its tags are put over again as the history
+	// moves (an undo takes a tag back, what it was drawn with is put back with it)
+	uf::stl::unordered_map<uf::stl::string, std::pair<size_t, pod::Material>> materialOriginals;
+	// the entity whose graph it is (itself, or the model it is a node of), and the materials' keys
+	uf::Object* materialsOf( uf::Object& entity, uf::stl::vector<uf::stl::string>& keys ) {
+		keys.clear();
+		if ( entity.hasComponent<pod::Graph>() ) {
+			auto& graph = entity.getComponent<pod::Graph>();
+			for ( const auto& key : graph.materials ) if ( std::find( keys.begin(), keys.end(), key ) == keys.end() ) keys.emplace_back( key );
+			return &entity;
+		}
+		uf::Object* owner = NULL;
+		int32_t index = -1;
+		if ( !::nodeOf( entity, owner, index ) || !owner ) return NULL;
+		auto& graph = owner->getComponent<pod::Graph>();
+		auto& node = graph.nodes[index];
+		if ( node.mesh < 0 || node.mesh >= (int32_t) graph.primitives.size() ) return owner;
+		auto& storage = uf::graph::getStorage( graph );
+		auto it = storage.primitives.map.find( graph.primitives[node.mesh] );
+		if ( it == storage.primitives.map.end() ) return owner;
+		for ( const auto& primitive : it->second ) {
+			const auto id = primitive.instance.materialID;
+			if ( id < 0 || id >= (int32_t) storage.materials.keys.size() ) continue;
+			const auto& key = storage.materials.keys[id];
+			if ( std::find( keys.begin(), keys.end(), key ) == keys.end() ) keys.emplace_back( key );
+		}
+		return owner;
+	}
+	void materialChanged( size_t ownerUid, const uf::stl::string& key, const MaterialField& field, const ext::json::Value& value ) {
+		auto* owner = ::byUid( ownerUid );
+		if ( !owner || !owner->hasComponent<pod::Graph>() ) return;
+		auto& storage = uf::graph::getStorage( owner->getComponent<pod::Graph>() );
+		auto it = storage.materials.map.find( key );
+		if ( it == storage.materials.map.end() ) return;
+		if ( key.find( "://" ) == uf::stl::string::npos && !::materialOriginals.count( key ) ) ::materialOriginals[key] = { ownerUid, it->second };
+		auto* bytes = (uint8_t*) &it->second + field.offset;
+		ext::json::Value saved = value;
+		if ( field.kind == 0 ) *(float*) bytes = value.as<float>( *(float*) bytes );
+		else if ( field.kind == 3 ) { *(int32_t*) bytes = value.as<int32_t>( 0 ) - 1; saved = *(int32_t*) bytes; } // (the list's first is "default": -1)
+		else { auto& colour = *(pod::Vector4f*) bytes; colour = uf::vector::decode( value, colour ); }
+		uf::graph::touch( storage ); // (sent again with the next frame's)
+		if ( key.find( "://" ) != uf::stl::string::npos ) { ::materialsUnsaved.insert( key ); return; }
+		::metadataAt( *owner, { "metadata", "graph", "tags", key, "material" }, true ); // (made where it is not: a key added in the file as it is saved)
+		// one change for as long as it is being changed (a drag), as the inspector's fields are: made when it is let go (syncInspector)
+		const uf::stl::vector<uf::stl::string> path = { "metadata", "graph", "tags", key, "material", field.tag };
+		if ( !::open || ::pending.uid != owner->getUid() ) ::begin( *owner, NULL );
+		if ( ::assign( *owner, path, saved ) ) { const uf::stl::vector<uf::stl::string> where( path.begin() + 1, path.end() ); ::touched( false, &where ); }
+	}
+	void reapplyMaterials() {
+		for ( const auto& [ key, held ] : ::materialOriginals ) {
+			auto* owner = ::byUid( held.first );
+			if ( !owner || !owner->hasComponent<pod::Graph>() || !owner->hasComponent<uf::Serializer>() ) continue;
+			auto& storage = uf::graph::getStorage( owner->getComponent<pod::Graph>() );
+			auto it = storage.materials.map.find( key );
+			if ( it == storage.materials.map.end() ) continue;
+			pod::Material material = held.second;
+			const auto* tag = ::metadataAt( *owner, { "metadata", "graph", "tags", key, "material" }, false );
+			if ( tag && ext::json::isObject( *tag ) ) for ( const auto& field : ::MATERIAL_FIELDS ) {
+				if ( !tag->contains( field.tag ) ) continue;
+				const auto& value = (*tag)[field.tag];
+				auto* bytes = (uint8_t*) &material + field.offset;
+				if ( field.kind == 0 ) *(float*) bytes = value.as<float>( *(float*) bytes );
+				else if ( field.kind == 3 ) *(int32_t*) bytes = value.as<int32_t>( *(int32_t*) bytes );
+				else *(pod::Vector4f*) bytes = uf::vector::decode( value, *(pod::Vector4f*) bytes );
+			}
+			if ( std::memcmp( &material, &it->second, sizeof(pod::Material) ) == 0 ) continue;
+			it->second = material;
+			uf::graph::touch( storage );
+		}
+	}
+	void buildMaterials( uf::Object* entity ) {
+		auto* list = ::widget( "materials.list" );
+		auto* none = ::widget( "materials.none" );
+		if ( !list || !none ) return;
+		const float scrolled = list->scrolled;
+		list->clear();
+		list->scrolled = entity && entity->getUid() == ::materialsShown.uid ? scrolled : 0.0f; // (made again for the same: where it was scrolled to)
+		uf::stl::vector<uf::stl::string> keys;
+		auto* owner = entity ? ::materialsOf( *entity, keys ) : NULL;
+		none->visible = !owner || keys.empty();
+		if ( !owner ) return;
+		auto& storage = uf::graph::getStorage( owner->getComponent<pod::Graph>() );
+		const size_t ownerUid = owner->getUid();
+		for ( const auto& key : keys ) {
+			auto it = storage.materials.map.find( key );
+			if ( it == storage.materials.map.end() ) continue;
+			const auto& material = it->second;
+			const bool apart = key.find( "://" ) != uf::stl::string::npos;
+			const size_t place = storage.materials.indices.count( key ) ? storage.materials.indices.at( key ) : 0;
+			const uint32_t shared = place < storage.materials.shares.size() ? storage.materials.shares[place] : 0;
+			auto* section = (uf::gui::Section*) ::made( *list, R"({ "kind": "section", "padding": [ 8, 3, 0, 3 ], "margin": [ 0, 0, 0, 4 ] })" );
+			section->title = key.substr( key.find_last_of( ":/" ) == uf::stl::string::npos ? 0 : key.find_last_of( ":/" ) + 1 );
+			auto* about = ::made( *section, R"({ "kind": "label", "dock": "top", "wrap": true, "textColor": [ 0.55, 0.57, 0.62, 1 ], "margin": [ 0, 0, 0, 4 ] })" );
+			uf::stl::string slots;
+			const std::pair<const char*, int32_t> textures[] = { { "albedo", material.indexAlbedo }, { "normal", material.indexNormal }, { "emissive", material.indexEmissive }, { "occlusion", material.indexOcclusion }, { "metallic-roughness", material.indexMetallicRoughness }, { "transmission", material.indexTransmission } };
+			for ( const auto& [ slot, index ] : textures ) if ( index >= 0 ) slots += ( slots.empty() ? "" : ", " ) + uf::stl::string( slot );
+			( (uf::gui::Label*) about )->text = FMT_FORMAT( "{}\n{}{}", key, slots.empty() ? uf::stl::string( "no textures" ) : "textures: " + slots, apart ? FMT_FORMAT( "\nan asset of its own{}", shared > 1 ? FMT_FORMAT( ", {} models use it", shared ) : uf::stl::string() ) : uf::stl::string() );
+			for ( const auto& field : ::MATERIAL_FIELDS ) {
+				auto* row = ::made( *section, R"({ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ] })" );
+				auto* label = ::made( *row, R"({ "kind": "label", "dock": "left", "width": "38%", "clip": true })" );
+				( (uf::gui::Label*) label )->text = field.title;
+				const auto* bytes = (const uint8_t*) &material + field.offset;
+				uf::gui::Panel* widget = NULL;
+				if ( field.kind == 0 ) {
+					widget = ::made( *row, R"({ "kind": "number", "dock": "fill", "speed": 0.005, "decimals": 3 })" );
+					ext::json::Value v; v = *(const float*) bytes; widget->set( "value", v );
+				} else if ( field.kind == 3 ) {
+					widget = ::made( *row, R"({ "kind": "dropdown", "dock": "fill", "items": [ "default", "opaque", "blend", "mask", "emissive" ] })" );
+					( (uf::gui::Dropdown*) widget )->choose( std::clamp( *(const int32_t*) bytes + 1, 0, 4 ), false );
+				} else {
+					widget = ::made( *row, field.kind == 2 ? R"({ "kind": "colour", "hdr": true, "alpha": false, "dock": "fill" })" : R"({ "kind": "colour", "alpha": true, "dock": "fill" })" );
+					widget->set( "value", uf::vector::encode( *(const pod::Vector4f*) bytes ) );
+					row->size.y = 0.0f; row->fit = true;
+				}
+				widget->on( "change", [ownerUid, key, &field]( uf::gui::Panel&, const uf::gui::Event& e ) { ::materialChanged( ownerUid, key, field, e.value ); } );
+			}
+			if ( apart ) {
+				auto* write = ::made( *section, R"({ "kind": "button", "text": "Write into its pack", "dock": "top", "height": 30, "margin": [ 0, 4, 0, 4 ], "tooltip": "What it is now, for every model that uses it" })" );
+				write->on( "click", [ownerUid, key]( uf::gui::Panel&, const uf::gui::Event& ) {
+					auto* owner = ::byUid( ownerUid );
+					if ( !owner || !owner->hasComponent<pod::Graph>() ) return;
+					auto& storage = uf::graph::getStorage( owner->getComponent<pod::Graph>() );
+					auto it = storage.materials.map.find( key );
+					if ( it == storage.materials.map.end() ) return;
+					const bool written = uf::graph::rewriteMaterial( key, it->second );
+					::saveStatus = written ? FMT_FORMAT( "wrote {}", key ) : FMT_FORMAT( "{} could not be written", key );
+					if ( written ) ::materialsUnsaved.erase( key );
+				} );
+			}
+			section->arrange();
+		}
+	}
+	void syncMaterials() {
+		auto* chosen = ::selection();
+		const size_t uid = chosen ? chosen->getUid() : 0;
+		if ( uid == ::materialsShown.uid && ::materialsShown.revision == ::edits.size() + ::undos.size() ) return;
+		if ( uf::gui::active() && uid == ::materialsShown.uid ) return; // (a field being changed: not made again under it)
+		::reapplyMaterials();
+		::buildMaterials( chosen ); // (with the uid it had: kept where it was scrolled to when it is the same)
+		::materialsShown = { uid, ::edits.size() + ::undos.size() };
+	}
+
+	// the Bake tab: a model's lightmaps baked (the selection's, else the scene's own, else its first) with the scene's settings (its metadata's `bake`,
+	// saved into its file as any change is): the scene loaded again with the bake asked for (uf::graph::requestBake), so it is baked as a graph that says
+	// it bakes is, as it loads; done when its lightmaps are written, then loaded again to use them
+	// (not by a baker of its own over what is drawn now: drawing made again for a bake after the load faults the GPU)
+	struct { bool waiting = false; size_t layers = 0; uf::stl::string dir, result; size_t started = 0; bool reload = false; } baking;
+	ext::json::Value bakeSettings() {
+		ext::json::Value settings = ::parsed( R"({ "resolution": 512, "frames": 16, "lights": 16 })" ); // (a frame of a bake is slow: each texel lit by each light, its shadows traced)
+		auto& scene = uf::scene::getCurrentScene();
+		if ( !scene.hasComponent<uf::Serializer>() ) return settings;
+		const ext::json::Value& metadata = scene.getComponent<uf::Serializer>();
+		if ( metadata.contains( "bake" ) && ext::json::isObject( metadata["bake"] ) ) ext::json::forEach( metadata["bake"], [&]( const uf::stl::string& key, const ext::json::Value& value ) { settings[key] = value; } );
+		return settings;
+	}
+	void setBake( const uf::stl::string& key, const ext::json::Value& value ) {
+		auto settings = ::bakeSettings();
+		settings[key] = value;
+		::set( uf::scene::getCurrentScene(), { "metadata", "bake" }, settings );
+	}
+	uf::Object* bakeTarget() {
+		uf::stl::vector<uf::stl::string> keys;
+		if ( auto* chosen = ::selection() ) if ( auto* owner = ::materialsOf( *chosen, keys ) ) return owner;
+		auto& scene = uf::scene::getCurrentScene();
+		if ( scene.hasComponent<pod::Graph>() ) return &scene;
+		uf::Object* first = NULL;
+		scene.process( [&]( uf::Entity* e ) { if ( !first && e->hasComponent<pod::Graph>() ) first = &e->as<uf::Object>(); } );
+		return first;
+	}
+	uf::stl::string bake() {
+		if ( !uf::renderer::caps().bake ) return "this renderer can't bake (Vulkan can)";
+		auto* owner = ::bakeTarget();
+		if ( !owner ) return "nothing to bake: no model in the scene";
+		auto& graph = owner->getComponent<pod::Graph>();
+		if ( !uf::vfs::isPhysical( graph.name ) ) return FMT_FORMAT( "{}: not baked, nothing can be written beside it (it is in an archive or a pack)", graph.name );
+		const size_t layers = graph.metadata.contains( "baking" ) && graph.metadata["baking"].contains( "layers" ) ? graph.metadata["baking"]["layers"].as<size_t>( 0 ) : 0;
+		if ( !layers ) return FMT_FORMAT( "{}: not baked, it has no lightmap's UVs (its exporter.unwrap)", graph.name );
+		const auto settings = ::bakeSettings();
+		ext::json::Value b;
+		b["resolution"] = settings["resolution"];
+		b["frames"] = settings["frames"];
+		b["shadows"] = settings["lights"];
+		b["layers"] = layers;
+		b["output"] = "./lightmap.%i.png";
+		b["trigger"]["mode"] = "rendered";
+		b["trigger"]["quits"] = false;
+		uf::graph::requestBake( graph.name, b );
+		::baking.waiting = true;
+		::baking.layers = layers;
+		::baking.dir = uf::io::directory( graph.name );
+		::baking.started = (size_t) std::time( nullptr );
+		::baking.reload = false;
+		ext::json::Value payload;
+		payload["scene"] = ::sceneName();
+		uf::hooks.call( "game:Scene.Load", payload );
+		return FMT_FORMAT( "baking {} lightmaps of {} into {} (the scene loaded again for it)...", layers, owner->getName(), uf::io::directory( graph.name ) );
+	}
+	void syncBake() {
+		const auto settings = ::bakeSettings();
+		const auto show = []( const char* name, const ext::json::Value& value ) { if ( auto* p = ::widget<uf::gui::Number>( name ) ) if ( !p->held && !p->typing() ) p->set( "value", value ); };
+		show( "bake.resolution", settings["resolution"] );
+		show( "bake.frames", settings["frames"] );
+		show( "bake.lights", settings["lights"] );
+		if ( ::baking.waiting ) {
+			// (the files' times as they are: uf::io::mtime remembers the last it was asked)
+			bool written = true;
+			for ( size_t i = 0; i < ::baking.layers && written; ++i ) written = uf::vfs::mtime( uf::io::resolveURI( FMT_FORMAT( "{}/lightmap.{}.png", ::baking.dir, i ) ) ) >= ::baking.started;
+			if ( written ) {
+				::baking.result = FMT_FORMAT( "baked {} lightmaps into {}: load the scene again to use them", ::baking.layers, ::baking.dir );
+				::baking.reload = true;
+				::baking.waiting = false;
+			}
+		}
+		const bool busy = ::baking.waiting;
+		if ( auto* p = ::widget<uf::gui::Label>( "bake.target" ) ) {
+			auto* owner = ::bakeTarget();
+			p->text = owner ? FMT_FORMAT( "Bakes {} ({})", owner->getName(), owner->getComponent<pod::Graph>().name ) : uf::stl::string( "Nothing in the scene to bake" );
+		}
+		if ( auto* p = ::widget<uf::gui::Label>( "bake.result" ) ) p->text = ::baking.result;
+		if ( auto* p = ::widget( "bake.go" ) ) p->enabled = !busy;
+		if ( auto* p = ::widget( "bake.reload" ) ) p->visible = ::baking.reload;
+	}
+
+	// the Assets tab: what is mounted (data/, addons, packs) to add at the pivot as the bar's Add does: prefabs (entities/, imported), models (models/: glTF,
+	// packs, loose exports, each as a model), the games' models (as the spawn menu's: held, a box fitted to it of its own mass)
+	struct { int kind = -1; uf::stl::string filter; uf::stl::vector<uf::stl::string> all; } assets;
+	void listAssets( int kind ) {
+		auto& all = ::assets.all;
+		all.clear();
+		if ( kind == 0 ) {
+			for ( const auto& file : uf::vfs::list( "ent://", ".json", true ) ) if ( !file.starts_with( "gui/" ) && !file.starts_with( "test/" ) ) all.emplace_back( "/" + file );
+		} else if ( kind == 1 ) {
+			for ( const auto& file : uf::vfs::list( "mdl://", "", true ) ) {
+				const auto extension = uf::string::lowercase( uf::io::extension( file, -1 ) );
+				if ( extension == "glb" || extension == "gltf" || extension == "pack" || file.ends_with( "/graph.json" ) ) all.emplace_back( "mdl://" + file );
+			}
+		} else if ( kind == 2 ) {
+			for ( const auto& file : uf::vfs::list( "valve://models/", "mdl", true ) ) all.emplace_back( "valve://" + file );
+		}
+		std::sort( all.begin(), all.end() );
+		all.erase( std::unique( all.begin(), all.end() ), all.end() );
+	}
+	uf::stl::string addAsset( const uf::stl::string& uri ) {
+		ext::json::Value item;
+		if ( ::assets.kind == 0 ) { item["file"] = uri; return ::addTemplate( item ); }
+		auto stem = uf::io::basename( uri.ends_with( "/graph.json" ) ? uf::io::directory( uri ) : uri );
+		auto& definition = item["definition"];
+		definition["type"] = "Object";
+		definition["name"] = stem;
+		definition["import"] = "/model.json";
+		definition["assets"].emplace_back( uri );
+		auto& graph = definition["metadata"]["graph"];
+		graph["exporter"]["enabled"] = false;
+		graph["exporter"]["unwrap"] = false;
+		graph["exporter"]["optimize"] = false;
+		graph["baking"]["enabled"] = false;
+		if ( ::assets.kind == 2 ) {
+			graph["key"] = uri;
+			definition["metadata"]["holdable"] = true;
+			auto& physics = definition["metadata"]["physics"];
+			physics["type"] = "bounding box";
+			physics["mass"] = 25;
+			physics["model mass"] = true;
+		}
+		item["name"] = stem;
+		return ::addTemplate( item );
+	}
+	void syncAssets() {
+		auto* list = ::widget<uf::gui::List>( "assets.list" );
+		auto* kindOf = ::widget<uf::gui::Dropdown>( "assets.kind" );
+		auto* filter = ::widget<uf::gui::Entry>( "assets.filter" );
+		auto* page = ::widget( "assetsPage" );
+		if ( !list || !kindOf || !filter || !page || !page->visible ) return; // (made when it is seen: the games' models are thousands)
+		if ( kindOf->chosen < 0 ) kindOf->choose( 0, false );
+		const int kind = kindOf->chosen;
+		if ( kind == ::assets.kind && filter->text == ::assets.filter ) return;
+		if ( kind != ::assets.kind ) ::listAssets( kind );
+		::assets.kind = kind;
+		::assets.filter = filter->text;
+		const auto needle = uf::string::lowercase( filter->text );
+		ext::json::Value items = ext::json::array();
+		size_t count = 0;
+		for ( const auto& uri : ::assets.all ) {
+			if ( !needle.empty() && uf::string::lowercase( uri ).find( needle ) == uf::stl::string::npos ) continue;
+			if ( ++count > 1000 ) break; // (enough to choose from: the filter finds the rest)
+			ext::json::Value row; row["text"] = uri.substr( uri.find( "://" ) == uf::stl::string::npos ? 0 : uri.find( "://" ) + 3 ); row["value"] = uri;
+			items.emplace_back( row );
+		}
+		list->set( "items", items );
+	}
+
 	// the Export tab: the scene's exporter settings (its metadata's `exporter`, saved into its file as any change is), every model it loads exported with them
 	const char* EXPORT_MATERIALS[] = { "inside", "apart" };
 	const char* EXPORT_TARGETS[] = { "both", "pc", "dreamcast" };
@@ -1685,6 +2065,18 @@ namespace {
 		if ( auto* p = ::widget( "export.target" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { const int i = e.value.as<int>( 0 ); if ( 0 <= i && i < 3 ) { ext::json::Value v; v = uf::stl::string( ::EXPORT_TARGETS[i] ); ::setExport( "target", v ); } } );
 		if ( auto* p = ::widget( "export.root" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { ::setExport( "materials root", e.value ); } );
 		on( "export.go", []{ ::exportPending = true; } );
+		for ( const char* name : { "bake.resolution", "bake.frames", "bake.lights" } ) if ( auto* p = ::widget( name ) ) p->on( "change", [name]( uf::gui::Panel&, const uf::gui::Event& e ) { ::setBake( uf::stl::string( name ).substr( 5 ), e.value ); } );
+		on( "bake.go", []{ ::baking.result = ::bake(); } );
+		const auto addChosen = []{ if ( auto* list = ::widget( "assets.list" ) ) { const auto uri = list->get( "value" ).as<uf::stl::string>( "" ); if ( !uri.empty() ) ::saveStatus = ::addAsset( uri ); } };
+		on( "assets.add", addChosen );
+		if ( auto* p = ::widget( "assets.list" ) ) p->on( "use", [addChosen]( uf::gui::Panel&, const uf::gui::Event& ) { addChosen(); } );
+		on( "bake.reload", []{
+			ext::json::Value payload;
+			payload["scene"] = ::sceneName();
+			::baking.reload = false;
+			::baking.result.clear();
+			uf::hooks.call( "game:Scene.Load", payload );
+		} );
 	}
 	void syncGui() {
 		if ( !::gui ) ::buildGui();
@@ -1692,6 +2084,9 @@ namespace {
 		::syncOutline();
 		::syncInspector();
 		::syncExport();
+		::syncMaterials();
+		::syncBake();
+		::syncAssets();
 	}
 
 	uf::stl::string status() {
@@ -1752,6 +2147,8 @@ void uf::editor::open( bool on ) {
 
 void uf::editor::initialize() {
 	::lookOf( uf::config["engine"]["editor"]["selection"].as<uf::stl::string>( ::nameOf( ::look ) ) );
+	// a scene loaded while it is paused would not be: what it loads runs on the clock it pauses (its assets are hooks queued in time)
+	uf::hooks.addHook( "game:Scene.Load", []( ext::json::Value& ){ if ( uf::editor::editing() ) { uf::physics::time::paused = false; uf::physics::time::steps = 0; } } );
 	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const uf::stl::string verb = arguments.empty() ? "" : arguments[0];
 		if ( verb == "on" || verb == "off" || verb == "toggle" ) uf::editor::open( verb == "toggle" ? !uf::editor::editing() : verb == "on" );

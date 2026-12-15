@@ -287,6 +287,11 @@ namespace uf {
 	//	void UF_API process( uf::Object& entity );
 		// a node's drawable (pod::Drawable): the renderer's, made of its mesh (registered once per key) and its draws (their device addresses are written into them)
 		void UF_API initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>&, const uf::stl::string& key );
+		// what draws a graph made again, its states read from its metadata again (`renderer`, `shaders`, `baking`): each of the scene's drawables of it; how many
+		size_t UF_API redraw( pod::Graph& graph );
+		// a bake asked for (the editor's Bake, which loads the scene again): the graph of that name is baked as it is processed next, as one that says
+		// it bakes is (`settings` over its `baking`), its lightmaps of before not read
+		void UF_API requestBake( const uf::stl::string& name, const ext::json::Value& settings );
 		void UF_API process( pod::Graph& graph );
 		void UF_API process( pod::Graph& graph, int32_t, uf::Object& parent );
 		void UF_API reload( pod::Graph& );
@@ -350,6 +355,8 @@ namespace uf {
 		// an image as the Dreamcast reads it (64 px ARGB4444; a lightmap's 128 px RGB565, RGBE tone-mapped); false: no converter in this build
 		bool UF_API dtexOf( const uf::Image& image, const uf::stl::string& name, uf::stl::vector<uint8_t>& out, uf::stl::string& format );
 		uf::stl::string UF_API dtexFormatOf( const uf::Image& image, const uf::stl::string& name ); // (which of those it is)
+		// a material pack's material.bin written again (its images kept): what the material is now, its texture indices only saying which slots it has
+		bool UF_API rewriteMaterial( const uf::stl::string& path, const pod::Material& material );
 
 		// what an entity's graphs are read from: its assets that are graphs (from its file's folder), not a pack or a graph's cache
 		uf::stl::vector<uf::stl::string> UF_API sourcesOf( uf::Object& entity );

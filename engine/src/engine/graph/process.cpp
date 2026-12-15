@@ -32,6 +32,24 @@
 
 using namespace graphdetail;
 
+size_t uf::graph::redraw( pod::Graph& graph ) {
+	uf::stl::vector<uf::Object*> drawers;
+	auto& scene = uf::scene::getCurrentScene();
+	const auto drawsIt = [&]( uf::Entity* e ) {
+		if ( !e->hasComponent<pod::Drawable>() ) return;
+		const auto& drawable = e->getComponent<pod::Drawable>();
+		if ( drawable.graph == &graph && drawable.source && drawable.draws && drawable.id ) drawers.emplace_back( &e->as<uf::Object>() );
+	};
+	drawsIt( &scene );
+	scene.process( drawsIt );
+	for ( auto* entity : drawers ) {
+		auto& drawable = entity->getComponent<pod::Drawable>();
+		const uf::stl::string key = drawable.key; // (a copy: it is written over as it is made)
+		uf::graph::initializeGraphics( graph, *entity, *drawable.source, *drawable.draws, key );
+	}
+	return drawers.size();
+}
+
 void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives, const uf::stl::string& key ) {
 	auto& storage = uf::graph::getStorage( graph );
 	auto& graphMetadataJson = graph.metadata;
@@ -105,15 +123,39 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 	auto& meshId = graphdetail::layoutOf( storage ).meshIds[key];
 	if ( !meshId ) meshId = uf::renderer::registerMesh( mesh );
 	auto& drawable = entity.getComponent<pod::Drawable>();
+	const bool remade = drawable.id != 0;
 	uf::renderer::removeDrawable( drawable.id ); // (one made before, for a mesh given up)
 	drawable.mesh = meshId;
 	drawable.id = uf::renderer::addDrawable( storage.scene, meshId, state, &primitives );
 	drawable.graph = &graph; drawable.source = &mesh; drawable.draws = &primitives; drawable.key = key; drawable.lost = false;
-	storage.stale = true;
+	// one made again: its draws' rows are laid out again, with where its buffers are now (the ones of before are freed a few frames on)
+	if ( remade ) uf::graph::touch( storage, key );
+	else storage.stale = true;
+}
+
+namespace {
+	std::mutex bakeRequestsMutex;
+	uf::stl::unordered_map<uf::stl::string, ext::json::Value> bakeRequests;
+}
+void uf::graph::requestBake( const uf::stl::string& name, const ext::json::Value& settings ) {
+	std::lock_guard<std::mutex> lock( ::bakeRequestsMutex );
+	::bakeRequests[name] = settings;
 }
 
 void uf::graph::process( pod::Graph& graph ) {
 	UF_DEBUG_TIMER_MULTITRACE_START("Processing {}", graph.name);
+	// a bake asked for: baked as it is processed (its drawing made for it), its lightmaps of before not read
+	{
+		std::lock_guard<std::mutex> lock( ::bakeRequestsMutex );
+		if ( auto it = ::bakeRequests.find( graph.name ); it != ::bakeRequests.end() ) {
+			auto& baking = graph.metadata["baking"];
+			ext::json::forEach( it->second, [&]( const uf::stl::string& key, const ext::json::Value& value ) { baking[key] = value; } );
+			baking["enabled"] = true;
+			baking["force"] = true;
+			graph.metadata["lights"]["lightmap"] = false;
+			::bakeRequests.erase( it );
+		}
+	}
 
 	// root entity should already be bound, but just in case
 	if ( !graph.root.entity ) {
@@ -228,7 +270,7 @@ void uf::graph::process( pod::Graph& graph ) {
 			}
 		}
 
-		if ( graphMetadataJson["lights"]["lightmap"].is<bool>() && !graphMetadataJson["lights"]["lightmap"].as<bool>() ) {
+		if ( graphMetadataJson["lights"]["lightmap"].is<bool>() && !graphMetadataJson["lights"]["lightmap"].as<bool>() && !graphMetadataJson["baking"]["force"].as<bool>( false ) ) {
 			graphMetadataJson["baking"]["enabled"] = false;
 		}
 		if ( !sceneMetadataJson["light"]["lightmaps"].as<bool>(true) ) {
@@ -920,6 +962,11 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 
 	// import metadata
 	metadataJson.import( node.metadata );
+	// what its tag says of its metadata (the editor's changes to a node), over what it was made with
+	if ( ext::json::isObject( tag ) && ext::json::isObject( tag["metadata"] ) ) {
+		uf::Serializer over; over = tag["metadata"];
+		metadataJson.merge( over, false ); // (false: what is merged in wins)
+	}
 
 	// create as light
 	{

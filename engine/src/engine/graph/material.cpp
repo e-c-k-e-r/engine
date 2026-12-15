@@ -64,6 +64,22 @@ bool uf::graph::readMaterial( const uf::stl::string& path, pod::Material& materi
 	return true;
 }
 
+bool uf::graph::rewriteMaterial( const uf::stl::string& path, const pod::Material& material ) {
+	uf::pack::Reader reader;
+	if ( !reader.open( path ) ) return false;
+	uf::pack::Writer writer;
+	pod::Material written = material;
+	for ( const auto& slot : ::slots ) written.*slot.index = written.*slot.index >= 0 ? 0 : -1;
+	for ( const auto& entry : reader.entries() ) {
+		if ( entry.path == "material.bin" && entry.variant.empty() ) continue;
+		uf::stl::vector<uint8_t> bytes;
+		if ( !reader.read( entry, bytes ) ) return false;
+		writer.add( entry.path, bytes, entry.format, entry.compression, entry.variant, entry.flags );
+	}
+	writer.add( "material.bin", &written, sizeof(written), uf::pack::Format::NATIVE );
+	return writer.write( path );
+}
+
 bool uf::graph::writeMaterial( const uf::stl::string& path, const pod::Material& material, const uf::stl::vector<std::pair<uf::stl::string, const uf::Image*>>& images ) {
 	uf::pack::Writer writer;
 	uf::Serializer manifest;
