@@ -1073,7 +1073,7 @@ namespace impl {
 		}
 	}
 
-	void gatherModelFaces( pod::Graph& graph, impl::BspContext& context, int m, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::stl::unordered_map<int32_t, impl::Meshlet>& skyboxMeshlets, uf::stl::unordered_map<int32_t, impl::Meshlet>& waterMeshlets ) {
+	void gatherModelFaces( pod::Graph& graph, impl::BspContext& context, int m, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::stl::unordered_map<uint64_t, impl::Meshlet>& skyboxMeshlets, uf::stl::unordered_map<int32_t, impl::Meshlet>& waterMeshlets ) {
 		const auto& model = context.models[m];
 		for ( auto i = 0; i < model.numfaces; ++i ) {
 			const auto faceID = model.firstface + i;
@@ -1119,7 +1119,7 @@ namespace impl {
 
 			// read brush
 			uint64_t mletKey = ((uint64_t)faceID << 32) | (uint32_t)materialID;
-			auto& meshlet = (isSkybox ? skyboxMeshlets[materialID] : ( isWater ? waterMeshlets[materialID] : meshlets[mletKey] ));
+			auto& meshlet = (isSkybox ? skyboxMeshlets[mletKey] : ( isWater ? waterMeshlets[materialID] : meshlets[mletKey] )); // (the skybox's by face too: lit by their lightmaps)
 			meshlet.primitive.instance.materialID = materialID;
 			meshlet.primitive.instance.lightmapID = faceID; // preserve face index for atlasing
 
@@ -1292,7 +1292,7 @@ namespace impl {
 		mesh.compile( finalPartitioned, primitives );
 	}
 
-	void compileBrushModel( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, int m, const impl::Lightmaps& faceLightmaps, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives ) {
+	void compileBrushModel( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, const uf::stl::string& lightmapKey, const impl::Lightmaps& faceLightmaps, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives ) {
 		uf::stl::unordered_set<uint32_t> uniqueFaces;
 		for ( const auto& [_, mlet] : meshlets ) {
 			if ( mlet.primitive.instance.lightmapID != -1 ) {
@@ -1312,8 +1312,6 @@ namespace impl {
 		if ( !modelAtlas.tiles.empty() ) {
 			auto imageID = graph.images.size();
 			textureID = (int32_t)graph.textures.size();
-
-			auto lightmapKey = FMT_FORMAT("lightmap.model_{}", m);
 
 			uf::atlas::generate(modelAtlas, 1);
 			auto& imageKey = graph.images.emplace_back(lightmapKey);
@@ -1366,27 +1364,15 @@ namespace impl {
 		mesh.compile( mergedMeshlets, primitives );
 	}
 
-	void compileSkybox( pod::Graph& graph, pod::Graph::Storage& storage, int m, uf::stl::unordered_map<int32_t, impl::Meshlet>& skyboxMeshlets ) {
+	// the 3D skybox's faces, lit by an atlas of their lightmaps as a brush model's are
+	void compileSkybox( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, int m, const impl::Lightmaps& faceLightmaps, uf::stl::unordered_map<uint64_t, impl::Meshlet>& skyboxMeshlets ) {
 		auto meshName = FMT_FORMAT("model_{}_skybox", m);
 		graph.meshes.emplace_back(meshName);
 		graph.primitives.emplace_back(meshName);
 
 		auto& mesh = storage.meshes[meshName];
 		auto& primitives = storage.primitives[meshName];
-
-		size_t primitiveID = 0;
-		for ( auto& [_, mlet] : skyboxMeshlets ) {
-			mlet.primitive.instance.bounds = uf::mesh::bounds( mlet.vertices );
-			mlet.primitive.instance.bounds.center = ( mlet.primitive.instance.bounds.max + mlet.primitive.instance.bounds.min ) * 0.5f;
-			mlet.primitive.instance.bounds.extent = uf::vector::abs( mlet.primitive.instance.bounds.max - mlet.primitive.instance.bounds.min ) * 0.5f;
-
-			mlet.primitive.instance.primitiveID = primitiveID++;
-			mlet.primitive.drawCommand.indices = mlet.indices.size();
-			mlet.primitive.drawCommand.vertices = mlet.vertices.size();
-			uf::mesh::tangents( mlet.vertices, mlet.indices );
-		}
-
-		mesh.compile( skyboxMeshlets, primitives );
+		impl::compileBrushModel( graph, storage, context, FMT_FORMAT( "lightmap.model_{}_skybox", m ), faceLightmaps, skyboxMeshlets, mesh, primitives );
 
 		// create a skybox node for this
 		auto nodeID = graph.nodes.size();
@@ -1496,7 +1482,7 @@ namespace impl {
 		impl::readLightLevels( graph, storage );
 		for ( auto m = 0; m < context.models.size(); ++m ) {
 			uf::stl::unordered_map<uint64_t, impl::Meshlet> meshlets;
-			uf::stl::unordered_map<int32_t, impl::Meshlet> skyboxMeshlets; // segregate skybox geometry
+			uf::stl::unordered_map<uint64_t, impl::Meshlet> skyboxMeshlets; // segregate skybox geometry
 			uf::stl::unordered_map<int32_t, impl::Meshlet> waterMeshlets; // and the world's water
 			impl::gatherModelFaces( graph, context, m, meshlets, skyboxMeshlets, waterMeshlets );
 
@@ -1511,10 +1497,10 @@ namespace impl {
 				auto& primitives = storage.primitives[meshName];
 
 				if ( m == 0 ) impl::compileWorldModel( graph, storage, context, faceLightmaps, meshlets, mesh, primitives );
-				else impl::compileBrushModel( graph, storage, context, m, faceLightmaps, meshlets, mesh, primitives );
+				else impl::compileBrushModel( graph, storage, context, FMT_FORMAT( "lightmap.model_{}", m ), faceLightmaps, meshlets, mesh, primitives );
 			}
 
-			if ( !skyboxMeshlets.empty() ) impl::compileSkybox( graph, storage, m, skyboxMeshlets );
+			if ( !skyboxMeshlets.empty() ) impl::compileSkybox( graph, storage, context, m, faceLightmaps, skyboxMeshlets );
 			if ( !waterMeshlets.empty() ) impl::compileWater( graph, storage, m, waterMeshlets );
 		}
 	}
