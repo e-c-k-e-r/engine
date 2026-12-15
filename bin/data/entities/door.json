@@ -1,5 +1,5 @@
 {
-	"assets": ["./scripts/valve/door.lua"],
+	"assets": ["lua://valve/door.lua"],
 	"behaviors": [
 		"AudioEmitterBehavior"
 	],

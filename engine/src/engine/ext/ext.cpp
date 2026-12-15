@@ -37,6 +37,8 @@
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/demo/demo.h>
 #include <uf/engine/asset/asset.h>
+#include <uf/engine/asset/pack.h>
+#include <uf/utils/io/vfs.h>
 
 #include <uf/utils/math/physics.h>
 
@@ -204,6 +206,7 @@ namespace {
 }
 
 void UF_API uf::load() {
+	uf::pack::mountAddons(); // (before anything is read: an addon's configs are over data/'s)
 	uf::settings::load();
 }
 void UF_API uf::load( ext::json::Value& json ) {
@@ -542,7 +545,9 @@ void UF_API uf::initialize() {
 		std::srand(std::time(NULL));
 	}
 	/* Open output file */ {
-		::io.filenames.output = uf::io::root+"/logs/output.txt";
+		// (a stream of its own: it is opened on disk, not through the VFS)
+		uf::vfs::mkdir( "user://logs" );
+		::io.filenames.output = uf::vfs::resolveBase( "user://logs/output.txt" );
 		::io.output.open(::io.filenames.output.c_str());
 	}
 	/* Initialize timers */ {

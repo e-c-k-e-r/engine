@@ -5,6 +5,8 @@
 #include <uf/ext/xatlas/xatlas.h>
 #include <uf/ext/texconv/texconv.h>
 #include <uf/utils/math/physics/broadphase/bvh.h>
+#include <uf/engine/asset/pack.h>
+#include <atomic>
 
 #if !UF_ENV_DREAMCAST
 namespace {
@@ -174,6 +176,19 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	uf::stl::string directory = uf::io::directory( filename ) + "/" + uf::io::basename(filename) + "/";
 	uf::stl::string target = uf::io::directory( filename ) + "/" + uf::io::basename(filename) + ".graph";
 
+	// exporter.pack: what would be written into that folder goes into <name>.pack beside it instead (its graph as msgpack, compressed by the pack)
+	// (looked up, not indexed: the graph is const, and a const index of a key that is not there asserts)
+	const bool packed = graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "pack" ) && graph.metadata["exporter"]["pack"].as<bool>( false );
+	std::shared_ptr<uf::pack::Collector> collector;
+	size_t collecting = 0;
+	if ( packed ) {
+		static std::atomic<size_t> exports = 0;
+		const auto uri = FMT_FORMAT( "export{}://", exports++ ); // (a prefix of its own: two exports at once write into their own)
+		collector = std::make_shared<uf::pack::Collector>();
+		collecting = uf::vfs::mount( uf::pack::collect( uri, collector ) ).hash;
+		directory = uri;
+	}
+
 	uf::Serializer serializer;
 	uf::Serializer metadata;
 
@@ -198,6 +213,21 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	
 	if ( settings.encoding == "auto" ) settings.encoding = ext::json::PREFERRED_ENCODING;
 	if ( settings.compression == "auto" ) settings.compression = ext::json::PREFERRED_COMPRESSION;
+	if ( packed ) {
+		settings.compression = "none"; // (the pack compresses what is not read by range)
+		settings.combined = false;
+	}
+
+	const bool materialsApart = graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "materials" ) && graph.metadata["exporter"]["materials"].as<uf::stl::string>( "inside" ) == "apart";
+	const uf::stl::string materialsRoot = graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "materials root" ) ? graph.metadata["exporter"]["materials root"].as<uf::stl::string>( "tex://" ) : uf::stl::string( "tex://" );
+	// where a material is written apart: its name as a path (a Source material's is one; a glTF model's under the model's name), a pack
+	const uf::stl::string keyPrefix = graph.metadata.contains( "key" ) && graph.metadata["key"].is<uf::stl::string>() && !graph.metadata["key"].as<uf::stl::string>().empty() ? graph.metadata["key"].as<uf::stl::string>() + ":" : uf::stl::string();
+	auto materialPathOf = [&]( const uf::stl::string& name ) {
+		uf::stl::string relative = !keyPrefix.empty() && name.starts_with( keyPrefix ) ? name.substr( keyPrefix.size() ) : name; // (a Source material's own path: shared with the others that use it)
+		for ( auto& c : relative ) if ( c == ':' || c == '\\' ) c = '/'; else if ( !( std::isalnum( (unsigned char) c ) || c == '_' || c == '-' || c == '.' || c == '/' ) ) c = '_';
+		if ( relative.find( '/' ) == uf::stl::string::npos ) relative = uf::io::basename( filename ) + "/" + relative;
+		return uf::io::normalize( materialsRoot + ( materialsRoot.ends_with( "/" ) ? "" : "/" ) + relative + ".pack" );
+	};
 
 	if ( !settings.combined ) uf::io::mkdir(directory);
 	serializer["metadata"] = graph.metadata;
@@ -208,6 +238,25 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	auto tasks = uf::thread::schedule(false);
 #endif
 	auto& storage = uf::graph::getStorage( graph );
+
+	// what of the graph's images a material written apart has: kept there only, the graph's entry for it is where it is (`<path>/<slot>.png`,
+	// under the key the material's reader gives it, `<path>#<slot>`), so it is read once whichever reads it
+	struct ImageApart { uf::stl::string key, filename, dtex, dtexFormat; };
+	uf::stl::unordered_map<size_t, ImageApart> imagesApart;
+	if ( materialsApart ) {
+		for ( const auto& name : graph.materials ) {
+			const auto path = materialPathOf( name );
+			const auto& material = storage.materials.map.at( name );
+			const std::pair<const char*, int32_t> fields[] = { { "albedo", material.indexAlbedo }, { "normal", material.indexNormal }, { "emissive", material.indexEmissive }, { "occlusion", material.indexOcclusion }, { "metallicRoughness", material.indexMetallicRoughness }, { "transmission", material.indexTransmission } };
+			for ( const auto& [ slot, index ] : fields ) {
+				if ( index < 0 || index >= (int32_t) graph.textures.size() ) continue;
+				const auto& texture = storage.textures.map.at( graph.textures[index] );
+				if ( texture.index < 0 || texture.index >= (int32_t) graph.images.size() || imagesApart.count( texture.index ) ) continue;
+				const auto& image = storage.images.map.at( graph.images[texture.index] ).data;
+				imagesApart[texture.index] = ImageApart{ path + "#" + slot, path + "/" + slot + ".png", path + "/" + slot + ".dtex.png", uf::graph::dtexFormatOf( image, slot ) };
+			}
+		}
+	}
 
 	tasks.queue([&]{
 		uf::stl::vector<pod::Material> flatMaterials;
@@ -225,6 +274,27 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 			serializer["materials"]["buffer"] = binName;
 			serializer["materials"]["count"] = flatMaterials.size();
 			serializer["materials"]["length"] = length;
+		}
+
+		// exporter.materials "apart": each material is written as an asset of its own (under `materials root`, tex:// unless said), which the graph
+		// refers to by its path (and keeps a copy of, read when that is not there); "inside" (the default): only the graph has them
+		if ( materialsApart ) {
+			auto& paths = serializer["materials"]["paths"];
+			for ( size_t i = 0; i < graph.materials.size(); ++i ) {
+				const auto path = materialPathOf( graph.materials[i] );
+				const auto& material = storage.materials.map.at( graph.materials[i] );
+				uf::stl::vector<std::pair<uf::stl::string, const uf::Image*>> images;
+				const std::pair<const char*, int32_t> fields[] = { { "albedo", material.indexAlbedo }, { "normal", material.indexNormal }, { "emissive", material.indexEmissive }, { "occlusion", material.indexOcclusion }, { "metallicRoughness", material.indexMetallicRoughness }, { "transmission", material.indexTransmission } };
+				for ( const auto& [ slot, index ] : fields ) {
+					if ( index < 0 || index >= (int32_t) graph.textures.size() ) continue;
+					const auto& texture = storage.textures.map.at( graph.textures[index] );
+					if ( texture.index < 0 || texture.index >= (int32_t) graph.images.size() ) continue;
+					images.emplace_back( slot, &storage.images.map.at( graph.images[texture.index] ).data );
+				}
+				const bool written = uf::graph::writeMaterial( path, material, images );
+				if ( !written ) UF_MSG_ERROR( "material {} could not be written to {}", graph.materials[i], path );
+				paths.emplace_back( written ? path : uf::stl::string() );
+			}
 		}
 	});
 
@@ -460,6 +530,20 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 			uf::Serializer json;
 			json["name"] = name;
 			json["format"] = image.getFormat();
+			json["layers"] = image.layers;
+
+			if ( auto apart = imagesApart.find( i ); apart != imagesApart.end() ) {
+				json["key"] = apart->second.key;
+				json["filename"] = apart->second.filename;
+			#if UF_USE_DC_TEXCONV
+				json["dtex"]["filename"] = apart->second.dtex;
+				json["dtex"]["offset"] = 0;
+				json["dtex"]["length"] = 0; // (all of it)
+				json["dtex"]["format"] = apart->second.dtexFormat;
+			#endif
+				serializer["images"].emplace_back( json );
+				continue;
+			}
 
 			if ( !settings.combined ) {
 				uf::stl::string f = FMT_FORMAT("image.{}.png", i );
@@ -480,46 +564,9 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 			json["layers"] = image.layers;
 
 		#if UF_USE_DC_TEXCONV
-			auto img = uf::Image(image);
-			pod::Vector2ui size = { 64, 64 };
-			uf::stl::string filter = "linear"; // "nearest"
-			uf::stl::string dtexFormat = "ARGB4444";
-			if ( name.starts_with("lightmap") || img.getFormat() == uf::renderer::enums::Format::R8G8B8A8_RGBE ) {
-				size = { 128, 128 };
-				filter = "linear";
-				dtexFormat = "RGB565";
-				auto* pixels = (pod::Vector4ub*) img.getPixels().data();
-				auto& s = img.getDimensions();
-				for ( auto p = 0; p < s.x * s.y; ++p ) {
-					auto& pixel = pixels[p];
-					if ( pixel.w == 0 ) {
-						pixel = {0,0,0,255};
-						continue;
-					}
-
-					// decode
-					float exp = (float) pixel.w - 128.0f;
-					float mult = std::exp2(exp);
-
-					const float gamma = 1.0f / 2.2f;
-					auto linear = pod::Vector3f{ pixel.x, pixel.y, pixel.z } * mult / 255.0f;
-					// tone-map
-					FOR_EACH( 3, {
-						linear[i] = linear[i] / ( 1 + linear[i] );
-					});
-					// gamma correct
-					linear = uf::vector::pow( uf::vector::clamp( linear, 0.0f, 1.0f ), gamma );
-					// 0-1 => 0-255
-					linear *= 255.0f;
-					pixel = { (uint8_t)(linear.x), (uint8_t)(linear.y), (uint8_t)(linear.z), 255 };
-				}
-			}
-			size = uf::vector::clamp( size, pod::Vector2ui{ 4, 4 }, img.getDimensions() );
-
-			img = img.scale( size, filter );
 			uf::stl::vector<uint8_t> dtexBytes;
-			auto dtex = ext::texconv::convert( img, dtexFormat );
-			ext::texconv::save( dtex, dtexBytes );
+			uf::stl::string dtexFormat;
+			uf::graph::dtexOf( image, name, dtexBytes, dtexFormat );
 
 			size_t dtexOffset = dtexBuffer.size();
 			size_t dtexLength = dtexBytes.size();
@@ -554,7 +601,24 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	uf::thread::execute( tasks );
 
 	if ( !settings.combined ) target = directory + "/graph.json";
-	serializer.writeToFile( target );
+	if ( packed ) {
+		ext::json::EncodingSettings binary;
+		binary.encoding = "msgpack";
+		serializer.writeToFile( target, binary );
+	} else serializer.writeToFile( target );
+
+	if ( packed ) {
+		uf::Serializer manifest;
+		manifest["name"] = uf::io::basename( filename );
+		manifest["root"] = "graph.json";
+		const uf::stl::string text = manifest.serialize();
+		collector->writer.put( "pack.json", text.data(), text.size(), uf::pack::Format::JSON );
+		uf::vfs::unmount( collecting );
+
+		const auto file = uf::io::normalize( uf::io::directory( filename ) + "/" + uf::io::basename( filename ) + ".pack" );
+		if ( !collector->writer.write( file ) ) UF_MSG_ERROR( "{} could not be written", file );
+		target = file + "/graph.json";
+	}
 	UF_MSG_DEBUG_IN(Graph, "Saved graph to {}", target);
 
 /*

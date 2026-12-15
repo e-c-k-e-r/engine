@@ -250,7 +250,7 @@ TEST(GuiWidgets_ADropdownChoosesFromItsPopup, {
 
 // a skin's part from an image is cut in nine: its corners as they are, its edges and middle stretched (edges wider than the box made narrower)
 TEST(GuiSkin_AnImagePartIsCutInNine, {
-	const auto s = uf::gui::parseSkin( ::parsed( R"({ "images": { "button": { "image": "/textures/icon.png", "uv": [ 0, 0, 64, 32 ], "border": 8, "scale": 2 } } })" ) );
+	const auto s = uf::gui::parseSkin( ::parsed( R"({ "images": { "button": { "image": "/materials/icon.png", "uv": [ 0, 0, 64, 32 ], "border": 8, "scale": 2 } } })" ) );
 	const auto* part = s.image( "button" );
 	EXPECT_TRUE( part != NULL && s.image( "window" ) == NULL );
 	EXPECT_TRUE( near( part->border, { 8, 8, 8, 8 } ) );

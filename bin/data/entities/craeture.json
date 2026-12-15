@@ -4,7 +4,7 @@
 	"ignore": false,
 	"import": "./craetureModel.json",
 	"assets": [
-	//	"./scripts/craeture.lua"
+	//	"lua://craeture.lua"
 	],
 	"behaviors": [
 		"CraetureBehavior",

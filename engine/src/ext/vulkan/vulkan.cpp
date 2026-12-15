@@ -429,9 +429,9 @@ void ext::vulkan::initialize( bool soft ) {
 		);
 	}
 	
-	if ( uf::io::exists(uf::io::root + "/textures/missing.png") ) {
+	if ( uf::io::exists("tex://missing.png") ) {
 		uf::Image image;
-		image.open(uf::io::root + "/textures/missing.png");
+		image.open("tex://missing.png");
 
 		Texture2D::empty.sampler.descriptor.filter.min = ext::vulkan::enums::Filter::NEAREST;
 		Texture2D::empty.sampler.descriptor.filter.mag = ext::vulkan::enums::Filter::NEAREST;

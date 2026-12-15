@@ -3,6 +3,7 @@
 
 #include <uf/utils/io/iostream.h>
 #include <uf/utils/io/file.h>
+#include <uf/utils/io/vfs.h>
 #include <uf/utils/time/time.h>
 #include <uf/utils/window/payloads.h>
 
@@ -38,7 +39,8 @@ namespace {
 		#endif
 
 			std::ofstream output;
-			output.open(uf::io::root+"/logs/crash.txt");
+			uf::vfs::mkdir( "user://logs" );
+			output.open(uf::vfs::resolveBase( "user://logs/crash.txt" ).c_str()); // (on disk, not through the VFS)
 			for ( const auto& str : uf::iostream.getHistory() ) output << str << "\n";
 			output.close();
 			

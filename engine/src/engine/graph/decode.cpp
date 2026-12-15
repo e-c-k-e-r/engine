@@ -82,7 +82,7 @@ namespace {
 		const uf::stl::string extension = source.extension;
 		const size_t offset = source.offset, length = source.length, format = source.format, layers = source.layers;
 
-		uf::stl::string fullPath = uf::io::directory( graph.name ) + "/" + filename;
+		uf::stl::string fullPath = filename.find( "://" ) != uf::stl::string::npos ? filename : uf::io::directory( graph.name ) + "/" + filename; // (a material's of its own: where it is)
 		auto& storage = uf::graph::getStorage(graph);
 		graph.streams.images[key] = { fullPath, offset, length };
 
@@ -378,7 +378,7 @@ static uf::StaticInitialization graphCacheImageLoader( []{
 			const auto source = ::sourceOf( value );
 			if ( ::inlined( value, source, image ) ) return;
 			uf::stl::vector<uint8_t> buffer;
-			const uf::stl::string path = uf::io::directory( payload.filename ) + "/" + source.filename;
+			const uf::stl::string path = source.filename.find( "://" ) != uf::stl::string::npos ? source.filename : uf::io::directory( payload.filename ) + "/" + source.filename;
 			const size_t length = source.length > 0 ? source.length : uf::io::size( path );
 			if ( length == 0 || !uf::io::readAsBuffer( buffer, path, source.offset, length ) ) { found = false; return; }
 			uf::image::open( image, buffer, source.extension, false );
@@ -660,7 +660,8 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 		storage.images.reserve( count );
 
 		ext::json::forEach( serializer["images"], [&]( ext::json::Value& value ){
-			auto name = key + value["name"].as<uf::stl::string>();
+			// (an image a material written apart has: under the key that material's reader gives it, shared with any graph that uses it)
+			auto name = value["key"].is<uf::stl::string>() ? value["key"].as<uf::stl::string>() : key + value["name"].as<uf::stl::string>();
 
 			//UF_DEBUG_TIMER_MULTITRACE("Reading image={}", name);
 			storage.images[name] = {
@@ -759,6 +760,52 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 
 	UF_DEBUG_TIMER_MULTITRACE("Executing tasks");
 	uf::thread::execute( tasks );
+
+	// materials that are assets of their own (materials.paths): read from there under their paths, their images and textures the graph's under
+	// `<path>#<slot>`; another graph that uses one has the same keys, so shares them; one that cannot be read keeps the copy the graph has
+	if ( serializer["materials"]["paths"].isArray() ) {
+		auto& paths = serializer["materials"]["paths"];
+		for ( size_t i = 0; i < graph.materials.size() && i < paths.size(); ++i ) {
+			const auto path = paths[i].as<uf::stl::string>( "" );
+			if ( path.empty() ) continue;
+			pod::Material material;
+			uf::stl::vector<uf::graph::MaterialSlot> slots;
+			if ( !uf::graph::readMaterial( path, material, slots ) ) {
+				UF_MSG_WARNING( "material {} is not read: {} cannot be (its copy in {} is used)", graph.materials[i], path, filename );
+				continue;
+			}
+			for ( auto& slot : slots ) {
+				const auto key = path + "#" + slot.slot;
+				auto image = std::find( graph.images.begin(), graph.images.end(), key );
+				if ( image == graph.images.end() ) {
+					ext::json::Value json;
+					json["name"] = key;
+					json["filename"] = slot.filename;
+					if ( !slot.dtex.empty() ) {
+						json["dtex"]["filename"] = slot.dtex;
+						json["dtex"]["offset"] = 0;
+						json["dtex"]["length"] = uf::io::size( slot.dtex );
+						json["dtex"]["format"] = slot.dtexFormat;
+					}
+					storage.images[key] = { .data = decodeImage( json, graph, key ) };
+					graph.images.emplace_back( key );
+					image = graph.images.end() - 1;
+				}
+				auto texture = std::find( graph.textures.begin(), graph.textures.end(), key );
+				if ( texture == graph.textures.end() ) {
+					pod::Texture made;
+					made.index = (int32_t) ( image - graph.images.begin() );
+					storage.textures[key] = made;
+					graph.textures.emplace_back( key );
+					texture = graph.textures.end() - 1;
+				}
+				material.*slot.index = (int32_t) ( texture - graph.textures.begin() );
+			}
+			storage.materials.erase( graph.materials[i] );
+			graph.materials[i] = path;
+			storage.materials[path] = material;
+		}
+	}
 	UF_DEBUG_TIMER_MULTITRACE("Processing IO");
 	uf::asset::processIO( graph.streams.queue, false, true );
 

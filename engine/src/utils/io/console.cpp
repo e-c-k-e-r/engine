@@ -694,7 +694,7 @@ namespace {
 			return FMT_FORMAT( "cleared {} watch(es)", had );
 		});
 
-		uf::console::registerCommand( "screenshot", "Saves a screenshot to [path] (default: {io root}/screenshots/{timestamp}.png); `screenshot gui [path]` is the GUI's own layer (the menus, imgui), which the scene's is not; `screenshot swapchain [path]` is what was last presented", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+		uf::console::registerCommand( "screenshot", "Saves a screenshot to [path] (default: user://screenshots/{timestamp}.png); `screenshot gui [path]` is the GUI's own layer (the menus, imgui), which the scene's is not; `screenshot swapchain [path]` is what was last presented", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
 			uf::stl::string filename = trimmed( arguments );
 			const bool guiLayer = filename == "gui" || filename.rfind( "gui ", 0 ) == 0;
 			if ( guiLayer ) filename = trimmed( filename.substr( 3 ) );
@@ -702,7 +702,7 @@ namespace {
 			if ( presented ) filename = trimmed( filename.substr( 9 ) );
 			if ( filename.empty() ) {
 				std::time_t t = std::time( nullptr );
-				filename = FMT_FORMAT( "{}/screenshots/{:%Y-%m-%d_%H-%M-%S}.png", uf::io::root, ::fmt::localtime( t ) );
+				filename = FMT_FORMAT( "user://screenshots/{:%Y-%m-%d_%H-%M-%S}.png", ::fmt::localtime( t ) );
 			}
 			auto image = uf::renderer::screenshot( presented ? uf::renderer::Capture::SWAPCHAIN : guiLayer ? uf::renderer::Capture::GUI : uf::renderer::Capture::SCENE );
 			if ( image.getPixels().empty() ) return "error: nothing capturable is being rendered";
@@ -890,7 +890,7 @@ void uf::console::initialize() {
 		if ( !ext::json::isNull( setting->values ) ) text += ", " + ext::json::encode( setting->values );
 		return text + ( setting->description.empty() ? "" : ": " + setting->description );
 	};
-	uf::console::registerCommand("set", "A setting: `set <name>` says what it is, `set <name> <value>` sets it and keeps it in configs/user.cfg (the name is its path in the settings, quoted if it has a space; `settings list` lists the menu's)", [=]( const uf::stl::string& arguments )->uf::stl::string{
+	uf::console::registerCommand("set", "A setting: `set <name>` says what it is, `set <name> <value>` sets it and keeps it in user.cfg (user/) (the name is its path in the settings, quoted if it has a space; `settings list` lists the menu's)", [=]( const uf::stl::string& arguments )->uf::stl::string{
 		uf::stl::string name; ext::json::Value value;
 		if ( !uf::settings::parse( arguments, name, value ) ) {
 			if ( name.empty() ) return "invalid invocation: set <name> [value]";

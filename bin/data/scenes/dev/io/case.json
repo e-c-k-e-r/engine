@@ -2,8 +2,8 @@
 	"type": "Object",
 	"name": "t_case",
 	"assets": [
-		"ent://scripts/valve/io.lua",
-		"ent://scripts/valve/case.lua"
+		"lua://valve/io.lua",
+		"lua://valve/case.lua"
 	],
 	"metadata": {
 		"valve": {

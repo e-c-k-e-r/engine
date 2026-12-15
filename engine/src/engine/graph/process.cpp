@@ -687,12 +687,12 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		// bind io connectivity
 		if ( ext::json::isArray( metadataValve["connections"] ) || metadataValve["targetname"].is<uf::stl::string>() ) {
 			node.metadata["connections"] = metadataValve["connections"];
-			loadJson["assets"].emplace_back("ent://scripts/valve/io.lua");
+			loadJson["assets"].emplace_back("lua://valve/io.lua");
 		}
 
 		// bind ambient
 		if ( node.name.starts_with("ambient_") ) {
-			loadJson["assets"].emplace_back("ent://scripts/valve/ambient_generic.lua");
+			loadJson["assets"].emplace_back("lua://valve/ambient_generic.lua");
 			loadJson["behaviors"].emplace_back("AudioEmitterBehavior");
 		// bind door script
 		} else if ( ext::json::isObject( metadataValve["door"] ) ) {
@@ -723,7 +723,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		}
 		// bind button
 		else if ( node.name == "func_button" ) {
-			loadJson["assets"].emplace_back("ent://scripts/valve/button.lua");
+			loadJson["assets"].emplace_back("lua://valve/button.lua");
 			// signal to assign a physics body
 			if ( ext::json::isNull( node.metadata["physics"] ) ) {
 				node.metadata["physics"]["type"] = "bounding box";
@@ -731,7 +731,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		}
 		// bind train / moving platform
 		else if ( node.name == "func_train" || node.name == "func_track" ) {
-			loadJson["assets"].emplace_back("ent://scripts/valve/train.lua");
+			loadJson["assets"].emplace_back("lua://valve/train.lua");
 			// signal to assign a physics body
 			if ( ext::json::isNull( node.metadata["physics"] ) ) {
 				node.metadata["physics"]["type"] = "bounding box";
@@ -743,7 +743,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		}
 		// bind breakable
 		else if ( node.name == "func_breakable" || node.name.starts_with("breakable_") ) {
-			loadJson["assets"].emplace_back("ent://scripts/valve/breakable.lua");
+			loadJson["assets"].emplace_back("lua://valve/breakable.lua");
 			// signal to assign a physics body
 			if ( ext::json::isNull( node.metadata["physics"] ) ) {
 				node.metadata["physics"]["type"] = "mesh";
@@ -754,7 +754,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		else if ( node.name == "light" || node.name == "light_spot" || node.name == "light_dynamic" || ( node.name == "light_environment" && metadataValve["style"].as<int>(0) >= 32 ) ) {
 			const bool switched = metadataValve["targetname"].is<uf::stl::string>() && !metadataValve["targetname"].as<uf::stl::string>().empty();
 			if ( switched || metadataValve["style"].as<int>(0) != 0 || metadataValve["pattern"].is<uf::stl::string>() || ( metadataValve["spawnflags"].as<int>(0) & 1 ) != 0 ) {
-				loadJson["assets"].emplace_back("ent://scripts/valve/light.lua");
+				loadJson["assets"].emplace_back("lua://valve/light.lua");
 			}
 		}
 		// a ladder is a volume that is climbed, a physics medium given by the importer (ext::valve::loadBsp), it has no body
@@ -763,19 +763,19 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		// bind logic entities (pure I/O, no physics body)
 		else if ( node.name.starts_with("logic_") ) {
 			if ( node.name == "logic_timer" ) {
-				loadJson["assets"].emplace_back("ent://scripts/valve/timer.lua");
+				loadJson["assets"].emplace_back("lua://valve/timer.lua");
 			} else if ( node.name == "logic_relay" ) {
-				loadJson["assets"].emplace_back("ent://scripts/valve/relay.lua");
+				loadJson["assets"].emplace_back("lua://valve/relay.lua");
 			} else if ( node.name == "logic_counter" ) {
-				loadJson["assets"].emplace_back("ent://scripts/valve/counter.lua");
+				loadJson["assets"].emplace_back("lua://valve/counter.lua");
 			} else if ( node.name == "logic_case" ) {
-				loadJson["assets"].emplace_back("ent://scripts/valve/case.lua");
+				loadJson["assets"].emplace_back("lua://valve/case.lua");
 			} else if ( node.name == "logic_auto" ) {
-				loadJson["assets"].emplace_back("ent://scripts/valve/auto.lua");
+				loadJson["assets"].emplace_back("lua://valve/auto.lua");
 			}
 		}
 		else if ( node.name == "math_counter" ) {
-			loadJson["assets"].emplace_back("ent://scripts/valve/counter.lua");
+			loadJson["assets"].emplace_back("lua://valve/counter.lua");
 		}
 		// assume all other funcs are to have a physics body
 		else if ( node.name.starts_with("func_") ) {
@@ -789,9 +789,9 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		// check if trigger
 		if ( node.name.starts_with("trigger_") ) {
 			if ( node.name == "trigger_hurt" ) {
-				loadJson["assets"].emplace_back("ent://scripts/valve/hurt.lua");
+				loadJson["assets"].emplace_back("lua://valve/hurt.lua");
 			} else {
-				loadJson["assets"].emplace_back("ent://scripts/valve/trigger.lua");
+				loadJson["assets"].emplace_back("lua://valve/trigger.lua");
 			}
 			// signal to assign a physics body
 			if ( ext::json::isNull( node.metadata["physics"] ) ) {
@@ -806,7 +806,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 					auto& materialName = storage.materials.keys[materialID];
 					// attach trigger script + physics body
 					if ( materialName == "tools/toolstrigger" ) {
-						loadJson["assets"].emplace_back("ent://scripts/valve/trigger.lua");
+						loadJson["assets"].emplace_back("lua://valve/trigger.lua");
 						// signal to assign a physics body
 						if ( ext::json::isNull( node.metadata["physics"] ) ) {
 							node.metadata["physics"]["type"] = "bounding box";
@@ -844,47 +844,47 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		// bind schema DB
 		if ( ext::json::isArray( metadataDark["schema_db"] ) ) {
 			UF_MSG_DEBUG_IN(Graph, "Binding schema DB: {}", node.name);
-			loadJson["assets"].emplace_back("ent://scripts/dark/schema_db.lua");
+			loadJson["assets"].emplace_back("lua://dark/schema_db.lua");
 		}
 
 		// bind io connectivity
 		if ( ext::json::isArray( metadataDark["connections"] ) || metadataDark["id"].is<int>() ) {
 			node.metadata["connections"] = metadataDark["connections"];
-			loadJson["assets"].emplace_back("ent://scripts/dark/io.lua");
-			loadJson["assets"].emplace_back("ent://scripts/dark/osm.lua");
+			loadJson["assets"].emplace_back("lua://dark/io.lua");
+			loadJson["assets"].emplace_back("lua://dark/osm.lua");
 		}
 
 		// bind door
 		if ( ext::json::isObject( metadataDark["door"] ) ) {
-			loadJson["assets"].emplace_back("ent://scripts/dark/door.lua");
+			loadJson["assets"].emplace_back("lua://dark/door.lua");
 			emitsAudio = true;
 		}
 
 		if ( isElevator ) {
-			loadJson["assets"].emplace_back("ent://scripts/dark/elevator.lua");
+			loadJson["assets"].emplace_back("lua://dark/elevator.lua");
 			emitsAudio = true;
 		}
 
 		// bind songs
 		if ( ext::json::isObject( metadataDark["songs"] ) ) {
-			loadJson["assets"].emplace_back("ent://scripts/dark/music.lua");
+			loadJson["assets"].emplace_back("lua://dark/music.lua");
 			emitsAudio = true;
 		}
 
 		// bind trap
 		if ( isTrap ) {
-			loadJson["assets"].emplace_back("ent://scripts/dark/trap.lua");
+			loadJson["assets"].emplace_back("lua://dark/trap.lua");
 			emitsAudio = true;
 		// bind ambient
 		} else if ( ext::json::isObject( metadataDark["sound"] ) ) {
-			loadJson["assets"].emplace_back("ent://scripts/dark/ambient.lua");
+			loadJson["assets"].emplace_back("lua://dark/ambient.lua");
 			emitsAudio = true;
 		}
 
 		// bind trigger
 		auto& physMeta = node.metadata["physics"];
 		if ( ext::json::isObject( physMeta ) && physMeta["category"].as<uf::stl::string>("") == "trigger" ) {
-			loadJson["assets"].emplace_back("ent://scripts/dark/trigger.lua");
+			loadJson["assets"].emplace_back("lua://dark/trigger.lua");
 		}
 
 		if ( emitsAudio ) loadJson["behaviors"].emplace_back("AudioEmitterBehavior");

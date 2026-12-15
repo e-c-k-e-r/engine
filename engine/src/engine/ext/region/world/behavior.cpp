@@ -342,7 +342,7 @@ namespace {
 	uf::stl::string savePathOf( const pod::Graph& graph ) {
 		uf::stl::string name = graph.name;
 		for ( auto& c : name ) if ( !( ( c >= 'a' && c <= 'z' ) || ( c >= 'A' && c <= 'Z' ) || ( c >= '0' && c <= '9' ) || c == '.' || c == '-' ) ) c = '_';
-		return "./saves/" + name + ".records";
+		return "user://saves/" + name + ".records";
 	}
 
 	struct EntityProvider : uf::region::Provider {

@@ -2,8 +2,8 @@
 	"type": "Object",
 	"name": "t_counter",
 	"assets": [
-		"ent://scripts/valve/io.lua",
-		"ent://scripts/valve/counter.lua"
+		"lua://valve/io.lua",
+		"lua://valve/counter.lua"
 	],
 	"metadata": {
 		"valve": {

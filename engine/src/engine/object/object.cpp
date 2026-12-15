@@ -7,6 +7,7 @@
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/memory/unordered_set.h>
+#include <uf/utils/memory/unordered_map.h>
 #include <mutex>
 
 /*
@@ -25,6 +26,29 @@ namespace impl {
 		uf::stl::string filename;
 		uf::stl::string root;
 	};
+
+	// a template an import chain reads: parsed once, not for each entity that imports it (read again once its file changes)
+	struct Template {
+		uf::Serializer json;
+		size_t mtime = 0;
+	};
+	uf::stl::unordered_map<uf::stl::string, Template> templates;
+	std::mutex templatesMutex;
+	void readTemplate( const uf::stl::string& filename, uf::Serializer& out ) {
+		const size_t mtime = uf::io::mtime( filename );
+		{
+			std::lock_guard<std::mutex> lock( templatesMutex );
+			auto it = templates.find( filename );
+			if ( it != templates.end() && it->second.mtime == mtime ) { out = it->second.json; return; }
+		}
+		uf::Serializer json;
+		json.readFromFile( filename );
+		{
+			std::lock_guard<std::mutex> lock( templatesMutex );
+			templates[filename] = Template{ json, mtime };
+		}
+		out = json;
+	}
 
 	void queueImports( uf::stl::vector<impl::ImportJob>& queue, ext::json::Value& node, const uf::stl::string& currentRoot ) {
 		auto add = [&]( ext::json::Value& val ) {
@@ -254,7 +278,7 @@ bool uf::Object::load( const uf::Serializer& _json ) {
 			uf::stl::string nextRoot = uf::io::directory( filename );
 
 			uf::Serializer chain;
-			chain.readFromFile( filename );
+			impl::readTemplate( filename, chain );
 
 			// ueue any nested imports found in this file
 			impl::queueImports( queue, chain, nextRoot );

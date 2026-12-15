@@ -35,7 +35,7 @@ TEST(Settings_ALineIsANameAndAValueAsJSONOrAWord, {
 TEST(Settings_ASetIsKeptAndHookedAndAResetTakesItOut, {
 	const uf::stl::string name = "tests.settings.value";
 	const auto user = uf::settings::user;
-	uf::settings::user = uf::io::root + "tmp/settings_test.cfg";
+	uf::settings::user = "user://tmp/settings_test.cfg";
 
 	ext::json::Value heard;
 	size_t hook = uf::hooks.addHook( "settings:" + name, [&]( ext::json::Value& payload ){ heard = payload; } );

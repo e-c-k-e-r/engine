@@ -31,7 +31,7 @@ namespace {
 		struct Driver {
 			uf::stl::string name;
 			uf::stl::string serial;
-			uf::stl::string manifest = "./data/openvr_manifest.json";
+			uf::stl::string manifest = "./data/configs/openvr/openvr_manifest.json"; // (its bindings beside it)
 			vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
 			uf::stl::string types[vr::k_unMaxTrackedDeviceCount];
 			vr::IVRRenderModels* renderModels;

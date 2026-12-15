@@ -256,7 +256,7 @@ namespace {
 	struct MaskFile { uint32_t words = 0, epoch = 0; uf::stl::vector<uint64_t> keys; uf::stl::vector<uint32_t> blocks; };
 	struct MaskHeader { uint32_t magic, version, words, epoch, bricks, pad; };
 	constexpr uint32_t MASK_MAGIC = 0x4B53414D;
-	uf::stl::string maskPath( const uf::stl::string& name ) { return uf::io::root + FMT_FORMAT( "/cache/gi/masks.{:016x}.lz4", hashBytes( 0xCBF29CE484222325ull, name.data(), name.size() ) ); }
+	uf::stl::string maskPath( const uf::stl::string& name ) { return FMT_FORMAT( "user://cache/gi/masks.{:016x}.lz4", hashBytes( 0xCBF29CE484222325ull, name.data(), name.size() ) ); }
 	bool readMasks( const uf::stl::string& name, MaskFile& out ) {
 	#if UF_USE_LZ4
 		if ( name.empty() ) return false;
@@ -284,7 +284,7 @@ namespace {
 		std::memcpy( bytes.data(), &header, sizeof(header) );
 		std::memcpy( bytes.data() + sizeof(header), keys.data(), keys.size() * sizeof(uint64_t) );
 		std::memcpy( bytes.data() + sizeof(header) + keys.size() * sizeof(uint64_t), masks.data() + uf::gi::GI_LIGHT_MASK_HEADER, keys.size() * block * sizeof(uint32_t) );
-		uf::io::mkdir( uf::io::root + "/cache/gi" );
+		uf::io::mkdir( "user://cache/gi" );
 		ext::lz4::compressToFile( maskPath( name ), bytes.data(), bytes.size() );
 	#endif
 	}

@@ -186,7 +186,7 @@ namespace {
 }
 uf::stl::string uf::graph::icon( const uf::stl::string& model, uint32_t size, bool* failed ) {
 	if ( failed ) *failed = false;
-	const auto file = uf::io::root + FMT_FORMAT( "/cache/icons/{:016x}.{}.png", (uint64_t) uf::algo::fnv1a<uint64_t>( model ), size );
+	const auto file = FMT_FORMAT( "user://cache/icons/{:016x}.{}.png", (uint64_t) uf::algo::fnv1a<uint64_t>( model ), size );
 	std::lock_guard<std::mutex> lock( ::iconsMutex );
 	// (one being written is not there yet: it is written where it goes, the root being a URI)
 	if ( ::making.count( file ) ) return "";
@@ -198,7 +198,7 @@ uf::stl::string uf::graph::icon( const uf::stl::string& model, uint32_t size, bo
 	uf::thread::queue( uf::thread::asyncThreadName, [model, size, file] {
 		uf::Image image;
 		bool made = uf::graph::picture( model, image, size );
-		if ( made ) { uf::io::mkdir( uf::io::root + "/cache/icons" ); made = image.save( file ); }
+		if ( made ) { uf::io::mkdir( "user://cache/icons" ); made = image.save( file ); }
 		std::lock_guard<std::mutex> lock( ::iconsMutex );
 		::making.erase( file );
 		if ( !made ) ::failed.insert( file );

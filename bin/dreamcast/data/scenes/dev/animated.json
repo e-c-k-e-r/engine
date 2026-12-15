@@ -4,7 +4,7 @@
 	"name": "Animated",
 	"import": "/model.json",
 	"assets": [
-		"/cesiumman/CesiumMan/graph.json"
+		"mdl://cesiumman/CesiumMan.pack"
 	],
 	"transform": {
 		"position": [ -3, 0, -6 ],

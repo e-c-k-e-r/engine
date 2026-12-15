@@ -36,7 +36,9 @@
 				"encode buffers": true,
 				"unwrap": "tagged",
 				"conversion": "",
-				"quit": true
+				"quit": true,
+				"pack": false, // (true: written as one file, <name>.pack beside its source, read as a folder of that name or loaded by its manifest)
+				"materials": "inside" // ("apart": each material a pack of its own under tex://, by its name, which the graph refers to)
 			},
 			"baking": {
 				"enabled": true,

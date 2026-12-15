@@ -13,7 +13,7 @@ uf::stl::string uf::settings::directory = UF_IO_ROOT "configs/";
 #if UF_ENV_DREAMCAST
 uf::stl::string uf::settings::user = ""; // (a disc: the VMU's are its own format)
 #else
-uf::stl::string uf::settings::user = UF_IO_ROOT "configs/user.cfg";
+uf::stl::string uf::settings::user = "user://user.cfg";
 #endif
 
 namespace {

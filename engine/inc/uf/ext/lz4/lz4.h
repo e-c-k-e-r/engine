@@ -20,6 +20,7 @@ namespace ext {
 		bool UF_API decompressScatter( const uf::stl::string& filename, uf::stl::vector<pod::ScatterRequest>& requests );
 		
 		size_t UF_API compressToFile( const uf::stl::string&, const void*, size_t );
+		bool UF_API compressToMemory( uf::stl::vector<uint8_t>&, const void*, size_t ); // a frame, as decompressFromMemory reads it
 		pod::Mount UF_API createZipMount( const uf::stl::string& uri, uf::stl::vector<uint8_t>& buffer, int priority = 0 );
 
 		inline uf::stl::vector<uint8_t> decompressFromFile( const uf::stl::string& filename ) {

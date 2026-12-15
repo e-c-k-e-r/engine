@@ -1,0 +1,236 @@
+// Packs (`test Pack`): what is added is read back as it was, alone and mounted as the folder it was made of
+#include <uf/engine/asset/pack.h>
+#include <uf/utils/serialize/serializer.h>
+#include <uf/utils/io/file.h>
+#include <uf/utils/tests/tests.h>
+#include <uf/engine/asset/asset.h>
+
+#include <algorithm>
+#include <cstring>
+#if !UF_ENV_DREAMCAST
+	#include <filesystem>
+#endif
+
+namespace {
+	uf::stl::vector<uint8_t> bytesOf( const char* s ) { return uf::stl::vector<uint8_t>( (const uint8_t*) s, (const uint8_t*) s + std::strlen( s ) ); }
+	uf::stl::vector<uint8_t> repeated( size_t n ) { uf::stl::vector<uint8_t> v( n ); for ( size_t i = 0; i < n; ++i ) v[i] = (uint8_t) ( i % 7 ); return v; }
+	uf::stl::vector<uint8_t> slice( const uf::stl::vector<uint8_t>& v, size_t start, size_t length ) { return uf::stl::vector<uint8_t>( v.begin() + start, v.begin() + start + length ); }
+}
+
+TEST(Pack_AnEntryIsReadBackAsItWasAddedCompressedOrNotAndEachStartsOnA32ByteBoundary, {
+	const auto plain = bytesOf( "hello" );
+	const auto big = repeated( 4096 );
+	uf::pack::Writer writer;
+	EXPECT_TRUE( writer.add( "a/plain.txt", plain ) );
+	EXPECT_TRUE( writer.add( "a/big.bin", big, uf::pack::Format::RAW, uf::pack::Compression::LZ4 ) );
+	EXPECT_TRUE( writer.add( "a/big.bin", plain, uf::pack::Format::RAW, uf::pack::Compression::NONE, "min" ) );
+	EXPECT_FALSE( writer.add( "a/plain.txt", big ) ); // (there already)
+
+	uf::pack::Reader reader;
+	EXPECT_TRUE( reader.open( writer.write() ) );
+	EXPECT_EQ( reader.entries().size(), (size_t) 3 );
+	const auto* whole = reader.find( "a/big.bin" );
+	EXPECT_TRUE( whole && whole->compression == uf::pack::Compression::LZ4 && whole->stored < big.size() );
+	const auto* min = reader.find( "a/big.bin", { "strip", "min", "" } );
+	EXPECT_TRUE( min && min->variant == "min" );
+	EXPECT_TRUE( reader.find( "a/nothing.bin" ) == NULL );
+
+	uf::stl::vector<uint8_t> out;
+	EXPECT_TRUE( whole && reader.read( *whole, out ) && out == big );
+	EXPECT_TRUE( min && reader.read( *min, out ) && out == plain );
+	EXPECT_TRUE( whole && reader.readRange( *whole, 100, 10, out ) && out == slice( big, 100, 10 ) );
+	for ( const auto& entry : reader.entries() ) EXPECT_EQ( entry.offset % uf::pack::ALIGNMENT, (uint64_t) 0 );
+})
+
+TEST(Pack_TheSameBytesAreStoredOnce, {
+	const auto big = repeated( 1000 );
+	uf::pack::Writer writer;
+	writer.add( "x.bin", big );
+	writer.add( "y.bin", big );
+	const auto bytes = writer.write();
+	EXPECT_LT( bytes.size(), big.size() * 2 );
+
+	uf::pack::Reader reader;
+	EXPECT_TRUE( reader.open( bytes.data(), bytes.size() ) );
+	const auto* x = reader.find( "x.bin" );
+	const auto* y = reader.find( "y.bin" );
+	EXPECT_TRUE( x && y && x->offset == y->offset );
+})
+
+TEST(Pack_ACutChangedOrForeignFileIsRefused, {
+	uf::pack::Writer writer;
+	writer.add( "pack.json", bytesOf( "{}" ), uf::pack::Format::JSON );
+	writer.add( "x.bin", repeated( 300 ) );
+	const auto bytes = writer.write();
+
+	uf::pack::Reader reader;
+	EXPECT_TRUE( reader.open( bytes.data(), bytes.size() ) );
+	EXPECT_EQ( reader.header().manifest, 0u );
+
+	auto changed = bytes; changed[sizeof(pod::PackHeader)] ^= 1;
+	EXPECT_FALSE( reader.open( changed.data(), changed.size() ) );
+	EXPECT_FALSE( reader.why.empty() );
+
+	auto cut = bytes; cut.resize( bytes.size() - 10 );
+	EXPECT_FALSE( reader.open( cut.data(), cut.size() ) );
+
+	auto foreign = bytes; foreign[0] = 'X';
+	EXPECT_FALSE( reader.open( foreign.data(), foreign.size() ) );
+})
+
+TEST(Pack_ALooseFilesNameSaysWhatItIsInAPack, {
+	auto name = uf::pack::nameOf( "models/x/graph.msgpack.lz4" );
+	EXPECT_TRUE( name.path == "models/x/graph.json" && name.variant.empty() && name.format == uf::pack::Format::MSGPACK && name.compression == uf::pack::Compression::LZ4 );
+	name = uf::pack::nameOf( "meshes.min.bin" );
+	EXPECT_TRUE( name.path == "meshes.bin" && name.variant == "min" && name.format == uf::pack::Format::RAW );
+	name = uf::pack::nameOf( "a.b/images.dtex.bin" );
+	EXPECT_TRUE( name.path == "a.b/images.bin" && name.variant == "dtex" );
+	name = uf::pack::nameOf( "lightmap.0.png" ); // (0 is no variant)
+	EXPECT_TRUE( name.path == "lightmap.0.png" && name.variant.empty() );
+
+	EXPECT_TRUE( uf::pack::looseOf( "meshes.bin", "min" ) == "meshes.min.bin" );
+	EXPECT_TRUE( uf::pack::looseOf( "a.b/images", "dtex" ) == "a.b/images.dtex" );
+	EXPECT_TRUE( uf::pack::looseOf( "graph.json", "" ) == "graph.json" );
+})
+
+TEST(Pack_APackLaidOutAsDataIsMountedOverItAndWhatItDoesNotHaveIsStillOnDisk, {
+	uf::pack::Writer writer;
+	writer.add( "scripts/pack_test_only.lua", bytesOf( "return 1" ) );
+	writer.add( "materials/pack_test_only.png", bytesOf( "not an image" ) );
+	auto reader = std::make_shared<uf::pack::Reader>();
+	EXPECT_TRUE( reader->open( writer.write() ) );
+	{
+		const auto mounted = uf::pack::mountRoot( reader, 300, true );
+		EXPECT_EQ( mounted.size(), uf::vfs::schemes.size() );
+		EXPECT_TRUE( uf::vfs::exists( "lua://pack_test_only.lua" ) );
+		EXPECT_TRUE( uf::vfs::exists( "tex://pack_test_only.png" ) );
+		EXPECT_TRUE( uf::vfs::exists( "data://scripts/pack_test_only.lua" ) );
+		EXPECT_FALSE( uf::vfs::isPhysical( "lua://pack_test_only.lua" ) );
+		// (what is on disk below it is still said to be: by the mount that has it)
+		EXPECT_TRUE( uf::vfs::exists( "lua://main.lua" ) );
+		EXPECT_TRUE( uf::vfs::isPhysical( "lua://main.lua" ) );
+		EXPECT_TRUE( uf::io::resolveURI( "/scripts/pack_test_only.lua" ) == "lua://pack_test_only.lua" );
+	}
+	EXPECT_FALSE( uf::vfs::exists( "lua://pack_test_only.lua" ) );
+})
+
+TEST(Pack_WhatIsWrittenUnderACollectorGoesIntoAPackAsItsFolderHadIt, {
+	auto collector = std::make_shared<uf::pack::Collector>();
+	const auto mounted = uf::vfs::mount( uf::pack::collect( "collecttest://", collector ), true );
+	uf::stl::vector<uint8_t> buffer = repeated( 100 );
+	EXPECT_EQ( uf::vfs::write( "collecttest:///models//meshes.min.bin", buffer.data(), buffer.size() ), buffer.size() );
+	const auto json = bytesOf( R"({ "a": 1 })" );
+	EXPECT_EQ( uf::vfs::write( "collecttest://graph.json", json.data(), json.size() ), json.size() );
+	EXPECT_EQ( uf::vfs::write( "collecttest://graph.json", json.data(), json.size() ), json.size() ); // (again: over it)
+
+	uf::pack::Reader reader;
+	EXPECT_TRUE( reader.open( collector->writer.write() ) );
+	EXPECT_EQ( reader.entries().size(), (size_t) 2 );
+	const auto* meshes = reader.find( "models/meshes.bin", { "min" } );
+	EXPECT_TRUE( meshes && ( meshes->flags & uf::pack::flags::RANGED ) && meshes->compression == uf::pack::Compression::NONE );
+	const auto* graph = reader.find( "graph.json" );
+	EXPECT_TRUE( graph && graph->format == uf::pack::Format::JSON );
+})
+
+#if !UF_ENV_DREAMCAST
+TEST(Pack_AMountedPackIsReadAsTheFolderItWasMadeOf, {
+	const uf::stl::string folder = "user://tmp/pack_test/";
+	const uf::stl::string file = "user://tmp/pack_test.pack";
+	const uf::stl::string disk = uf::vfs::resolveBase( folder ); // (where it is on disk, to clean up)
+	std::filesystem::remove_all( disk.c_str() );
+	EXPECT_TRUE( uf::vfs::mkdir( folder + "sub" ) );
+	const auto json = bytesOf( R"({ "name": "packed", "n": [ 1, 2, 3 ] })" );
+	uf::io::write( folder + "graph.json", json );
+	uf::io::write( folder + "meshes.bin", repeated( 300 ) );
+	uf::io::write( folder + "meshes.min.bin", repeated( 30 ) );
+	uf::io::write( folder + "sub/a.txt", bytesOf( "a" ) );
+
+	uf::pack::Writer writer;
+	EXPECT_EQ( writer.addFolder( folder ), (size_t) 4 );
+	EXPECT_TRUE( writer.write( file ) );
+	std::filesystem::remove_all( disk.c_str() );
+
+	auto reader = std::make_shared<uf::pack::Reader>();
+	EXPECT_TRUE( reader->open( file ) );
+	{
+		auto mounted = uf::vfs::mount( uf::pack::mount( "packtest://", reader ), true );
+		EXPECT_TRUE( uf::vfs::exists( "packtest://meshes.min.bin" ) );
+		EXPECT_TRUE( uf::vfs::exists( "packtest://sub" ) );
+		EXPECT_FALSE( uf::vfs::exists( "packtest://meshes.strip.bin" ) );
+
+		uf::stl::vector<uint8_t> out;
+		EXPECT_TRUE( uf::vfs::read( "packtest://meshes.min.bin", out ) && out == repeated( 30 ) );
+		EXPECT_TRUE( uf::vfs::readRange( "packtest://meshes.bin", 10, 20, out ) && out == slice( repeated( 300 ), 10, 20 ) );
+		EXPECT_EQ( uf::vfs::size( "packtest://sub/a.txt" ), (size_t) 1 );
+
+		auto listed = uf::vfs::list( "packtest://", "", true );
+		std::sort( listed.begin(), listed.end() );
+		EXPECT_TRUE( listed == uf::stl::vector<uf::stl::string>( { "graph.json", "meshes.bin", "meshes.min.bin", "sub/a.txt" } ) );
+		EXPECT_EQ( uf::vfs::list( "packtest://", ".bin", false ).size(), (size_t) 2 );
+
+		uf::Serializer read;
+		EXPECT_TRUE( read.readFromFile( "packtest://graph.json" ) );
+		EXPECT_TRUE( read["name"].as<uf::stl::string>() == "packed" && read["n"].size() == 3 );
+	}
+	EXPECT_FALSE( uf::vfs::exists( "packtest://meshes.bin" ) ); // (unmounted)
+
+	// stored as msgpack, still read as graph.json
+	uf::Serializer source;
+	source["name"] = "binary";
+	const auto encoded = source.serialize( { "msgpack" } );
+	uf::pack::Writer binary;
+	binary.add( "graph.json", encoded.data(), encoded.size(), uf::pack::Format::MSGPACK, uf::pack::Compression::LZ4 );
+	auto other = std::make_shared<uf::pack::Reader>();
+	EXPECT_TRUE( other->open( binary.write() ) );
+	{
+		auto mounted = uf::vfs::mount( uf::pack::mount( "packtest://", other, "" ), true );
+		EXPECT_TRUE( uf::vfs::format( "packtest://graph.json" ) == "msgpack" );
+		uf::Serializer read;
+		EXPECT_TRUE( read.readFromFile( "packtest://graph.json" ) );
+		EXPECT_TRUE( read["name"].as<uf::stl::string>() == "binary" );
+	}
+	std::filesystem::remove( uf::vfs::resolveBase( file ).c_str() );
+})
+TEST(Pack_AFolderLaidOutAsDataIsMountedOverIt, {
+	const uf::stl::string folder = "user://tmp/addon_test/";
+	const uf::stl::string disk = uf::vfs::resolveBase( folder );
+	std::filesystem::remove_all( disk.c_str() );
+	uf::io::write( folder + "scripts/addon_test_only.lua", bytesOf( "return 2" ) );
+	{
+		const auto mounted = uf::vfs::mountRoot( disk, 300, true );
+		uf::stl::vector<uint8_t> out;
+		EXPECT_TRUE( uf::vfs::read( "lua://addon_test_only.lua", out ) && out == bytesOf( "return 2" ) );
+		EXPECT_TRUE( uf::vfs::isPhysical( "lua://addon_test_only.lua" ) );
+		EXPECT_TRUE( uf::vfs::exists( "lua://main.lua" ) );
+	}
+	EXPECT_FALSE( uf::vfs::exists( "lua://addon_test_only.lua" ) );
+	std::filesystem::remove_all( disk.c_str() );
+})
+
+TEST(Pack_APackIsReadAsAFolderOfItsOwnNameAndLoadsAsItsManifestsRoot, {
+	const uf::stl::string file = "user://tmp/container_test.pack";
+	uf::pack::Writer writer;
+	writer.add( "graph.json", bytesOf( R"({ "name": "contained" })" ), uf::pack::Format::JSON, uf::pack::Compression::LZ4 );
+	writer.add( "meshes.bin", repeated( 300 ), uf::pack::Format::RAW, uf::pack::Compression::NONE, "", uf::pack::flags::RANGED );
+	writer.add( "pack.json", bytesOf( R"({ "root": "graph.json" })" ), uf::pack::Format::JSON );
+	EXPECT_TRUE( writer.write( file ) );
+
+	EXPECT_TRUE( uf::vfs::exists( file + "/meshes.bin" ) );
+	EXPECT_TRUE( uf::vfs::exists( file ) ); // (the file itself)
+	EXPECT_FALSE( uf::vfs::exists( file + "/nothing.bin" ) );
+	EXPECT_FALSE( uf::vfs::isPhysical( file + "/meshes.bin" ) );
+	uf::stl::vector<uint8_t> out;
+	EXPECT_TRUE( uf::vfs::readRange( file + "/meshes.bin", 10, 20, out ) && out == slice( repeated( 300 ), 10, 20 ) );
+	EXPECT_EQ( uf::vfs::list( file, ".bin" ).size(), (size_t) 1 );
+	EXPECT_EQ( uf::vfs::write( file + "/new.bin", out.data(), out.size() ), (size_t) 0 ); // (read only)
+
+	uf::Serializer read;
+	EXPECT_TRUE( read.readFromFile( file + "/graph.json" ) );
+	EXPECT_TRUE( read["name"].as<uf::stl::string>() == "contained" );
+
+	EXPECT_TRUE( uf::pack::rootOf( file ) == file + "/graph.json" );
+	EXPECT_TRUE( uf::asset::resolveToPayload( file ).filename == file + "/graph.json" );
+	std::filesystem::remove( uf::vfs::resolveBase( file ).c_str() );
+})
+
+#endif

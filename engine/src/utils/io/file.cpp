@@ -92,8 +92,16 @@ namespace {
 		if ( !fAlreadyHasScheme && !root.empty() ) {
 			if ( f.length() > 0 && f[0] == '/' ) f = f.substr(1);
 
-			// remove cringe like `tex://textures/`
+			// remove cringe like `tex://materials/`: the scheme's folder as data/ lays it out, else the folder of the first mount of it (whatever mounts over it)
+			bool laidOut = false;
+			for ( const auto& scheme : uf::vfs::schemes ) {
+				if ( root != scheme.prefix || scheme.folder.empty() ) continue;
+				if ( f.starts_with( scheme.folder + "/" ) ) f = f.substr( scheme.folder.length() + 1 );
+				laidOut = true;
+				break;
+			}
 			for ( const auto& mount : uf::vfs::mounts ) {
+				if ( laidOut ) break;
 				if ( root != mount.prefix ) continue;
 
 				uf::stl::string target = mount.path;

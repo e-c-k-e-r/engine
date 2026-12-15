@@ -2,8 +2,8 @@
 	"type": "Object",
 	"name": "t_timer",
 	"assets": [
-		"ent://scripts/valve/io.lua",
-		"ent://scripts/valve/timer.lua"
+		"lua://valve/io.lua",
+		"lua://valve/timer.lua"
 	],
 	"metadata": {
 		"valve": {

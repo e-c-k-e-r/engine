@@ -231,6 +231,15 @@ bool ext::lz4::decompressFromMemory( uf::stl::vector<uint8_t>& dst, const void* 
 	}
 	return true;
 }
+bool ext::lz4::compressToMemory( uf::stl::vector<uint8_t>& dst, const void* data, size_t size ) {
+	LZ4F_preferences_t prefs = {};
+	prefs.frameInfo.contentSize = size;
+	dst.resize( LZ4F_compressFrameBound( size, &prefs ) );
+	const size_t compressedSize = LZ4F_compressFrame( dst.data(), dst.size(), data, size, &prefs );
+	if ( LZ4F_isError( compressedSize ) ) { dst.clear(); return false; }
+	dst.resize( compressedSize );
+	return true;
+}
 #if !UF_ENV_DREAMCAST
 size_t ext::lz4::compressToFile( const uf::stl::string& filename, const void* data, size_t size ) {
 	LZ4F_preferences_t prefs = {};

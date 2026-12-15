@@ -186,7 +186,7 @@ void ext::ultralight::initialize() {
 	ulConfigSetUseGPURenderer(config, false);
 	ulEnablePlatformFontLoader();
 	ulEnablePlatformFileSystem(UL::String(uf::io::root + "/html/assets/"));
-	ulEnableDefaultLogger(UL::String(uf::io::root + "/logs/ultralight.log"));
+	ulEnableDefaultLogger(UL::String(uf::vfs::resolveBase( "user://logs/ultralight.log" )));
 
 
 	::renderer = ulCreateRenderer(config);

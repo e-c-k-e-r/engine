@@ -31,7 +31,7 @@
 
 				
 				// automatically handled
-			//	"ambient_generic": { "action": "load", "payload": { "assets": ["ent://scripts/ambient_generic.lua"], "behaviors": ["AudioEmitterBehavior"] } },
+			//	"ambient_generic": { "action": "load", "payload": { "assets": ["lua://valve/ambient_generic.lua"], "behaviors": ["AudioEmitterBehavior"] } },
 			//	"/^func_door/": { "action": "load", "payload": { "import": "/door.json" } },
 			//	"/^prop_door/": { "action": "load", "payload": { "import": "/door.json" } },
 			//	"/^prop_static/": { "action": "load", "payload": { "import": "ent://prop.json" } },

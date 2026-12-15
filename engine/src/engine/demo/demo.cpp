@@ -48,7 +48,9 @@ namespace {
 		return string.substr( first, string.find_last_not_of( " \t\r\n" ) - first + 1 );
 	}
 	// `data://` goes through the virtual file system, host paths as they are, not the file layer cache (a fresh demo isn't in it)
-	uf::stl::string demosDirectory() { return uf::io::root + "demos"; }
+	// what is recorded (and benchmarks' numbers) goes in user/; what is shipped is in data/
+	uf::stl::string demosDirectory() { return "user://demos"; }
+	uf::stl::string shippedDemosDirectory() { return uf::io::root + "demos"; }
 	bool isUri( const uf::stl::string& path ) { return path.find( "://" ) != uf::stl::string::npos; }
 	uf::stl::string parentOf( const uf::stl::string& path ) { auto slash = path.rfind( '/' ); return slash == uf::stl::string::npos ? uf::stl::string( "" ) : path.substr( 0, slash ); }
 	bool fileExists( const uf::stl::string& path ) {
@@ -339,10 +341,10 @@ bool uf::demo::fromJson( pod::Demo& demo, const ext::json::Value& source, uf::st
 bool uf::demo::load( pod::Demo& demo, const uf::stl::string& requested, uf::stl::string* error ) {
 	const uf::stl::string name = trim( requested );
 	if ( name.empty() ) return fail( error, "no demo named" );
-	const uf::stl::string candidates[] = { name, name + ".json", demosDirectory() + "/" + name, demosDirectory() + "/" + name + ".json" };
+	const uf::stl::string candidates[] = { name, name + ".json", demosDirectory() + "/" + name, demosDirectory() + "/" + name + ".json", shippedDemosDirectory() + "/" + name, shippedDemosDirectory() + "/" + name + ".json" };
 	uf::stl::string found;
 	for ( auto& candidate : candidates ) if ( fileExists( candidate ) ) { found = candidate; break; }
-	if ( found.empty() ) return fail( error, FMT_FORMAT( "no such demo: {} (looked for it as it is, and in {}/)", name, demosDirectory() ) );
+	if ( found.empty() ) return fail( error, FMT_FORMAT( "no such demo: {} (looked for it as it is, and in {}/ and {}/)", name, demosDirectory(), shippedDemosDirectory() ) );
 	uf::stl::string text;
 	if ( !readText( found, text ) ) return fail( error, "cannot read " + found );
 	if ( !validJson( text ) ) return fail( error, found + ": not valid JSON" );
@@ -747,8 +749,8 @@ uf::stl::string uf::demo::command( const uf::stl::string& arguments ) {
 	}
 	if ( verb == "list" ) {
 		uf::stl::string result;
-		for ( auto& name : uf::vfs::list( demosDirectory(), ".json" ) ) result += ( result.empty() ? "" : "\n" ) + name;
-		return result.empty() ? "no demos in " + demosDirectory() : result;
+		for ( const auto& directory : { demosDirectory(), shippedDemosDirectory() } ) for ( auto& name : uf::vfs::list( directory, ".json" ) ) result += ( result.empty() ? "" : "\n" ) + name;
+		return result.empty() ? "no demos in " + demosDirectory() + " or " + shippedDemosDirectory() : result;
 	}
 	if ( verb == "mark" ) {
 		if ( !uf::demo::recording() ) return "error: not recording";

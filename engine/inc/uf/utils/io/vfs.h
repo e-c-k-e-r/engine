@@ -41,6 +41,8 @@ namespace pod {
 
 		bool   (*readRange) (pod::Mount&, const uf::stl::string&, size_t, size_t, uf::stl::vector<uint8_t>&) = nullptr;
 		bool   (*readRanges)(pod::Mount&, const uf::stl::string&, const uf::stl::vector<pod::Range>&, uf::stl::vector<uint8_t>&) = nullptr;
+		// how a file is encoded when its name does not say ("json", "msgpack"; "": by its name)
+		uf::stl::string (*format)(pod::Mount&, const uf::stl::string&) = nullptr;
 	};
 
 }
@@ -74,10 +76,24 @@ namespace uf {
 		
 		bool UF_API readRange( const uf::stl::string& path, size_t start, size_t len, uf::stl::vector<uint8_t>& buffer );
 		bool UF_API readRanges( const uf::stl::string& path, const uf::stl::vector<pod::Range>& ranges, uf::stl::vector<uint8_t>& buffer );
+		// how the mount that has it says it is encoded (a pack's entry is by its table, whatever its name): "" by its name
+		uf::stl::string UF_API format( const uf::stl::string& path );
 		
 		pod::Mount UF_API createDiskMount( const uf::stl::string& uri, int priority = 0 );
+		// where a path is on disk, and whether it is (by the mount that has it, or, when none does yet, the first of its prefix)
 		uf::stl::string UF_API resolveBase( const uf::stl::string& path );
 		bool UF_API isPhysical( const uf::stl::string& path );
+
+		// how data/ is laid out: each scheme and the folder under a root it reads (data:// the root itself)
+		struct UF_API Scheme {
+			uf::stl::string prefix, folder;
+		};
+		extern UF_API uf::stl::vector<Scheme> schemes;
+		// what reads a path inside a container file (`scene://dev/world.pack/graph.json` from world.pack), asked before the mounts: NULL when the path
+		// is not inside one; set by what reads such files (uf::pack), the mount it gives kept for as long as the program runs
+		extern UF_API pod::Mount* (*container)( const uf::stl::string& prefix, const uf::stl::string& relative );
+		// a folder laid out as data/ is (an addon), mounted over what is below `priority`: each scheme at it, data:// 50 below
+		uf::stl::vector<uf::vfs::Mount> UF_API mountRoot( const uf::stl::string& root, int priority, bool temp = false );
 
 		struct Lock {
 			Lock();

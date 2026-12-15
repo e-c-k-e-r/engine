@@ -82,7 +82,7 @@ namespace ext {
 			} fog;
 			struct {
 				struct {
-					uf::stl::string filename = "/textures/skybox/%d.png";
+					uf::stl::string filename = "/skybox/%d.png";
 				} box;
 			} sky;
 

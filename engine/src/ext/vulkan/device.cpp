@@ -1730,7 +1730,7 @@ void ext::vulkan::Device::savePipelineCache() {
 	VK_CHECK_RESULT(result);
 	data.resize( size );
 
-	uf::io::write( uf::io::root + "/cache/vulkan/cache.bin", data );
+	uf::io::write( "user://cache/vulkan/cache.bin", data );
 	this->pipelineCacheSaved = size;
 	UF_MSG_DEBUG_IN(Render, "Saved the pipeline cache: {} MiB in {} ms", size >> 20, std::chrono::duration_cast<std::chrono::milliseconds>( std::chrono::steady_clock::now() - started ).count());
 }
@@ -1749,8 +1749,8 @@ void ext::vulkan::Device::createPipelineCache() {
 	
 	uf::stl::vector<uint8_t> buffer;
 	// read from cache on disk
-	if ( uf::io::exists( uf::io::root + "/cache/vulkan/cache.bin" ) ) {
-		uf::io::readAsBuffer( buffer, uf::io::root + "/cache/vulkan/cache.bin" );
+	if ( uf::io::exists( "user://cache/vulkan/cache.bin" ) ) {
+		uf::io::readAsBuffer( buffer, "user://cache/vulkan/cache.bin" );
 		pipelineCacheCreateInfo.initialDataSize = buffer.size();
 		pipelineCacheCreateInfo.pInitialData	= buffer.data();
 	}

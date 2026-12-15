@@ -270,7 +270,7 @@ TEST(GraphCache_AMaterialOfACacheFromBeforeTheTransmissionIsReadAsFarAsItWentAnd
 // a graph's samplers are written to its cache as what they do, not as a backend's own struct, and read back the same (`test GraphCache`)
 #if !UF_ENV_DREAMCAST
 TEST(GraphCache_SamplersAreWrittenAsWhatTheyDoAndReadBackTheSame, {
-	const uf::stl::string base = uf::io::root + "/cache/tests/graph-samplers"; // where caches go (absolute paths are given a scheme by what they hold); written over each run
+	const uf::stl::string base = "user://cache/tests/graph-samplers"; // where caches go (absolute paths are given a scheme by what they hold); written over each run
 	uf::io::mkdir( base );
 	GraphHolder written;
 	written.graph.name = base + "/model.gltf";
@@ -296,6 +296,60 @@ TEST(GraphCache_SamplersAreWrittenAsWhatTheyDoAndReadBackTheSame, {
 		const auto& to = read.storage.samplers.map.at( read.graph.samplers[i] );
 		EXPECT_TRUE( to.min == from.min && to.mag == from.mag );
 		EXPECT_TRUE( to.u == from.u && to.v == from.v && to.w == from.w );
+	}
+})
+#endif
+// a graph written with its materials apart (exporter.materials "apart") refers to each by its path, where it is a pack of its own, and is read
+// back from there: the material under its path, its albedo as an image of the graph under `<path>#albedo` (`test GraphCache`)
+#if !UF_ENV_DREAMCAST
+TEST(GraphCache_MaterialsWrittenApartAreReadFromWhereTheyAre, {
+	const uf::stl::string base = "user://cache/tests/graph-materials";
+	uf::io::mkdir( base );
+	GraphHolder written;
+	written.graph.name = base + "/model.gltf";
+	auto& exporter = written.graph.metadata["exporter"];
+	exporter["pretty"] = false; exporter["encoding"] = "json"; exporter["compression"] = "none"; exporter["quantize"] = false; exporter["precision"] = 4;
+	exporter["combined"] = false; exporter["encode buffers"] = true; exporter["unwrap"] = false; exporter["conversion"] = "";
+	exporter["materials"] = "apart"; exporter["materials root"] = base + "/materials";
+
+	uf::stl::vector<uint8_t> pixels( 4 * 4 * 4, 200 );
+	written.graph.images = { "checker" };
+	written.storage.images["checker"].data.loadFromBuffer( pixels, { 4, 4 }, 8, 4 );
+	written.graph.textures = { "checker" };
+	written.storage.textures["checker"].index = 0;
+	written.graph.materials = { "painted", "plain" };
+	auto& painted = written.storage.materials["painted"];
+	painted.colorBase = { 1, 0.5f, 0.25f, 1 }; painted.factorRoughness = 0.3f; painted.indexAlbedo = 0;
+	auto& plain = written.storage.materials["plain"];
+	plain.colorBase = { 0, 1, 0, 1 };
+	const auto path = uf::graph::save( written.graph, written.graph.name );
+
+	const uf::stl::string paintedPath = base + "/materials/model/painted.pack";
+	EXPECT_TRUE( uf::io::exists( paintedPath + "/material.bin" ) );
+	EXPECT_TRUE( uf::io::exists( paintedPath + "/albedo.png" ) );
+	EXPECT_FALSE( uf::io::exists( base + "/materials/model/plain.pack/albedo.png" ) );
+	EXPECT_FALSE( uf::io::exists( base + "/model/image.0.png" ) ); // (the image is the material's only: the graph's entry for it is where it is)
+
+	GraphHolder read;
+	uf::Serializer metadata;
+	metadata["storage"]["own"] = true;
+	uf::graph::load( read.graph, path, metadata );
+	EXPECT_EQ( read.graph.materials.size(), size_t(2) );
+	if ( read.graph.materials.size() == 2 ) {
+		EXPECT_TRUE( read.graph.materials[0] == paintedPath );
+		const auto& material = read.storage.materials.map.at( read.graph.materials[0] );
+		EXPECT_NEAR( material.factorRoughness, 0.3f, 1.0e-6f );
+		EXPECT_TRUE( 0 <= material.indexAlbedo && material.indexAlbedo < (int32_t) read.graph.textures.size() );
+		if ( 0 <= material.indexAlbedo && material.indexAlbedo < (int32_t) read.graph.textures.size() ) {
+			EXPECT_TRUE( read.graph.textures[material.indexAlbedo] == paintedPath + "#albedo" );
+			const auto& texture = read.storage.textures.map.at( read.graph.textures[material.indexAlbedo] );
+			EXPECT_TRUE( 0 <= texture.index && texture.index < (int32_t) read.graph.images.size() && read.graph.images[texture.index] == paintedPath + "#albedo" );
+		}
+		const auto& other = read.storage.materials.map.at( read.graph.materials[1] );
+		EXPECT_TRUE( other.indexAlbedo == -1 && other.colorBase.y == 1.0f );
+		EXPECT_EQ( read.storage.materials.map.count( "painted" ), size_t(0) ); // (the copy the graph had is not kept beside it)
+		EXPECT_EQ( (size_t) std::count( read.graph.images.begin(), read.graph.images.end(), paintedPath + "#albedo" ), size_t(1) ); // (read once)
+		EXPECT_EQ( read.graph.images.size(), size_t(1) );
 	}
 })
 #endif

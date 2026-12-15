@@ -1,8 +1,8 @@
-// the Dreamcast's: the world's graph as the PC exported it (no glTF there): export it with `"exporter": { "enabled": true, "unwrap": false, "optimize": false, "compression": "none" }` in the PC's, loaded once
+// the Dreamcast's: the world's graph as the PC exported it (no glTF there): export it with `"exporter": { "enabled": true, "pack": true, "unwrap": false, "optimize": false }` in the PC's, loaded once
 {
 	"import": "/model.json",
 	"assets": [
-		{ "filename": "./world/graph.json" }
+		{ "filename": "./world.pack" }
 	],
 	"metadata": {
 		"graph": {

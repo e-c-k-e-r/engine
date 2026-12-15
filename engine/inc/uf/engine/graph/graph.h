@@ -335,6 +335,21 @@ namespace uf {
 		bool UF_API unpackAmbientProbes( const uf::stl::vector<uint8_t>& blob, pod::AmbientProbes& probes, uint32_t owner = 0 );
 		// materials of a graph's cache, `count` of them in `bytes`; older caches (80 bytes) read as far as they go, rest default
 		uf::stl::vector<pod::Material> UF_API unpackMaterials( const uint8_t* data, size_t bytes, size_t count );
+
+		// a material that is an asset of its own: a pack (or a folder) laid out as one, or a bare image
+		// material.bin is the pod::Material as it is in memory (its texture indices say only which slots have an image), each slot an image beside it
+		// (albedo.png, normal.png, ...), its Dreamcast variant as `<slot>.dtex.png`, and pack.json says each one's dtex format; a bare image is a
+		// material with it as its albedo
+		struct UF_API MaterialSlot {
+			uf::stl::string slot, filename, dtex, dtexFormat;
+			int32_t pod::Material::* index = NULL; // the material's field that is this slot's texture
+		};
+		bool UF_API readMaterial( const uf::stl::string& path, pod::Material& material, uf::stl::vector<MaterialSlot>& slots );
+		// written as one (`path` a .pack), its images by slot (albedo, normal, emissive, occlusion, metallicRoughness, transmission)
+		bool UF_API writeMaterial( const uf::stl::string& path, const pod::Material& material, const uf::stl::vector<std::pair<uf::stl::string, const uf::Image*>>& images );
+		// an image as the Dreamcast reads it (64 px ARGB4444; a lightmap's 128 px RGB565, RGBE tone-mapped); false: no converter in this build
+		bool UF_API dtexOf( const uf::Image& image, const uf::stl::string& name, uf::stl::vector<uint8_t>& out, uf::stl::string& format );
+		uf::stl::string UF_API dtexFormatOf( const uf::Image& image, const uf::stl::string& name ); // (which of those it is)
 		bool UF_API followAmbient( const pod::AmbientProbes& probes, const pod::Vector3f& position, pod::Vector3f& at, bool& valid, pod::Instance::Object& object, float step = 0.5f );
 		size_t UF_API updateLightmaps( pod::Graph::Storage&, bool upload = true );
 		void UF_API override( pod::Graph& );
@@ -360,7 +375,8 @@ namespace uf {
 		void UF_API destroy( uf::Object&, bool soft = false );
 		void UF_API destroy( pod::Graph::Storage&, bool soft = false );
 		// every image that has its pixels, uploaded again as it was described (`desc`): after a restart, when the renderer's textures are gone with it (one still held is not given back); how many
-		size_t UF_API reupload( pod::Graph::Storage& );		// a restart: what the storages and the drawables of every scene hold of the renderer is forgotten (lost, before it goes), then made again with the next (gained)
+		size_t UF_API reupload( pod::Graph::Storage& );
+		// a restart: what the storages and the drawables of every scene hold of the renderer is forgotten (lost, before it goes), then made again with the next (gained)
 		size_t UF_API reading(); // what reloads asked to be read and has not arrived yet (a restart lets it arrive first)
 		void UF_API lost();
 		void UF_API gained();

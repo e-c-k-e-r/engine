@@ -277,7 +277,7 @@ namespace {
 			if ( image.getPixels().empty() ) return;
 
 			std::time_t t = std::time(nullptr);
-			const uf::stl::string filename = FMT_FORMAT("{}/screenshots/{:%Y-%m-%d_%H-%M-%S}.png", uf::io::root, ::fmt::localtime(t));
+			const uf::stl::string filename = FMT_FORMAT("user://screenshots/{:%Y-%m-%d_%H-%M-%S}.png", ::fmt::localtime(t));
 			image.save(filename);
 			UF_MSG_DEBUG_IN(Render, "Screenshot saved to {}", filename);
 		}

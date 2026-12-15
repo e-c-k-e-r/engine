@@ -58,7 +58,7 @@ ISO_IGNORE 			= $(foreach e,$(DC_STAGE_EXCLUDE),--ignore "$(subst *,,$(e))")
 DC_STAGE_CACHE 		= *.dtex *.adp
 DC_SCENES 			?= startmenu dctest dev
 DC_STAGE 			= ./bin/dreamcast/stage
-DC_STAGE_SKIP 		= ./cache ./screenshots ./tmp ./logs ./demos ./html ./shaders ./scenes ./openvr_bindings_default.json ./openvr_bindings_knuckles.json ./openvr_manifest.json
+DC_STAGE_SKIP 		= ./demos ./shaders ./scenes ./configs/openvr
 
 $(PREFIX): $(TARGET) ./bin/dreamcast/$(TARGET_NAME).cdi
 
@@ -88,7 +88,7 @@ dc-stage:
 	mkdir -p $(DC_STAGE)
 	cd ./bin/data && find . \( $(foreach d,$(DC_STAGE_SKIP),-path $(d) -o) -false \) -prune -o -type f $(foreach e,$(DC_STAGE_EXCLUDE),! -name '$(e)') -print | xargs -r -d '\n' cp --parents -t ../dreamcast/stage
 	cd ./bin/data && { find ./scenes -maxdepth 1 -type f; find $(addprefix ./scenes/,$(DC_SCENES)) -type f $(foreach e,$(DC_STAGE_EXCLUDE),! -name '$(e)'); } | xargs -r -d '\n' cp --parents -t ../dreamcast/stage
-	cd ./bin/data && find ./cache -maxdepth 1 -type f \( $(foreach e,$(DC_STAGE_CACHE),-name '$(e)' -o) -false \) | xargs -r -d '\n' cp --parents -t ../dreamcast/stage
+	cd ./bin/user && find ./cache -maxdepth 1 -type f \( $(foreach e,$(DC_STAGE_CACHE),-name '$(e)' -o) -false \) | xargs -r -d '\n' cp --parents -t ../dreamcast/stage
 	cp -r ./bin/dreamcast/data/. $(DC_STAGE)/
 
 ./bin/dreamcast/$(TARGET_NAME).$(ISO_TYPE): $(TARGET) dc-stage

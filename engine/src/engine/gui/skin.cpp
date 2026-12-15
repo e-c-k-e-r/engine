@@ -87,7 +87,7 @@ uf::gui::Skin uf::gui::parseSkin( const ext::json::Value& json, const Skin& base
 			if ( !known ) UF_MSG_WARNING( "gui: a skin has no colour `{}`", key );
 		}
 	}
-	// parts drawn from images: their files beside the skin (./), anywhere by a scheme (data://entities/...), or in textures/ (/)
+	// parts drawn from images: their files beside the skin (./), anywhere by a scheme (data://entities/...), or in materials/ (/)
 	if ( json.contains( "images" ) && json["images"].is_object() ) for ( const auto& [ name, value ] : json["images"].items() ) {
 		const auto& j = (const ext::json::Value&) value;
 		if ( !j.is_object() || !j.contains( "image" ) ) continue;

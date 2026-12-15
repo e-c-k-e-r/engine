@@ -1,3 +1,4 @@
+#include <uf/engine/asset/pack.h>
 #include <uf/engine/asset/asset.h>
 #include <functional>
 #include <iomanip>
@@ -341,6 +342,11 @@ static uf::StaticInitialization assetCoreLoaders( []{
 } );
 
 uf::asset::Payload uf::asset::resolveToPayload( const uf::stl::string& uri, const uf::stl::string& mime ) {
+	// a pack is what its manifest says loading it loads (its root: a graph, a prefab)
+	if ( uf::string::lowercase( uf::io::extension( uri, -1 ) ) == "pack" ) {
+		const auto root = uf::pack::rootOf( uri );
+		if ( !root.empty() ) return uf::asset::resolveToPayload( root, mime );
+	}
 	uf::stl::string extension = uf::string::lowercase( uf::io::extension( uri, -1 ) );
 	uf::stl::string basename = uf::string::lowercase( uf::string::replace( uf::io::filename( uri ), "/.(?:gz|lz4?)$/", "" ) );
 	uf::asset::Payload payload;

@@ -2,8 +2,8 @@
 	"import": "/light.json",
 	"name": "t_light_dark",
 	"assets": [
-		"ent://scripts/valve/io.lua",
-		"ent://scripts/valve/light.lua"
+		"lua://valve/io.lua",
+		"lua://valve/light.lua"
 	],
 	"transform": {
 		"position": [

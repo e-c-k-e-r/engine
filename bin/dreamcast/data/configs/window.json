@@ -14,7 +14,7 @@
 			"smoothing": [ 0.25, 0.25 ]
 		},
 		"mode" : "windowed", // fullscreen, borderless, windowed
-		"icon" : "./data/textures/icon.png",
+		"icon" : "./data/materials/icon.png",
 		"size" :  [ 640, 480 ],
 		"title" : "Grimgram",
 		"visible" : true

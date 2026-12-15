@@ -1,6 +1,6 @@
 {
 	"name": "Ragdoll",
-	"assets": [ "./scripts/ragdoll.lua" ],
+	"assets": [ "lua://ragdoll.lua" ],
 	"behaviors": [
 		"AudioEmitterBehavior"
 	],

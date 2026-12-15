@@ -2,8 +2,8 @@
 	"type": "Object",
 	"name": "t_sink",
 	"assets": [
-		"ent://scripts/valve/io.lua",
-		"ent://scripts/test/sink.lua"
+		"lua://valve/io.lua",
+		"lua://test/sink.lua"
 	],
 	"metadata": {
 		"valve": {
