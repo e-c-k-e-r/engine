@@ -36,6 +36,8 @@ namespace pod {
 		uf::stl::vector<int16_t> samples;
 		uint16_t sampleRate = 24000;
 		uint16_t channels = 1;
+		// where it loops, in frames (its file's: a sampler chunk's or cue point's, a vorbis comment's), kept through a conversion
+		struct { bool has = false; uint32_t start = 0, end = 0; } loop;
 	};
 }
 

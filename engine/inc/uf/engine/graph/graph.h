@@ -26,6 +26,7 @@ namespace graphdetail { struct Layout; }
 
 namespace pod {
 	struct Graph;
+	struct World;
 	// what a node entity of a graph is drawn as: the renderer's (its graphic, pipelines and sets are the backend's), made by the graph and let go with it
 	struct UF_API Drawable {
 		uf::renderer::DrawableId id = 0;
@@ -456,6 +457,10 @@ namespace uf {
 		struct Sound { uf::stl::string filename; float volume = 1.0f, pitch = 1.0f; };
 		uf::stl::string UF_API surfaceOf( pod::Graph& graph, int32_t materialID );
 		Sound UF_API soundOf( pod::Graph& graph, int32_t materialID, const uf::stl::string& event );
+		// what moving bodies of graphs sound like by the physics' last collisions: each one its material's (a mesh's by the triangle it touched) impact as it
+		// meets what it hits (hard or soft by how fast, as loud as that squared), and its scrape while it slides along it (rough or smooth by how fast, as
+		// loud), from its entity; engine.audio.collisions says how fast
+		void UF_API soundCollisions( pod::World& world );
 		pod::Primitive UF_API getPrimitive( pod::Graph& graph, size_t id );
 		pod::Instance UF_API getInstance( pod::Graph& graph, size_t id );
 	}

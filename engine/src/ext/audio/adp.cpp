@@ -25,10 +25,28 @@ namespace {
 		int32_t step = 127;
 	};
 
+	// after the data, where it loops (frames; a file without it was made before it was kept: it loops whole when it is asked to)
+	struct AdpLoop {
+		char tag[4]; // "LOOP"
+		uint32_t start;
+		uint32_t end;
+	};
+	// its loop's frames as bytes of its data (two frames a byte alone, a frame a byte as a pair)
+	inline size_t bytesOf( uint32_t frames, uint32_t channels ) { return channels == 2 ? frames : frames / 2; }
+	bool readLoop( pod::File& file, const AdpHeader& header, uint32_t& start, uint32_t& end ) {
+		AdpLoop loop;
+		bool found = file.seek( file.handle, (long) ( sizeof( AdpHeader ) + header.dataSize ), SEEK_SET ) && file.read( file.handle, &loop, sizeof( loop ) ) == sizeof( loop ) && std::strncmp( loop.tag, "LOOP", 4 ) == 0 && loop.start < loop.end && loop.end <= header.totalSamples;
+		if ( found ) { start = loop.start; end = loop.end; }
+		file.seek( file.handle, (long) sizeof( AdpHeader ), SEEK_SET );
+		return found;
+	}
+
 	struct AdpVfsContext {
 		AdpHeader header;
 		pod::File file;
 		size_t dataOffset = 0;
+		size_t position = 0; // (bytes of its data read)
+		size_t loopStart = 0, loopEnd = 0; // (bytes of its data: what is played again, from where to where)
 		AdpState state[2];
 
 		~AdpVfsContext() {
@@ -67,17 +85,21 @@ namespace {
 		pod::AudioClip* clip = source->clip;
 		AdpVfsContext* ctx = (AdpVfsContext*)source->streamState.handle;
 
+		// (what is read again, looped: its loop, or all of it; read to its data's end, not past it to its loop chunk)
+		const bool looping = source->settings.loop && ctx->loopEnd > ctx->loopStart;
+		const size_t end = looping ? ctx->loopEnd : ctx->header.dataSize;
 	#if UF_USE_AICA
 		int bytesRead = 0;
 		while ( bytesRead < req_bytes ) {
-			size_t read = ctx->file.read(ctx->file.handle, buffer + bytesRead, req_bytes - bytesRead);
-			if ( read == 0 ) {
-				if ( source->settings.loop ) {
-					ctx->file.seek(ctx->file.handle, ctx->dataOffset, SEEK_SET);
-					continue;
-				}
-				break;
+			if ( ctx->position >= end ) {
+				if ( !looping ) break;
+				ctx->file.seek(ctx->file.handle, (long) ( ctx->dataOffset + ctx->loopStart ), SEEK_SET);
+				ctx->position = ctx->loopStart;
+				continue;
 			}
+			size_t read = ctx->file.read(ctx->file.handle, buffer + bytesRead, std::min<size_t>( req_bytes - bytesRead, end - ctx->position ));
+			if ( read == 0 ) break;
+			ctx->position += read;
 			bytesRead += read;
 		}
 
@@ -98,14 +120,15 @@ namespace {
 		uint8_t adpByte;
 
 		while ( totalSamplesRead < totalPcmSamplesNeeded ) {
-			if ( ctx->file.read(ctx->file.handle, &adpByte, 1) != 1 ) {
-				if ( source->settings.loop ) {
-					ctx->file.seek(ctx->file.handle, ctx->dataOffset, SEEK_SET);
-					ctx->state[0] = {0, 127}; ctx->state[1] = {0, 127};
-					continue;
-				}
-				break;
+			if ( ctx->position >= end ) {
+				if ( !looping ) break;
+				ctx->file.seek(ctx->file.handle, (long) ( ctx->dataOffset + ctx->loopStart ), SEEK_SET);
+				ctx->position = ctx->loopStart;
+				ctx->state[0] = {0, 127}; ctx->state[1] = {0, 127}; // (as the encoder began its loop)
+				continue;
 			}
+			if ( ctx->file.read(ctx->file.handle, &adpByte, 1) != 1 ) break;
+			++ctx->position;
 
 			if ( channels == 1 ) {
 				pcmOut[totalSamplesRead++] = decode_sample(adpByte & 0x0F, ctx->state[0]);
@@ -164,6 +187,9 @@ void ext::adp::load( pod::AudioClip& clip ) {
 	clip.info.frequency = ctx->header.sampleRate;
 	clip.info.size = ctx->header.dataSize;
 	clip.info.duration = (double)ctx->header.totalSamples / ctx->header.sampleRate;
+	clip.info.loop.start = 0;
+	clip.info.loop.end = ctx->header.totalSamples;
+	clip.info.loop.has = ::readLoop( ctx->file, ctx->header, clip.info.loop.start, clip.info.loop.end );
 
 
 #if UF_USE_AICA
@@ -185,6 +211,10 @@ void ext::adp::load( pod::AudioClip& clip ) {
 			clip.alBuffer.buffer(clip.info.format, pcm.samples.data(), (ALsizei)(pcm.samples.size() * sizeof(int16_t)), clip.info.frequency);
 		}
 	#endif
+		if ( clip.info.loop.has ) {
+			ALint loopPoints[2] = { (ALint) clip.info.loop.start, (ALint) clip.info.loop.end };
+			clip.alBuffer.set( 0x2015 /* AL_LOOP_POINTS_SOFT */, loopPoints );
+		}
 	}
 
 	delete ctx;
@@ -206,6 +236,8 @@ void ext::adp::open( pod::AudioSource& source ) {
 	ctx->file.read(ctx->file.handle, &ctx->header, sizeof(AdpHeader));
 	ctx->dataOffset = sizeof(AdpHeader);
 	ctx->state[0] = {0, 127}; ctx->state[1] = {0, 127};
+	ctx->loopStart = clip->info.loop.has ? ::bytesOf( clip->info.loop.start, ctx->header.channels ) : 0;
+	ctx->loopEnd = clip->info.loop.has ? std::min<size_t>( ::bytesOf( clip->info.loop.end, ctx->header.channels ), ctx->header.dataSize ) : ctx->header.dataSize;
 
 	source.streamState.handle = (void*)ctx;
 
@@ -242,7 +274,7 @@ void ext::adp::update( pod::AudioSource& source ) {
 	source.alSource.get(AL_BUFFERS_PROCESSED, processed);
 	source.alSource.get(AL_BUFFERS_QUEUED, queued);
 
-	bool hasData = (ctx->file.tell(ctx->file.handle) < (long)clip->info.size) || !source.info.pending.empty() || source.settings.loop;
+	bool hasData = ctx->position < ctx->header.dataSize || !source.info.pending.empty() || source.settings.loop;
 
 	auto fillAndQueueBuffer = [&](ALuint index) -> bool {
 		uint8_t buffer[uf::audio::bufferSize];
@@ -316,6 +348,8 @@ bool ext::adp::decode( const uf::stl::string& filename, pod::PCM& pcm ) {
 		return false;
 	}
 
+	pcm.loop.start = 0; pcm.loop.end = header.totalSamples;
+	pcm.loop.has = ::readLoop( file, header, pcm.loop.start, pcm.loop.end );
 	uf::stl::vector<uint8_t> rawAdp(header.dataSize);
 	file.read(file.handle, rawAdp.data(), header.dataSize);
 	file.close(file.handle);
@@ -393,19 +427,32 @@ uf::stl::vector<uint8_t> ext::adp::encode( const pod::PCM& pcm ) {
 	uint8_t* adpData = writer.reserve<uint8_t>(header.dataSize);
 
 	AdpState state[2] = { {0, 127}, {0, 127} };
+	// its loop begins where a byte does (an even frame alone), the encoding begun again there: what plays it again from there decodes it as it was
+	const bool loops = pcm.loop.has && pcm.loop.start < pcm.loop.end && pcm.loop.end <= totalFrames;
+	const uint32_t loopStart = loops ? ( pcm.channels == 1 ? pcm.loop.start & ~1u : pcm.loop.start ) : 0;
+	const size_t restartAt = loops ? (size_t) loopStart * pcm.channels : (size_t) -1;
 
 	if ( pcm.channels == 1 ) {
 		for ( size_t i = 0; i < pcm.samples.size(); i += 2 ) {
+			if ( i == restartAt ) state[0] = {0, 127};
 			uint8_t n0 = ::adp_encode_sample(pcm.samples[i], state[0]);
 			uint8_t n1 = (i + 1 < pcm.samples.size()) ? ::adp_encode_sample(pcm.samples[i + 1], state[0]) : 0;
 			adpData[i / 2] = n0 | (n1 << 4);
 		}
 	} else if ( pcm.channels == 2 ) {
 		for ( size_t i = 0; i < pcm.samples.size(); i += 2 ) {
+			if ( i == restartAt ) { state[0] = {0, 127}; state[1] = {0, 127}; }
 			uint8_t left = ::adp_encode_sample(pcm.samples[i], state[0]);
 			uint8_t right = ::adp_encode_sample(pcm.samples[i + 1], state[1]);
 			adpData[i / 2] = left | (right << 4);
 		}
+	}
+	if ( loops ) {
+		AdpLoop loop;
+		uf::stl::memcpy( loop.tag, "LOOP", 4 );
+		loop.start = loopStart;
+		loop.end = pcm.loop.end;
+		writer.write( loop );
 	}
 
 	return output;

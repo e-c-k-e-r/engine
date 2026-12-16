@@ -148,6 +148,32 @@ namespace {
 	}
 }
 
+namespace {
+	// where a wave loops: its sampler chunk's first loop, else its first cue point to its end (as Valve's tools mark a loop)
+	void loopOf( drwav* wav, bool& has, uint32_t& start, uint32_t& end ) {
+		has = false; start = 0; end = (uint32_t) wav->totalPCMFrameCount;
+		for ( drwav_uint32 i = 0; i < wav->metadataCount; ++i ) {
+			if ( wav->pMetadata[i].type != drwav_metadata_type_smpl ) continue;
+			const drwav_smpl& smpl = wav->pMetadata[i].data.smpl;
+			if ( smpl.sampleLoopCount > 0 && smpl.pLoops != nullptr ) {
+				has = true;
+				start = smpl.pLoops[0].firstSampleOffset;
+				end = smpl.pLoops[0].lastSampleOffset;
+				if ( end == 0 ) end = (uint32_t) wav->totalPCMFrameCount;
+			}
+			break;
+		}
+		for ( drwav_uint32 i = 0; i < wav->metadataCount && !has; ++i ) {
+			if ( wav->pMetadata[i].type != drwav_metadata_type_cue ) continue;
+			const drwav_cue& cue = wav->pMetadata[i].data.cue;
+			if ( cue.cuePointCount == 0 || !cue.pCuePoints || cue.pCuePoints[0].sampleOffset >= wav->totalPCMFrameCount ) continue;
+			has = true;
+			start = cue.pCuePoints[0].sampleOffset;
+			end = (uint32_t) wav->totalPCMFrameCount;
+		}
+	}
+}
+
 void ext::wav::load( pod::AudioClip& clip ) {
 	DrWavVfsContext* ctx = new DrWavVfsContext();
 	ctx->file = uf::vfs::open(clip.filename);
@@ -157,7 +183,7 @@ void ext::wav::load( pod::AudioClip& clip ) {
 		return;
 	}
 
-	if ( !drwav_init(&ctx->wav, funs::read, funs::seek, funs::tell, ctx, nullptr) ) {
+	if ( !drwav_init_with_metadata(&ctx->wav, funs::read, funs::seek, funs::tell, ctx, 0, nullptr) ) { // (its chunks past the samples too: where it loops)
 		UF_MSG_ERROR("Could not open WAV file: {}", clip.filename);
 		delete ctx;
 		return;
@@ -169,22 +195,7 @@ void ext::wav::load( pod::AudioClip& clip ) {
 	clip.info.size = wav->totalPCMFrameCount * wav->channels * sizeof(uint16_t); // (wav->bitsPerSample / 8);
 	clip.info.frequency = wav->sampleRate;
 	clip.info.duration = (double) wav->totalPCMFrameCount / wav->sampleRate;
-	clip.info.loop.has = false;
-	clip.info.loop.start = 0;
-	clip.info.loop.end = (uint32_t)wav->totalPCMFrameCount;
-
-	for ( drwav_uint32 i = 0; i < wav->metadataCount; ++i ) {
-		if ( wav->pMetadata[i].type == drwav_metadata_type_smpl ) {
-			const drwav_smpl& smpl = wav->pMetadata[i].data.smpl;
-			if ( smpl.sampleLoopCount > 0 && smpl.pLoops != nullptr ) {
-				clip.info.loop.has = true;
-				clip.info.loop.start = smpl.pLoops[0].firstSampleOffset;
-				clip.info.loop.end = smpl.pLoops[0].lastSampleOffset;
-				if ( clip.info.loop.end == 0 ) clip.info.loop.end = (uint32_t)wav->totalPCMFrameCount;
-			}
-			break;
-		}
-	}
+	::loopOf( wav, clip.info.loop.has, clip.info.loop.start, clip.info.loop.end );
 
 	if ( !format( clip, wav->channels, wav->bitsPerSample ) ) {
 		drwav_uninit(wav); delete ctx;
@@ -341,11 +352,12 @@ bool ext::wav::decode( const uf::stl::string& filename, pod::PCM& outPcm ) {
 		return false;
 	}
 
-	if ( !drwav_init(&ctx.wav, funs::read, funs::seek, funs::tell, &ctx, nullptr) ) {
+	if ( !drwav_init_with_metadata(&ctx.wav, funs::read, funs::seek, funs::tell, &ctx, 0, nullptr) ) {
 		UF_MSG_ERROR("WAV Decoder: Failed to initialize decoder on: {}", filename);
 		return false;
 	}
 
+	::loopOf( &ctx.wav, outPcm.loop.has, outPcm.loop.start, outPcm.loop.end );
 	bool result = funs::decode(&ctx.wav, outPcm);
 	drwav_uninit(&ctx.wav);
 	return result;

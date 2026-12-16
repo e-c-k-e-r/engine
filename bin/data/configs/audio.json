@@ -12,6 +12,10 @@
 				"sfx": 0.35,
 				"bgm": 0.15,
 				"voice": 1.0
+			},
+			"collisions": {
+				"impact": { "minimum": 1.0, "hard": 4.0, "loudest": 8.0, "every": 0.1 },
+				"scrape": { "minimum": 0.5, "rough": 3.0, "loudest": 5.0 }
 			}
 		}
 	}

@@ -68,6 +68,7 @@ namespace impl {
 		ALenum format = 0;
 		ALsizei size = 0;
 		ALsizei frequency = 0;
+		uint32_t loopStart = 0, loopEnd = 0; // (samples: what a looping channel plays again; an end of 0, to its end)
 	};
 
 	struct Listener {
@@ -600,8 +601,8 @@ void ext::al::Source::play() {
 			play_data.vol = vol;
 			play_data.pan = buffer.sfx_effect->stereo ? 0 : left_pan;
 			play_data.loop = src.looping ? 1 : 0;
-			play_data.loopstart = 0;
-			play_data.loopend = buffer.sfx_effect->len;
+			play_data.loopstart = buffer.loopEnd > buffer.loopStart ? buffer.loopStart : 0;
+			play_data.loopend = buffer.loopEnd > buffer.loopStart && buffer.loopEnd <= buffer.sfx_effect->len ? buffer.loopEnd : buffer.sfx_effect->len;
 			play_data.freq = buffer.sfx_effect->rate;
 
 			src.hw_channel = snd_sfx_play_ex(&play_data);
@@ -795,6 +796,7 @@ void ext::al::Buffer::set( ALenum name, ALint* iv, size_t i ) {
 		impl::Buffer& buffer = impl::buffers[index];
 		if ( name == AL_STREAM_FILL_CALLBACK ) buffer.fill_callback = (impl::fill_callback_t)(iv);
 		else if ( name == AL_STREAM_USER_DATA ) buffer.user_data = (void*)(iv);
+		else if ( name == 0x2015 /* AL_LOOP_POINTS_SOFT */ ) { buffer.loopStart = (uint32_t) iv[0]; buffer.loopEnd = (uint32_t) iv[1]; }
 	}
 }
 
@@ -810,6 +812,7 @@ void ext::al::Buffer::buffer( ALuint index, ALenum format, const ALvoid* data, A
 	buffer.format = format;
 	buffer.frequency = frequency;
 	buffer.size = size;
+	buffer.loopStart = buffer.loopEnd = 0;
 
 	if ( buffer.fill_callback ) {
 		impl::setupStreamBuffer(buffer);

@@ -895,6 +895,10 @@ void UF_API uf::tick() {
 		UF_PROFILE_ZONE("physics tick");
 		uf::physics::tick();
 	}
+	/* What the collisions sound like (the last steps': async ones were joined last frame, the next start after the scene tick) */ if ( !uf::scene::scenes.empty() ) {
+		UF_PROFILE_ZONE("collision sounds");
+		uf::graph::soundCollisions( uf::physics::getWorld() );
+	}
 	/* Update entities */ {
 		UF_PROFILE_ZONE("scene tick");
 		uf::scene::tick();

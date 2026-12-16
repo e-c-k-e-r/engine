@@ -226,6 +226,22 @@ void ext::vorbis::open( pod::AudioSource& source ) {
 #endif
 }
 
+namespace {
+	// where it loops, by its comments (LOOPSTART, LOOPLENGTH or LOOPEND, in frames)
+	void loopOf( OggVorbis_File* vorbisFile, bool& has, uint32_t& start, uint32_t& end ) {
+		has = false; start = 0; end = (uint32_t) ov_pcm_total( vorbisFile, -1 );
+		vorbis_comment* vc = ov_comment( vorbisFile, -1 );
+		if ( !vc ) return;
+		for ( auto i = 0; i < vc->comments; ++i ) {
+			uf::stl::string comment( vc->user_comments[i], vc->comment_lengths[i] );
+			uf::stl::string upperComment = uf::string::uppercase( comment );
+			if ( upperComment.starts_with( "LOOPSTART=" ) ) { start = std::stoul( comment.substr( 10 ) ); has = true; }
+			else if ( upperComment.starts_with( "LOOPLENGTH=" ) ) end = start + std::stoul( comment.substr( 11 ) );
+			else if ( upperComment.starts_with( "LOOPEND=" ) ) end = std::stoul( comment.substr( 8 ) );
+		}
+	}
+}
+
 void ext::vorbis::load( pod::AudioClip& clip ) {
 	VorbisVfsContext* ctx = new VorbisVfsContext();
 	ctx->file = uf::vfs::open(clip.filename);
@@ -254,25 +270,7 @@ void ext::vorbis::load( pod::AudioClip& clip ) {
 	clip.info.size = ctx->file.tell(ctx->file.handle);
 	ctx->file.seek(ctx->file.handle, 0, SEEK_SET);
 
-	clip.info.loop.has = false;
-	clip.info.loop.start = 0;
-	clip.info.loop.end = (uint32_t)ov_pcm_total(vorbisFile, -1);
-
-	vorbis_comment* vc = ov_comment(vorbisFile, -1);
-	if ( vc != nullptr ) {
-		for ( auto i = 0; i < vc->comments; ++i ) {
-			uf::stl::string comment(vc->user_comments[i], vc->comment_lengths[i]);
-			uf::stl::string upperComment = uf::string::uppercase( comment );
-			if ( upperComment.starts_with("LOOPSTART=" )) {
-				clip.info.loop.start = std::stoul(comment.substr(10));
-				clip.info.loop.has = true;
-			} else if ( upperComment.starts_with("LOOPLENGTH=" )) {
-				clip.info.loop.end = clip.info.loop.start + std::stoul(comment.substr(11));
-			} else if ( upperComment.starts_with("LOOPEND=") ) {
-				clip.info.loop.end = std::stoul(comment.substr(8));
-			}
-		}
-	}
+	::loopOf( vorbisFile, clip.info.loop.has, clip.info.loop.start, clip.info.loop.end );
 
 	if ( !format(clip, info->channels, 16) ) {
 		ov_clear(vorbisFile); delete vorbisFile;
@@ -392,6 +390,7 @@ bool ext::vorbis::decode( const uf::stl::string& filename, pod::PCM& outPcm ) {
 		delete ctx; delete vorbisFile; return false;
 	}
 
+	::loopOf( vorbisFile, outPcm.loop.has, outPcm.loop.start, outPcm.loop.end );
 	bool result = funs::decode( vorbisFile, outPcm );
 
 	ov_clear(vorbisFile);
