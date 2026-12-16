@@ -1173,19 +1173,28 @@ namespace impl {
 		}
 	}
 
-	// faces with no lightmap are drawn full bright (cs_office ceiling light covers)
+	// faces with no lightmap are drawn full bright (cs_office ceiling light covers): a material of their own, `<material>|fullbright`, made of theirs once
+	// that is read (fullbrightMaterials: what it is is in its VMT, read after the faces are)
+	constexpr const char* FULLBRIGHT = "|fullbright";
 	uint32_t fullbrightMaterial( pod::Graph& graph, pod::Graph::Storage& storage, uint32_t matID ) {
 		if ( matID >= graph.materials.size() || graph.materials[matID].starts_with( "tools/" ) ) return matID;
-		const auto name = graph.materials[matID] + "|fullbright";
+		const auto name = graph.materials[matID] + FULLBRIGHT;
 		const auto found = std::find( graph.materials.begin(), graph.materials.end(), name );
 		if ( found != graph.materials.end() ) return (uint32_t) std::distance( graph.materials.begin(), found );
-		auto material = storage.materials[graph.materials[matID]];
-		if ( material.modeAlpha == pod::Material::AlphaMode::EMISSIVE ) return matID;
-		material.colorEmissive = { 1.0f, 1.0f, 1.0f, 1.0f };
-		material.modeAlpha = pod::Material::AlphaMode::EMISSIVE;
 		graph.materials.emplace_back( name );
-		storage.materials[name] = material;
+		storage.materials[name] = storage.materials[graph.materials[matID]];
 		return (uint32_t) graph.materials.size() - 1;
+	}
+	void fullbrightMaterials( pod::Graph& graph, pod::Graph::Storage& storage ) {
+		for ( const auto& name : graph.materials ) {
+			if ( !name.ends_with( FULLBRIGHT ) ) continue;
+			const auto base = name.substr( 0, name.size() - uf::stl::string( FULLBRIGHT ).size() );
+			auto material = storage.materials[base];
+			if ( ext::json::isObject( graph.metadata["surfaces"] ) && graph.metadata["surfaces"].contains( base ) ) graph.metadata["surfaces"][name] = graph.metadata["surfaces"][base]; // (walked on as it is)
+			material.colorEmissive = { 1.0f, 1.0f, 1.0f, 1.0f };
+			material.modeAlpha = pod::Material::AlphaMode::EMISSIVE; // (one that is already lights itself: the same)
+			storage.materials[name] = material;
+		}
 	}
 
 	// the world cut where the map is: each face goes to the cluster of a leaf that holds it (vvis' groups of leaves, what the PVS is of), and clusters
@@ -1990,6 +1999,7 @@ namespace impl {
 		const size_t materialCount = graph.materials.size();
 		for ( size_t materialIndex = 0; materialIndex < materialCount; ++materialIndex ) {
 			const auto matName = graph.materials[materialIndex];
+			if ( matName.ends_with( impl::FULLBRIGHT ) ) continue; // (another's, made of it after: fullbrightMaterials)
 			uf::Serializer vmt;
 			auto vmtPath = FMT_FORMAT("materials/{}.vmt", matName);
 			auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
@@ -2215,6 +2225,7 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	impl::processNodes( graph, context );
 	impl::tagRegions( graph, context );
 	impl::loadMaterialImages( graph, storage );
+	impl::fullbrightMaterials( graph, storage );
 	impl::describeSurfaces( graph );
 	impl::readAmbientProbes( context, storage, uf::graph::tokenOf( graph ) );
 	if ( const size_t probes = storage.ambientProbes.count( graph.token ); probes > 0 ) UF_MSG_INFO("Ambient probes: {} ({:.1f} KiB)", probes, probes * sizeof(pod::AmbientProbes::Probe) / 1024.0);
