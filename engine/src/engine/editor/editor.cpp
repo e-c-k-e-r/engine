@@ -1927,6 +1927,23 @@ namespace {
 		::baking.reload = false;
 		return FMT_FORMAT( "baking {} lightmaps of {} into {}...", layers, owner->getName(), uf::io::directory( graph.name ) );
 	}
+	// the probes of the light about places (for what moves) of the Bake tab's model and those beside it, from their lightmaps as they are (a bake
+	// makes them with the lightmaps)
+	uf::stl::string probes() {
+		auto* owner = ::bakeTarget();
+		if ( !owner ) return "nothing to make them of: no model in the scene";
+		const auto directory = uf::io::directory( owner->getComponent<pod::Graph>().name );
+		if ( !uf::vfs::isPhysical( owner->getComponent<pod::Graph>().name ) ) return FMT_FORMAT( "{}: nothing can be written beside it (it is in an archive or a pack)", directory );
+		uf::stl::vector<uf::stl::string> said;
+		uf::scene::getCurrentScene().process( [&]( uf::Entity* entity ) {
+			if ( !entity->hasComponent<pod::Graph>() ) return;
+			auto& graph = entity->getComponent<pod::Graph>();
+			if ( uf::io::directory( graph.name ) != directory ) return;
+			const size_t made = uf::graph::bakeAmbient( graph );
+			said.emplace_back( FMT_FORMAT( "{}: {}", uf::io::filename( graph.name ), made ? FMT_FORMAT( "{} probes into {}", made, uf::io::filename( uf::graph::probesOf( graph ) ) ) : uf::stl::string( "none (no lightmaps baked, or none of its surfaces is lightmapped)" ) ) );
+		});
+		return uf::string::join( said, "; " );
+	}
 	// the grid a model is cut into as it is read (`graph.grid.size`: cells along x, y and z, each a lightmap and a draw of its own; its importer's, glTF and
 	// shapes: Source and Dark maps are cut where the map is), [1, 1, 1] when it says none; it is read again for it to take (Reload Scene)
 	pod::Vector3ui gridOf( uf::Object& owner ) {
@@ -2418,7 +2435,7 @@ void uf::editor::initialize() {
 	::lookOf( uf::config["engine"]["editor"]["selection"].as<uf::stl::string>( ::nameOf( ::look ) ) );
 	// a scene loaded while it is paused would not be: what it loads runs on the clock it pauses (its assets are hooks queued in time)
 	uf::hooks.addHook( "game:Scene.Load", []( ext::json::Value& ){ if ( uf::editor::editing() ) { uf::physics::time::paused = false; uf::physics::time::steps = 0; } } );
-	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | export base (data/'s sounds and images as the Dreamcast reads them, into cache://) | grid <x> <y> <z> (the cells the Bake tab's model is cut into as it is read: each a lightmap) | stream world auto|on|off, policy <name>, load <metres>, despawn on|off (the Stream tab: what of the world is kept) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | export base (data/'s sounds and images as the Dreamcast reads them, into cache://) | bake (the Bake tab's model's lightmaps, and the probes of the light about places from them) | probes (those probes from the lightmaps as they are) | grid <x> <y> <z> (the cells the Bake tab's model is cut into as it is read: each a lightmap) | stream world auto|on|off, policy <name>, load <metres>, despawn on|off (the Stream tab: what of the world is kept) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const uf::stl::string verb = arguments.empty() ? "" : arguments[0];
 		if ( verb == "on" || verb == "off" || verb == "toggle" ) uf::editor::open( verb == "toggle" ? !uf::editor::editing() : verb == "on" );
 		else if ( !verb.empty() && !uf::editor::editing() ) return "error: not editing (editor on)";
@@ -2476,6 +2493,8 @@ void uf::editor::initialize() {
 			else return "invalid invocation: editor stream world auto|on|off | policy <name> | load <metres> | despawn on|off";
 			return uf::editor::dump( ::streamSettings() );
 		}
+		else if ( verb == "bake" ) return ( ::baking.result = ::bake() );
+		else if ( verb == "probes" ) return ( ::baking.result = ::probes() );
 		else if ( verb == "grid" && arguments.size() >= 4 ) {
 			auto* owner = ::bakeTarget();
 			if ( !owner ) return "error: no model to cut";

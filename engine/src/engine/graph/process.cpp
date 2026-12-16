@@ -1159,8 +1159,13 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			}
 		}
 	#endif
-		// moving things get the light of where they are: `ambient: "probe"` or `ambient.follow`
-		if ( ( ext::json::isObject( node.metadata["physics"] ) && node.metadata["physics"]["category"].as<uf::stl::string>("") == "dynamic" ) ||
+		// moving things get the light of where they are (a body with mass, its own or its tag's; a skinned one), and `ambient: "probe"` or `ambient.follow`
+		const ext::json::Value none;
+		const ext::json::Value& tagged = ext::json::isObject( node.metadata["tag"] ) && node.metadata["tag"].contains( "physics" ) ? node.metadata["tag"]["physics"] : none;
+		const ext::json::Value& moving = ext::json::isObject( node.metadata["physics"] ) ? node.metadata["physics"] : tagged;
+		const uf::stl::string category = ext::json::isObject( moving ) && moving.contains( "category" ) ? moving["category"].as<uf::stl::string>( "" ) : "";
+		const bool massive = ext::json::isObject( moving ) && moving.contains( "mass" ) && moving["mass"].as<float>( 0.0f ) > 0.0f && !( moving.contains( "static" ) && moving["static"].as<bool>( false ) );
+		if ( category == "dynamic" || ( category.empty() && massive ) || node.skin >= 0 ||
 			 ( node.metadata["ambient"].is<uf::stl::string>() && node.metadata["ambient"].as<uf::stl::string>() == "probe" ) || graphMetadataJson["ambient"]["follow"].as<bool>( false ) ) {
 			storage.ambientFollowers.insert( objectKeyName );
 		}

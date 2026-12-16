@@ -177,6 +177,22 @@ TEST(Ambient_TheProbesOfAGraphComeBackFromWhatIsSavedOfThem, {
 	EXPECT_TRUE( torn.empty() );
 	EXPECT_FALSE( uf::graph::packAmbientProbes( pod::AmbientProbes{}, blob ) );
 })
+TEST(Ambient_ABakedFloorAndCeilingLightTheSidesOfTheProbeThatFaceThem, {
+	uf::graph::AmbientBake bake;
+	const pod::Vector3f red = { 1, 0, 0 }, blue = { 0, 0, 1 };
+	bake.add( { 1, 0.1f, 1 }, { 0, 1, 0 }, 2.0f, red ); // a floor, facing up
+	bake.add( { 1, 2.0f, 1 }, { 0, -1, 0 }, 2.0f, blue ); // a ceiling over it, facing down
+	bake.add( { 30, 1, 1 }, { 1, 0, 0 }, 1.0f, red ); // a wall far off: a probe of its own
+	pod::AmbientProbes probes;
+	EXPECT_EQ( bake.into( probes, 7 ), (size_t) 2 );
+	EXPECT_EQ( probes.count( 7 ), (size_t) 2 );
+	pod::Vector3f cube[6];
+	EXPECT_TRUE( probes.sample( { 1, 1, 1 }, cube ) );
+	EXPECT_FLOAT_EQ( cube[3].x, 1.0f ); EXPECT_FLOAT_EQ( cube[3].z, 0.0f ); // -y: the floor's
+	EXPECT_FLOAT_EQ( cube[2].z, 1.0f ); EXPECT_FLOAT_EQ( cube[2].x, 0.0f ); // +y: the ceiling's
+	EXPECT_FLOAT_EQ( cube[0].x, 0.5f ); EXPECT_FLOAT_EQ( cube[0].z, 0.5f ); // what nothing faced: their mean
+})
+
 #endif
 
 // an object's cube reads back as it was set, whichever way the platform keeps it (RGBE on the Dreamcast: to a 255th of its brightest channel)

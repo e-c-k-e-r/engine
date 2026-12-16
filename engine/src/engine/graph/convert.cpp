@@ -372,6 +372,8 @@ void uf::graph::postprocess( pod::Graph& graph ) {
 		}
 	}
 
+	uf::graph::readAmbient( graph ); // (its bake's probes: what reading it makes, so an export holds them)
+
 	if ( graph.metadata["exporter"]["enabled"].as<bool>() ) {
 	#if !UF_ENV_DREAMCAST
 		// beside what it was read from, else at `exporter.path` (a file's path from the working directory, as if it were the source: a game's archives are not written to)

@@ -369,6 +369,21 @@ namespace uf {
 		// one from a game's archives is written under `archives` (they are not written to); what was written, "" when nothing was
 		uf::stl::string UF_API exportFrom( const uf::stl::string& source, const ext::json::Value& metadata, const ext::json::Value& exporter, const uf::stl::string& archives );
 		bool UF_API followAmbient( const pod::AmbientProbes& probes, const pod::Vector3f& position, pod::Vector3f& at, bool& valid, pod::Instance::Object& object, float step = 0.5f );
+		// probes from what baked lightmaps say of the surfaces (Dark's way, by cell and by side): a surface's light half a metre off it, in the cell of the
+		// probe grid that is in, on the sides of the cube that face it; a side nothing faced has the cell's mean
+		struct UF_API AmbientBake {
+			struct Cell { pod::Vector3f at = {}; float weight = 0.0f; pod::Vector3f side[6] = {}; float sides[6] = {}; };
+			float cell = 4.0f; // (the probes' grid's)
+			uf::stl::unordered_map<uint64_t, Cell> cells;
+			void add( const pod::Vector3f& middle, const pod::Vector3f& normal, float area, const pod::Vector3f& light );
+			size_t into( pod::AmbientProbes& probes, uint32_t owner = 0 ) const; // how many
+		};
+		// a graph's lightmapped surfaces (each draw's st into its layer, `auxID`), where they are now; how many probes
+		size_t UF_API ambientFromLightmaps( pod::Graph&, const uf::stl::vector<uf::Image>& layers, pod::AmbientProbes&, uint32_t owner = 0 );
+		uf::stl::string UF_API probesOf( const pod::Graph& ); // where its bake left its probes: `<model>.probes` beside it
+		size_t UF_API bakeAmbient( pod::Graph&, const uf::stl::vector<uf::Image>& layers ); // its probes from its lightmaps (RGBE, as baked), written there and used; how many
+		size_t UF_API bakeAmbient( pod::Graph& ); // (from its lightmaps as they are written beside it)
+		size_t UF_API readAmbient( pod::Graph& ); // those its bake left beside it, when it has none (read with it: an export holds them); how many
 		size_t UF_API updateLightmaps( pod::Graph::Storage&, bool upload = true );
 		void UF_API override( pod::Graph& );
 		void UF_API animate( pod::Graph&, const uf::stl::string&, float = 1, bool = true );

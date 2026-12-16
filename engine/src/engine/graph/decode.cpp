@@ -918,6 +918,8 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 	}
 
 
+	uf::graph::readAmbient( graph ); // (a bake's probes beside it, when it holds none)
+
 	// migrate
 	UF_DEBUG_TIMER_MULTITRACE("Migrating storage");
 	if ( graph.storage && !graph.metadata["storage"]["own"].as<bool>( false ) ) {

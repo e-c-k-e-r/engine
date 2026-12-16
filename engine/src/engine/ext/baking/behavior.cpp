@@ -127,6 +127,17 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 	uf::renderer::destroyBake( metadata.bake );
 	metadata.bake = 0;
 
+	// the light about places, from what they say of the surfaces of the models they are of (beside them, `<model>.probes`, read with them), for what moves;
+	// before they are written (the Dreamcast's copy is made in them)
+	{
+		const auto directory = uf::io::directory( metadata.output );
+		uf::scene::getCurrentScene().process( [&]( uf::Entity* entity ) {
+			if ( !entity->hasComponent<pod::Graph>() ) return;
+			auto& graph = entity->getComponent<pod::Graph>();
+			if ( uf::io::directory( graph.name ) == directory ) uf::graph::bakeAmbient( graph, images );
+		});
+	}
+
 #if UF_BAKER_SAVE_MULTITHREAD
 	auto tasks = uf::thread::schedule(true);
 #else
