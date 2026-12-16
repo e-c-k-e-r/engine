@@ -234,7 +234,6 @@ void uf::procgen::loadShapes( pod::Graph& graph, const uf::stl::string& filename
 		node.mesh = (int32_t) graph.meshes.size() - 1;
 	}
 
-	graph.metadata["exporter"]["enabled"] = false;
 	if ( !lightmapped ) {
 		graph.metadata["lights"]["lightmap"] = false;
 		graph.metadata["baking"]["enabled"] = false;

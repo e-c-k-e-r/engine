@@ -51,8 +51,9 @@ namespace uf {
 		extern UF_API uf::Serializer metadata;
 	
 		uf::asset::Payload UF_API resolveToPayload( const uf::stl::string&, const uf::stl::string& = "" );
-		// what to read for a model's source: it, or where this build cannot read it (no reader for it, or not there: a disc has the exports only) its export,
-		// <name>.pack beside it, else in `folder` (where one of a source in an archive is written: beside the file that loads it)
+		// what to read for a model's source: it, or its export where this build cannot read it (no reader for it, or not there: a disc has the exports only)
+		// or a mount over what has it has its export (a scene's one file); an export is <name>.pack or the folder <name>/, beside it, else in `folder`
+		// (where one of a source in an archive is written: beside the file that loads it)
 		uf::stl::string UF_API readable( const uf::stl::string& uri, const uf::stl::string& folder = "" );
 		bool UF_API isExpected( const uf::asset::Payload&, uf::asset::Type expected );
 

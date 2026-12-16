@@ -16,7 +16,11 @@
 
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 #include <sstream>
+#if !UF_ENV_DREAMCAST
+	#include <filesystem>
+#endif
 
 uf::stl::vector<uf::stl::string> uf::pack::variants = { "min", "strip", "dtex" };
 
@@ -405,64 +409,77 @@ namespace {
 		uf::stl::string point; // where it is under its prefix (a container's: `dev/world.pack/`)
 	};
 	inline PackMount& stateOf( pod::Mount& mount ) { return uf::pointeredUserdata::get<PackMount>( mount.userdata ); }
+	// what a mount reads now (the async thread reads while a pack written again is given to its mounts: uf::pack::replace)
+	std::mutex readersMutex;
+	inline std::shared_ptr<uf::pack::Reader> readerOf( pod::Mount& mount ) {
+		std::lock_guard<std::mutex> lock( readersMutex );
+		return stateOf( mount ).reader;
+	}
 	// a path under the mount, from its point: false when it is not under it
 	inline bool inside( const PackMount& state, const uf::stl::string& path, uf::stl::string& out ) {
-		if ( state.point.empty() ) { out = path; return true; }
 		uf::stl::string relative = path; // (`dev//world.pack/x`, a folder's path joined to a name, is dev/world.pack/x)
 		for ( size_t at; ( at = relative.find( "//" ) ) != uf::stl::string::npos; ) relative.erase( at, 1 );
+		while ( !relative.empty() && relative.front() == '/' ) relative.erase( 0, 1 );
+		if ( state.point.empty() ) { out = relative; return true; }
 		if ( relative.compare( 0, state.point.size(), state.point ) == 0 ) { out = relative.substr( state.point.size() ); return true; }
 		if ( relative + "/" == state.point ) { out.clear(); return true; } // (the container itself, as a folder)
 		return false;
 	}
 
 	// a name under the mount: only as the folder had it (meshes.min.bin; not graph.msgpack.lz4, whose entry is graph.json, read decompressed)
-	const uf::pack::Entry* entryOf( pod::Mount& mount, const uf::stl::string& path ) {
+	const uf::pack::Entry* entryOf( pod::Mount& mount, const uf::pack::Reader& reader, const uf::stl::string& path ) {
 		auto& state = stateOf( mount );
 		uf::stl::string relative;
 		if ( !inside( state, path, relative ) || relative.empty() ) return NULL;
 		const auto name = uf::pack::nameOf( relative );
 		if ( name.compression != uf::pack::Compression::NONE || uf::pack::looseOf( name.path, name.variant ) != relative ) return NULL;
-		return state.reader->find( state.root + name.path, { name.variant } );
+		return reader.find( state.root + name.path, { name.variant } );
 	}
 
 	bool pack_exists( pod::Mount& mount, const uf::stl::string& file ) {
-		if ( entryOf( mount, file ) ) return true;
+		const auto reader = readerOf( mount );
+		if ( entryOf( mount, *reader, file ) ) return true;
 		uf::stl::string relative;
-		return inside( stateOf( mount ), file, relative ) && stateOf( mount ).reader->directory( stateOf( mount ).root + relative );
+		return inside( stateOf( mount ), file, relative ) && reader->directory( stateOf( mount ).root + relative );
 	}
 	size_t pack_size( pod::Mount& mount, const uf::stl::string& file ) {
-		const auto* entry = entryOf( mount, file );
+		const auto reader = readerOf( mount );
+		const auto* entry = entryOf( mount, *reader, file );
 		return entry ? entry->size : 0;
 	}
 	size_t pack_mtime( pod::Mount& mount, const uf::stl::string& file ) {
-		return stateOf( mount ).reader->mtime();
+		return readerOf( mount )->mtime();
 	}
 	bool pack_read( pod::Mount& mount, const uf::stl::string& file, uf::stl::vector<uint8_t>& buffer ) {
-		const auto* entry = entryOf( mount, file );
-		return entry && stateOf( mount ).reader->read( *entry, buffer );
+		const auto reader = readerOf( mount );
+		const auto* entry = entryOf( mount, *reader, file );
+		return entry && reader->read( *entry, buffer );
 	}
 	bool pack_readRange( pod::Mount& mount, const uf::stl::string& file, size_t start, size_t length, uf::stl::vector<uint8_t>& buffer ) {
-		const auto* entry = entryOf( mount, file );
-		return entry && stateOf( mount ).reader->readRange( *entry, start, length, buffer );
+		const auto reader = readerOf( mount );
+		const auto* entry = entryOf( mount, *reader, file );
+		return entry && reader->readRange( *entry, start, length, buffer );
 	}
 	bool pack_readRanges( pod::Mount& mount, const uf::stl::string& file, const uf::stl::vector<pod::Range>& ranges, uf::stl::vector<uint8_t>& buffer ) {
-		const auto* entry = entryOf( mount, file );
+		const auto reader = readerOf( mount );
+		const auto* entry = entryOf( mount, *reader, file );
 		if ( !entry ) return false;
 		buffer.clear();
 		uf::stl::vector<uint8_t> part;
 		for ( const auto& range : ranges ) {
-			if ( !stateOf( mount ).reader->readRange( *entry, range.start, range.len, part ) ) return false;
+			if ( !reader->readRange( *entry, range.start, range.len, part ) ) return false;
 			buffer.insert( buffer.end(), part.begin(), part.end() );
 		}
 		return true;
 	}
 	uf::stl::vector<uf::stl::string> pack_list( pod::Mount& mount, const uf::stl::string& directory, const uf::stl::string& extension, bool recursive ) {
 		auto& state = stateOf( mount );
+		const auto reader = readerOf( mount );
 		uf::stl::vector<uf::stl::string> files;
 		uf::stl::string relative;
 		if ( !inside( state, directory, relative ) ) return files;
 		const uf::stl::string under = state.root + relative;
-		for ( const auto& entry : state.reader->entries() ) {
+		for ( const auto& entry : reader->entries() ) {
 			if ( entry.path.compare( 0, under.size(), under ) != 0 ) continue;
 			if ( !recursive && entry.path.find( '/', under.size() ) != uf::stl::string::npos ) continue;
 			const auto loose = state.point + uf::pack::looseOf( entry.path.substr( state.root.size() ), entry.variant );
@@ -472,9 +489,54 @@ namespace {
 		return files;
 	}
 	uf::stl::string pack_format( pod::Mount& mount, const uf::stl::string& file ) {
-		const auto* entry = entryOf( mount, file );
+		const auto reader = readerOf( mount );
+		const auto* entry = entryOf( mount, *reader, file );
 		return entry ? uf::pack::formatName( entry->format ) : "";
 	}
+}
+
+bool uf::pack::replace( const uf::stl::string& file, const Writer& writer ) {
+	const auto bytes = writer.write();
+#if UF_ENV_DREAMCAST
+	return uf::io::write( file, bytes.data(), bytes.size() ) == bytes.size();
+#else
+	const auto beside = file + ".writing";
+	if ( uf::io::write( beside, bytes.data(), bytes.size() ) != bytes.size() ) return false;
+	std::error_code error;
+	std::filesystem::rename( uf::vfs::resolveBase( beside ).c_str(), uf::vfs::resolveBase( file ).c_str(), error );
+	if ( error ) { UF_MSG_ERROR( "{} could not be written: {}", file, error.message() ); return false; }
+	// (what reads it is given a reader of the new one: one still reading the old one keeps it until it is done)
+	auto fresh = std::make_shared<Reader>();
+	if ( !fresh->open( file ) ) { UF_MSG_ERROR( "{} written, but not read back: {}", file, fresh->why ); return false; }
+	// (where each reads from is asked of the VFS first, which asks the pack mounts: not while their lock is held)
+	const auto written = uf::io::normalize( uf::vfs::resolveBase( file ) );
+	uf::stl::vector<PackMount*> readers;
+	for ( auto& mount : uf::vfs::mounts ) {
+		if ( mount.read != ::pack_read ) continue;
+		const auto reader = ::readerOf( mount );
+		if ( reader && !reader->filename().empty() && uf::io::normalize( uf::vfs::resolveBase( reader->filename() ) ) == written ) readers.emplace_back( &::stateOf( mount ) );
+	}
+	std::lock_guard<std::mutex> lock( ::readersMutex );
+	for ( auto* state : readers ) state->reader = fresh;
+	return true;
+#endif
+}
+bool uf::pack::update( const uf::stl::string& file, const uf::stl::unordered_map<uf::stl::string, uf::stl::string>& files ) {
+	Reader reader;
+	if ( !reader.open( file ) ) { UF_MSG_ERROR( "{}: {}", file, reader.why ); return false; }
+	Writer writer;
+	writer.targets = reader.header().targets;
+	uf::stl::vector<uint8_t> bytes;
+	for ( const auto& entry : reader.entries() ) {
+		if ( !reader.read( entry, bytes ) ) { UF_MSG_ERROR( "{}: {} could not be read", file, entry.path ); return false; }
+		writer.add( entry.path, bytes, entry.format, entry.compression, entry.variant, entry.flags );
+	}
+	for ( const auto& [ loose, text ] : files ) {
+		const auto name = nameOf( loose );
+		const bool metadata = name.format == Format::JSON || name.format == Format::MSGPACK;
+		writer.put( name.path, text.data(), text.size(), name.format, metadata ? Compression::LZ4 : Compression::NONE, name.variant, name.path.ends_with( ".bin" ) ? flags::RANGED : 0 );
+	}
+	return replace( file, writer );
 }
 
 pod::Mount uf::pack::mount( const uf::stl::string& uri, const std::shared_ptr<Reader>& reader, const uf::stl::string& root, int priority ) {

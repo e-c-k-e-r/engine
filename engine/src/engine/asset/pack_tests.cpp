@@ -233,4 +233,35 @@ TEST(Pack_APackIsReadAsAFolderOfItsOwnNameAndLoadsAsItsManifestsRoot, {
 	std::filesystem::remove( uf::vfs::resolveBase( file ).c_str() );
 })
 
+// a scene of one file: laid out as data/ is, mounted over it, read by the names its folder had (a folder's path joined to a name too), its model's export
+// read for its source, and written again in place, what its mounts read then the new one
+TEST(Pack_ASceneOfOneFileIsMountedOverDataAndWrittenAgainInPlace, {
+	const uf::stl::string file = "user://tmp/scene_test.pack";
+	uf::pack::Writer writer;
+	writer.add( "scenes/pack_test/scene.json", bytesOf( R"({ "said": 1 })" ), uf::pack::Format::JSON, uf::pack::Compression::LZ4 );
+	writer.add( "scenes/pack_test/world/graph.json", bytesOf( R"({ "name": "world" })" ), uf::pack::Format::JSON, uf::pack::Compression::LZ4 );
+	writer.add( "scenes/pack_test/world/meshes.bin", repeated( 300 ), uf::pack::Format::RAW, uf::pack::Compression::NONE, "", uf::pack::flags::RANGED );
+	writer.add( "pack.json", bytesOf( R"({ "root": "scenes/pack_test/scene.json" })" ), uf::pack::Format::JSON );
+	EXPECT_TRUE( writer.write( file ) );
+	EXPECT_TRUE( uf::vfs::layoutOf( "scene://pack_test/scene.json" ) == "scenes/pack_test/scene.json" );
+	EXPECT_TRUE( uf::vfs::uriOf( "scenes/pack_test/scene.json" ) == "scene://pack_test/scene.json" );
+	auto reader = std::make_shared<uf::pack::Reader>();
+	EXPECT_TRUE( reader->open( file ) );
+	{
+		const auto mounted = uf::pack::mountRoot( reader, 300, true );
+		EXPECT_EQ( uf::vfs::priorityOf( "scene://pack_test/scene.json" ), 300 );
+		uf::stl::vector<uint8_t> out;
+		EXPECT_TRUE( uf::vfs::readRange( "scene://pack_test/world//meshes.bin", 10, 20, out ) && out == slice( repeated( 300 ), 10, 20 ) );
+		EXPECT_TRUE( uf::asset::readable( "scene://pack_test/world.glb" ) == "scene://pack_test/world/graph.json" );
+
+		EXPECT_TRUE( uf::pack::update( file, { { "scenes/pack_test/scene.json", R"({ "said": 2 })" } } ) );
+		uf::Serializer read;
+		EXPECT_TRUE( read.readFromFile( "scene://pack_test/scene.json" ) );
+		EXPECT_EQ( read["said"].as<int>( 0 ), 2 );
+		EXPECT_TRUE( uf::vfs::exists( "scene://pack_test/world/meshes.bin" ) ); // (what was not written again is still in it)
+	}
+	EXPECT_FALSE( uf::vfs::exists( "scene://pack_test/scene.json" ) );
+	std::filesystem::remove( uf::vfs::resolveBase( file ).c_str() );
+})
+
 #endif

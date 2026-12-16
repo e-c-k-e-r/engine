@@ -1,5 +1,6 @@
 #include <uf/engine/asset/pack.h>
 #include <uf/engine/asset/asset.h>
+#include <climits>
 #include <functional>
 #include <iomanip>
 #include <sys/stat.h>
@@ -344,14 +345,22 @@ static uf::StaticInitialization assetCoreLoaders( []{
 uf::stl::string uf::asset::readable( const uf::stl::string& uri, const uf::stl::string& folder ) {
 	if ( uf::string::lowercase( uf::io::extension( uri, -1 ) ) == "pack" ) return uri; // (an export already)
 	const auto* loader = uf::asset::loaderOf( uri );
-	if ( loader && ( loader->type != uf::asset::Type::GRAPH || uf::io::exists( uri ) ) ) return uri;
-	const auto name = uf::io::basename( uri ) + ".pack";
+	if ( loader && loader->type != uf::asset::Type::GRAPH ) return uri;
+	// its export: <name>.pack, or the folder <name>/ (as a scene's one file holds them), beside it, else in `folder`; the one over the others
+	const auto name = uf::io::basename( uri );
+	uf::stl::string exported;
+	int over = INT_MIN;
 	for ( const auto& where : { uf::io::directory( uri ), folder } ) {
 		if ( where.empty() ) continue;
-		const auto exported = uf::io::normalize( where + ( where.back() == '/' ? "" : "/" ) + name );
-		if ( uf::io::exists( exported ) ) return exported;
+		const auto base = where + ( where.back() == '/' ? "" : "/" ) + name;
+		for ( const auto& candidate : { base + ".pack", base + "/graph.json" } ) {
+			const int priority = uf::vfs::priorityOf( candidate );
+			if ( priority > over ) { exported = uf::io::normalize( candidate ); over = priority; }
+		}
 	}
-	return uri;
+	// the source, when this build reads it and what has it is not under what has its export (a scene's one file, mounted over data/, has the scene's)
+	if ( exported.empty() ) return uri;
+	return loader && uf::vfs::priorityOf( uri ) >= over ? uri : exported;
 }
 uf::asset::Payload uf::asset::resolveToPayload( const uf::stl::string& _uri, const uf::stl::string& mime ) {
 	const auto uri = uf::asset::readable( _uri );

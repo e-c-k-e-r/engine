@@ -12,6 +12,7 @@
 #include <uf/engine/gui/gui.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/io/vfs.h>
+#include <uf/engine/asset/pack.h>
 #include <uf/engine/ext.h>
 #include <uf/engine/editor/editor.h>
 #include <uf/utils/memory/cow.h>
@@ -229,13 +230,41 @@ uf::Scene& uf::scene::loadScene( const uf::stl::string& name, const uf::stl::str
 
 	uf::stl::string filename = _filename;
 	if ( _filename == "" ) filename = FMT_FORMAT("/{}/scene.json", uf::string::lowercase(name));
+	// a scene of one file (scenes/<name>.pack): laid out as data/ is, mounted over it while the scene is, the scene the file its manifest names
+	std::shared_ptr<uf::pack::Reader> pack;
+	uf::stl::string packFile;
+	uf::stl::vector<size_t> packed;
+	if ( _filename == "" && uf::string::lowercase( uf::io::extension( name, -1 ) ) == "pack" ) {
+		packFile = uf::io::normalize( "scene://" + name );
+		pack = std::make_shared<uf::pack::Reader>();
+		uf::Serializer manifest;
+		uf::stl::vector<uint8_t> bytes;
+		const auto* entry = pack->open( packFile ) ? pack->find( "pack.json" ) : NULL;
+		if ( entry && pack->read( *entry, bytes ) ) manifest.deserialize( bytes );
+		const auto root = manifest["root"].as<uf::stl::string>( "" );
+		if ( root.empty() ) {
+			UF_MSG_ERROR( "{} is not a scene's file: {}", packFile, pack->why.empty() ? uf::stl::string( "its manifest names no scene" ) : pack->why );
+			pack = NULL;
+		} else {
+			for ( const auto& mounted : uf::pack::mountRoot( pack, 200 ) ) packed.emplace_back( mounted.hash );
+			filename = uf::vfs::uriOf( root );
+		}
+	}
 	scene->load(filename);
 
 	auto& metadata = scene->getComponent<uf::SceneBehavior::Metadata>();
 	auto& metadataObject = scene->getComponent<uf::ObjectBehavior::Metadata>();
-	auto mountUri = FMT_FORMAT("://{}", uf::vfs::resolveBase( metadataObject.system.root ) );
-	auto mount = uf::vfs::mount( uf::vfs::createDiskMount( mountUri, 200 ) );
-	metadata.mount.hash = mount.hash;
+	if ( pack ) {
+		// (what has no scheme is read from the scene's folder: its own in the file)
+		packed.emplace_back( uf::vfs::mount( uf::pack::mount( "://", pack, uf::vfs::layoutOf( metadataObject.system.root ), 200 ) ).hash );
+		metadata.mount.pack = packFile;
+		metadata.mount.packed = packed;
+		metadata.mount.hash = 0;
+	} else {
+		auto mountUri = FMT_FORMAT("://{}", uf::vfs::resolveBase( metadataObject.system.root ) );
+		auto mount = uf::vfs::mount( uf::vfs::createDiskMount( mountUri, 200 ) );
+		metadata.mount.hash = mount.hash;
+	}
 
 	auto& metadataJson = scene->getComponent<uf::Serializer>();
 	metadataJson["system"]["scene"] = name;
@@ -267,7 +296,9 @@ void uf::scene::unloadScene() {
 
 	{
 		auto& metadataScene = current->getComponent<uf::SceneBehavior::Metadata>();
-		uf::vfs::unmount( metadataScene.mount.hash );
+		if ( metadataScene.mount.hash ) uf::vfs::unmount( metadataScene.mount.hash );
+		for ( auto hash : metadataScene.mount.packed ) uf::vfs::unmount( hash );
+		metadataScene.mount.packed.clear();
 	}
 	
 	// destroy graph

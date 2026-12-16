@@ -17,6 +17,10 @@
 #include <uf/utils/io/vfs.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/graph/spawn.h>
+#include <uf/engine/asset/pack.h>
+#include <climits>
+#include <uf/engine/asset/asset.h>
+#include <uf/engine/scene/behavior.h>
 #include <uf/engine/ext.h>
 #include <uf/engine/scene/view.h>
 
@@ -1106,15 +1110,23 @@ namespace {
 		target.why = "it has no file (made by the game, or a map's)";
 		return target;
 	}
-	// what was changed, written into the files where they say it (their comments and layout kept); what could not be, said
-	uf::stl::string save() {
+	// the scene's one file, when it was loaded from one (scenes/<name>.pack): what is saved is written into it; "" when its files are its own
+	uf::stl::string packOf() {
+		auto& scene = uf::scene::getCurrentScene();
+		return scene.hasComponent<uf::SceneBehavior::Metadata>() ? scene.getComponent<uf::SceneBehavior::Metadata>().mount.pack : uf::stl::string();
+	}
+	// where a file can be written: the scene's one file (what is laid out as data/ is), else on disk
+	bool writable( const uf::stl::string& file ) { return !::packOf().empty() ? !uf::vfs::layoutOf( file ).empty() : uf::vfs::isPhysical( file ); }
+	// what was changed, written into the files where they say it (their comments and layout kept); what could not be, said. Given `into`, nothing is
+	// written or taken as saved: the files as they would be are put there (an export of the scene)
+	uf::stl::string save( uf::stl::unordered_map<uf::stl::string, uf::stl::string>* into = NULL ) {
 		uf::stl::unordered_map<uf::stl::string, uf::stl::string> texts; // by file
 		uf::stl::vector<uf::stl::string> said;
 		uf::stl::vector<size_t> saved;
 		auto& scene = uf::scene::getCurrentScene();
 		const auto textOf = [&]( const uf::stl::string& file ) -> uf::stl::string* {
 			if ( texts.count( file ) ) return &texts[file];
-			if ( !uf::vfs::isPhysical( file ) ) return NULL;
+			if ( !::writable( file ) ) return NULL;
 			uf::stl::vector<uint8_t> bytes;
 			if ( !uf::vfs::read( file, bytes ) ) return NULL;
 			return &( texts[file] = uf::stl::string( bytes.begin(), bytes.end() ) );
@@ -1126,7 +1138,7 @@ namespace {
 			if ( s.added ) {
 				auto* entity = (uf::Object*) scene.findByUid( s.uid );
 				auto* listing = s.made.listing.empty() ? NULL : textOf( s.made.listing );
-				if ( !listing || !uf::vfs::isPhysical( s.made.file ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} can't be written", entity ? entity->getName() : s.made.file, s.made.listing.empty() ? s.made.file : s.made.listing ) ); unwritten.emplace_back( s ); continue; }
+				if ( !listing || !::writable( s.made.file ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} can't be written", entity ? entity->getName() : s.made.file, s.made.listing.empty() ? s.made.file : s.made.listing ) ); unwritten.emplace_back( s ); continue; }
 				auto definition = s.made.definition;
 				if ( entity && entity->hasComponent<pod::Transform<>>() ) definition["transform"] = ::transformJson( entity->getComponent<pod::Transform<>>() );
 				uf::stl::string text;
@@ -1140,7 +1152,7 @@ namespace {
 				ext::json::Value quoted; quoted = name;
 				uf::editor::append( *listing, { "assets" }, FMT_FORMAT( "{{ \"filename\": {}{} }}", uf::editor::dump( quoted ), delay > 0.0f ? FMT_FORMAT( ", \"delay\": {}", delay ) : uf::stl::string() ) );
 				said.emplace_back( FMT_FORMAT( "added {} to {}", s.made.file, s.made.listing ) );
-				if ( entity ) ::filed( *entity, s.made.file );
+				if ( entity && !into ) ::filed( *entity, s.made.file );
 			} else if ( s.made.node >= 0 ) {
 				auto* text = textOf( s.made.file );
 				if ( !text || !uf::editor::patch( *text, { "metadata", "graph", "tags", s.made.name, "ignore" }, "true" ) ) { said.emplace_back( FMT_FORMAT( "{}: its taking out not saved, {} can't be written", s.made.name, s.made.file ) ); unwritten.emplace_back( s ); continue; }
@@ -1155,7 +1167,7 @@ namespace {
 				said.emplace_back( FMT_FORMAT( "took {} out of {}", file, listing ) );
 			}
 		}
-		::structure = unwritten;
+		if ( !into ) ::structure = unwritten;
 		// the scene's own files: what is in its folder
 		const auto sceneFile = scene.hasComponent<uf::ObjectBehavior::Metadata>() ? scene.getComponent<uf::ObjectBehavior::Metadata>().system.filename : uf::stl::string( "" );
 		const auto sceneFolder = ::directoryOf( sceneFile );
@@ -1205,11 +1217,11 @@ namespace {
 						}
 					}
 				}
-				entity->getComponent<uf::ObjectBehavior::Metadata>().system.filename = own; // (its root kept: what it says is read from where it was)
+				if ( !into ) entity->getComponent<uf::ObjectBehavior::Metadata>().system.filename = own; // (its root kept: what it says is read from where it was)
 				target.file = own;
 				if ( !texts.count( own ) && !textOf( own ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} cannot be read", entity->getName(), own ) ); continue; }
 			}
-			if ( !uf::vfs::isPhysical( target.file ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} is in an archive", entity->getName(), target.file ) ); continue; }
+			if ( !::writable( target.file ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} is in an archive", entity->getName(), target.file ) ); continue; }
 			if ( !textOf( target.file ) ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} cannot be read", entity->getName(), target.file ) ); continue; }
 			auto& text = texts[target.file];
 			bool ok = true;
@@ -1257,7 +1269,20 @@ namespace {
 			if ( !ok ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} is not what was expected", entity->getName(), target.file ) ); texts.erase( target.file ); continue; }
 			saved.emplace_back( uid );
 		}
-		for ( auto& [ file, text ] : texts ) {
+		if ( into ) {
+			for ( auto& [ file, text ] : texts ) ( *into )[file] = text;
+			uf::stl::string out;
+			for ( auto& line : said ) out += ( out.empty() ? "" : "\n" ) + line;
+			return out;
+		}
+		const auto pack = ::packOf();
+		if ( !pack.empty() && !texts.empty() ) {
+			// (a scene of one file: what it is made of is written into it)
+			uf::stl::unordered_map<uf::stl::string, uf::stl::string> laid;
+			for ( auto& [ file, text ] : texts ) laid[uf::vfs::layoutOf( file )] = text;
+			if ( !uf::pack::update( pack, laid ) ) { said.emplace_back( FMT_FORMAT( "{} could not be written", pack ) ); saved.clear(); }
+			else for ( auto& [ file, text ] : texts ) said.emplace_back( FMT_FORMAT( "wrote {} into {}", file, pack ) );
+		} else for ( auto& [ file, text ] : texts ) {
 			if ( uf::vfs::write( file, text.data(), text.size() ) != text.size() ) said.emplace_back( FMT_FORMAT( "{} could not be written", file ) );
 			else said.emplace_back( FMT_FORMAT( "wrote {}", file ) );
 		}
@@ -1319,7 +1344,8 @@ namespace {
 					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Materials", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.materials", "items": [ "inside", "apart" ], "dock": "fill", "tooltip": "Materials are owned, or shared" } ] },
 					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Apart, under", "dock": "left", "width": "45%" }, { "kind": "entry", "name": "export.root", "dock": "fill", "tooltip": "Material export path" } ] },
 					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "Variants", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.target", "items": [ "both", "pc", "dreamcast" ], "dock": "fill", "tooltip": "Platform-variants kept" } ] },
-					{ "kind": "button", "name": "export.go", "text": "Export", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ] },
+					{ "kind": "button", "name": "export.go", "text": "Export its models", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 4 ], "tooltip": "Each model it loads, as a file of its own" },
+					{ "kind": "button", "name": "export.whole", "text": "Export the scene as one file", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ], "tooltip": "All of it, as scenes/{name}.pack" },
 					{ "kind": "label", "name": "export.result", "dock": "top", "wrap": true }
 				] },
 				{ "name": "assetsPage", "title": "Assets", "padding": [ 0, 6, 0, 0 ], "children": [
@@ -1980,7 +2006,7 @@ namespace {
 	const char* EXPORT_MATERIALS[] = { "inside", "apart" };
 	const char* EXPORT_TARGETS[] = { "both", "pc", "dreamcast" };
 	uf::stl::string exportResult;
-	bool exportPending = false;
+	int exportPending = 0; // 1: its models, 2: the scene as one file
 	ext::json::Value exportSettings() {
 		ext::json::Value settings = ::parsed( R"({ "pack": true, "materials": "inside", "materials root": "tex://", "target": "both" })" );
 		auto& scene = uf::scene::getCurrentScene();
@@ -2021,6 +2047,137 @@ namespace {
 		if ( !failed.empty() ) { out += FMT_FORMAT( "\n{} not:", failed.size() ); for ( const auto& f : failed ) out += "\n  " + f; }
 		return out;
 	}
+	// the whole loaded scene as one file, scenes/<name>.pack, laid out as data/ is (the scene `<name>.pack` loads it): the files of its folder as they are
+	// now, with what was changed of them (what Save would write); every model it loads as its export, a folder beside its source (one in an archive's
+	// beside the file that loads it), made from its source, or as it is read now where its source is not read; written over the file it came from
+	uf::stl::string exportWhole() {
+		auto& scene = uf::scene::getCurrentScene();
+		const auto sceneFile = scene.hasComponent<uf::ObjectBehavior::Metadata>() ? scene.getComponent<uf::ObjectBehavior::Metadata>().system.filename : uf::stl::string( "" );
+		const auto folder = ::directoryOf( sceneFile );
+		if ( folder.empty() || uf::vfs::layoutOf( folder ).empty() ) return "not exported: the scene has no folder under data/";
+		uf::stl::string name = scene.getComponent<uf::Serializer>()["system"]["scene"].as<uf::stl::string>( "" );
+		if ( uf::string::lowercase( name ).ends_with( ".pack" ) ) name.resize( name.size() - 5 );
+		if ( name.empty() ) return "not exported: the scene has no name";
+		const auto file = uf::io::normalize( "scene://" + uf::string::lowercase( name ) + ".pack" );
+
+		static size_t made = 0;
+		const auto uri = FMT_FORMAT( "whole{}://", made++ ); // (what is written under it goes into the pack being made)
+		auto collector = std::make_shared<uf::pack::Collector>();
+		const auto collecting = uf::vfs::mount( uf::pack::collect( uri, collector ) ).hash;
+		uf::stl::vector<uf::stl::string> said;
+		// (as it is stored where it is read from: a pack's JSON may be msgpack under its name)
+		const auto keep = [&]( const uf::stl::string& layout, const uf::stl::string& from, const void* data, size_t size ) {
+			const auto name = uf::pack::nameOf( layout );
+			const auto stored = from.empty() ? uf::stl::string() : uf::vfs::format( from );
+			const auto format = stored == "json" ? uf::pack::Format::JSON : stored == "msgpack" ? uf::pack::Format::MSGPACK : name.format;
+			const bool metadata = format == uf::pack::Format::JSON || format == uf::pack::Format::MSGPACK;
+			std::lock_guard<std::mutex> lock( collector->mutex );
+			return collector->writer.put( name.path, data, size, format, metadata ? uf::pack::Compression::LZ4 : uf::pack::Compression::NONE, name.variant, name.path.ends_with( ".bin" ) ? uf::pack::flags::RANGED : 0 );
+		};
+		const auto copy = [&]( const uf::stl::string& from, const uf::stl::string& layout ) {
+			uf::stl::vector<uint8_t> bytes;
+			if ( !uf::vfs::read( from, bytes ) ) { said.emplace_back( FMT_FORMAT( "{} could not be read", from ) ); return false; }
+			return keep( layout, from, bytes.data(), bytes.size() );
+		};
+		const auto under = []( const uf::stl::string& path ) {
+			uf::stl::string prefix, relative;
+			uf::io::splitUri( path, prefix, relative );
+			uf::stl::vector<uf::stl::string> files;
+			for ( const auto& file : uf::vfs::list( path, "", true ) ) if ( std::find( files.begin(), files.end(), prefix + file ) == files.end() ) files.emplace_back( prefix + file );
+			return files;
+		};
+
+		// its folder's files: not its models' sources (their exports go in), what is exported of them already, or caches
+		const auto files = under( folder );
+		uf::stl::vector<uf::stl::string> exported;
+		for ( const auto& f : files ) if ( uf::io::filename( f ).starts_with( "graph." ) && ::directoryOf( f ) != folder ) exported.emplace_back( ::directoryOf( f ) );
+		size_t count = 0;
+		for ( const auto& f : files ) {
+			const auto extension = uf::string::lowercase( uf::io::extension( f, -1 ) );
+			if ( extension == "pack" || extension == "lz4" || extension == "gz" || extension == "writing" ) continue;
+			const auto* loader = uf::asset::loaderOf( f );
+			if ( loader && loader->type == uf::asset::Type::GRAPH && !uf::io::filename( f ).starts_with( "graph." ) ) continue;
+			if ( std::any_of( exported.begin(), exported.end(), [&]( const uf::stl::string& d ) { return f.starts_with( d ); } ) ) continue;
+			if ( copy( f, uf::vfs::layoutOf( f ) ) ) ++count;
+		}
+		// what was changed of them, as Save would write it (and what it made: a template's own file, one added)
+		uf::stl::unordered_map<uf::stl::string, uf::stl::string> changed;
+		const auto unsaved = ::save( &changed );
+		for ( const auto& [ f, text ] : changed ) {
+			const auto layout = uf::vfs::layoutOf( f );
+			if ( layout.empty() ) { said.emplace_back( FMT_FORMAT( "{}: what was changed of it is not in it (not under data/)", f ) ); continue; }
+			keep( layout, "", text.data(), text.size() );
+		}
+		for ( const auto& line : uf::string::split( unsaved, "\n" ) ) if ( line.find( "not saved" ) != uf::stl::string::npos ) said.emplace_back( line );
+
+		// every model it loads
+		ext::json::Value exporter;
+		exporter["materials"] = "inside"; // (its own: the one file has them)
+		uf::stl::unordered_set<uf::stl::string> seen;
+		size_t models = 0;
+		const auto each = [&]( uf::Entity* e ) {
+			auto& entity = e->as<uf::Object>();
+			if ( !entity.hasComponent<pod::Graph>() ) return;
+			const ext::json::Value& metadata = entity.getComponent<uf::Serializer>();
+			const ext::json::Value graph = metadata.contains( "graph" ) ? metadata["graph"] : ext::json::object();
+			const auto& root = entity.getComponent<uf::ObjectBehavior::Metadata>().system.root;
+			for ( const auto& source : uf::graph::sourcesOf( entity ) ) {
+				if ( !seen.insert( source ).second ) continue;
+				auto beside = uf::vfs::layoutOf( uf::io::directory( source ) );
+				if ( beside.empty() ) beside = uf::vfs::layoutOf( root );
+				if ( beside.empty() ) { said.emplace_back( FMT_FORMAT( "{}: not in it, neither it nor what loads it is under data/", source ) ); continue; }
+				const auto* loader = uf::asset::loaderOf( source );
+				if ( loader && uf::vfs::priorityOf( source ) != INT_MIN ) {
+					ext::json::Value with = exporter;
+					with["into"] = uri + beside;
+					if ( uf::graph::exportFrom( source, graph, with, root ).empty() ) { said.emplace_back( FMT_FORMAT( "{}: not exported", source ) ); continue; }
+					++models;
+					// (its lightmaps, read beside its graph: ./lightmap.<n>.png and their variants, as uf::graph::process looks for them)
+					const auto at = uf::io::directory( source );
+					uf::stl::string prefix, relative;
+					uf::io::splitUri( at, prefix, relative );
+					if ( !uf::vfs::layoutOf( source ).empty() ) for ( const auto& f : uf::vfs::list( at, "", false ) ) {
+						const auto name = uf::io::filename( f );
+						if ( name.starts_with( "lightmap." ) ) copy( prefix + f, beside + ( beside.ends_with( "/" ) ? "" : "/" ) + uf::io::basename( source ) + "/" + name );
+					}
+					continue;
+				}
+				// (its source is not read here: its export as it is read now)
+				const auto from = uf::asset::readable( source, root );
+				const auto into = beside + ( beside.ends_with( "/" ) ? "" : "/" ) + uf::io::basename( source ) + "/";
+				if ( from.ends_with( "/graph.json" ) ) {
+					const auto at = ::directoryOf( from );
+					for ( const auto& f : under( at ) ) copy( f, into + f.substr( at.size() ) );
+					++models;
+				} else if ( const auto reader = uf::string::lowercase( uf::io::extension( from, -1 ) ) == "pack" ? uf::pack::containerOf( from ) : NULL ) {
+					uf::stl::vector<uint8_t> bytes;
+					for ( const auto& entry : reader->entries() ) {
+						if ( entry.path == "pack.json" ) continue;
+						if ( !reader->read( entry, bytes ) ) { said.emplace_back( FMT_FORMAT( "{}: {} could not be read", from, entry.path ) ); continue; }
+						const auto layout = into + uf::pack::looseOf( entry.path, entry.variant );
+						const auto name = uf::pack::nameOf( layout );
+						const bool metadata = entry.format == uf::pack::Format::JSON || entry.format == uf::pack::Format::MSGPACK;
+						std::lock_guard<std::mutex> lock( collector->mutex );
+						collector->writer.put( name.path, bytes.data(), bytes.size(), entry.format, metadata ? uf::pack::Compression::LZ4 : uf::pack::Compression::NONE, name.variant, entry.flags );
+					}
+					++models;
+				} else said.emplace_back( FMT_FORMAT( "{}: not in it, it is not read here and has no export", source ) );
+			}
+		};
+		scene.process( each );
+
+		uf::Serializer manifest;
+		manifest["name"] = name;
+		manifest["root"] = uf::vfs::layoutOf( sceneFile );
+		const auto text = manifest.serialize();
+		keep( "pack.json", "", text.data(), text.size() );
+		uf::vfs::unmount( collecting );
+		if ( !uf::pack::replace( file, collector->writer ) ) said.insert( said.begin(), FMT_FORMAT( "{} could not be written", file ) );
+		else said.insert( said.begin(), FMT_FORMAT( "{}: {} files, {} models (load the scene {}.pack)", file, count, models, uf::string::lowercase( name ) ) );
+		uf::stl::string out;
+		for ( const auto& line : said ) out += ( out.empty() ? "" : "\n" ) + line;
+		return out;
+	}
 	void syncExport() {
 		const auto settings = ::exportSettings();
 		if ( auto* p = ::widget<uf::gui::Checkbox>( "export.pack" ) ) p->checked = settings["pack"].as<bool>( true );
@@ -2030,9 +2187,10 @@ namespace {
 		if ( auto* p = ::widget<uf::gui::Entry>( "export.root" ) ) if ( !p->typing() ) p->text = settings["materials root"].as<uf::stl::string>( "tex://" );
 		if ( auto* p = ::widget<uf::gui::Label>( "export.result" ) ) p->text = ::exportResult;
 		if ( auto* p = ::widget( "export.go" ) ) p->enabled = !::exportPending;
+		if ( auto* p = ::widget( "export.whole" ) ) p->enabled = !::exportPending;
 		// (the export is done a frame after it is asked for: what it says it is doing is drawn first)
 		if ( ::exportPending ) {
-			if ( ::exportResult == "exporting..." ) { ::exportResult = ::exportScene(); ::exportPending = false; }
+			if ( ::exportResult == "exporting..." ) { ::exportResult = ::exportPending == 2 ? ::exportWhole() : ::exportScene(); ::exportPending = 0; }
 			else ::exportResult = "exporting...";
 		}
 	}
@@ -2074,7 +2232,8 @@ namespace {
 		if ( auto* p = ::widget( "export.materials" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { const int i = e.value.as<int>( 0 ); if ( 0 <= i && i < 2 ) { ext::json::Value v; v = uf::stl::string( ::EXPORT_MATERIALS[i] ); ::setExport( "materials", v ); } } );
 		if ( auto* p = ::widget( "export.target" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { const int i = e.value.as<int>( 0 ); if ( 0 <= i && i < 3 ) { ext::json::Value v; v = uf::stl::string( ::EXPORT_TARGETS[i] ); ::setExport( "target", v ); } } );
 		if ( auto* p = ::widget( "export.root" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { ::setExport( "materials root", e.value ); } );
-		on( "export.go", []{ ::exportPending = true; } );
+		on( "export.go", []{ ::exportPending = 1; } );
+		on( "export.whole", []{ ::exportPending = 2; } );
 		for ( const char* name : { "bake.resolution", "bake.frames", "bake.lights" } ) if ( auto* p = ::widget( name ) ) p->on( "change", [name]( uf::gui::Panel&, const uf::gui::Event& e ) { ::setBake( uf::stl::string( name ).substr( 5 ), e.value ); } );
 		on( "bake.go", []{ ::baking.result = ::bake(); } );
 		const auto addChosen = []{ if ( auto* list = ::widget( "assets.list" ) ) { const auto uri = list->get( "value" ).as<uf::stl::string>( "" ); if ( !uri.empty() ) ::saveStatus = ::addAsset( uri ); } };
@@ -2159,7 +2318,7 @@ void uf::editor::initialize() {
 	::lookOf( uf::config["engine"]["editor"]["selection"].as<uf::stl::string>( ::nameOf( ::look ) ) );
 	// a scene loaded while it is paused would not be: what it loads runs on the clock it pauses (its assets are hooks queued in time)
 	uf::hooks.addHook( "game:Scene.Load", []( ext::json::Value& ){ if ( uf::editor::editing() ) { uf::physics::time::paused = false; uf::physics::time::steps = 0; } } );
-	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const uf::stl::string verb = arguments.empty() ? "" : arguments[0];
 		if ( verb == "on" || verb == "off" || verb == "toggle" ) uf::editor::open( verb == "toggle" ? !uf::editor::editing() : verb == "on" );
 		else if ( !verb.empty() && !uf::editor::editing() ) return "error: not editing (editor on)";
@@ -2206,7 +2365,7 @@ void uf::editor::initialize() {
 		}
 		else if ( verb == "selection" ) { if ( arguments.size() < 2 || !::lookOf( arguments[1] ) ) return "invalid invocation: editor selection shape|outline|both"; }
 		else if ( verb == "save" ) return ( ::saveStatus = ::save() );
-		else if ( verb == "export" ) return ( ::exportResult = ::exportScene() );
+		else if ( verb == "export" ) return ( ::exportResult = arguments.size() > 1 && arguments[1] == "scene" ? ::exportWhole() : ::exportScene() );
 		else if ( verb == "add" && arguments.size() >= 2 ) {
 			// one of engine.editor.add's by its name, or a file
 			const auto list = uf::config["engine"]["editor"]["add"];

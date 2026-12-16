@@ -238,7 +238,11 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 
 	// exporter.pack: what would be written into that folder goes into <name>.pack beside it instead (its graph as msgpack, compressed by the pack)
 	// (looked up, not indexed: the graph is const, and a const index of a key that is not there asserts)
-	const bool packed = graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "pack" ) && graph.metadata["exporter"]["pack"].as<bool>( false );
+	// exporter.into: a folder under a pack that is being made (uf::pack::collect, a scene's one file): written into it as a folder of its name, as packed
+	const uf::stl::string into = graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "into" ) && graph.metadata["exporter"]["into"].is<uf::stl::string>() ? graph.metadata["exporter"]["into"].as<uf::stl::string>() : uf::stl::string();
+	const bool packed = into.empty() && graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "pack" ) && graph.metadata["exporter"]["pack"].as<bool>( false );
+	const bool collected = packed || !into.empty();
+	if ( !into.empty() ) directory = uf::io::normalize( into + "/" + uf::io::basename( filename ) + "/" );
 	std::shared_ptr<uf::pack::Collector> collector;
 	size_t collecting = 0;
 	if ( packed ) {
@@ -273,7 +277,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	
 	if ( settings.encoding == "auto" ) settings.encoding = ext::json::PREFERRED_ENCODING;
 	if ( settings.compression == "auto" ) settings.compression = ext::json::PREFERRED_COMPRESSION;
-	if ( packed ) {
+	if ( collected ) {
 		settings.compression = "none"; // (the pack compresses what is not read by range)
 		settings.combined = false;
 	}
@@ -712,7 +716,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	uf::thread::execute( tasks );
 
 	if ( !settings.combined ) target = directory + "/graph.json";
-	if ( packed ) {
+	if ( collected ) {
 		ext::json::EncodingSettings binary;
 		binary.encoding = "msgpack";
 		serializer.writeToFile( target, binary );

@@ -83,12 +83,17 @@ namespace uf {
 		// where a path is on disk, and whether it is (by the mount that has it, or, when none does yet, the first of its prefix)
 		uf::stl::string UF_API resolveBase( const uf::stl::string& path );
 		bool UF_API isPhysical( const uf::stl::string& path );
+		// the priority of the mount a path is read from (INT_MIN: none has it)
+		int UF_API priorityOf( const uf::stl::string& path );
 
 		// how data/ is laid out: each scheme and the folder under a root it reads (data:// the root itself)
 		struct UF_API Scheme {
 			uf::stl::string prefix, folder;
 		};
 		extern UF_API uf::stl::vector<Scheme> schemes;
+		// a path as data/ lays it out (scene://dev/scene.json is scenes/dev/scene.json; "" when its scheme is not one of data/'s), and back
+		uf::stl::string UF_API layoutOf( const uf::stl::string& path );
+		uf::stl::string UF_API uriOf( const uf::stl::string& layout );
 		// what reads a path inside a container file (`scene://dev/world.pack/graph.json` from world.pack), asked before the mounts: NULL when the path
 		// is not inside one; set by what reads such files (uf::pack), the mount it gives kept for as long as the program runs
 		extern UF_API pod::Mount* (*container)( const uf::stl::string& prefix, const uf::stl::string& relative );

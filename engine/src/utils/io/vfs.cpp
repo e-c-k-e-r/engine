@@ -4,6 +4,7 @@
 #include <uf/utils/string/hash.h>
 #include <uf/utils/math/hash.h>
 #include <algorithm>
+#include <climits>
 #include <sys/stat.h>
 #include <uf/utils/memory/memcpy.h>
 #include <uf/ext/zlib/zlib.h>
@@ -770,6 +771,18 @@ uf::stl::string uf::vfs::resolveBase( const uf::stl::string& path ) {
 	return mount ? mount->path + relative : path;
 }
 
+int uf::vfs::priorityOf( const uf::stl::string& path ) {
+	uf::stl::string prefix, relative;
+	uf::io::splitUri(path, prefix, relative);
+	if ( auto* c = ::containerFor( prefix, relative ) ) return c->exists( *c, relative ) ? c->priority : INT_MIN;
+	for ( auto& mount : uf::vfs::mounts ) {
+		if ( prefix.empty() && mount.priority < 0 ) continue;
+		if ( !::valid_prefix( mount, prefix ) ) continue;
+		if ( mount.exists && mount.exists( mount, relative ) ) return mount.priority;
+	}
+	return INT_MIN;
+}
+
 bool uf::vfs::isPhysical( const uf::stl::string& path ) {
 	uf::stl::string prefix, relative;
 	uf::io::splitUri(path, prefix, relative);
@@ -787,6 +800,25 @@ uf::stl::vector<uf::vfs::Scheme> uf::vfs::schemes = {
 	{ "lua://", "scripts" },
 	{ "data://", "" },
 };
+
+uf::stl::string uf::vfs::layoutOf( const uf::stl::string& path ) {
+	uf::stl::string prefix, relative;
+	uf::io::splitUri( path, prefix, relative );
+	for ( const auto& scheme : schemes ) {
+		if ( scheme.prefix != prefix ) continue;
+		while ( !relative.empty() && relative.front() == '/' ) relative.erase( 0, 1 );
+		return uf::io::normalize( scheme.folder.empty() ? relative : scheme.folder + "/" + relative );
+	}
+	return "";
+}
+uf::stl::string uf::vfs::uriOf( const uf::stl::string& layout ) {
+	const Scheme* root = NULL;
+	for ( const auto& scheme : schemes ) {
+		if ( scheme.folder.empty() ) { root = &scheme; continue; }
+		if ( layout.compare( 0, scheme.folder.size() + 1, scheme.folder + "/" ) == 0 ) return scheme.prefix + layout.substr( scheme.folder.size() + 1 );
+	}
+	return root ? root->prefix + layout : layout;
+}
 
 uf::stl::vector<uf::vfs::Mount> uf::vfs::mountRoot( const uf::stl::string& root, int priority, bool temp ) {
 	uf::stl::vector<uf::vfs::Mount> mounted;

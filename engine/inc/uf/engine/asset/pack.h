@@ -144,6 +144,10 @@ namespace uf {
 		// what is under `root` inside a pack ("models/"), read as what is under `uri` ("mdl://"): by the names its folder had (meshes.min.bin is
 		// meshes.bin's "min"); read only; one reader is shared by the mounts of its roots
 		pod::Mount UF_API mount( const uf::stl::string& uri, const std::shared_ptr<Reader>& reader, const uf::stl::string& root = "", int priority = 150 );
+		// a pack's file written again in place (through one beside it, then renamed, so one being read is never cut), and what reads it from then on
+		// reads the new one: a writer's whole, or what a pack has with `files` (by their paths in it, as a folder names them: scenes/dev/scene.json) put over
+		bool UF_API replace( const uf::stl::string& file, const Writer& writer );
+		bool UF_API update( const uf::stl::string& file, const uf::stl::unordered_map<uf::stl::string, uf::stl::string>& files );
 		// a pack laid out as data/ is, mounted as uf::vfs::mountRoot mounts a folder
 		uf::stl::vector<uf::vfs::Mount> UF_API mountRoot( const std::shared_ptr<Reader>& reader, int priority, bool temp = false );
 		// addons/ (beside data/): each folder and each pack there, laid out as data/ is, over it (by name, a later one over an earlier); once; what was mounted
