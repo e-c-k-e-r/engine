@@ -138,6 +138,7 @@ size_t ext::xatlas::unwrap( pod::Graph& graph ) {
 		tasks.queue([&]{
 			auto& atlas = pair.second;
 			::xatlas::Generate(atlas.pointer, chartOptions, packOptions);
+			if ( atlas.pointer->atlasCount > 1 ) UF_MSG_WARNING( "xatlas: a lightmap's charts took {} atlases of {} by {}: they lie over each other in one", atlas.pointer->atlasCount, atlas.pointer->width, atlas.pointer->height );
 		});
 	}
 	uf::thread::execute( tasks );
@@ -244,7 +245,6 @@ size_t ext::xatlas::unwrap( pod::Graph& graph ) {
 			if ( source.vertex.count == 0 ) continue;
 
 			const auto& srcView = source.buffer_views[entry.commandID];
-			const auto& dstView = mesh.buffer_views[entry.commandID];
 
 			size_t dstVertexFirst = 0;
 			size_t dstIndexFirst = 0;
@@ -254,7 +254,6 @@ size_t ext::xatlas::unwrap( pod::Graph& graph ) {
 				dstIndexFirst  = drawCommands[entry.commandID].indexID;
 			}
 
-			auto stView = dstView["st"];
 			int stAttributeIndex = -1;
 			for ( auto attrIdx = 0; attrIdx < mesh.vertex.attributes.size(); ++attrIdx ) {
 				if ( mesh.vertex.attributes[attrIdx].descriptor.name == "st" ) {
@@ -272,7 +271,8 @@ size_t ext::xatlas::unwrap( pod::Graph& graph ) {
 					auto dstAttribute = mesh.vertex.attributes[attrIdx];
 
 					if ( attrIdx == stAttributeIndex ) {
-						auto& st = uf::mesh::getVertexAttribute<pod::Vector2f>( dstView, stView, dstVertexFirst + j );
+						// (by the mesh's attribute, as the others: the draw's view is of where it was, and its own first vertex again)
+						auto& st = *(pod::Vector2f*) ( static_cast<uint8_t*>(dstAttribute.pointer) + dstAttribute.stride * (dstVertexFirst + j) );
 						st.x = vertex.uv[0] / atlas.pointer->width;
 						st.y = vertex.uv[1] / atlas.pointer->height;
 					} else {
