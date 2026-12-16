@@ -29,6 +29,7 @@ namespace ext {
 		bool UF_API decompressScatter( const uf::stl::string& filename, uf::stl::vector<pod::ScatterRequest>& requests, int = 15 + 32 );
 		
 		size_t UF_API compressToFile( const uf::stl::string&, const void*, size_t );
+		bool UF_API compress( uf::stl::vector<uint8_t>& out, const void* data, size_t size, int level = 6 ); // a zlib stream of it (what a PNG's data is), `level` 1 (fastest) to 9 (smallest); not on the Dreamcast, as compressToFile
 		bool UF_API directory( const uf::stl::vector<uint8_t>& buffer, uf::stl::unordered_map<uf::stl::string, pod::ZipEntry>& entries );
 		
 		pod::Mount UF_API createZipMount( const uf::stl::string& uri, uf::stl::vector<uint8_t>& buffer, int priority = 0 );

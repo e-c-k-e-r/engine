@@ -17,6 +17,24 @@
 
 #endif
 
+#if UF_USE_ZLIB && !UF_ENV_DREAMCAST
+#include <uf/ext/zlib/zlib.h>
+#include <cstdlib>
+#include <cstring>
+// (a PNG's data deflated by zlib at its fastest: stb's own deflate takes three times as long for a bigger file, and zlib's slowest saves a few percent more)
+namespace {
+	unsigned char* zlibDeflate( unsigned char* data, int length, int* written, int ) {
+		uf::stl::vector<uint8_t> deflated;
+		if ( !ext::zlib::compress( deflated, data, (size_t) length, 1 ) ) return NULL;
+		auto* out = (unsigned char*) malloc( deflated.size() ); // (stb frees it)
+		if ( !out ) return NULL;
+		memcpy( out, deflated.data(), deflated.size() );
+		*written = (int) deflated.size();
+		return out;
+	}
+}
+#define STBIW_ZLIB_COMPRESS zlibDeflate
+#endif
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb/stb_image.h>

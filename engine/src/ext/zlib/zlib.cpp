@@ -256,6 +256,13 @@ size_t ext::zlib::compressToFile( const uf::stl::string& filename, const void* d
 
 	return uf::vfs::write( filename, compressedData.data(), compressedData.size() );
 }
+bool ext::zlib::compress( uf::stl::vector<uint8_t>& out, const void* data, size_t size, int level ) {
+	uLongf length = compressBound( (uLong) size );
+	out.resize( length );
+	if ( compress2( out.data(), &length, (const Bytef*) data, (uLong) size, std::clamp( level, 1, 9 ) ) != Z_OK ) { out.clear(); return false; }
+	out.resize( length );
+	return true;
+}
 #endif
 
 bool ext::zlib::directory( const uf::stl::vector<uint8_t>& buffer, uf::stl::unordered_map<uf::stl::string, pod::ZipEntry>& entries ) {
