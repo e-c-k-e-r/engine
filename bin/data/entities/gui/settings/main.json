@@ -12,27 +12,27 @@
 			"display": [
 				{ "name": "window.mode", "label": "Window", "choices": [ { "text": "Windowed", "value": "windowed" }, { "text": "Borderless", "value": "borderless" }, { "text": "Fullscreen", "value": "fullscreen" } ] },
 				{ "name": "window.size", "label": "Resolution", "choices": [ [ 1280, 720 ], [ 1600, 900 ], [ 1920, 1080 ], [ 2560, 1440 ], [ 3840, 2160 ] ] },
-				{ "name": "engine.limiters.framerate", "label": "Frame rate limit", "choices": [ { "text": "The display's", "value": "auto" }, 30, 60, 120, 144, 240, { "text": "None", "value": 0 } ] },
-				{ "name": "engine.renderer", "label": "Renderer", "choices": [ { "text": "Vulkan", "value": "vulkan" }, { "text": "OpenGL", "value": "opengl" } ] },
-				{ "name": "engine.ext.vulkan.pipelines.vsync", "label": "Vertical sync" }
+				{ "name": "engine.limiters.framerate", "label": "FPS limit", "choices": [ { "text": "Auto", "value": "auto" }, 30, 60, 120, 144, 240, { "text": "None", "value": 0 } ] },
+				{ "name": "engine.renderer", "label": "Renderer", "choices": [ { "text": "Vulkan", "value": "vulkan" }, { "text": "OpenGL", "value": "opengl" }, { "text": "Software", "value": "pvr" } ] },
+				{ "name": "engine.ext.vulkan.pipelines.vsync", "label": "Vsync" }
 			],
 			"graphics": [
 				{ "preset": "quality", "label": "Quality" },
-				{ "name": "engine.scenes.gi.static", "label": "Global illumination" },
-				{ "name": "engine.scenes.gi.cascades", "label": "Illumination detail" },
-				{ "name": "engine.scenes.gi.screen", "label": "Illumination resolution", "choices": [ { "text": "Full", "value": 1 }, { "text": "Half", "value": 2 }, { "text": "Quarter", "value": 4 } ] },
+				{ "name": "engine.scenes.gi.static", "label": "Global Illumination" },
+				{ "name": "engine.scenes.gi.cascades", "label": "Illumination Detail" },
+				{ "name": "engine.scenes.gi.screen", "label": "Illumination Resolution", "choices": [ { "text": "Full", "value": 1 }, { "text": "Half", "value": 2 }, { "text": "Quarter", "value": 4 } ] },
 				{ "name": "engine.ext.vulkan.framebuffer.msaa", "label": "Antialiasing", "choices": [ { "text": "Off", "value": 1 }, { "text": "2x MSAA", "value": 2 }, { "text": "4x MSAA", "value": 4 }, { "text": "8x MSAA", "value": 8 } ] },
 				{ "name": "engine.ext.vulkan.pipelines.bloom", "label": "Bloom" },
-				{ "name": "engine.ext.vulkan.pipelines.dof", "label": "Depth of field" }
+				{ "name": "engine.ext.vulkan.pipelines.dof", "label": "Depth of Field" }
 			],
 			"audio": [
-				{ "name": "engine.audio.mute", "label": "Mute" },
-				{ "name": "engine.audio.volumes.sfx", "label": "Effects" },
+				{ "name": "engine.audio.volumes.sfx", "label": "SFX" },
 				{ "name": "engine.audio.volumes.bgm", "label": "Music" },
-				{ "name": "engine.audio.volumes.voice", "label": "Voices" }
+				{ "name": "engine.audio.volumes.voice", "label": "Voices" },
+				{ "name": "engine.audio.mute", "label": "Mute" }
 			],
 			"controls": [
-				{ "name": "window.mouse.sensitivity", "label": "Mouse sensitivity", "min": 5, "max": 200, "decimals": 0, "both": true }
+				{ "name": "window.mouse.sensitivity", "label": "Mouse Sensitivity", "min": 5, "max": 200, "decimals": 0, "both": true }
 			],
 			"keys": [
 				{ "action": "forward", "label": "Forward" }, { "action": "back", "label": "Back" },
@@ -48,7 +48,7 @@
 				{ "name": "engine.gui.skin", "label": "Skin", "skins": true }
 			],
 			"advanced": [
-				{ "name": "engine.ext.vulkan.validation.enabled", "label": "Validation layer" },
+				{ "name": "engine.ext.vulkan.validation.enabled", "label": "Validation Layer" },
 				{ "name": "engine.ext.vulkan.timeout", "label": "GPU timeout (seconds, 0: none)" }
 			]
 		},

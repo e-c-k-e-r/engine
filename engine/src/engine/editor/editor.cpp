@@ -1279,6 +1279,7 @@ namespace {
 	ext::json::Value parsed( const uf::stl::string& text ) { ext::json::Value j; ext::json::decode( j, text ); return j; }
 	uf::gui::Panel* made( uf::gui::Panel& into, const uf::stl::string& definition ) { return into.add( uf::gui::make( ::parsed( definition ) ) ); }
 	void mix( size_t& seed, size_t value ) { seed ^= value + 0x9e3779b9 + ( seed << 6 ) + ( seed >> 2 ); }
+	// to-do: probably read the layout from disk
 	const char* LAYOUT = R"layout({ "name": "editor", "mouse": false, "children": [
 		{ "name": "bar", "dock": "top", "ground": true, "padding": [ 8, 4, 8, 4 ], "children": [
 			{ "kind": "label", "name": "scene", "dock": "left", "margin": [ 0, 0, 24, 0 ] },
@@ -1293,9 +1294,8 @@ namespace {
 			{ "kind": "button", "name": "move", "text": "Move", "dock": "left", "margin": [ 0, 0, 4, 0 ], "tooltip": "W" },
 			{ "kind": "button", "name": "rotate", "text": "Rotate", "dock": "left", "margin": [ 0, 0, 4, 0 ], "tooltip": "E" },
 			{ "kind": "button", "name": "scale", "text": "Scale", "dock": "left", "margin": [ 0, 0, 4, 0 ], "tooltip": "R" },
-			{ "kind": "button", "name": "space", "text": "World", "dock": "left", "margin": [ 0, 0, 24, 0 ], "tooltip": "The handles on the world's axes, or its own" },
-			{ "kind": "button", "name": "look", "dock": "left", "tooltip": "How what is selected is shown: its shape, a line round it, or both" },
-			{ "kind": "label", "name": "hint", "text": "F1 leaves", "dock": "right", "textColor": [ 0.55, 0.57, 0.62, 1 ] }
+			{ "kind": "button", "name": "space", "text": "World", "dock": "left", "margin": [ 0, 0, 24, 0 ], "tooltip": "Axes space" },
+			{ "kind": "button", "name": "look", "dock": "left", "tooltip": "Selection outline mode: physics body | shape outline | both" }
 		] },
 		{ "name": "outline", "dock": "left", "width": 300, "resizable": [ 160, 0 ], "ground": true, "padding": 6, "children": [
 			{ "kind": "tabs", "name": "sidebar", "dock": "fill", "children": [
@@ -1305,28 +1305,27 @@ namespace {
 					{ "kind": "list", "name": "found", "dock": "fill", "visible": false }
 				] },
 				{ "name": "bakePage", "title": "Bake", "padding": [ 0, 6, 0, 0 ], "scroll": true, "children": [
-					{ "kind": "label", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 8 ], "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "A model's lightmaps, drawn by the renderer from the scene's lights that stay where they are, written beside it (lightmap.N.png, and the Dreamcast's .dtex). It needs its lightmap's UVs (exporter.unwrap)." },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Resolution", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.resolution", "integer": true, "speed": 4, "min": 64, "max": 8192, "dock": "fill", "tooltip": "Each lightmap's width and height" } ] },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Frames", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.frames", "integer": true, "speed": 1, "min": 1, "max": 4096, "dock": "fill", "tooltip": "How many it is drawn over (more is smoother)" } ] },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "Lights", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.lights", "integer": true, "speed": 1, "min": 1, "max": 8192, "dock": "fill", "tooltip": "How many of the scene's lights (and their shadows) it is lit by" } ] },
+					{ "kind": "label", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 8 ], "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "A scene's lightmap (requires `exporter.unwrap`)" },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Resolution", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.resolution", "integer": true, "speed": 4, "min": 64, "max": 8192, "dock": "fill", "tooltip": "Lightmap size" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Frames", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.frames", "integer": true, "speed": 1, "min": 1, "max": 4096, "dock": "fill", "tooltip": "Baking iterations" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "Lights", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.lights", "integer": true, "speed": 1, "min": 1, "max": 8192, "dock": "fill", "tooltip": "Maximum light / shadow count" } ] },
 					{ "kind": "label", "name": "bake.target", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 6 ] },
 					{ "kind": "button", "name": "bake.go", "text": "Bake", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ] },
 					{ "kind": "label", "name": "bake.result", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 6 ] },
-					{ "kind": "button", "name": "bake.reload", "text": "Load the scene again (to use them)", "dock": "top", "height": 30, "visible": false }
+					{ "kind": "button", "name": "bake.reload", "text": "Reload Scene", "dock": "top", "height": 30, "visible": false }
 				] },
 				{ "name": "exportPage", "title": "Export", "padding": [ 0, 6, 0, 0 ], "scroll": true, "children": [
-					{ "kind": "label", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 8 ], "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "Each model the scene loads, read again from its source and written beside it (one from a game's archives: in the scene's folder). An entity's own exporter settings are kept unless these say otherwise." },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "As a pack", "dock": "left", "width": "45%" }, { "kind": "checkbox", "name": "export.pack", "dock": "left", "tooltip": "One file (<name>.pack), not a folder of them" } ] },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Materials", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.materials", "items": [ "inside", "apart" ], "dock": "fill", "tooltip": "In the model's export, or each a pack of its own that any model can share" } ] },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Apart, under", "dock": "left", "width": "45%" }, { "kind": "entry", "name": "export.root", "dock": "fill", "tooltip": "Where materials apart are written (by their names)" } ] },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "For", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.target", "items": [ "both", "pc", "dreamcast" ], "dock": "fill", "tooltip": "What its variants are kept for (the disc's staging)" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Packed", "dock": "left", "width": "45%" }, { "kind": "checkbox", "name": "export.pack", "dock": "left", "tooltip": "Exports as {name}.pack" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Materials", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.materials", "items": [ "inside", "apart" ], "dock": "fill", "tooltip": "Materials are owned, or shared" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Apart, under", "dock": "left", "width": "45%" }, { "kind": "entry", "name": "export.root", "dock": "fill", "tooltip": "Material export path" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "Variants", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.target", "items": [ "both", "pc", "dreamcast" ], "dock": "fill", "tooltip": "Platform-variants kept" } ] },
 					{ "kind": "button", "name": "export.go", "text": "Export", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ] },
 					{ "kind": "label", "name": "export.result", "dock": "top", "wrap": true }
 				] },
 				{ "name": "assetsPage", "title": "Assets", "padding": [ 0, 6, 0, 0 ], "children": [
-					{ "kind": "dropdown", "name": "assets.kind", "items": [ "Prefabs", "Models", "The games' models" ], "dock": "top", "margin": [ 0, 0, 0, 6 ], "tooltip": "What is mounted: data/, addons, packs (prefabs: entities/; models: models/)" },
+					{ "kind": "dropdown", "name": "assets.kind", "items": [ "Prefabs", "Models", "Mounted" ], "dock": "top", "margin": [ 0, 0, 0, 6 ], "tooltip": "Mount locations" },
 					{ "kind": "entry", "name": "assets.filter", "hint": "filter", "dock": "top", "margin": [ 0, 0, 0, 6 ] },
-					{ "kind": "button", "name": "assets.add", "text": "Add at the pivot", "dock": "bottom", "height": 32, "margin": [ 0, 6, 0, 0 ], "tooltip": "Or twice on it" },
+					{ "kind": "button", "name": "assets.add", "text": "Add", "dock": "bottom", "height": 32, "margin": [ 0, 6, 0, 0 ], "tooltip": "Spawns at the pivot" },
 					{ "kind": "list", "name": "assets.list", "dock": "fill" }
 				] }
 			] }
@@ -1334,11 +1333,11 @@ namespace {
 		{ "name": "inspector", "dock": "right", "width": 345, "resizable": [ 200, 0 ], "ground": true, "padding": 6, "children": [
 			{ "kind": "tabs", "name": "inspect", "dock": "fill", "children": [
 				{ "name": "entityPage", "title": "Entity", "padding": [ 0, 6, 0, 0 ], "children": [
-					{ "kind": "label", "name": "nothing", "text": "Nothing selected: click something in the world, or in the scene's tree.", "wrap": true, "dock": "top" },
+					{ "kind": "label", "name": "nothing", "text": "Nothing selected", "wrap": true, "dock": "top" },
 					{ "name": "chosen", "dock": "fill", "scroll": true, "padding": [ 0, 0, 4, 0 ] }
 				] },
 				{ "name": "materialsPage", "title": "Materials", "padding": [ 0, 6, 0, 0 ], "children": [
-					{ "kind": "label", "name": "materials.none", "dock": "top", "wrap": true, "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "Select something drawn with materials: a model (all of its), or one of its meshes." },
+					{ "kind": "label", "name": "materials.none", "dock": "top", "wrap": true, "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "Nothing selected" },
 					{ "name": "materials.list", "dock": "fill", "scroll": true, "padding": [ 0, 0, 4, 0 ] }
 				] }
 			] }
