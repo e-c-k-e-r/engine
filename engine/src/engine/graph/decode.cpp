@@ -34,17 +34,16 @@ namespace {
 		return 0;
 	}
 	
-	// where a saved graph's image is: a region of a file (the Dreamcast's dtex one when it has it), or its pixels inline
+	// where a saved graph's image is: a region of a file (the Dreamcast's dtex one when it has it and the renderer draws those), or its pixels inline
 	struct ImageSource {
 		uf::stl::string filename = "", extension = "";
 		size_t offset = 0, length = 0, format = 0, layers = 1;
 	};
-	ImageSource sourceOf( ext::json::Value& json ) {
+	ImageSource sourceOf( ext::json::Value& json, bool dtex = uf::renderer::caps().dtex ) {
 		ImageSource source;
 		source.layers = json["layers"].as<size_t>(1);
 		source.format = json["format"].is<uf::stl::string>() ? deduceFormat( json["format"].as<uf::stl::string>() ) : json["format"].as<size_t>();
-	#if UF_ENV_DREAMCAST
-		if ( json["dtex"].isObject() ) {
+		if ( dtex && json["dtex"].isObject() ) {
 			source.filename = json["dtex"]["filename"].as<uf::stl::string>();
 			source.extension = "dtex";
 			source.offset = json["dtex"]["offset"].as<size_t>();
@@ -52,7 +51,6 @@ namespace {
 			source.format = json["dtex"]["format"].is<uf::stl::string>() ? deduceFormat( json["dtex"]["format"].as<uf::stl::string>() ) : json["dtex"]["format"].as<size_t>();
 			return source;
 		}
-	#endif
 		if ( json["filename"].is<uf::stl::string>() ) {
 			source.filename = json["filename"].as<uf::stl::string>();
 			source.extension = uf::io::extension( source.filename );
@@ -74,15 +72,23 @@ namespace {
 		return true;
 	}
 
-	uf::Image decodeImage( ext::json::Value& json, pod::Graph& graph, const uf::stl::string& key ) {
-		uf::Image image;
+	pod::ImageTexture decodeImage( ext::json::Value& json, pod::Graph& graph, const uf::stl::string& key ) {
+		pod::ImageTexture entry;
+		auto& image = entry.data;
 		const ImageSource source = sourceOf( json );
-		if ( ::inlined( json, source, image ) ) return image;
+		if ( ::inlined( json, source, image ) ) return entry;
 		const uf::stl::string& filename = source.filename;
 		const uf::stl::string extension = source.extension;
 		const size_t offset = source.offset, length = source.length, format = source.format, layers = source.layers;
 
-		uf::stl::string fullPath = filename.find( "://" ) != uf::stl::string::npos ? filename : uf::io::directory( graph.name ) + "/" + filename; // (a material's of its own: where it is)
+		const auto pathOf = [&]( const uf::stl::string& filename ) { return filename.find( "://" ) != uf::stl::string::npos ? filename : uf::io::directory( graph.name ) + "/" + filename; }; // (a material's of its own: where it is)
+		uf::stl::string fullPath = pathOf( filename );
+	#if !UF_ENV_DREAMCAST // (the Dreamcast's renderers all draw them)
+		if ( extension == "dtex" ) { // (the image itself, for what does not draw the Dreamcast's)
+			const ImageSource full = sourceOf( json, false );
+			if ( !full.filename.empty() ) { entry.full = { pathOf( full.filename ), full.offset, full.length }; entry.fullFormat = full.format; }
+		}
+	#endif
 		auto& storage = uf::graph::getStorage(graph);
 		graph.streams.images[key] = { fullPath, offset, length };
 
@@ -103,7 +109,7 @@ namespace {
 		image.setFilename( fullPath );
 		image.setFormat( format );
 
-		return image;
+		return entry;
 	}
 
 	pod::Animation decodeAnimation( ext::json::Value& json, pod::Graph& graph, const uf::stl::string& animName ) {
@@ -430,6 +436,42 @@ size_t uf::graph::readMeshesAgain( pod::Graph& graph ) {
 	UF_MSG_DEBUG_IN( Graph, "{}: {} meshes read whole again (they were minified)", graph.name, read );
 	return read;
 }
+bool uf::graph::readFull( const pod::ImageTexture& entry, uf::Image& image ) {
+	const auto& full = entry.full;
+	if ( full.filename.empty() ) return false;
+	uf::stl::vector<uint8_t> buffer;
+	const size_t length = full.length > 0 ? full.length : uf::io::size( full.filename );
+	if ( length == 0 || !uf::io::readAsBuffer( buffer, full.filename, full.offset, length ) ) { UF_MSG_ERROR( "{} cannot be read (the image {} is of)", full.filename, entry.data.getFilename() ); return false; }
+	if ( !uf::image::open( image, buffer, uf::io::extension( full.filename ), false ) ) return false;
+	uf::image::layers( image, std::max<size_t>( 1, entry.data.layers ) );
+	image.setFilename( full.filename );
+	image.setFormat( entry.fullFormat );
+	return true;
+}
+// a swap: the images read as the Dreamcast's layouts for the last renderer read as themselves for one that does not draw those; one in memory now,
+// one streamed out when it comes in again
+size_t uf::graph::readImagesAgain( pod::Graph& graph ) {
+	if ( uf::renderer::caps().dtex ) return 0;
+	auto& storage = uf::graph::getStorage( graph );
+	size_t read = 0;
+	for ( const auto& key : graph.images ) {
+		auto found = storage.images.map.find( key );
+		if ( found == storage.images.map.end() || found->second.full.filename.empty() ) continue;
+		auto& entry = found->second;
+		if ( auto stream = graph.streams.images.find( key ); stream != graph.streams.images.end() ) stream->second.buffer = entry.full;
+		if ( !entry.data.getPixels().empty() ) {
+			uf::Image full;
+			if ( uf::graph::readFull( entry, full ) ) { entry.data = std::move( full ); ++read; }
+		} else {
+			entry.data.setFilename( entry.full.filename );
+			entry.data.setFormat( entry.fullFormat );
+		}
+		entry.full = {};
+		entry.fullFormat = 0;
+	}
+	if ( read ) UF_MSG_DEBUG_IN( Graph, "{}: {} images read as themselves again (they were the Dreamcast's)", graph.name, read );
+	return read;
+}
 namespace {
 void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Serializer& metadata ) {
 	const uf::stl::string directory = uf::io::directory( filename ) + "/";
@@ -692,9 +734,7 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 			auto name = value["key"].is<uf::stl::string>() ? value["key"].as<uf::stl::string>() : key + value["name"].as<uf::stl::string>();
 
 			//UF_DEBUG_TIMER_MULTITRACE("Reading image={}", name);
-			storage.images[name] = {
-				.data = decodeImage( value, graph, name ),
-			};
+			storage.images[name] = decodeImage( value, graph, name );
 			graph.images.emplace_back(name);
 		});
 
@@ -826,7 +866,7 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 						json["dtex"]["length"] = uf::io::size( slot.dtex );
 						json["dtex"]["format"] = slot.dtexFormat;
 					}
-					storage.images[key] = { .data = decodeImage( json, graph, key ) };
+					storage.images[key] = decodeImage( json, graph, key );
 					graph.images.emplace_back( key );
 					image = graph.images.end() - 1;
 				}

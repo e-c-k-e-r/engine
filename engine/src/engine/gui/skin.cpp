@@ -92,7 +92,7 @@ uf::gui::Skin uf::gui::parseSkin( const ext::json::Value& json, const Skin& base
 		const auto& j = (const ext::json::Value&) value;
 		if ( !j.is_object() || !j.contains( "image" ) ) continue;
 		Skin::Part part;
-		part.image = uf::io::resolveURI( j["image"].as<uf::stl::string>( "" ), "data://skins/" );
+		part.image = uf::io::locate( j["image"].as<uf::stl::string>( "" ), "data://skins/" ); // (the file named: what the renderer reads of it is chosen as it is drawn)
 		if ( j.contains( "uv" ) ) part.uv = uf::gui::values::edges( j["uv"], part.uv );
 		if ( j.contains( "border" ) ) part.border = uf::gui::values::edges( j["border"], part.border );
 		if ( j.contains( "scale" ) && j["scale"].is_number() ) part.scale = j["scale"].get<float>();

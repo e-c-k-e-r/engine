@@ -284,18 +284,22 @@ void uf::graph::process( pod::Graph& graph ) {
 		if ( graphMetadataJson["lights"]["lightmap"].as<bool>() ) {
 			for ( auto& pair : filenames ) {
 				auto i = pair.first;
-				auto f = uf::io::resolveURI( pair.second, uf::io::directory( graph.name ) );
+				auto f = uf::io::locate( pair.second, uf::io::directory( graph.name ) ); // (its name: the image itself, whatever draws)
+				const auto file = uf::io::preferred( f ); // (what the renderer reads of it)
 
 				auto textureID = graph.textures.size();
 				auto imageID = graph.images.size();
 
 				auto& texture = storage.textures[graph.textures.emplace_back(f)];
-				auto& image = storage.images[graph.images.emplace_back(f)].data;
+				auto& entry = storage.images[graph.images.emplace_back(f)];
+				auto& image = entry.data;
+			#if !UF_ENV_DREAMCAST // (the Dreamcast's renderers all draw them)
+				if ( file != f && uf::io::extension( file ) == "dtex" ) entry.full = { f, 0, 0 }; // (the image itself, for what does not draw the Dreamcast's)
+			#endif
 				if ( !graph.settings.stream.textures ) {
-					image.open( f, false );
+					image.open( file, false );
 				} else {
-					// (streamed in as its graph's images are, from the file this platform reads of it: not in its images, it had none and stayed dark)
-					const auto file = uf::io::preferred( f );
+					// (streamed in as its graph's images are, from that file: not in its images, it had none and stayed dark)
 					graph.streams.images[f] = { file, 0, 0 };
 					image.setFilename( file );
 				}

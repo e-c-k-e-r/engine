@@ -121,6 +121,10 @@ void uf::graph::lost() {
 	} );
 }
 void uf::graph::gained() {
+	// (a swap: images read as the Dreamcast's layouts for the last renderer read as themselves for this one, before they are uploaded again)
+	for ( auto* scene : uf::scene::scenes ) if ( scene ) scene->process( [&]( uf::Entity* entity ) {
+		if ( entity->hasComponent<pod::Graph>() ) uf::graph::readImagesAgain( entity->getComponent<pod::Graph>() );
+	} );
 	::eachStorage( []( pod::Graph::Storage& storage ) {
 		uf::graph::initialize( storage );
 		const size_t made = uf::graph::reupload( storage );

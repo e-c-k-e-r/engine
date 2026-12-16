@@ -4,6 +4,7 @@
 #include <uf/utils/string/hash.h>
 #include <uf/utils/memory/memcpy.h>
 #include <uf/engine/ext.h>
+#include <uf/utils/renderer/backend.h>
 
 #include <sys/stat.h>
 #include <algorithm>
@@ -389,7 +390,7 @@ size_t uf::io::write( const uf::stl::string& filename, const void* buffer, size_
 	uf::stl::string extension = uf::io::extension( filename );
 	if ( extension == "gz" || extension == "lz4" ) return uf::io::compress( filename, buffer, size );
 
-	return uf::vfs::write( uf::io::resolveURI( filename ), buffer, size );
+	return uf::vfs::write( ::resolveURI( filename ), buffer, size ); // (where it was asked: not another of its name the renderer would read)
 }
 
 // indirection for different compression formats, currently only using zlib's gzFile shit
@@ -483,14 +484,21 @@ uf::stl::string uf::io::assetScheme( const uf::stl::string& _filename ) {
 	return CACHE_QUERY("data://");
 }
 
+uf::stl::string uf::io::locate( const uf::stl::string& filename, const uf::stl::string& root ) {
+	return ::resolveURI( filename, root );
+}
 uf::stl::string uf::io::resolveURI( const uf::stl::string& _filename, const uf::stl::string& _root ) {
-	QUERY_CACHE( _root + _filename, uf::stl::string );
-	return CACHE_QUERY(uf::io::preferred( ::resolveURI( _filename, _root ) ));
+	const bool dtex = uf::renderer::backend && uf::renderer::caps().dtex;
+	QUERY_CACHE( _root + _filename + ( dtex ? "\n" : "" ), uf::stl::string ); // (what it found for the renderer that asked: another may draw by the next)
+	return CACHE_QUERY(uf::io::preferred( ::resolveURI( _filename, _root ), dtex ));
 }
 
-// attempts to coerce files into a preferred one if it exists
 uf::stl::string uf::io::preferred( const uf::stl::string& filename ) {
-	QUERY_CACHE( filename, uf::stl::string );
+	return uf::io::preferred( filename, uf::renderer::backend && uf::renderer::caps().dtex );
+}
+// attempts to coerce files into a preferred one if it exists
+uf::stl::string uf::io::preferred( const uf::stl::string& filename, bool dtex ) {
+	QUERY_CACHE( filename + ( dtex ? "\n" : "" ), uf::stl::string );
 	uf::stl::string compressionSuffix = "";
 	if ( filename.ends_with(".gz") ) {
 		compressionSuffix = ".gz";
@@ -506,24 +514,20 @@ uf::stl::string uf::io::preferred( const uf::stl::string& filename ) {
 	auto extension = "." + uf::io::extension( cleanFilename );
 	auto assetType = uf::io::assetType( extension );
 
+	// a sound as this platform plays it, an image as the renderer draws it
 #if UF_ENV_DREAMCAST
-	static const uf::stl::unordered_map<uf::stl::string, uf::stl::vector<uf::stl::string>> PREFERENCES = {
-		{ "audio",   { ".adp", ".wav", ".ogg" } },
-		{ "texture", { ".dtex", ".png", ".jpg" } }
-	};
+	static const uf::stl::vector<uf::stl::string> AUDIO = { ".adp", ".wav", ".ogg" };
 #else
-	static const uf::stl::unordered_map<uf::stl::string, uf::stl::vector<uf::stl::string>> PREFERENCES = {
-		{ "audio",   { ".ogg", ".wav", ".adp" } },
-		{ "texture", { ".png", ".jpg", ".dtex" } }
-	};
+	static const uf::stl::vector<uf::stl::string> AUDIO = { ".ogg", ".wav", ".adp" };
 #endif
+	static const uf::stl::vector<uf::stl::string> TEXTURE = { ".png", ".jpg", ".dtex" };
+	static const uf::stl::vector<uf::stl::string> TEXTURE_DTEX = { ".dtex", ".png", ".jpg" };
 
-	auto it = PREFERENCES.find( assetType );
-	if ( it == PREFERENCES.end() ) {
+	if ( assetType != "audio" && assetType != "texture" ) {
 		return CACHE_QUERY(filename);
 	}
 
-	const auto& extensionList = it->second;
+	const auto& extensionList = assetType == "audio" ? AUDIO : dtex ? TEXTURE_DTEX : TEXTURE;
 	uf::stl::string basePath = cleanFilename.substr(0, cleanFilename.length() - extension.length());
 
 	for ( const auto& prefExt : extensionList ) {

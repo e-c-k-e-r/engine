@@ -141,12 +141,21 @@ namespace pod {
 		bool holding = false;
 	};
 
+	struct StreamRegion {
+		uf::stl::string filename = "";
+		size_t offset = 0;
+		size_t length = 0;
+	};
+
 	struct UF_API ImageTexture {
 		uf::Image data;
 		uint8_t detail = 0;
 		uf::renderer::TextureKind kind = uf::renderer::TextureKind::FLAT; // what it is drawn as, decided before it is uploaded
 		uf::renderer::TextureDesc desc; // how it is uploaded (desc.kind is its kind): decided at process and kept, so a later upload (streamed, a restart's) is the same
 		uf::renderer::TextureId texture = 0; // the backend's
+		// the image itself, when `data` is the Dreamcast's layout of it (read for a renderer that draws those): what a renderer that does not, or an export, reads
+		pod::StreamRegion full;
+		size_t fullFormat = 0;
 	};
 
 	// how a texture asks to be sampled (glTF's), the same whichever backend draws it
@@ -164,12 +173,6 @@ namespace pod {
 }
 
 namespace pod {
-	struct StreamRegion {
-		uf::stl::string filename = "";
-		size_t offset = 0;
-		size_t length = 0;
-	};
-
 	struct AnimationStream {
 		struct SamplerStream {
 			pod::StreamRegion inputs;

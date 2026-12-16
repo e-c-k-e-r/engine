@@ -77,13 +77,13 @@ namespace {
 
 	void upload( Texture& t, const uf::Image& source ) {
 		++t.version;
-		// a lightmap's RGBE as colour (the PVR does not decode it as it draws)
+		// a lightmap's RGBE as colour (the PVR does not decode it as it draws; its .dtex is colour already)
 		const uf::Image* image = &source;
 		uf::Image decoded;
-		if ( t.desc.rgbe ) { decoded = source; uf::image::decodeRGBE( decoded ); image = &decoded; }
+		const bool packed = source.getFormat() >= Format::PVR_ARGB1555_TWID && source.getFormat() <= Format::PVR_ARGB4444_VQ_MIPMAP;
+		if ( t.desc.rgbe && !packed ) { decoded = source; uf::image::decodeRGBE( decoded ); image = &decoded; }
 		const auto size = image->getDimensions();
 		const size_t format = image->getFormat();
-		const bool packed = format >= Format::PVR_ARGB1555_TWID && format <= Format::PVR_ARGB4444_VQ_MIPMAP;
 		const size_t channels = image->getChannels();
 		if ( !packed && image->getBpp() != 8 * channels ) { UF_MSG_WARNING( "pvr: a texture of {} bits a pixel is not drawn", image->getBpp() ); return; }
 		const auto& pixels = image->getPixels();

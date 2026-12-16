@@ -58,6 +58,7 @@ namespace uf {
 			bool streams = false; // a graph's "stream": "auto" streams it
 			bool minified = false; // a graph's minified meshes are preferred
 			bool strips = false; // a graph's meshes as strips are preferred (uf::mesh::Topology::STRIP: it draws them as they are)
+			bool dtex = false; // the Dreamcast's images (.dtex, an export's dtex) are preferred: it draws the PVR's layouts as they are
 			bool retained = false; // draws what it recorded until told again: a graph reloaded asks for states::rebuild
 		};
 

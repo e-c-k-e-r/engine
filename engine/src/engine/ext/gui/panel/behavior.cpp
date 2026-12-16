@@ -16,10 +16,10 @@ UF_BEHAVIOR_TRAITS_CPP(ext::PanelBehavior, ticks = false, renders = false, threa
 #define this (&self)
 
 namespace {
-	// a definition's images (a button's icon) are where its entity's file says
+	// a definition's images (a button's icon) are where its entity's file says (the file named: what the renderer reads of it is chosen as it is drawn)
 	void resolve( ext::json::Value& definition, const uf::stl::string& root ) {
 		if ( !definition.is_object() ) return;
-		for ( const char* key : { "image", "icon" } ) if ( definition.contains( key ) && definition[key].is_string() ) definition[key] = uf::io::resolveURI( definition[key].as<uf::stl::string>(), root );
+		for ( const char* key : { "image", "icon" } ) if ( definition.contains( key ) && definition[key].is_string() ) definition[key] = uf::io::locate( definition[key].as<uf::stl::string>(), root );
 		if ( definition.contains( "children" ) && definition["children"].is_array() ) for ( size_t i = 0; i < definition["children"].size(); ++i ) resolve( definition["children"][i], root );
 	}
 }

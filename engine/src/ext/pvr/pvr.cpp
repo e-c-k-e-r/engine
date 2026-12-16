@@ -187,6 +187,7 @@ namespace {
 			.streams = true,
 			.minified = true,
 			.strips = true,
+			.dtex = true,
 		},
 		.createTexture = ext::pvr::createTexture,
 		.updateTexture = ext::pvr::updateTexture,

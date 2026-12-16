@@ -682,6 +682,9 @@ namespace {
 		.caps = { // (fixed function: none of the features yet)
 			.streams = true,
 			.minified = true,
+		#if UF_ENV_DREAMCAST
+			.dtex = true, // (GLdc's)
+		#endif
 			.retained = true,
 		},
 		.createTexture = ext::opengl::createTexture,

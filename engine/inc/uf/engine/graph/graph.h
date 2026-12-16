@@ -399,6 +399,8 @@ namespace uf {
 		void UF_API lost();
 		void UF_API gained();
 		size_t UF_API readMeshesAgain( pod::Graph& ); // a saved graph's meshes read minified, read whole again for a renderer that does not draw them so (a swap); how many
+		size_t UF_API readImagesAgain( pod::Graph& ); // its images read as the Dreamcast's layouts, read as themselves for a renderer that does not draw those (a swap); how many
+		bool UF_API readFull( const pod::ImageTexture&, uf::Image& ); // the image itself of one held as the Dreamcast's layout of it (`full`), else false
 
 		void UF_API aggregate();
 		void UF_API aggregate( uf::Object&, pod::Graph::Storage& );

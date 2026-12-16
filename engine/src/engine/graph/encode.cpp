@@ -370,6 +370,17 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 
 	// what of the graph's images a material written apart has: kept there only, the graph's entry for it is where it is (`<path>/<slot>.png`,
 	// under the key the material's reader gives it, `<path>#<slot>`), so it is read once whichever reads it
+	// the images themselves: one held as the Dreamcast's layout of it (read for a renderer that draws those) is written from its own file
+	uf::stl::unordered_map<uf::stl::string, uf::Image> fullImages;
+	for ( const auto& name : graph.images ) {
+		uf::Image full;
+		if ( uf::graph::readFull( storage.images.map.at( name ), full ) ) fullImages[name] = std::move( full );
+	}
+	const auto wholeImage = [&]( const uf::stl::string& name ) -> const uf::Image& {
+		auto it = fullImages.find( name );
+		return it != fullImages.end() ? it->second : storage.images.map.at( name ).data;
+	};
+
 	struct ImageApart { uf::stl::string key, filename, dtex, dtexFormat; };
 	uf::stl::unordered_map<size_t, ImageApart> imagesApart;
 	if ( materialsApart ) {
@@ -381,7 +392,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 				if ( index < 0 || index >= (int32_t) graph.textures.size() ) continue;
 				const auto& texture = storage.textures.map.at( graph.textures[index] );
 				if ( texture.index < 0 || texture.index >= (int32_t) graph.images.size() || imagesApart.count( texture.index ) ) continue;
-				const auto& image = storage.images.map.at( graph.images[texture.index] ).data;
+				const auto& image = wholeImage( graph.images[texture.index] );
 				imagesApart[texture.index] = ImageApart{ path + "#" + slot, path + "/" + slot + ".png", path + "/" + slot + ".dtex.png", uf::graph::dtexFormatOf( image, slot ) };
 			}
 		}
@@ -418,7 +429,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 					if ( index < 0 || index >= (int32_t) graph.textures.size() ) continue;
 					const auto& texture = storage.textures.map.at( graph.textures[index] );
 					if ( texture.index < 0 || texture.index >= (int32_t) graph.images.size() ) continue;
-					images.emplace_back( slot, &storage.images.map.at( graph.images[texture.index] ).data );
+					images.emplace_back( slot, &wholeImage( graph.images[texture.index] ) );
 				}
 				const bool written = uf::graph::writeMaterial( path, material, images );
 				if ( !written ) UF_MSG_ERROR( "material {} could not be written to {}", graph.materials[i], path );
@@ -679,7 +690,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 
 		for ( size_t i = 0; i < graph.images.size(); ++i ) {
 			auto& name = graph.images[i];
-			auto& image = storage.images.map.at(name).data;
+			const auto& image = wholeImage( name );
 			uf::Serializer json;
 			json["name"] = name;
 			json["format"] = image.getFormat();

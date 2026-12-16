@@ -106,8 +106,10 @@ namespace uf {
 		bool UF_API mkdir( const uf::stl::string& );
 		uf::stl::string UF_API assetType( const uf::stl::string& _filename );
 		uf::stl::string UF_API assetScheme( const uf::stl::string& _filename );
-		uf::stl::string UF_API resolveURI( const uf::stl::string&, const uf::stl::string& = "" );
-		uf::stl::string UF_API preferred( const uf::stl::string& filename );
+		uf::stl::string UF_API resolveURI( const uf::stl::string&, const uf::stl::string& = "" ); // where a file is, as what the renderer and this platform read best (preferred)
+		uf::stl::string UF_API locate( const uf::stl::string&, const uf::stl::string& = "" ); // where a file is, the one named: what is kept to be resolved later (by another renderer, after a swap)
+		uf::stl::string UF_API preferred( const uf::stl::string& filename ); // what of a file the renderer and this platform read best (another of its name: a .dtex for one that draws the Dreamcast's images)
+		uf::stl::string UF_API preferred( const uf::stl::string& filename, bool dtex ); // (a .dtex preferred or not, whatever draws)
 
 		// splits "prefix://path/to/file" into "prefix://" and "path/to/file"
 		inline void splitUri( const uf::stl::string& uri, uf::stl::string& prefix, uf::stl::string& relativePath ) {
