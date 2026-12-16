@@ -193,8 +193,10 @@ bool uf::image::open( pod::Image& image, const uf::stl::vector<uint8_t>& buffer,
 		if ( format == 1 ) channels = 3;
 	} else
 	{
-		// the flag is the decoding thread's own, images decode on several threads at once
+		// the flag is the decoding thread's own, images decode on several threads at once; and given back as stb has it when it is done, for what else
+		// decodes with stb on this thread after (tinygltf, a model's own images: flipped by the image this thread read last, before)
 		stbi_set_flip_vertically_on_load_thread( flip );
+		struct Unflip { ~Unflip() { stbi_set_flip_vertically_on_load_thread( 0 ); } } unflip;
 		
 		if ( stbi_is_hdr_from_memory( buffer.data(), buffer.size() ) ) {
 			float* stbi_pixels = stbi_loadf_from_memory( buffer.data(), buffer.size(), &width, &height, &channelsDud, STBI_rgb_alpha );
