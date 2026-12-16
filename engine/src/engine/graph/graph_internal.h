@@ -33,6 +33,10 @@ namespace graphdetail {
 
 	void widenIndices( uf::Mesh& mesh );
 	uf::Image halvedTimes( const uf::Image& image, int times ); // (a streamed image's detail level)
+	// what the renderer is given of a graph's image (at a detail: halved that many times): as it is, unless it draws the Dreamcast's images (caps.dtex)
+	// and this is not one: then what the Dreamcast gets of it, as an export of it holds (ext::texconv::dreamcast; where there is no converter, the
+	// Dreamcast's own, its size alone); `scratch` holds what was made
+	const uf::Image& drawnImage( const uf::Image& image, const uf::renderer::TextureDesc& desc, int detail, uf::Image& scratch );
 
 	// skins of a cache, in order; a skin that more than one node has is written once for each so a name can repeat
 	// the first is read; a later one in its place would free the matrices that the first's read is for

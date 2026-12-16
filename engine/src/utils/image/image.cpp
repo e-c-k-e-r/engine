@@ -267,11 +267,11 @@ void uf::image::load( pod::Image& image, const pod::Image::container_t& containe
 }
 bool uf::image::save( const pod::Image& image, const uf::stl::string& filename, bool flip ) {
 	uf::stl::vector<uint8_t> buffer;
-	uf::image::save( image, buffer, flip );
+	uf::image::save( image, buffer, flip, uf::string::lowercase( uf::io::extension( filename ) ) );
 	if ( buffer.empty() ) return false;
 	return uf::vfs::write( filename, buffer.data(), buffer.size() ) > 0;
 }
-void uf::image::save( const pod::Image& image, uf::stl::vector<uint8_t>& buffer, bool flip ) {
+void uf::image::save( const pod::Image& image, uf::stl::vector<uint8_t>& buffer, bool flip, const uf::stl::string& format ) {
 	buffer.clear();
 
 	if ( image.pixels.empty() ) return;
@@ -279,7 +279,10 @@ void uf::image::save( const pod::Image& image, uf::stl::vector<uint8_t>& buffer,
 	uint w = image.size.x;
 	uint h = image.pixels.size() / (w * (image.bpp / 8));
 	auto* pixels = &image.pixels[0];
-	uf::stl::string extension = image.filename.empty() ? "png" : uf::io::extension( image.filename );
+	// (what it is written as: what was asked, else what its own name is when that is written here, else PNG; not what it was read from: a VTF, a dtex)
+	const auto writable = []( const uf::stl::string& e ) { return e == "png" || e == "jpg" || e == "jpeg" || e == "hdr"; };
+	const uf::stl::string own = uf::string::lowercase( uf::io::extension( image.filename ) );
+	const uf::stl::string extension = !format.empty() ? format : writable( own ) ? own : "png";
 	stbi_flip_vertically_on_write(flip);
 	
 	if ( extension == "hdr" ) {

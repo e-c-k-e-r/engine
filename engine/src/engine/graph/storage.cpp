@@ -11,6 +11,7 @@
 #include <uf/engine/ext.h>
 
 #include "graph_internal.h"
+#include <uf/ext/texconv/texconv.h>
 #include <uf/utils/io/file.h>
 #include <cstdlib>
 #include <mutex>
@@ -66,6 +67,34 @@ uf::Image graphdetail::halvedTimes( const uf::Image& image, int times ) {
 	for ( int i = 0; i < times; ++i ) static_cast<pod::Image&>( out ) = uf::image::halve( out );
 	return out;
 }
+const uf::Image& graphdetail::drawnImage( const uf::Image& image, const uf::renderer::TextureDesc& desc, int detail, uf::Image& scratch ) {
+	namespace Format = uf::renderer::enums::Format;
+	const bool packed = image.getFormat() >= Format::PVR_ARGB1555_TWID && image.getFormat() <= Format::PVR_ARGB4444_VQ_MIPMAP;
+	if ( !uf::renderer::caps().dtex || packed || desc.kind != uf::renderer::TextureKind::FLAT || desc.usage != uf::renderer::TextureUsage::COLOR || image.getPixels().empty() ) {
+		if ( detail <= 0 || packed ) return image;
+		return scratch = graphdetail::halvedTimes( image, detail );
+	}
+	// (one of a file, or named as one, is converted once, into the cache as the loader converts a file: cache://<file>.dtex, staged for the Dreamcast,
+	// which reads it there; a lightmap is its graph's)
+	const auto& file = image.getFilename();
+	const auto extension = uf::string::lowercase( uf::io::extension( file ) );
+	const bool own = !desc.rgbe && ( extension == "png" || extension == "jpg" || extension == "jpeg" || extension == "tga" || extension == "vtf" );
+	const auto cached = own ? "cache://" + uf::io::replace_extension( file, "dtex" ) : uf::stl::string();
+	uf::stl::vector<uint8_t> bytes;
+	if ( own && uf::io::exists( cached ) && uf::io::mtime( file ) <= uf::io::mtime( cached ) && uf::io::readAsBuffer( bytes, cached ) && uf::image::open( scratch, bytes, "dtex", false ) ) return scratch;
+	bytes.clear();
+#if UF_USE_DC_TEXCONV
+	ext::texconv::save( ext::texconv::dreamcast( image, desc.rgbe ), bytes );
+	if ( bytes.empty() || !uf::image::open( scratch, bytes, "dtex", false ) ) return image;
+	if ( own ) uf::io::write( cached, bytes.data(), bytes.size() );
+	return scratch;
+#else
+	if ( desc.rgbe ) return image; // (the Dreamcast's lightmaps are its own already)
+	const auto size = ext::texconv::dreamcastSize( image, false );
+	if ( size == image.getDimensions() ) return image;
+	return scratch = image.scale( size, "linear" );
+#endif
+}
 size_t uf::graph::reupload( pod::Graph::Storage& storage ) {
 	size_t made = 0;
 	for ( auto& key : storage.images.keys ) {
@@ -74,7 +103,8 @@ size_t uf::graph::reupload( pod::Graph::Storage& storage ) {
 		const auto& image = entry.data;
 		if ( image.getPixels().empty() || image.size.x == 0 || image.size.y == 0 ) { entry.detail = 0; continue; } // (streamed in again, or the empty one of its kind until then)
 		entry.desc.kind = entry.kind;
-		entry.texture = uf::renderer::createTexture( entry.detail > 0 ? graphdetail::halvedTimes( image, entry.detail ) : image, entry.desc ); // (at the detail it was streamed at)
+		uf::Image scratch;
+		entry.texture = uf::renderer::createTexture( graphdetail::drawnImage( image, entry.desc, entry.detail, scratch ), entry.desc ); // (at the detail it was streamed at)
 		++made;
 	}
 	return made;

@@ -6,6 +6,8 @@
 #include <uf/utils/memory/vector.h>
 
 #include <uf/utils/image/image.h>
+#include <uf/utils/renderer/enums.h>
+#include <algorithm>
 
 namespace pod {
 	struct TextureOptions {
@@ -33,8 +35,20 @@ namespace pod {
 
 namespace ext {
 	namespace texconv {
-		// reads from memory
-		pod::Dtex UF_API convert( const uf::Image& image, const uf::stl::string& format = "auto" );
+		// what the Dreamcast gets of an image, the one rule (the cache's conversion of a file, an export's, a bake's, what the PVR draws of one that has
+		// none): a lightmap (RGBE) 128 x 128, tonemapped as it is drawn, RGB565; anything else 64 x 64, RGB565 when it is opaque, else ARGB4444,
+		// VQ-compressed; never bigger than it is, nor smaller than 8 x 8 (what texconv takes)
+		inline pod::Vector2ui dreamcastSize( const uf::Image& image, bool lightmap ) {
+			const uint32_t most = lightmap ? 128 : 64;
+			const auto& size = image.getDimensions();
+			return { std::max<uint32_t>( 8, std::min<uint32_t>( most, size.x ) ), std::max<uint32_t>( 8, std::min<uint32_t>( most, size.y ) ) };
+		}
+		inline bool lightmapOf( const uf::Image& image, const uf::stl::string& name ) { return name.rfind( "lightmap", 0 ) == 0 || image.getFormat() == uf::renderer::enums::Format::R8G8B8A8_RGBE; }
+		uf::stl::string UF_API dreamcastFormat( const uf::Image& image, bool lightmap );
+		pod::Dtex UF_API dreamcast( const uf::Image& image, bool lightmap );
+
+		// reads from memory (compress: -1 as the format says, "auto" compressed)
+		pod::Dtex UF_API convert( const uf::Image& image, const uf::stl::string& format = "auto", int compress = -1 );
 		// reads from disk
 		inline pod::Dtex UF_API convert( const uf::stl::string& input, const uf::stl::string& format = "auto" ) {
 			uf::Image image;

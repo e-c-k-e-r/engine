@@ -351,7 +351,8 @@ void uf::graph::reload( pod::Graph& graph ) {
 					auto& entry = storage.images[key];
 					const int level = detailFor( entry.data, ctx->detail );
 					const auto give = [&]( const uf::Image& made ) { if ( entry.texture ) uf::renderer::updateTexture( entry.texture, made ); else entry.texture = uf::renderer::createTexture( made, ctx->desc ); };
-					if ( level > 0 ) give( halvedTimes( entry.data, level ) ); else give( entry.data );
+					uf::Image scratch;
+					give( drawnImage( entry.data, ctx->desc, level, scratch ) );
 					entry.detail = (uint8_t) level;
 					// (what draws with it: Vulkan's table is the view's, made of the scene's images each frame; GL's drawables are bound to the scene's images again when they change)
 
@@ -364,7 +365,8 @@ void uf::graph::reload( pod::Graph& graph ) {
 			const int level = detailFor( image, target );
 			if ( level == entry.detail ) continue;
 			++detailsMade;
-			if ( level > 0 ) uf::renderer::updateTexture( entry.texture, halvedTimes( image, level ) ); else uf::renderer::updateTexture( entry.texture, image ); // (made again as it was described)
+			uf::Image scratch;
+			uf::renderer::updateTexture( entry.texture, drawnImage( image, entry.desc, level, scratch ) ); // (made again as it was described)
 			entry.detail = (uint8_t) level;
 		} else if ( !visible && entry.texture && !descriptor.cube && descriptor.layers <= 1 ) {
 			// plain 2D only (as it was when an evicted cube map took the 2D empty texture's place and shifted every slot after it: a cube keeps its kind now)

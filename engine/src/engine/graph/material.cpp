@@ -111,47 +111,21 @@ bool uf::graph::writeMaterial( const uf::stl::string& path, const pod::Material&
 	return writer.write( path );
 }
 
+// (the one rule: ext::texconv::dreamcast)
 uf::stl::string uf::graph::dtexFormatOf( const uf::Image& image, const uf::stl::string& name ) {
-	return name.starts_with( "lightmap" ) || image.getFormat() == uf::renderer::enums::Format::R8G8B8A8_RGBE ? "RGB565" : "ARGB4444";
+#if UF_USE_DC_TEXCONV
+	const bool lightmap = ext::texconv::lightmapOf( image, name );
+	return ext::texconv::dreamcastFormat( lightmap ? image : image.scale( ext::texconv::dreamcastSize( image, false ), "linear" ), lightmap );
+#else
+	return "";
+#endif
 }
 
 bool uf::graph::dtexOf( const uf::Image& image, const uf::stl::string& name, uf::stl::vector<uint8_t>& out, uf::stl::string& format ) {
 #if UF_USE_DC_TEXCONV
-	auto img = uf::Image( image );
-	pod::Vector2ui size = { 64, 64 };
-	uf::stl::string filter = "linear";
 	format = uf::graph::dtexFormatOf( image, name );
-	if ( format == "RGB565" ) {
-		size = { 128, 128 };
-		auto* pixels = (pod::Vector4ub*) img.getPixels().data();
-		auto& s = img.getDimensions();
-		for ( auto p = 0; p < s.x * s.y; ++p ) {
-			auto& pixel = pixels[p];
-			if ( pixel.w == 0 ) {
-				pixel = { 0, 0, 0, 255 };
-				continue;
-			}
-			// decode
-			float exp = (float) pixel.w - 128.0f;
-			float mult = std::exp2( exp );
-			const float gamma = 1.0f / 2.2f;
-			auto linear = pod::Vector3f{ pixel.x, pixel.y, pixel.z } * mult / 255.0f;
-			// tone-map
-			FOR_EACH( 3, {
-				linear[i] = linear[i] / ( 1 + linear[i] );
-			});
-			// gamma correct
-			linear = uf::vector::pow( uf::vector::clamp( linear, 0.0f, 1.0f ), gamma );
-			// 0-1 => 0-255
-			linear *= 255.0f;
-			pixel = { (uint8_t) ( linear.x ), (uint8_t) ( linear.y ), (uint8_t) ( linear.z ), 255 };
-		}
-	}
-	size = uf::vector::clamp( size, pod::Vector2ui{ 4, 4 }, img.getDimensions() );
-	img = img.scale( size, filter );
-	auto dtex = ext::texconv::convert( img, format );
 	out.clear();
-	ext::texconv::save( dtex, out );
+	ext::texconv::save( ext::texconv::dreamcast( image, ext::texconv::lightmapOf( image, name ) ), out );
 	return !out.empty();
 #else
 	return false;

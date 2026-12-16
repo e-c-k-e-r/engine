@@ -284,18 +284,13 @@ namespace {
 	bool converted( const uf::stl::string& filename, const uf::stl::string& output ) {
 		return uf::io::exists( output ) && uf::io::mtime( filename ) <= uf::io::mtime( output );
 	}
-	// an image (read already) as a dtex: 64 x 64 at most, linear, the format that suits it
+	// an image (read already) as the Dreamcast gets it (ext::texconv::dreamcast)
 	bool convertImage( uf::Image& image, const uf::stl::string& filename ) {
 	#if UF_USE_DC_TEXCONV
 		const auto output = ::convertedOf( filename, "dtex" );
 		if ( uf::string::lowercase( uf::io::extension( filename, -1 ) ) == "dtex" || ::converted( filename, output ) ) return true;
 		UF_MSG_DEBUG_IN(Asset, "Converting image: {} => {}", filename, output );
-		// (64 at most, and 8 at least: the PVR's smallest, which one smaller is scaled up to)
-		pod::Vector2ui size = uf::vector::min( pod::Vector2ui{ 64, 64 }, image.getDimensions() );
-		size = uf::vector::max( size, pod::Vector2ui{ 8, 8 } );
-		auto scaled = image.scale( size, "linear" );
-		auto dtex = ext::texconv::convert( scaled, "auto" );
-		ext::texconv::save( dtex, output );
+		ext::texconv::save( ext::texconv::dreamcast( image, ext::texconv::lightmapOf( image, uf::io::filename( filename ) ) ), output );
 		return true;
 	#else
 		return false;
@@ -316,6 +311,18 @@ namespace {
 		return false;
 	#endif
 	}
+}
+bool uf::asset::convert( const uf::Image& image, const uf::stl::string& name, const uf::stl::string& source ) {
+#if UF_USE_DC_TEXCONV
+	const auto output = ::convertedOf( name, "dtex" );
+	if ( uf::io::exists( output ) && uf::io::mtime( source ) <= uf::io::mtime( output ) ) return true;
+	UF_MSG_DEBUG_IN(Asset, "Converting image: {} => {}", name, output );
+	uf::stl::vector<uint8_t> bytes;
+	ext::texconv::save( ext::texconv::dreamcast( image, ext::texconv::lightmapOf( image, uf::io::filename( name ) ) ), bytes );
+	return !bytes.empty() && uf::io::write( output, bytes.data(), bytes.size() ) == bytes.size();
+#else
+	return false;
+#endif
 }
 bool uf::asset::convert( const uf::stl::string& filename ) {
 	const auto* loader = uf::asset::loaderOf( filename );

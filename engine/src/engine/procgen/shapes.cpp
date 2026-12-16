@@ -103,8 +103,9 @@ namespace {
 		for ( uint32_t cell = 0; cell < cells; ++cell ) ::packCell( parts, size, density, cell );
 	}
 
-	// a texture: a file's (read through the asset system: the PC makes its dtex, the Dreamcast reads that), or made here: `{ "checker": cells, "size": pixels, "colors": [ a, b ] }`
-	bool texture( ext::json::Value& json, const uf::stl::string& root, uf::Image& image ) {
+	// a texture: a file's (read through the asset system: the PC makes its dtex, the Dreamcast reads that), or made here: `{ "checker": cells, "size": pixels, "colors": [ a, b ] }`,
+	// named as a file beside the shapes (`<file>#<material>.png`) so it is made into the cache as a file is, which what draws the Dreamcast's is given
+	bool texture( ext::json::Value& json, const uf::stl::string& root, uf::Image& image, const uf::stl::string& file, const uf::stl::string& material ) {
 		if ( json.is_string() ) {
 			const auto filename = uf::io::resolveURI( json.as<uf::stl::string>(), root );
 			uf::stl::string uri = filename;
@@ -123,6 +124,9 @@ namespace {
 				for ( int k = 0; k < 4; ++k ) pixels[( y * size + x ) * 4 + k] = c[k];
 			}
 			image.loadFromBuffer( pixels, { size, size }, 8, 4 );
+			const auto name = file + "#" + material + ".png";
+			image.setFilename( name );
+			uf::asset::convert( image, name, file );
 			return true;
 		}
 		return false;
@@ -149,7 +153,7 @@ void uf::procgen::loadShapes( pod::Graph& graph, const uf::stl::string& filename
 		const auto alpha = json["alpha"].as<uf::stl::string>( "opaque" );
 		material.modeAlpha = alpha == "blend" ? pod::Material::AlphaMode::BLEND : alpha == "mask" ? pod::Material::AlphaMode::MASK : 0;
 		uf::Image image;
-		if ( !json["texture"].is_null() && ::texture( json["texture"], root, image ) ) {
+		if ( !json["texture"].is_null() && ::texture( json["texture"], root, image, filename, name ) ) {
 			const auto imageKey = key + name;
 			graph.images.emplace_back( imageKey );
 			graph.textures.emplace_back( imageKey );

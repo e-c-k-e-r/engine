@@ -6,6 +6,7 @@
 #include <uf/utils/string/ext.h>
 #include <uf/utils/hook/hook.h>
 #include <uf/utils/memory/unordered_map.h>
+#include <uf/utils/image/image.h>
 #include <functional>
 #include <mutex>
 
@@ -59,6 +60,9 @@ namespace uf {
 		// as its loader makes it when it is read: false when it is neither or nothing could be made (this build makes none); and of every one under a
 		// folder (sounds a script names, images only a menu shows: what no load on the PC made), how many there are now
 		bool UF_API convert( const uf::stl::string& filename );
+		// an image made, not read (a model's own, named as a file beside it: `name`), as the Dreamcast gets it, into the cache as a file's is; made again
+		// when `source` (what it is made from) is newer
+		bool UF_API convert( const uf::Image& image, const uf::stl::string& name, const uf::stl::string& source );
 		size_t UF_API convertAll( const uf::stl::string& folder );
 		bool UF_API isExpected( const uf::asset::Payload&, uf::asset::Type expected );
 

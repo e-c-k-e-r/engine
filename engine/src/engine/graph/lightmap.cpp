@@ -3,6 +3,7 @@
 #include <uf/utils/time/time.h>
 #include <uf/utils/debug/profile.h>
 #include <uf/engine/scene/scene.h>
+#include "graph_internal.h"
 
 namespace {
 	// Source light styles 1 to 12: a letter per tenth of a second, 'a' dark, 'm' baked, 'z' 2.5x, 0 is steady
@@ -139,7 +140,7 @@ size_t uf::graph::updateLightmaps( pod::Graph::Storage& storage, bool upload ) {
 
 		const auto texture = found->second.texture;
 		if ( !texture ) continue;
-		if ( uf::renderer::caps().regions ) {
+		if ( uf::renderer::caps().regions && !uf::renderer::caps().dtex ) {
 			// what changed, as one rectangle
 			const uint32_t w = high.x - low.x, h = high.y - low.y;
 			scratch.resize( (size_t) w * h * 4 );
@@ -147,7 +148,11 @@ size_t uf::graph::updateLightmaps( pod::Graph::Storage& storage, bool upload ) {
 			uf::Image region;
 			region.loadFromBuffer( scratch, { w, h }, 8, 4 );
 			uf::renderer::updateTextureRegion( texture, region, { low.x, low.y, w, h } );
-		} else uf::renderer::updateTexture( texture, image ); // (GL writes it whole, in place: the Dreamcast's twiddled formats take no rectangle)
+		} else {
+			// (GL writes it whole, in place; the Dreamcast's twiddled formats take no rectangle: what it draws is made of it again, as when it was given it)
+			uf::Image drawn;
+			uf::renderer::updateTexture( texture, graphdetail::drawnImage( image, found->second.desc, 0, drawn ) );
+		}
 	}
 	return made;
 }

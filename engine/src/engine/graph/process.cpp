@@ -389,7 +389,8 @@ void uf::graph::process( pod::Graph& graph ) {
 			UF_MSG_WARNING("Image has no pixels, using the empty texture: {}", key);
 			continue;
 		}
-		entry.texture = uf::renderer::createTexture( image, desc );
+		uf::Image scratch;
+		entry.texture = uf::renderer::createTexture( graphdetail::drawnImage( image, desc, 0, scratch ), desc );
 	#if UF_ENV_DREAMCAST
 		if ( storage.lightLayers.atlases.count( key ) == 0 ) image.clear();
 	#endif

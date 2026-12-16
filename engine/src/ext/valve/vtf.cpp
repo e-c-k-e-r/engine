@@ -527,6 +527,7 @@ bool ext::valve::loadVtf( pod::Image& image, const uf::stl::string& filename ) {
 		}
 	}
 
+	image.filename = filename; // (what it was read from: what is made of it is known by it)
 	return true;
 }
 
