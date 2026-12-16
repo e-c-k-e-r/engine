@@ -50,17 +50,16 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 
 		metadata.max.shadows = metadataJson["baking"]["shadows"].as<size_t>(metadata.max.shadows);
 		metadata.max.layers = std::max<size_t>( metadataJson["baking"]["layers"].as<size_t>(metadata.max.layers), 1 );
-		metadata.frames = std::max<uint32_t>( metadataJson["baking"]["frames"].as<uint32_t>(metadata.frames), 1 );
 
 		metadata.cull = metadataJson["baking"]["cull"].as<bool>();
 
 		uf::renderer::BakeDesc desc;
 		desc.size = metadata.size;
 		desc.layers = metadata.max.layers;
-		desc.lights = MIN( sceneMetadata.light.max, metadata.max.shadows );
-		desc.gamma = sceneMetadata.light.gamma;
-		desc.exposure = sceneMetadata.light.exposure;
-		desc.frames = metadata.frames;
+		desc.samples = metadataJson["baking"]["samples"].as<uint32_t>( desc.samples );
+		desc.bounces = metadataJson["baking"]["bounces"].as<uint32_t>( desc.bounces );
+		desc.tile = metadataJson["baking"]["tile"].as<uint32_t>( desc.tile );
+		desc.rays = metadataJson["baking"]["rays"].as<bool>( desc.rays );
 		metadata.bake = uf::renderer::bake( uf::graph::getStorage( scene ).scene, desc );
 		if ( !metadata.bake ) { UF_MSG_WARNING( "lightmap baking: the renderer did not start it" ); }
 		else { UF_MSG_DEBUG_IN(Scene, "Baking {} lightmaps", metadata.max.layers); }
@@ -106,14 +105,10 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 	auto& scene = uf::scene::getCurrentScene();
 	auto& sceneMetadata = scene.getComponent<ext::ExtSceneBehavior::Metadata>();
 
-	// (drawing: the shadows are made as often as they were)
-	const uint32_t drawn = uf::renderer::baked( metadata.bake );
-	if ( drawn == 0 ) return;
-	sceneMetadata.shadow.update = metadata.previous.update;
-	if ( drawn < metadata.frames ) return;
+	if ( !uf::renderer::baked( metadata.bake ) ) return;
 	if ( !metadata.accumulated ) {
 		metadata.accumulated = true;
-		UF_MSG_DEBUG_IN(Scene, "Finished accumulating lightmaps");
+		UF_MSG_DEBUG_IN(Scene, "Finished the lightmaps");
 	}
 	bool save = false;
 	TIMER(1.0, metadata.trigger.mode == "rendered" || (metadata.trigger.mode == "key" && uf::Window::isKeyPressed(metadata.trigger.value)) ) {

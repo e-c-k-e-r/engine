@@ -9,7 +9,11 @@ float ptOffset( float distance ) {
 
 // light from nothing hit: scene ambient and the sky cube by `rt.skyLight`
 float3 ptEnvironment( float3 direction ) {
+#if BAKE
+	float3 radiance = float3( 0 ); // (the scene's ambient is added to what is lit by a lightmap as it is drawn)
+#else
 	float3 radiance = ubo.settings.lighting.ambient.rgb;
+#endif
 	const int index = int( ubo.settings.lighting.indexSkybox );
 	if ( ubo.settings.rt.skyLight > 0.0 && 0 <= index && index < int( CUBEMAPS ) ) radiance += samplerCubemaps[index].SampleLevel( direction, 0 ).rgb * ubo.settings.rt.skyLight;
 	return radiance;
@@ -376,6 +380,9 @@ float3 ptDirect( PtLobe l, float3 P, float distanceFromEye, bool lightmapped ) {
 	const uint count = MAX_LIGHTS;
 	for ( uint i = 0; i < count; ++i ) {
 		if ( lightmapped && lights[i].type >= 0 ) continue;
+	#if BAKE
+		if ( lights[i].type < 0 ) continue; // (a bake has the lights that stay: the frame adds the ones that move)
+	#endif
 		float3 Li;
 		float distance;
 		const float scale = ptLight( i, P, l.N, Li, distance );

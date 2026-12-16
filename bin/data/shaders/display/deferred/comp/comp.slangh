@@ -10,6 +10,10 @@
 #define LAMBERT 0
 #define FOG 1
 #define FOG_RAY_MARCH 1
+// (a bake has no eye: its lighting is where the world is)
+#if BAKE
+	#define LIGHTING_IN_WORLD_SPACE 1
+#endif
 
 #include "../../../common/macros.slangh"
 
@@ -116,6 +120,19 @@ typealias Joint = column_major float4x4;
 [[vk::binding(43, 0)]] RWStructuredBuffer<uint4> ptSparse;
 // reflection light of surfaces with a diffuse lobe too, kept apart: two frames, 8 bytes each
 [[vk::binding(44, 0)]] RWStructuredBuffer<uint2> ptSpecular;
+#endif
+#if BAKE
+// a bake's, in its own set (ext::vulkan::BAKE_SET, the bake's to make and write; common/bake.slangh): the face each texel of its pages is of (its triangle, its instance and one; none drew it: 0), the light it makes of them (RGBE), and which of them a dispatch lights
+[[vk::binding(0, 2)]] [[vk::image_format("rg32ui")]] RWTexture3D<uint2> bakeFaces;
+[[vk::binding(1, 2)]] [[vk::image_format("rgba8")]] RWTexture3D<float4> bakeLight;
+struct BakeTile {
+	uint4 tile; // its first texel, its page, its side
+	uint samples; // paths a texel
+	uint bounces; // places a path
+	uint seed;
+	uint padding;
+};
+[[vk::binding(2, 2)]] ConstantBuffer<BakeTile> bake;
 #endif
 #if GI
 [[vk::binding(28, 0)]] StructuredBuffer<uint> giPages;
@@ -540,4 +557,8 @@ void resolveSurfaceFragment() {
 
 	IMAGE_STORE( imageDepthResolved, msaa.depth );
 }
+#endif
+
+#if BAKE
+	#include "../../../common/bake.slangh"
 #endif

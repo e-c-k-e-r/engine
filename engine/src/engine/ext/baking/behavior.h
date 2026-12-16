@@ -17,7 +17,6 @@ namespace ext {
 
 			uf::stl::string output = "./lightmap.png";
 			uf::renderer::BakeId bake = 0; // the renderer's (uf::renderer::bake)
-			uint32_t frames = 5; // drawn this many times
 			bool accumulated = false;
 
 			struct {

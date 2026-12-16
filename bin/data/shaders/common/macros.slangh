@@ -25,6 +25,10 @@
 #ifndef BAKING
 	#define BAKING 0
 #endif
+// the deferred shading of a lightmap's texels (display/deferred/comp/bake.*.comp): the light that comes to them, from what lights the world
+#ifndef BAKE
+	#define BAKE 0
+#endif
 #ifndef PBR
 	#define PBR 0
 #endif

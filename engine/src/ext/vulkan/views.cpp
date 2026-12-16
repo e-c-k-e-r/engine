@@ -307,7 +307,7 @@ namespace {
 		UF_PROFILE_ZONE("scene: bind buffers"); // (a descriptor rewrite in here is what makes the render mode re-record, see `profile counters`)
 		if ( !graphic.initialized || !view.metadata ) return;
 		auto& json = *view.metadata;
-		if ( ext::vulkan::settings::pipelines::rt ) ::readRt( view.rt.settings, json );
+		if ( ext::vulkan::canTrace() ) ::readRt( view.rt.settings, json ); // (a bake traces with them too)
 		const auto& rt = view.rt.settings;
 		const auto& settings = view.settings;
 		const auto& camera = view.camera;
@@ -588,12 +588,12 @@ namespace {
 					graphic.getDescriptorSet( descriptor ).update( graphic, descriptor, filter );
 				}
 				// (the shader of the GI's passes reads the same textures, in the same list: its sets are written when the shading's are)
-				if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi", "pt-filter", "pt-paths" } ) if ( graphic.material.hasShader( shaderType, name ) ) graphic.updateDescriptorSets( name, filter );
+				if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi", "pt-filter", "pt-paths", "bake" } ) if ( graphic.material.hasShader( shaderType, name ) ) graphic.updateDescriptorSets( name, filter );
 			}
 			if ( shader.hasUniform("UBO") ) {
 				shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
 				// (and the shader of the GI's passes has the same uniforms)
-				if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi", "pt-filter", "pt-paths" } ) if ( graphic.material.hasShader( shaderType, name ) ) {
+				if ( shaderPipeline == "deferred" ) for ( const char* name : { "deferred-gi", "gi", "pt-filter", "pt-paths", "bake" } ) if ( graphic.material.hasShader( shaderType, name ) ) {
 					auto& giShader = graphic.material.getShader( shaderType, name );
 					if ( giShader.hasUniform("UBO") ) giShader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), giShader.getUniformBuffer("UBO") );
 				}
@@ -780,7 +780,7 @@ void ext::vulkan::setCamera( uf::renderer::ViewId id, const uf::renderer::Camera
 }
 // after the engine's tick sent the frame's objects: a view's TLAS holds where they are drawn (made in the scene's tick, a crate that moves is drawn in one place and its shadows are of the frame before's)
 void ext::vulkan::tickRayTracing() {
-	if ( !ext::vulkan::settings::pipelines::rt ) return;
+	if ( !ext::vulkan::tracing() ) return; // (the shading's rays, or a bake's)
 	UF_PROFILE_ZONE("raytrace tick");
 	static thread_local uf::stl::vector<pod::Instance> instances;
 	static thread_local uf::stl::vector<pod::Matrix4f> models;

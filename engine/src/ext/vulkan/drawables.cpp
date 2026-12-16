@@ -94,14 +94,12 @@ namespace {
 		}
 		if ( state.baking ) {
 			uf::stl::string vertexShaderFilename = uf::io::resolveURI("/graph/baking/vert.spv");
-			uf::stl::string fragmentShaderFilename = uf::io::resolveURI("/graph/baking/frag.spv");
-			if ( ext::vulkan::settings::pipelines::rt ) fragmentShaderFilename = uf::string::replace( fragmentShaderFilename, "frag", "rt.frag" );
+			uf::stl::string fragmentShaderFilename = uf::io::resolveURI("/graph/baking/frag.spv"); // (a bake's surface pass: which face each texel is of)
 			graphic.material.metadata.autoInitializeUniformBuffers = false;
 			graphic.material.attachShader( vertexShaderFilename, ext::vulkan::enums::Shader::VERTEX, "baking" );
 			graphic.material.attachShader( fragmentShaderFilename, ext::vulkan::enums::Shader::FRAGMENT, "baking" );
 			graphic.material.metadata.autoInitializeUniformBuffers = true;
 			graphic.material.getShader("vertex", "baking").setSpecializationConstants({ { "PASSES", uint32_t( 6 ) } });
-			graphic.material.getShader("fragment", "baking").setSpecializationConstants({ { "TEXTURES", ::maxTextures( "2D", 4096 ) }, { "CUBEMAPS", ::maxTextures( "cube", 256 ) } });
 		}
 		// ray tracing: a skinned mesh is skinned into a buffer of its own, which its bottom structure is made of
 		if ( ext::vulkan::settings::pipelines::rt && mesh.vertex.count ) {
@@ -180,22 +178,11 @@ namespace {
 				shader.aliasBuffer( "joint", ::arrayOf( d, A::JOINTS ) );
 			}
 			{
-				// (a bake of its scene's: its uniforms first, its image the one the shader writes; the scene's images and shadow maps are the texture table's)
+				// (the instances, for their pages; what it writes is the bake's set, BAKE_SET)
 				auto& shader = graphic.material.getShader("fragment", "baking");
 				::resetBuffers( shader );
 				shader.textures.clear();
-				const ext::vulkan::Buffer* uniforms = NULL;
-				const ext::vulkan::Texture3D* image = NULL;
-				if ( ext::vulkan::bakeBindings( d.scene, uniforms, image ) ) {
-					shader.aliasBuffer( *uniforms );
-					shader.textures.emplace_back().aliasTexture( *image );
-				}
-				shader.aliasBuffer( "drawCommands", ::arrayOf( d, A::DRAW_COMMANDS ) );
 				shader.aliasBuffer( "instance", ::arrayOf( d, A::INSTANCES ) );
-				shader.aliasBuffer( "addresses", ::arrayOf( d, A::ADDRESSES ) );
-				shader.aliasBuffer( "material", ::arrayOf( d, A::MATERIALS ) );
-				shader.aliasBuffer( "texture", ::arrayOf( d, A::TEXTURES ) );
-				shader.aliasBuffer( "light", ::arrayOf( d, A::LIGHTS ) );
 			}
 		}
 		::bindSkinning( d, mesh );
@@ -345,6 +332,16 @@ void ext::vulkan::rebindDrawables( uf::renderer::SceneId scene ) {
 		if ( !d || d->scene != scene || !::meshOf( d->mesh ) ) continue;
 		::bindBuffers( *d, *::meshOf( d->mesh )->mesh );
 		if ( d->graphic.initialized ) d->graphic.updateAllDescriptorSets();
+	}
+}
+// a bake that traces rays with the renderer's `rt` off: a scene's drawables that were made without bottom structures are given theirs (what is skinned moves:
+// not in a lightmap's world)
+void ext::vulkan::traceDrawables( uf::renderer::SceneId scene ) {
+	std::lock_guard<std::mutex> lock( ::drawablesMutex );
+	for ( auto* d : ::drawables ) {
+		if ( !d || d->scene != scene || !d->graphic.initialized || d->state.skinned || !::meshOf( d->mesh ) ) continue;
+		if ( !::meshOf( d->mesh )->mesh->vertex.count || !d->graphic.accelerationStructures.bottoms.empty() ) continue;
+		d->graphic.generateBottomAccelerationStructures();
 	}
 }
 // a render mode that is gone (a bake's): every drawable's pipelines and sets for it dropped

@@ -16,7 +16,7 @@ void lambert() {
 	const float3 Lo = normalize( -POSITION );
 
 	for ( uint i = 0, shadows = 0; i < MAX_LIGHTS; ++i ) {
-	#if BAKING
+	#if BAKE
 		// skip if surface is a dynamic light, we aren't baking dynamic lights
 		if ( lights[i].type < 0 ) continue;
 		// shouldn't ever need this, but in the event we hit the end of the buffer and everything after is corrupted

@@ -4,6 +4,7 @@
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/async.h>
 #include <uf/ext/vulkan/rendermodes/deferred.h>
+#include "../backend.h"
 #include <uf/ext/vulkan/rendermodes/rendertarget.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/utils/window/window.h>
@@ -198,6 +199,26 @@ ext::vulkan::RenderTarget& ext::vulkan::DeferredRenderMode::getRenderTarget( siz
 	return i == 1 ? forwardRenderTarget : renderTarget;
 }
 
+namespace {
+	// what a pipeline of the shading's header reads of the frame (display/deferred/comp/comp.slangh): its IDs and what the modes say, its depth, its colour,
+	// bright, motion (and the resolved depth, multisampled), in the shading's layouts
+	void aliasShadingAttachments( ext::vulkan::Shader& shader, ext::vulkan::DeferredRenderMode& mode, size_t msaa ) {
+		shader.aliasAttachment("id", &mode);
+	#if BARYCENTRIC
+		#if !BARYCENTRIC_CALCULATE
+			shader.aliasAttachment("bary", &mode);
+		#endif
+	#else
+		shader.aliasAttachment("uv", &mode);
+		shader.aliasAttachment("normal", &mode);
+	#endif
+		shader.aliasAttachment("depth", &mode, VK_IMAGE_LAYOUT_GENERAL);
+		shader.aliasAttachment("color", &mode, VK_IMAGE_LAYOUT_GENERAL);
+		shader.aliasAttachment("scratch", &mode, VK_IMAGE_LAYOUT_GENERAL);
+		shader.aliasAttachment("motion", &mode, VK_IMAGE_LAYOUT_GENERAL);
+		if ( msaa > 1 ) shader.aliasAttachment("depth_resolved", &mode, VK_IMAGE_LAYOUT_GENERAL);
+	}
+}
 void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 	ext::vulkan::RenderMode::initialize( device );
 	{
@@ -463,21 +484,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 				}
 			}
 
-			shader.aliasAttachment("id", this);
-		#if BARYCENTRIC
-			#if !BARYCENTRIC_CALCULATE
-				shader.aliasAttachment("bary", this);
-			#endif
-		#else
-			shader.aliasAttachment("uv", this);
-			shader.aliasAttachment("normal", this);
-		#endif
-			shader.aliasAttachment("depth", this, VK_IMAGE_LAYOUT_GENERAL);
-			
-			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("motion", this, VK_IMAGE_LAYOUT_GENERAL);
-			if ( msaa > 1 ) shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+			::aliasShadingAttachments( shader, *this, msaa );
 
 			// the GI passes are a shader of their own, not the shading shader with a push constant
 			if ( uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) {
@@ -494,21 +501,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 					{ "CUBEMAPS", maxTexturesCube },
 				});
 
-				giShader.aliasAttachment("id", this);
-			#if BARYCENTRIC
-				#if !BARYCENTRIC_CALCULATE
-					giShader.aliasAttachment("bary", this);
-				#endif
-			#else
-				giShader.aliasAttachment("uv", this);
-				giShader.aliasAttachment("normal", this);
-			#endif
-				giShader.aliasAttachment("depth", this, VK_IMAGE_LAYOUT_GENERAL);
-
-				giShader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
-				giShader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
-				giShader.aliasAttachment("motion", this, VK_IMAGE_LAYOUT_GENERAL);
-				if ( msaa > 1 ) giShader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+				::aliasShadingAttachments( giShader, *this, msaa );
 			}
 			}
 		}
@@ -525,19 +518,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 				{ "TEXTURES", maxTextures2D },
 				{ "CUBEMAPS", maxTexturesCube },
 			});
-			shader.aliasAttachment("id", this);
-		#if BARYCENTRIC
-			#if !BARYCENTRIC_CALCULATE
-				shader.aliasAttachment("bary", this);
-			#endif
-		#else
-			shader.aliasAttachment("uv", this);
-			shader.aliasAttachment("normal", this);
-		#endif
-			shader.aliasAttachment("depth", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("motion", this, VK_IMAGE_LAYOUT_GENERAL);
+			::aliasShadingAttachments( shader, *this, 1 );
 		}
 
 		if ( settings::pipelines::rt && msaa <= 1 && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 && uf::config["engine"]["scenes"]["rt"]["filter"].as<size_t>( 0 ) > 0 ) {
@@ -833,7 +814,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		shader.aliasBuffer( "ptAux", this->pt.aux );
 	}
 
-	for ( const char* shaderName : { "deferred", "deferred-gi", "gi", "pt-paths" } ) if ( blitter.material.hasShader("compute", shaderName) ) {
+	for ( const char* shaderName : { "deferred", "deferred-gi", "gi", "pt-paths", "bake" } ) if ( blitter.material.hasShader("compute", shaderName) ) {
 		auto& shader = blitter.material.getShader("compute", shaderName);
 
 		::aliasArrays( shader, *this );
@@ -897,6 +878,14 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		if ( blitter.material.hasShader("compute", "pt-paths") ) {
 			descriptor.aux = {};
 			descriptor.pipeline = "pt-paths";
+			descriptor.subpass = 0;
+			descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
+			blitter.update( descriptor );
+		}
+
+		if ( blitter.material.hasShader("compute", "bake") ) {
+			descriptor.aux = {};
+			descriptor.pipeline = "bake";
 			descriptor.subpass = 0;
 			descriptor.bind.point = VK_PIPELINE_BIND_POINT_COMPUTE;
 			blitter.update( descriptor );
@@ -1053,6 +1042,26 @@ void ext::vulkan::DeferredRenderMode::tick() {
 		forwardRenderTarget.initialize( *forwardRenderTarget.device );
 	}
 
+	// a bake's shading (display/deferred/comp/bake*.comp, common/bake.slangh): a pipeline of the shading's header, made when a bake first has tiles to shade (with
+	// rays where the device traces them); its images and tile are the bake's set
+	if ( settings::pipelines::deferred && blitter.initialized && !blitter.material.hasShader( "compute", "bake" ) ) {
+		const auto baking = ext::vulkan::bakeShading( this->scene );
+		if ( baking.side ) {
+			// (no rays: the static field, when the renderer has it made)
+			const bool field = !baking.traces && giReady && uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false );
+			const uf::stl::string filename = uf::io::root + "/shaders/display/deferred/comp/" + ( baking.traces ? "bake.rt.comp.spv" : field ? "bake.gi.comp.spv" : "bake.comp.spv" );
+			blitter.material.attachShader( uf::io::resolveURI( filename ), ext::vulkan::enums::Shader::COMPUTE, "bake" );
+			auto& shader = blitter.material.getShader( "compute", "bake" );
+			shader.setSpecializationConstants({
+				{ "TEXTURES", uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(4096) },
+				{ "CUBEMAPS", uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(256) },
+			});
+			::aliasShadingAttachments( shader, *this, 1 );
+			UF_MSG_DEBUG_IN(Render, "Using bake shader: {}", filename);
+			rebuild = true;
+		}
+	}
+
 	// update blitter descriptor set
 	if ( rebuild && blitter.initialized ) {
 		this->build( resized );
@@ -1106,10 +1115,12 @@ void ext::vulkan::DeferredRenderMode::render() {
 		// TLAS is built here from the copied instance buffer, one not copied names a missing BLAS
 		ext::vulkan::Device::UploadsSubmit uploads;
 		// draw and shade also read the buffers copied into: the TLAS and the objects' matrices must agree
-		if ( settings::pipelines::rt ) device->submitAfterUploads( submitInfo, uploads, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT );
+		// (and a bake's tile, written as the frame's uniforms are)
+		if ( ext::vulkan::tracing() || this->bakeRecorded ) device->submitAfterUploads( submitInfo, uploads, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT );
 		VkResult res = vkQueueSubmit( queue, 1, &submitInfo, fences[states::currentBuffer]);
 		VK_CHECK_QUEUE_CHECKPOINT( queue, res );
 	}
+	if ( this->bakeRecorded ) ext::vulkan::bakeShaded( this->scene );
 	
 	VK_COMMAND_BUFFER_CALLBACK( EXECUTE_END, VkCommandBuffer{}, 0, {} );
 
@@ -1169,6 +1180,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 
 	VkCommandBufferBeginInfo cmdBufInfo = ext::vulkan::initializers::commandBufferBeginInfo();
 	cmdBufInfo.flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
+	this->bakeRecorded = false;
 
 	VkImageMemoryBarrier imageMemoryBarrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
 	imageMemoryBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; // ext::vulkan::device.queueFamilyIndices.graphics; //VK_QUEUE_FAMILY_IGNORED
@@ -1324,8 +1336,8 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				);
 			}
 
-			// acceleration structures that follow what moves (skinned, refit from this frame's skinning) and the scene's from the host's instances
-			if ( settings::pipelines::rt ) {
+			// acceleration structures that follow what moves (skinned, refit from this frame's skinning) and the scene's from the host's instances (rays: the shading's, or a bake's)
+			if ( ext::vulkan::tracing() ) {
 				VkMemoryBarrier skinned = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
 				skinned.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
 				skinned.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
@@ -1499,6 +1511,24 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 					pathsDone.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
 					pathsDone.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 					vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &pathsDone, 0, nullptr, 0, nullptr );
+				}
+
+				// a bake's tile (which, its set says)
+				const auto baking = ext::vulkan::bakeShading( this->scene );
+				ext::vulkan::GraphicDescriptor bakeDescriptor = descriptor;
+				bakeDescriptor.pipeline = "bake";
+				bakeDescriptor.bind.width = baking.side;
+				bakeDescriptor.bind.height = baking.side;
+				bakeDescriptor.bind.depth = 1;
+				if ( baking.side && blitter.material.hasShader( "compute", "bake" ) && blitter.hasPipeline( bakeDescriptor ) ) {
+					VkMemoryBarrier before = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+					before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+					before.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+					vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &before, 0, nullptr, 0, nullptr );
+					device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "bake" );
+					blitter.record( commandBuffer, bakeDescriptor, 0, 0, frame );
+					this->gpuMark( commandBuffer, frame, "bake" );
+					this->bakeRecorded = true;
 				}
 
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "deferred" );

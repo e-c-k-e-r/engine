@@ -8,7 +8,6 @@
 static const float LIGHT_SOURCE_RADIUS = 0.1;
 static const float SUN_ANGULAR_RADIUS = 0.0047;
 
-#if !BAKING
 // what a surface scatters of one light, without the radiance and cosine (caller's)
 void pbrBrdfLobes( float3 N, float3 Lo, float3 Li, float Ldistance, bool sun, float3 F0, float3 energy, float alpha, float3 albedo, float metallic, out float3 diffuse, out float3 specular ) {
 	const float3 Lh = normalize(Li + Lo);
@@ -29,9 +28,8 @@ float3 pbrBrdf( float3 N, float3 Lo, float3 Li, float Ldistance, bool sun, float
 	pbrBrdfLobes( N, Lo, Li, Ldistance, sun, F0, energy, alpha, albedo, metallic, diffuse, specular );
 	return diffuse + specular;
 }
-#endif
 
-#if RT && !BAKING && !MULTISAMPLING
+#if RT && !BAKE && !MULTISAMPLING
 // weak lights are merged into one picked by chance
 static bool pbrWeakTaken = false; // the weak lights of this pixel are giRT's
 static uint pbrWeakBits[8];
@@ -169,20 +167,16 @@ void pbr() {
 	// angle of outcoming light
 	const float cosLo = DOT(NORMAL, Lo);
 
-#if BAKING
-	const float Rs = 4.0;
-#else
 	// what the lobe of the surface lacks for what scatters more than once, per surface, not per light
 	const float2 envAB = envBRDFApprox( surface.material.roughness, saturate( cosLo ) );
 	const float3 energy = specularEnergyCompensation( F0, envAB );
 	const float alpha = max( surface.material.roughness * surface.material.roughness, 0.002 );
-#endif
 #if LIGHT_TILES
 	const uint lightCount = tileLightCount();
 	for ( uint n = 0; n < lightCount; ++n ) {
 		const uint i = tileLightAt( n );
 #else
-	#if RT && !BAKING && !MULTISAMPLING
+	#if RT && !BAKE && !MULTISAMPLING
 	const uint lightLoop = pbrKnown ? pbrKnownCount : uint( MAX_LIGHTS );
 	for ( uint n = 0, shadows = 0; n < lightLoop; ++n ) {
 		const uint i = pbrKnown ? pbrKnownLights[n] : n;
@@ -190,19 +184,12 @@ void pbr() {
 	for ( uint i = 0, shadows = 0; i < MAX_LIGHTS; ++i ) {
 	#endif
 #endif
-	#if BAKING
-		// skip if surface is a dynamic light, we aren't baking dynamic lights
-		if ( lights[i].type < 0 ) continue;
-		// shouldn't ever need this, but in the event we hit the end of the buffer and everything after is corrupted
-		if ( lights[i].type <= 0 ) break;
-	#else
 		// skip if surface is already baked, and this isn't a dynamic light
 		// to-do: still calculate specular
 		if ( surface.material.lightmapped && lights[i].type >= 0 ) continue;
 		if ( lights[i].power <= 0.0 || lightMasked( i ) ) continue;
 		// sky is outside the world, only the sun reaches it
 		if ( surface.object.flags.x != 0 && !isDirectional( lights[i] ) ) continue;
-	#endif
 		// incoming light to surface (non-const to normalize it later)
 	#if LIGHTING_IN_WORLD_SPACE
 		float3 Li = lights[i].position - POSITION;
@@ -234,7 +221,7 @@ void pbr() {
 		// skip the shadow map lookup for what cannot light the surface
 		const float Lwindow = lightWindow( lights[i], surface.position.world );
 		if ( Lattenuation * Lwindow <= 0.0 || DOT( NORMAL, Li ) <= 0.0 ) continue;
-	#if RT && !BAKING && !MULTISAMPLING
+	#if RT && !BAKE && !MULTISAMPLING
 		if ( pbrWeakTaken && ( ( pbrWeakBits[i >> 5u] >> ( i & 31u ) ) & 1u ) != 0u ) continue;
 	#endif
 		// ray cast if our surface is occluded from the light
@@ -247,25 +234,7 @@ void pbr() {
 	//	if ( Lr <= LIGHT_POWER_CUTOFF ) continue;
 		// angle of incoming light
 		const float cosLi = DOT(NORMAL, Li);
-	#if BAKING
-		// halfway vector
-		const float3 Lh = normalize(Li + Lo);
-		// angle of halfway light vector
-		const float cosLh = DOT(NORMAL, Lh);
-		// Fresnel term for direct lighting
-		const float3 F = fresnelSchlick(F0, DOT(Lh, Lo));
-		// Distribution for specular lighting
-		const float D = ndfGGX( cosLh, surface.material.roughness * Rs);
-		// Geometric attenuation for specular lighting
-		const float G = gaSchlickGGX(cosLi, cosLo, surface.material.roughness * Rs);
-
-		// final lighting
-		const float3 diffuse = lerp(float3(1.0) - F, float3(0), surface.material.metallic) * surface.material.albedo.rgb;
-		const float3 specular = (F * D * G) / max(EPSILON, 4.0 * cosLi * cosLo);
-		surface.light.rgb += (diffuse + specular) * Lr * cosLi;
-	#else
 		surface.light.rgb += pbrBrdf( NORMAL, Lo, Li, Ldistance, isDirectional( lights[i] ), F0, energy, alpha, surface.material.albedo.rgb, surface.material.metallic ) * Lr * cosLi;
-	#endif
 		surface.light.a += lights[i].power * Lattenuation * Lshadow;
 	}
 }

@@ -1,7 +1,7 @@
 #if UF_USE_VULKAN
 
 #include "graphic_internal.h"
-#include <uf/ext/vulkan/texturetable.h>
+#include <uf/ext/vulkan/sharedsets.h>
 
 #define USE_SHARED_PIPELINES 1
 
@@ -128,10 +128,10 @@ void ext::vulkan::Pipeline::initialize( const Graphic& graphic, const GraphicDes
 			auto& bindings = pipelineBindingsBySet[set];
 			auto& bindingFlags = pipelineBindingFlagsBySet[set];
 
-			// every pipeline is given the scene's texture table, not one made of its shaders (cube maps at 0, 2D images at 1)
-			if ( set == ext::vulkan::TEXTURE_SET && !bindings.empty() && ext::vulkan::textureTable().ready() ) {
-				for ( auto& binding : bindings ) UF_ASSERT_MSG( binding.binding == ext::vulkan::TextureTable::BINDING_CUBEMAPS || binding.binding == ext::vulkan::TextureTable::BINDING_TEXTURES, "set {} is the scene's textures: binding {} is not one of theirs", set, binding.binding );
-				descriptorSetLayouts[set] = ext::vulkan::textureTable().layout;
+			// a shared set's layout, not one made of its shaders: the scene's texture table (cube maps at 0, 2D images at 1), a bake's
+			if ( !bindings.empty() ) if ( VkDescriptorSetLayout shared = ext::vulkan::sharedSetLayout( set ) ) {
+				if ( set == ext::vulkan::TEXTURE_SET ) for ( auto& binding : bindings ) UF_ASSERT_MSG( binding.binding == ext::vulkan::TextureTable::BINDING_CUBEMAPS || binding.binding == ext::vulkan::TextureTable::BINDING_TEXTURES, "set {} is the scene's textures: binding {} is not one of theirs", set, binding.binding );
+				descriptorSetLayouts[set] = shared;
 				continue;
 			}
 

@@ -490,8 +490,8 @@ void populateSurfaceMaterial() {
 		surface.normal.eye = normalize(mul(VIEW_MATRIX, float4(surface.normal.world, 0.0)).xyz);
 	}
 
-	// Light mapping
-	if ( ( bool(ubo.settings.lighting.useLightmaps)) && validTextureIndex( surface.instance.lightmapID ) ) {
+	// Light mapping (not while one is made: what a bake reads of it is not there yet)
+	if ( BAKE == 0 && ( bool(ubo.settings.lighting.useLightmaps)) && validTextureIndex( surface.instance.lightmapID ) ) {
 		surface.material.lightmapped = true; // light.a > 0.001;
 		float4 light = decodeRGBE( sampleTexture( surface.instance.lightmapID, surface.st.xy, 0.0 ) );
 

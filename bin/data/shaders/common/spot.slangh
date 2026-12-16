@@ -37,8 +37,8 @@ float3 directionToLight( Light light ) {
 // cascades trade places over the last 15% of the first
 float cascadeFactor( Light light ) {
 	if ( !isDirectional( light ) || light.cascadeFar <= 0.0 ) return 1.0;
-#if BAKING
-	return light.cascadeNear <= 0.0 ? 1.0 : 0.0;
+#if BAKE
+	return light.cascadeNear <= 0.0 ? 1.0 : 0.0; // (a lightmap has no eye: the first cascade's)
 #else
 	const float distance = length( surface.position.world - surface.ray.origin );
 	float weight = 1.0;

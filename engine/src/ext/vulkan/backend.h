@@ -77,10 +77,19 @@ namespace ext {
 		void UF_API releaseRenderModeDrawables( const uf::stl::string& name ); // (every drawable's pipelines and sets for a render mode that is gone)
 
 		uf::renderer::BakeId UF_API bake( uf::renderer::SceneId, const uf::renderer::BakeDesc& );
-		uint32_t UF_API baked( uf::renderer::BakeId );
+		uint32_t UF_API baked( uf::renderer::BakeId ); // (1: done)
 		uf::Image UF_API bakedLayer( uf::renderer::BakeId, uint32_t layer );
 		void UF_API destroyBake( uf::renderer::BakeId );
-		bool UF_API bakeBindings( uf::renderer::SceneId, const ext::vulkan::Buffer*& uniforms, const ext::vulkan::Texture3D*& image ); // (what a scene's drawables bake with: false, none)
-		void UF_API tickBakes( bool all = false ); // starts drawing what is ready, counts what is drawn, destroys the ones given back a tick ago (all: every one, at the end)
+		void UF_API tickBakes( bool all = false ); // moves the bake that is going on along (its surface pass, then its tiles), destroys the ones given back a tick ago (all: every one, at the end)
+		// a bake's descriptor set (BAKE_SET: its images and the tile it lights), and its layout (made with the first bake)
+		VkDescriptorSetLayout UF_API bakeSetLayout();
+		VkDescriptorSet UF_API bakeSet();
+		// what a scene's bake has its shading do this frame: a tile of this side (0: nothing), with rays or without; a frame submitted with it says so (bakeShaded)
+		struct BakeShading { uint32_t side = 0; bool traces = false; };
+		BakeShading UF_API bakeShading( uf::renderer::SceneId );
+		void UF_API bakeShaded( uf::renderer::SceneId );
+		bool UF_API canTrace(); // the device traces rays (ray queries and acceleration structures)
+		bool UF_API tracing(); // rays are traced: by the renderer's shading (`rt`), or by a bake's
+		void UF_API traceDrawables( uf::renderer::SceneId ); // a scene's drawables' bottom structures, the ones that have none (a bake that traces with `rt` off)
 	}
 }

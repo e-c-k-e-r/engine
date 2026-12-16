@@ -1,0 +1,103 @@
+#pragma once
+
+// a lightmap's texels lit as the frame's surfaces are (display/deferred/comp/bake.*.comp.slang): each the surface its face is at the texel's centre, the
+// light that comes to it from the lights that stay (with their shadows) and from the rest of the world (paths where rays are traced, else the static
+// field's cones), as a white diffuse surface sends it: the shading takes it by the surface's albedo, and adds the lights that move and the ambient
+#include "lambert.slangh"
+
+// where in its triangle a texel's centre is, by the triangle's STs (the surface pass drew it there)
+float3 bakeBarycentrics( uint instanceID, uint primitiveID, float2 st ) {
+	const InstanceAddresses a = addresses[instanceID];
+	if ( !isValidAddress( a.index ) || !isValidAddress( a.st ) ) return float3( 1, 0, 0 );
+	const DrawCommand drawCommand = ((DrawCommand*) a.indirect)[a.drawID];
+	const uint triangleID = primitiveID + ( drawCommand.indexID / 3 );
+	uint* indexBuffer = (uint*) a.index;
+	const uint3 indices = uint3( indexBuffer[triangleID * 3 + 0], indexBuffer[triangleID * 3 + 1], indexBuffer[triangleID * 3 + 2] ) + drawCommand.vertexID;
+	float* stBuffer = (float*) a.st;
+	const float2 s0 = float2( stBuffer[indices.x * 2 + 0], stBuffer[indices.x * 2 + 1] );
+	const float2 s1 = float2( stBuffer[indices.y * 2 + 0], stBuffer[indices.y * 2 + 1] );
+	const float2 s2 = float2( stBuffer[indices.z * 2 + 0], stBuffer[indices.z * 2 + 1] );
+	const float2 e1 = s1 - s0, e2 = s2 - s0, d = st - s0;
+	const float det = e1.x * e2.y - e1.y * e2.x;
+	if ( abs( det ) < 1.0e-20 ) return float3( 1, 0, 0 );
+	// (a texel's centre is in its triangle, but for rounding)
+	float3 b = float3( 0, ( d.x * e2.y - d.y * e2.x ) / det, ( e1.x * d.y - e1.y * d.x ) / det );
+	b.yz = saturate( b.yz );
+	b.x = 1.0 - b.y - b.z;
+	if ( b.x < 0.0 ) { b.yz /= b.y + b.z; b.x = 0.0; }
+	return b;
+}
+
+void bakeTexel( uint3 id ) {
+	uint width, height, layers;
+	bakeFaces.GetDimensions( width, height, layers );
+	const uint layer = bake.tile.z;
+	const uint2 texel = bake.tile.xy + id.xy;
+	if ( id.x >= bake.tile.w || id.y >= bake.tile.w || texel.x >= width || texel.y >= height || layer >= layers ) return;
+	const uint2 face = bakeFaces[uint3( texel, layer )];
+	if ( face.y == 0u ) return; // (no face drew it: what fills between the charts after takes it)
+	const uint instanceID = face.y - 1u, primitiveID = face.x;
+
+	surface = {}; // (a static is undefined until written)
+	surface.pass = 0;
+	surface.pixel = float2( texel ) + float2( 0, layer * height );
+	surface.material.ior = 1.5;
+	surface.material.f0 = 0.04;
+	surface.barycentric = bakeBarycentrics( instanceID, primitiveID, ( float2( texel ) + 0.5 ) / float2( width, height ) );
+	surfaceIsHit = true; // (its barycentrics are given, as a ray's hit's are)
+	populateSurface( instanceID, primitiveID );
+	surfaceIsHit = false;
+	surface.position.world = mul( surface.object.model, float4( surface.previousPosition, 1.0 ) ).xyz;
+
+	const float3 P = surface.position.world;
+	const float3 N = dot( surface.normal.world, surface.normal.world ) > 0.0 ? normalize( surface.normal.world ) : float3( 0, 1, 0 );
+	surface.normal.world = N;
+	// (as a white diffuse surface, seen from above it)
+	surface.material.albedo = float4( 1 );
+	surface.material.metallic = 0.0;
+	surface.material.roughness = 1.0;
+	surface.material.f0 = 0.0;
+	surface.material.occlusion = 1.0;
+	surface.material.transmit = float3( 0 );
+	surface.material.solid = false;
+	surface.material.lightmapped = false;
+	surface.ray.origin = P + N;
+	surface.ray.direction = -N;
+	surface.light = float4( 0 );
+
+	// the lights that stay, with their shadows
+	lambert();
+	float3 light = surface.light.rgb;
+#if RT
+	// the rest of the world: `samples` paths of `bounces` places each, the light of glowing surfaces among it
+	{
+		const Surface texelSurface = surface;
+		ptSeed( surface.pixel, bake.seed );
+		rtStochasticAlpha = true;
+		PtLobe lobe = ptLobe( N, N, false );
+		lobe.diffuseWeight = float3( 1 );
+		lobe.specular = float3( 0 );
+		lobe.specularShare = 0.0;
+		lobe.transmit = float3( 0 );
+		lobe.transmitWeight = float3( 0 );
+		lobe.transmitShare = 0.0;
+		const float3 paths = ptSurfaceLight( texelSurface, lobe, P, N, 1.0, ptOffset( 1.0 ), max( bake.samples, 1u ), max( bake.bounces, 1u ) );
+		rtStochasticAlpha = false;
+		surface = texelSurface;
+		if ( !any( isnan( paths ) ) && !any( isinf( paths ) ) ) light += paths;
+	}
+#elif GI
+	// the rest of the world where no rays are traced: the static field's light about the texel, four cones about its normal (the world's, not the eye's)
+	if ( giStaticPresent() && giStaticCovers( P ) ) {
+		const float3 lit = normalize( orthogonal( N ) );
+		const float3 across = normalize( cross( lit, N ) );
+		const float3 cones[4] = { normalize( N + lit + across ), normalize( N - lit + across ), normalize( N + lit - across ), normalize( N - lit - across ) };
+		const float3 start = P + N * ( giStaticVoxelSize() * 1.5 );
+		float4 field = float4( 0 );
+		for ( uint k = 0; k < 4u; ++k ) field += giConeTrace( start, cones[k], 1.1547, 96.0, N, true ) * 0.25;
+		if ( !any( isnan( field.rgb ) ) ) light += field.rgb;
+	}
+#endif
+	// (a texel no light reaches is still a face's: black of an alpha of one, RGBE's nothing, which what fills between the charts leaves as it is)
+	bakeLight[uint3( texel, layer )] = max( light.r, max( light.g, light.b ) ) < 1.0e-6 ? float4( 0, 0, 0, 1.0 / 255.0 ) : encodeRGBE( light );
+}

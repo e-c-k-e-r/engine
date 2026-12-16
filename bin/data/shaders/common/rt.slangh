@@ -1,4 +1,8 @@
 // RT
+// what only a frame of the screen has: the paths' history, the sparse pass, the filter (a bake's texels have none of it)
+#ifndef PT_SCREEN
+	#define PT_SCREEN ( !MULTISAMPLING && !BAKE )
+#endif
 #include "gi.slangh"
 #include "ptpack.slangh"
 
@@ -131,7 +135,7 @@ float shadowFactorRT( Light light, float def ) {
 	return luma( transmittanceRT( P + surface.normal.world * off, direction, tMax, true ) );
 }
 
-#if !MULTISAMPLING
+#if PT_SCREEN
 // roughness above which paths are kept like the others, mirrors only keep PT_SMOOTH_FRAMES
 static const float PT_SMOOTH = 0.15;
 static const float PT_SMOOTH_FRAMES = 4.0;
@@ -242,7 +246,7 @@ float3 ptTemporalResolve( float3 light, float3 N, bool smoothSurface, float3 his
 static const float PT_TAIL_FALL = 0.88;
 struct PtTail { float ratio; float scale; };
 bool ptTailAllowed() {
-#if !MULTISAMPLING
+#if PT_SCREEN
 	return !( ubo.settings.rt.extrapolate <= 0.0 || ubo.settings.rt.sparse < 2u || ubo.settings.rt.paths < 2u || ubo.settings.rt.tail > 0.0 || ubo.settings.rt.temporalLength == 0u || ubo.settings.rt.accumulated != 0xFFFFFFFFu );
 #else
 	return false;
@@ -252,7 +256,7 @@ PtTail ptTailAt( float2 pixel ) {
 	PtTail t;
 	t.ratio = 0.0;
 	t.scale = 1.0;
-#if !MULTISAMPLING
+#if PT_SCREEN
 	if ( !ptTailAllowed() ) return t;
 	const uint factor = clamp( ubo.settings.rt.sparse, 2u, 4u );
 	uint width, height, layers;
@@ -298,9 +302,11 @@ static float3 ptTailSumLum = float3( 0 ), ptTailSumRGB = float3( 0 );
 static uint ptDeeper = 0u;
 
 // light the paths make: `rt.samples` paths of `rt.paths` bounces, averaged
+float3 ptSurfaceLight( Surface pixelSurface, PtLobe lobe, float3 P, float3 N, float distance, float origin, uint samples, uint vertices );
 float3 ptSurfaceLight( Surface pixelSurface, PtLobe lobe, float3 P, float3 N, float distance, float origin ) {
-	const uint samples = ubo.settings.rt.samples;
-	const uint vertices = ubo.settings.rt.paths + ptDeeper;
+	return ptSurfaceLight( pixelSurface, lobe, P, N, distance, origin, ubo.settings.rt.samples, ubo.settings.rt.paths + ptDeeper );
+}
+float3 ptSurfaceLight( Surface pixelSurface, PtLobe lobe, float3 P, float3 N, float distance, float origin, uint samples, uint vertices ) {
 	float3 light = float3( 0 );
 	const PtTail tail = ptTailAt( pixelSurface.pixel );
 #if GI
@@ -353,7 +359,7 @@ float3 ptSurfaceLight( Surface pixelSurface, PtLobe lobe, float3 P, float3 N, fl
 	return light / float( samples );
 }
 
-#if !MULTISAMPLING
+#if PT_SCREEN
 uint4 ptSparsePack( float3 light, float depth, float3 N, uint2 offset ) {
 	const float2 oct = encodeNormals( N );
 	return uint4(
@@ -589,7 +595,7 @@ GIResult giRT() {
 	bool traced = true;
 	float3 gathered = float3( 0 );
 	bool gatheredOn = false;
-#if !MULTISAMPLING
+#if PT_SCREEN
 	const bool smoothSurface = pixelSurface.material.roughness < PT_SMOOTH || lobe.transmitShare > 0.0;
 	const bool temporal = ubo.settings.rt.temporalLength > 0 && ubo.settings.rt.accumulated == 0xFFFFFFFFu;
 	// smooth surfaces keep the diffuse lobe apart from the reflection, which is sharp
@@ -613,14 +619,14 @@ GIResult giRT() {
 #endif
 	// weakest lights are stood for by one, its light goes with the paths'; see pbrWeakLights
 	float3 weak = float3( 0 );
-#if !MULTISAMPLING
+#if PT_SCREEN
 	if ( temporal && !smoothSurface ) {
 		lightMaskPrepare();
 		weak = pbrWeakLights( traced || gatheredOn );
 	}
 #endif
 	float3 light = float3( 0 );
-#if !MULTISAMPLING
+#if PT_SCREEN
 	if ( traced && !gatheredOn && ( !split || hasDiffuse ) ) light = ptSurfaceLight( pixelSurface, lobeD, P, N, distance, origin ) * pixelSurface.material.occlusion;
 #else
 	light = ptSurfaceLight( pixelSurface, lobe, P, N, distance, origin ) * pixelSurface.material.occlusion;
@@ -628,7 +634,7 @@ GIResult giRT() {
 	surface = pixelSurface;
 	gi.diffuse = light;
 	gi.specular = float3( 0 );
-#if !MULTISAMPLING
+#if PT_SCREEN
 	if ( temporal ) {
 		float3 diffuse = float3( 0 );
 		if ( !split || hasDiffuse ) {

@@ -1,172 +1,28 @@
 #pragma once
 
-// set by the pipeline, same number as the layout's length
-[[vk::constant_id(0)]] const uint TEXTURES = 512;
-[[vk::constant_id(1)]] const uint CUBEMAPS = 128;
-[[vk::constant_id(2)]] const uint LAYERS = 32;
-
-[[vk::binding(1, 1)]] Sampler2D samplerTextures[];
-[[vk::binding(0, 1)]] SamplerCube samplerCubemaps[];
-
-#define SHADOW_SAMPLES 16
+// a bake's surface pass (ext::vulkan::bake): which face each texel of its pages is of, drawn where its STs put it, in its page (its instance's auxID);
+// the deferred shading's bake pipeline lights them (common/bake.slangh)
 #define FRAGMENT 1
 #define BAKING 1
-
-#define PBR 0
-#define LAMBERT 1
-
-#define LIGHTING_IN_WORLD_SPACE 1
-
-#define MAX_LIGHTS min(ubo.lights, lights.getCount())
-#define MAX_SHADOWS MAX_LIGHTS
-#define VIEW_MATRIX camera.viewport[0].view
 
 #include "../../common/macros.slangh"
 #include "../../common/structs.slangh"
 
-// not an actual uniform buffer, this is only here so VIEW_MATRIX resolves
-struct Camera {
-	Viewport viewport[6];
-};
-static Camera camera;
-
-struct UBO {
-	uint lights;
-	uint currentID;
-	float exposure;
-	float gamma;
-};
-[[vk::binding(9, 0)]] ConstantBuffer<UBO> ubo;
-
-[[vk::binding(10, 0)]] StructuredBuffer<DrawCommand, Std140DataLayout> drawCommands;
-[[vk::binding(11, 0)]] StructuredBuffer<Instance, Std140DataLayout> instances;
-[[vk::binding(12, 0)]] StructuredBuffer<InstanceAddresses, Std140DataLayout> addresses;
-[[vk::binding(13, 0)]] StructuredBuffer<Material, Std140DataLayout> materials;
-[[vk::binding(14, 0)]] StructuredBuffer<Texture, Std140DataLayout> textures;
-[[vk::binding(15, 0)]] StructuredBuffer<Light, Std140DataLayout> lights;
-
-[[vk::binding(16, 0)]] [[vk::image_format("rgba8")]] RWTexture3D<float4> outAlbedos;
-
-#if RT
-	[[vk::binding(17, 0)]] RaytracingAccelerationStructure tlas;
-#endif
-
-#include "../../common/functions.slangh"
-#if RT
-float shadowFactor( Light light, float def ) {
-	Ray ray;
-	ray.origin = surface.position.world;
-	ray.direction = light.position - ray.origin;
-
-	float tMin = 0.001;
-	float tMax = length(ray.direction) + tMin;
-	
-	ray.direction = normalize(ray.direction);
-
-	uint cullMask = 0xFF;
-
-	RayDesc desc;
-	desc.Origin = ray.origin;
-	desc.TMin = tMin;
-	desc.Direction = ray.direction;
-	desc.TMax = tMax;
-
-	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER> rayQuery;
-	rayQuery.TraceRayInline(tlas, RAY_FLAG_NONE, cullMask, desc);
-
-	while ( rayQuery.Proceed() ) {}
-
-	return rayQuery.CommittedStatus() == COMMITTED_NOTHING ? 1.0 : 0.0;
-}
-#else
-	#include "../../common/shadows.slangh"
-#endif
-
-#include "../../common/light.slangh"
+[[vk::binding(2, 0)]] StructuredBuffer<Instance, Std140DataLayout> instances; // (the vertex stage's)
+// a face's triangle (in its draw) and its instance and one; none drew it: 0
+[[vk::binding(0, 2)]] [[vk::image_format("rg32ui")]] RWTexture3D<uint2> outFaces; // (the bake's set: ext::vulkan::BAKE_SET)
 
 struct FragmentInput {
 	[[vk::location(0)]] nointerpolation uint4 inId;
-	[[vk::location(1)]] nointerpolation float4 inPOS0;
-	[[vk::location(2)]] float4 inPOS1;
-	[[vk::location(3)]] float3 inPosition;
-	[[vk::location(4)]] float2 inUv;
-	[[vk::location(5)]] float4 inColor;
-	[[vk::location(6)]] float2 inSt;
-	[[vk::location(7)]] float3 inNormal;
-	[[vk::location(8)]] float3 inTangent;
-	[[vk::location(9)]] float3 inBitangent;
 };
 
 [shader("fragment")]
-void main( FragmentInput input, uint primitiveID : SV_PrimitiveID ) {
-	const uint triangleID = primitiveID; // uint(input.inId.x);
-	const uint drawID = uint(input.inId.y);
-	const uint instanceID = uint(input.inId.z);
-
-//	if ( instanceID != ubo.currentID ) discard;
-
-	surface = {}; // (a static is undefined until written: what the lighting reads and this does not set is none)
-
-	surface.uv.xy = wrap(input.inUv.xy);
-	surface.uv.z = 0;
-	
-	surface.position.world = input.inPosition;
-	surface.normal.world = input.inNormal;
-	surface.tangent.world = input.inTangent;
-	// columns are (tangent, bitangent, normal)
-	surface.tbn = transpose(float3x3(input.inTangent, input.inBitangent, input.inNormal));
-
-	const DrawCommand drawCommand = drawCommands[drawID];
-	surface.instance = instances[instanceID >= instances.getCount() ? 0 : instanceID];
-	const Material material = materials[surface.instance.materialID >= materials.getCount() ? 0 : surface.instance.materialID];
-
-	const float2 st = input.inSt.xy * float2(imageSizeXYZ(outAlbedos).xy);
-	const int3 uvw = int3(int(st.x), int(st.y), int(surface.instance.auxID));
-	surface.pixel = st; // (what the shadow taps turn by: the lightmap's texel)
-
-	surface.material.albedo = float4(1); // set to 1 for additive lightmapping // material.colorBase;
-	surface.material.metallic = material.factorMetallic;
-	surface.material.roughness = material.factorRoughness;
-	surface.material.occlusion = material.factorOcclusion;
-	surface.material.f0 = 0.04;
-	surface.light = material.colorEmissive;
-
-	// Emissive mapping
-	if ( validTextureIndex( material.indexEmissive ) ) {
-		surface.light *= sampleTexture( material.indexEmissive );
-	}
-	if ( validTextureIndex( material.indexMetallicRoughness ) ) {
-		float4 samp = sampleTexture( material.indexMetallicRoughness );
-
-		surface.material.metallic *= samp.b;
-		surface.material.roughness *= samp.g;
-
-		if ( material.indexOcclusion == material.indexMetallicRoughness ) {
-			surface.material.occlusion = lerp(1.0, samp.r, material.factorOcclusion);
-		}
-	}
-	// Occlusion mapping
-	if ( validTextureIndex( material.indexOcclusion ) && material.indexOcclusion != material.indexMetallicRoughness ) {
-		float occ = sampleTexture( material.indexOcclusion ).r;
-		surface.material.occlusion = lerp(1.0, occ, material.factorOcclusion);
-	}
-	// Normal mapping
-	if ( validTextureIndex( material.indexNormal ) && any(surface.tangent.world != float3(0)) ) {
-		surface.normal.world = mul(surface.tbn, normalize( sampleTexture( material.indexNormal ).xyz * 2.0 - float3(1.0)));
-	}
-
-#if PBR
-	pbr();
-#elif LAMBERT
-	lambert();
-#endif
-	surface.fragment.rgb = surface.light.rgb;
-
-	// a texel no light reaches is still a face's: black of an alpha of one (RGBE's nothing), which what fills the space between charts after leaves as it
-	// is; it does not darken what another face on the same texel lit
-	if ( length( surface.fragment.rgb ) < 0.001 ) {
-		if ( outAlbedos[uvw].a == 0 ) outAlbedos[uvw] = float4( 0, 0, 0, 1.0 / 255.0 );
-		return;
-	}
-	outAlbedos[uvw] = encodeRGBE(surface.fragment.rgb);
+void main( FragmentInput input, float4 position : SV_Position, uint primitiveID : SV_PrimitiveID ) {
+	const uint instanceID = uint( input.inId.z );
+	const Instance instance = instances[instanceID >= instances.getCount() ? 0 : instanceID];
+	uint width, height, layers;
+	outFaces.GetDimensions( width, height, layers );
+	const int3 uvw = int3( int( position.x ), int( position.y ), instance.auxID );
+	if ( uvw.x < 0 || uvw.y < 0 || uvw.z < 0 || uvw.x >= int( width ) || uvw.y >= int( height ) || uvw.z >= int( layers ) ) return;
+	outFaces[uvw] = uint2( primitiveID, instanceID + 1u );
 }

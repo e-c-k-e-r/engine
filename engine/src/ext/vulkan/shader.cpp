@@ -1,6 +1,7 @@
 #if UF_USE_VULKAN
 
 #include <uf/ext/vulkan/graphic.h>
+#include <uf/ext/vulkan/sharedsets.h>
 #include <uf/ext/vulkan/shader.h>
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/ext/vulkan/vulkan.h>
@@ -456,11 +457,17 @@ void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl
 			return payload;
 		};
 	#endif
-		auto parseResource = [&]( const spirv_cross::Resource& resource, VkDescriptorType descriptorType, size_t index ) {			
+		// (false: a shared set's buffer, its owner's: not one of the shader's own, which are counted in their order without it)
+		auto parseResource = [&]( const spirv_cross::Resource& resource, VkDescriptorType descriptorType, size_t index ) -> bool {
 			const auto& type = comp.get_type(resource.type_id);
 			const auto& base_type = comp.get_type(resource.base_type_id);
 			const auto set = comp.get_decoration(resource.id, spv::DecorationDescriptorSet);
 			const auto binding = comp.get_decoration(resource.id, spv::DecorationBinding);
+			const bool buffer = descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC || descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
+			if ( buffer && ext::vulkan::isSharedSet( set ) ) {
+				descriptorSetLayoutBindings[set].emplace_back( ext::vulkan::initializers::descriptorSetLayoutBinding( descriptorType, stage, binding, 1 ) );
+				return false;
+			}
 
 			uf::stl::string name = normalizeResourceName( resource.name );
 			if ( descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && !comp.get_name( resource.id ).empty() ) name = comp.get_name( resource.id );
@@ -619,14 +626,15 @@ void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl
 				} break;
 			}
 			descriptorSetLayoutBindings[set].emplace_back( ext::vulkan::initializers::descriptorSetLayoutBinding( descriptorType, stage, binding, arraySize ) );
+			return true;
 		};	
 
 		//for ( const auto& resource : res.key ) {
 
-		#define LOOP_RESOURCES( key, type ) for ( size_t i = 0; i < res.key.size(); ++i ) {\
+		#define LOOP_RESOURCES( key, type ) for ( size_t i = 0, own = 0; i < res.key.size(); ++i ) {\
 			const auto& resource = res.key[i];\
 			VK_DEBUG_VALIDATION_MESSAGE("[{}] Found resource: {} with binding: {}", filename, #type, comp.get_decoration(resource.id, spv::DecorationBinding));\
-			parseResource( resource, type, i );\
+			if ( parseResource( resource, type, own ) ) ++own;\
 		}
 		LOOP_RESOURCES( sampled_images, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER );
 		LOOP_RESOURCES( separate_images, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE );

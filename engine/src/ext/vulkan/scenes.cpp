@@ -29,7 +29,7 @@ namespace {
 	ext::vulkan::Buffer none; // (what a scene that is not there has: nothing bound reads it)
 	int tracedOf( uf::renderer::SceneArray array ) {
 		using A = uf::renderer::SceneArray;
-		if ( !ext::vulkan::settings::pipelines::rt ) return -1;
+		if ( !ext::vulkan::canTrace() ) return -1; // (kept while rays are not traced too: a bake may trace them)
 		return array == A::INSTANCES ? 0 : array == A::OBJECTS ? 1 : array == A::MATERIALS ? 2 : -1;
 	}
 

@@ -2,46 +2,142 @@
 #include <uf/ext/vulkan/vulkan.h>
 #include "backend.h"
 #include <uf/ext/vulkan/rendermodes/rendertarget.h>
+#include <uf/ext/vulkan/sharedsets.h>
+#include <uf/ext/vulkan/initializers.h>
 #include <uf/utils/io/fmt.h>
+#include <atomic>
 #include <mutex>
 
-// lightmap bakes: a render mode of the baking pipeline that draws a scene's drawables into the texels of their lightmaps (a layered image their baking shader writes, see drawables.cpp),
-// lit by the scene's lights and the shadow maps of the texture table. It runs once to be made, then `frames` times, and stops; what it made is read back a layer at a time
+// lightmap bakes, in two steps. The surface pass (a render mode of the baking pipeline, graph/baking: a scene's drawables drawn where their lightmap UVs put
+// them) says which face each texel of the pages is of; then the deferred render mode's bake pipeline (display/deferred/comp/bake*.comp, common/bake.slangh)
+// lights them a tile a frame, as its shading lights its pixels, by what lights the whole world: the lights that stay, with their shadows, and paths where the
+// device traces rays (for which it has the scene's acceleration structures made, whatever the renderer's `rt` says). Its images and the tile are its own
+// descriptor set (BAKE_SET); what it made is read back a layer at a time. One goes on at a time, the frames one after another while it does
 namespace {
+	// what a tile's dispatch reads (BakeTile, display/deferred/comp/comp.slangh)
+	struct Tile {
+		pod::Vector4ui tile; // its first texel, its page, its side
+		uint32_t samples = 0, bounces = 0, seed = 0, padding = 0;
+	};
 	struct Bake {
 		uf::renderer::SceneId scene = 0;
 		uf::renderer::BakeDesc desc;
-		ext::vulkan::RenderTargetRenderMode* mode = NULL;
-		ext::vulkan::Texture3D image;
+		ext::vulkan::RenderTargetRenderMode* mode = NULL; // (its surface pass)
+		ext::vulkan::Texture3D faces, light;
 		ext::vulkan::Buffer uniforms;
-		uint32_t drawn = 0;
-		bool started = false, done = false;
+		enum Step : uint8_t { SURFACE, SHADE, DONE } step = SURFACE;
+		bool drawing = false; // (its surface pass draws this frame)
+		bool traces = false;
+		uint32_t side = 0, across = 0, tiles = 0, tile = 0, shaded = 0;
+		uf::renderer::BakeId id = 0;
 	};
 	std::mutex bakesMutex;
 	uf::stl::vector<Bake*> bakes( 1, NULL ); // [0]: none
 	struct Retired { Bake* bake = NULL; uint8_t ticks = 1; };
 	uf::stl::vector<Retired> retired;
-	bool immediate = false; // (what the command buffers were before a bake made them immediate)
+	bool immediate = false, waits = false; // (what the command buffers were before a bake made them immediate, and that it did)
+	std::atomic<bool> rays = false; // (a bake that traces is going on)
+	// BAKE_SET: its layout and the one set of it, made with the first bake, written for each
+	VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+	VkDescriptorSet set = VK_NULL_HANDLE;
 
 	Bake* bakeOf( uf::renderer::BakeId id ) { return id && id < ::bakes.size() ? ::bakes[id] : NULL; }
+	// the one going on: the first not done (the lock is the caller's)
+	Bake* going( uf::renderer::SceneId scene = 0 ) {
+		for ( auto* bake : ::bakes ) if ( bake && bake->step != Bake::DONE && ( !scene || bake->scene == scene ) ) return bake;
+		return NULL;
+	}
 	void release( Bake* bake, bool deferred ) {
 		if ( bake->mode ) ext::vulkan::removeRenderMode( bake->mode, true );
-		bake->image.destroy( deferred );
+		bake->faces.destroy( deferred );
+		bake->light.destroy( deferred );
 		bake->uniforms.destroy( deferred );
 		delete bake;
 	}
+	void writeTile( Bake& bake ) {
+		const uint32_t perPage = bake.across * bake.across;
+		const uint32_t page = bake.tile / perPage, at = bake.tile % perPage;
+		Tile tile;
+		tile.tile = { ( at % bake.across ) * bake.side, ( at / bake.across ) * bake.side, page, bake.side };
+		tile.samples = bake.desc.samples;
+		tile.bounces = bake.desc.bounces;
+		tile.seed = bake.id * 0x9E3779B9u + bake.tile;
+		// (written now, by a command waited on: the frame that shades it is the next, and a staged write may come frames later)
+		auto commandBuffer = ext::vulkan::device.fetchCommandBuffer( ext::vulkan::QueueEnum::GRAPHICS, true );
+		vkCmdUpdateBuffer( commandBuffer.handle, bake.uniforms.buffer, 0, sizeof( tile ), (const void*) &tile );
+		ext::vulkan::device.flushCommandBuffer( commandBuffer );
+	}
+	// the set for a bake: its layout once, and its images and tile written into the one set (nothing in flight reads it: the frames are waited on)
+	void writeSet( Bake& bake ) {
+		auto& device = ext::vulkan::device;
+		if ( ::layout == VK_NULL_HANDLE ) {
+			const VkShaderStageFlags stages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+			const uf::stl::vector<VkDescriptorSetLayoutBinding> bindings = {
+				ext::vulkan::initializers::descriptorSetLayoutBinding( VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, stages, 0, 1 ),
+				ext::vulkan::initializers::descriptorSetLayoutBinding( VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, stages, 1, 1 ),
+				ext::vulkan::initializers::descriptorSetLayoutBinding( VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, stages, 2, 1 ),
+			};
+			const uf::stl::vector<VkDescriptorBindingFlags> flags( bindings.size(), 0 );
+			::layout = device.descriptorLayouts.get( device.descriptorAllocator, bindings, flags, false );
+			UF_ASSERT( device.descriptorAllocator.allocate( &::set, ::layout ) );
+		}
+		vkDeviceWaitIdle( device );
+		VkDescriptorImageInfo faces = bake.faces.descriptor, light = bake.light.descriptor;
+		faces.imageLayout = light.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+		VkDescriptorBufferInfo uniforms = bake.uniforms.descriptor;
+		const VkWriteDescriptorSet writes[] = {
+			ext::vulkan::initializers::writeDescriptorSet( ::set, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 0, &faces, 1 ),
+			ext::vulkan::initializers::writeDescriptorSet( ::set, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, &light, 1 ),
+			ext::vulkan::initializers::writeDescriptorSet( ::set, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2, &uniforms, 1 ),
+		};
+		vkUpdateDescriptorSets( device, 3, writes, 0, nullptr );
+	}
 }
+
+bool ext::vulkan::canTrace() {
+	const auto& enabled = ext::vulkan::device.extensions.enabled.device;
+	const auto on = [&]( const char* name ) { auto it = enabled.find( name ); return it != enabled.end() && it->second; };
+	return on( VK_KHR_RAY_QUERY_EXTENSION_NAME ) && on( VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME );
+}
+bool ext::vulkan::tracing() {
+	return ext::vulkan::settings::pipelines::rt || ::rays.load();
+}
+VkDescriptorSetLayout ext::vulkan::bakeSetLayout() { return ::layout; }
+VkDescriptorSet ext::vulkan::bakeSet() { return ::set; }
 
 uf::renderer::BakeId ext::vulkan::bake( uf::renderer::SceneId scene, const uf::renderer::BakeDesc& desc ) {
 	if ( !ext::vulkan::sceneLive( scene ) || desc.size.x == 0 || desc.size.y == 0 ) return 0;
+	{
+		std::lock_guard<std::mutex> lock( ::bakesMutex );
+		if ( ::going() ) { UF_MSG_WARNING( "lightmap bake: another is going on" ); return 0; }
+	}
 	auto* bake = new Bake();
 	bake->scene = scene;
 	bake->desc = desc;
-	struct { uint32_t lights; uint32_t padding; float exposure; float gamma; } uniforms = { desc.lights, 0, desc.exposure, desc.gamma };
-	bake->uniforms.initialize( (const void*) &uniforms, sizeof( uniforms ), ext::vulkan::enums::Buffer::UNIFORM );
-	bake->image.mips = 0;
-	bake->image.fromBuffers( NULL, 0, uf::renderer::enums::Format::R8G8B8A8_UNORM, desc.size.x, desc.size.y, std::max<uint32_t>( desc.layers, 1 ), 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_LAYOUT_GENERAL );
+	bake->desc.layers = std::max<uint32_t>( desc.layers, 1 );
+	bake->traces = desc.rays && ext::vulkan::canTrace();
+	bake->side = std::max<uint32_t>( 8, std::min( desc.tile ? desc.tile : 256, std::max( desc.size.x, desc.size.y ) ) );
+	bake->across = ( std::max( desc.size.x, desc.size.y ) + bake->side - 1 ) / bake->side;
+	bake->tiles = bake->across * bake->across * bake->desc.layers;
 
+	// (what no face drew is nothing: a face of 0, a light of alpha 0)
+	bake->faces.mips = 0;
+	bake->faces.fromBuffers( NULL, 0, VK_FORMAT_R32G32_UINT, desc.size.x, desc.size.y, bake->desc.layers, 1, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_LAYOUT_GENERAL );
+	bake->light.mips = 0;
+	bake->light.fromBuffers( NULL, 0, uf::renderer::enums::Format::R8G8B8A8_UNORM, desc.size.x, desc.size.y, bake->desc.layers, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_LAYOUT_GENERAL );
+	{
+		auto commandBuffer = ext::vulkan::device.fetchCommandBuffer( ext::vulkan::QueueEnum::GRAPHICS, true );
+		const VkClearColorValue nothing = {};
+		const VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+		vkCmdClearColorImage( commandBuffer.handle, bake->faces.image, VK_IMAGE_LAYOUT_GENERAL, &nothing, 1, &range );
+		vkCmdClearColorImage( commandBuffer.handle, bake->light.image, VK_IMAGE_LAYOUT_GENERAL, &nothing, 1, &range );
+		ext::vulkan::device.flushCommandBuffer( commandBuffer );
+	}
+	const Tile none{};
+	bake->uniforms.initialize( (const void*) &none, sizeof( none ), ext::vulkan::enums::Buffer::UNIFORM );
+	::writeSet( *bake );
+
+	// its surface pass
 	auto* mode = new ext::vulkan::RenderTargetRenderMode(); // (value-initialized, as the component it was)
 	mode->execute = false;
 	mode->metadata.type = "depth";
@@ -57,11 +153,12 @@ uf::renderer::BakeId ext::vulkan::bake( uf::renderer::SceneId scene, const uf::r
 	{
 		std::lock_guard<std::mutex> lock( ::bakesMutex );
 		id = (uf::renderer::BakeId) ::bakes.size();
+		bake->id = id;
 		::bakes.emplace_back( bake );
 	}
 	const auto name = FMT_FORMAT( "B:{}", id );
 	mode->metadata.name = name;
-	ext::vulkan::rebindDrawables( scene ); // (its drawables' baking shaders write into its image, before its pass makes their pipelines)
+	ext::vulkan::rebindDrawables( scene );
 	if ( ext::vulkan::settings::experimental::registerRenderMode ) ext::vulkan::addRenderMode( mode, name );
 	ext::vulkan::states::rebuild = true;
 	return id;
@@ -69,7 +166,7 @@ uf::renderer::BakeId ext::vulkan::bake( uf::renderer::SceneId scene, const uf::r
 uint32_t ext::vulkan::baked( uf::renderer::BakeId id ) {
 	std::lock_guard<std::mutex> lock( ::bakesMutex );
 	auto* bake = ::bakeOf( id );
-	return bake && bake->started ? bake->drawn : 0;
+	return bake && bake->step == Bake::DONE ? 1 : 0;
 }
 uf::Image ext::vulkan::bakedLayer( uf::renderer::BakeId id, uint32_t layer ) {
 	Bake* bake = NULL;
@@ -77,9 +174,9 @@ uf::Image ext::vulkan::bakedLayer( uf::renderer::BakeId id, uint32_t layer ) {
 		std::lock_guard<std::mutex> lock( ::bakesMutex );
 		bake = ::bakeOf( id );
 	}
-	if ( !bake || layer >= std::max<uint32_t>( bake->desc.layers, 1 ) ) return {};
+	if ( !bake || layer >= bake->desc.layers ) return {};
 	vkDeviceWaitIdle( ext::vulkan::device );
-	return bake->image.screenshot( layer );
+	return bake->light.screenshot( layer );
 }
 void ext::vulkan::destroyBake( uf::renderer::BakeId id ) {
 	uf::stl::string name;
@@ -87,28 +184,28 @@ void ext::vulkan::destroyBake( uf::renderer::BakeId id ) {
 		std::lock_guard<std::mutex> lock( ::bakesMutex );
 		auto* bake = ::bakeOf( id );
 		if ( !bake ) return;
+		if ( bake->step != Bake::DONE ) { bake->step = Bake::DONE; ext::vulkan::states::rebuild = true; } // (given back before it was done: its tiles are not shaded on)
 		ext::vulkan::unregisterRenderMode( bake->mode ); // (not drawn from now: destroyed a tick on)
 		name = bake->mode->metadata.name;
 		::retired.emplace_back( Retired{ bake } );
 		::bakes[id] = NULL;
-		bool live = false;
-		for ( auto* b : ::bakes ) if ( b && b->started ) live = true;
-		if ( !live ) ext::vulkan::settings::defaultCommandBufferImmediate = ::immediate;
+		::rays = false;
 	}
 	ext::vulkan::releaseRenderModeDrawables( name ); // (its drawables' pipelines and sets for its pass go with it; outside the bakes' lock, which binding takes inside the drawables')
 }
-// what a scene's drawables bake with: its bake's uniforms and image (none: false)
-bool ext::vulkan::bakeBindings( uf::renderer::SceneId scene, const ext::vulkan::Buffer*& uniforms, const ext::vulkan::Texture3D*& image ) {
+ext::vulkan::BakeShading ext::vulkan::bakeShading( uf::renderer::SceneId scene ) {
 	std::lock_guard<std::mutex> lock( ::bakesMutex );
-	for ( auto* bake : ::bakes ) {
-		if ( !bake || bake->scene != scene ) continue;
-		uniforms = &bake->uniforms;
-		image = &bake->image;
-		return true;
-	}
-	return false;
+	auto* bake = ::going( scene );
+	if ( !bake || bake->step != Bake::SHADE ) return {};
+	return { bake->side, bake->traces };
 }
-// each tick, before anything is recorded: a bake that ran once (made) draws from now, one that drew its frames stops; the ones given back a tick ago are destroyed; at the end, every one
+void ext::vulkan::bakeShaded( uf::renderer::SceneId scene ) {
+	std::lock_guard<std::mutex> lock( ::bakesMutex );
+	auto* bake = ::going( scene );
+	if ( bake && bake->step == Bake::SHADE ) ++bake->shaded;
+}
+// each tick, before anything is recorded: the bake going on moves along (its surface pass is made, then drawn a frame; then its tiles are shaded one a frame,
+// each after the frame that shaded the one before was submitted and is done); the ones given back a tick ago are destroyed; at the end, every one
 void ext::vulkan::tickBakes( bool all ) {
 	std::lock_guard<std::mutex> lock( ::bakesMutex );
 	for ( size_t i = 0; i < ::retired.size(); ) {
@@ -119,28 +216,57 @@ void ext::vulkan::tickBakes( bool all ) {
 	}
 	if ( all ) {
 		for ( auto*& bake : ::bakes ) if ( bake ) { ::release( bake, false ); bake = NULL; }
+		::rays = false;
 		return;
 	}
-	bool live = false;
-	for ( auto* bake : ::bakes ) {
-		if ( !bake ) continue;
-		live = true;
-		if ( !bake->started ) {
-			if ( !bake->mode->executed ) continue;
-			bool any = false;
-			for ( auto* b : ::bakes ) if ( b && b->started ) any = true;
-			if ( !any ) ::immediate = ext::vulkan::settings::defaultCommandBufferImmediate;
+	auto* bake = ::going();
+	if ( !bake ) {
+		if ( ::waits ) { ext::vulkan::settings::defaultCommandBufferImmediate = ::immediate; ::waits = false; }
+		::rays = false;
+		return;
+	}
+	vkDeviceWaitIdle( ext::vulkan::device ); // (a frame at a time while it goes on: what the last one did is done before the next is given its tile)
+
+	if ( bake->step == Bake::SURFACE ) {
+		if ( !bake->mode->executed ) return; // (made first: its pipelines, the frame before it draws)
+		if ( !bake->drawing ) {
+			if ( !::waits ) { ::immediate = ext::vulkan::settings::defaultCommandBufferImmediate; ::waits = true; }
 			ext::vulkan::settings::defaultCommandBufferImmediate = true;
-			bake->started = true;
+			// (rays: the scene's drawables' bottom structures and the top one, built from the next frame, before its tiles are shaded)
+			if ( bake->traces ) {
+				::rays = true;
+				ext::vulkan::traceDrawables( bake->scene );
+				auto& blitter = ext::vulkan::getRenderMode( "", true ).getBlitter();
+				if ( blitter.accelerationStructures.tops.empty() || blitter.accelerationStructures.tops[0].handle == VK_NULL_HANDLE ) blitter.initializeTopAccelerationStructure( 16384 );
+			}
+			bake->drawing = true;
 			bake->mode->execute = true;
 			bake->mode->setTarget( "" );
 			ext::vulkan::states::rebuild = true;
-			UF_MSG_DEBUG_IN(Render, "Bake {}: drawing {} lightmaps", bake->mode->metadata.name, bake->desc.layers);
-		} else if ( !bake->done && ++bake->drawn >= bake->desc.frames ) {
-			bake->done = true;
-			bake->mode->execute = false;
+			UF_MSG_DEBUG_IN(Render, "Bake {}: drawing the faces of {} lightmaps", bake->mode->metadata.name, bake->desc.layers);
+			return;
 		}
+		// (drawn: its tiles are shaded from the next frame)
+		bake->mode->execute = false;
+		bake->step = Bake::SHADE;
+		bake->tile = 0;
+		bake->shaded = 0;
+		::writeTile( *bake );
+		ext::vulkan::states::rebuild = true;
+		UF_MSG_DEBUG_IN(Render, "Bake {}: shading {} tiles of {} texels{}", bake->mode->metadata.name, bake->tiles, bake->side, bake->traces ? FMT_FORMAT( ", {} paths of {} bounces each", bake->desc.samples, bake->desc.bounces ) : uf::stl::string( " (no rays: the lights' shadow maps, and the static field where the renderer has one)" ));
+		return;
 	}
-	if ( live ) vkDeviceWaitIdle( ext::vulkan::device ); // (as the baker always has, a bake's frames one at a time)
+	if ( bake->step == Bake::SHADE ) {
+		if ( bake->shaded == 0 ) return; // (not given to a frame yet: the shading's pipeline is made, the frames recorded again)
+		bake->shaded = 0;
+		if ( ++bake->tile >= bake->tiles ) {
+			bake->step = Bake::DONE;
+			::rays = false;
+			ext::vulkan::states::rebuild = true;
+			UF_MSG_DEBUG_IN(Render, "Bake {}: done", bake->mode->metadata.name);
+			return;
+		}
+		::writeTile( *bake );
+	}
 }
 #endif

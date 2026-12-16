@@ -36,6 +36,7 @@ namespace ext {
 
 			// GI pipelines compile on workers and are swapped in when done
 			bool giPending = false, giReady = false, giFailed = false;
+			bool bakeRecorded = false; // (its frames have a bake's tile: ext::vulkan::bakeShading)
 			size_t giTasks = 0;
 			std::chrono::steady_clock::time_point giStarted;
 			void giStart( const GraphicDescriptor& shading, const GraphicDescriptor& passes );

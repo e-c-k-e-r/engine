@@ -237,14 +237,17 @@ namespace uf {
 			uf::stl::string culling = ""; // (compute)
 			uf::stl::string skinning = ""; // (compute)
 		};
-		// lightmaps baked of a scene: its drawables made with `baking` drawn into the texels of their lightmap UVs, lit by its lights and their shadow maps, `frames` times, then read back a layer at a time
+		// lightmaps baked of a scene: which face each texel is of (its drawables made with `baking`, drawn where their lightmap UVs put them), then those lit as
+		// the renderer's shading lights its surfaces, by what lights the whole world (its lights that stay, with their shadows, and paths where the device traces
+		// rays), a tile of `tile` texels a side a frame; read back a layer at a time
 		typedef uint32_t BakeId;
 		struct UF_API BakeDesc {
 			pod::Vector2ui size = { 1024, 1024 };
 			uint32_t layers = 1;
-			uint32_t lights = 0; // the most of its lights it is lit by
-			float exposure = 1.0f, gamma = 1.0f;
-			uint32_t frames = 5;
+			uint32_t samples = 64; // paths a texel
+			uint32_t bounces = 3; // places a path (0: the lights alone)
+			uint32_t tile = 256;
+			bool rays = true; // where the device traces them (false: the lights' shadow maps, and no paths)
 		};
 
 		struct UF_API Backend {
@@ -306,7 +309,7 @@ namespace uf {
 
 			// lightmap baking (caps().bake)
 			BakeId (*bake)( SceneId, const BakeDesc& ) = NULL; // starts it, 0: cannot
-			uint32_t (*baked)( BakeId ) = NULL; // the frames drawn into it so far (it stops at its desc's)
+			uint32_t (*baked)( BakeId ) = NULL; // 1 when it is done
 			uf::Image (*bakedLayer)( BakeId, uint32_t layer ) = NULL; // a lightmap, read back
 			void (*destroyBake)( BakeId ) = NULL; // when the frames in flight are done with it
 		};

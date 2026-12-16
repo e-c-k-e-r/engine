@@ -6,7 +6,7 @@
 		"graph": {
 			"renderer": { "separate": false },
 			"exporter": { "enabled": false },
-			"baking": { "enabled": true, "resolution": 512, "shadows": 16, "layers": 1, "frames": 30, "trigger": { "mode": "rendered", "quits": false }, "output": "./lightmap.%i.png" },
+			"baking": { "enabled": true, "resolution": 512, "shadows": 16, "layers": 1, "trigger": { "mode": "rendered", "quits": false }, "output": "./lightmap.%i.png" },
 			"lights": { "lightmap": "auto", "shadows": true },
 			"tags": {
 				// (a box's body is a box, fitted to its mesh: cheaper than its triangles; what is not a box is its mesh)
