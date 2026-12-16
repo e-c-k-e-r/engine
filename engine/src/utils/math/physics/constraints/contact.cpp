@@ -227,7 +227,16 @@ void impl::retrieveManifold( pod::Manifold& current, const pod::Manifold& previo
 		auto worldB = impl::apply( tB, oldContact.localB );
 
 		auto delta = worldB - worldA;
-		auto normal = current.points.empty() ? oldContact.normal : current.points[0].normal;
+		// along the normal of the contact found now that faces as it did (the pair's turning moves it a little), none when nothing does (its own when
+		// nothing was found): a mesh's contacts are on faces of their own, and one taken along another face's (its far side's) reads as apart and holds
+		// the body against nothing there
+		auto normal = oldContact.normal;
+		float facing = 0.9f;
+		for ( const auto& c : current.points ) {
+			const float d = uf::vector::dot( c.normal, oldContact.normal );
+			if ( d > facing ) { facing = d; normal = c.normal; }
+		}
+		if ( !current.points.empty() && facing == 0.9f ) continue;
 		float penetration = -uf::vector::dot( delta, normal );
 		if ( penetration < -separationThreshold ) continue;
 
