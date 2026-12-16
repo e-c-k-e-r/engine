@@ -270,34 +270,87 @@ const uf::asset::Loader* uf::asset::loaderOf( uf::asset::Type type ) {
 	return NULL;
 }
 
+namespace {
+	// where what the Dreamcast reads of a file goes, and whether one is there already that is not older than it
+	uf::stl::string convertedOf( const uf::stl::string& filename, const uf::stl::string& target ) {
+	#if !UF_CONVERSION_TO_CACHE
+		uf::stl::string output = uf::io::replace_extension( filename, target );
+		if ( !uf::vfs::isPhysical( filename ) ) output = "cache://" + output;
+		return output;
+	#else
+		return "cache://" + uf::io::replace_extension( filename, target );
+	#endif
+	}
+	bool converted( const uf::stl::string& filename, const uf::stl::string& output ) {
+		return uf::io::exists( output ) && uf::io::mtime( filename ) <= uf::io::mtime( output );
+	}
+	// an image (read already) as a dtex: 64 x 64 at most, linear, the format that suits it
+	bool convertImage( uf::Image& image, const uf::stl::string& filename ) {
+	#if UF_USE_DC_TEXCONV
+		const auto output = ::convertedOf( filename, "dtex" );
+		if ( uf::string::lowercase( uf::io::extension( filename, -1 ) ) == "dtex" || ::converted( filename, output ) ) return true;
+		UF_MSG_DEBUG_IN(Asset, "Converting image: {} => {}", filename, output );
+		// (64 at most, and 8 at least: the PVR's smallest, which one smaller is scaled up to)
+		pod::Vector2ui size = uf::vector::min( pod::Vector2ui{ 64, 64 }, image.getDimensions() );
+		size = uf::vector::max( size, pod::Vector2ui{ 8, 8 } );
+		auto scaled = image.scale( size, "linear" );
+		auto dtex = ext::texconv::convert( scaled, "auto" );
+		ext::texconv::save( dtex, output );
+		return true;
+	#else
+		return false;
+	#endif
+	}
+	// a sound as ADPCM (the AICA's)
+	bool convertAudio( const uf::stl::string& filename ) {
+	#if UF_USE_ADP_ENCODER
+		const auto output = ::convertedOf( filename, "adp" );
+		if ( uf::string::lowercase( uf::io::extension( filename, -1 ) ) == "adp" || ::converted( filename, output ) ) return true;
+		pod::PCM pcm;
+		if ( !uf::audio::decode( filename, pcm ) ) return false;
+		const auto encoded = uf::audio::encode( "adp", pcm );
+		if ( encoded.empty() ) return false;
+		UF_MSG_DEBUG_IN(Asset, "Converting audio: {} => {}", filename, output);
+		return uf::io::write( output, encoded.data(), encoded.size() ) == encoded.size();
+	#else
+		return false;
+	#endif
+	}
+}
+bool uf::asset::convert( const uf::stl::string& filename ) {
+	const auto* loader = uf::asset::loaderOf( filename );
+	if ( !loader ) return false;
+	if ( loader->type == uf::asset::Type::AUDIO ) return ::convertAudio( filename );
+	if ( loader->type != uf::asset::Type::IMAGE ) return false;
+#if UF_USE_DC_TEXCONV
+	if ( ::converted( filename, ::convertedOf( filename, "dtex" ) ) ) return true;
+	uf::Image image;
+	return image.open( filename ) && ::convertImage( image, filename );
+#else
+	return false;
+#endif
+}
+size_t uf::asset::convertAll( const uf::stl::string& folder ) {
+	uf::stl::string prefix, relative;
+	uf::io::splitUri( folder, prefix, relative );
+	uf::stl::vector<uf::stl::string> seen;
+	size_t made = 0;
+	for ( const auto& file : uf::vfs::list( folder, "", true ) ) {
+		const auto path = prefix + file;
+		if ( std::find( seen.begin(), seen.end(), path ) != seen.end() ) continue;
+		seen.emplace_back( path );
+		if ( uf::asset::convert( path ) ) ++made;
+	}
+	return made;
+}
+
 // the core's: images, sounds, data, scripts (graphs: uf::graph::registerReader, each importer its own)
 static uf::StaticInitialization assetCoreLoaders( []{
 	uf::asset::registerLoader<uf::Image>( uf::asset::Type::IMAGE, { "jpg", "jpeg", "png", "dtex" }, []( uf::Image& asset, uf::asset::Payload& payload ) {
 		const uf::stl::string& filename = payload.filename;
 		[[maybe_unused]] const uf::stl::string extension = uf::string::lowercase( uf::io::extension( filename, -1 ) );
 		asset.open(filename);
-
-	#if UF_USE_DC_TEXCONV
-		uf::stl::string target = "dtex";
-	#if !UF_CONVERSION_TO_CACHE
-		uf::stl::string output = uf::io::replace_extension( filename, target );
-		if ( !uf::vfs::isPhysical( filename ) ) output = "cache://" + output;
-	#else
-		uf::stl::string output = "cache://" + uf::io::replace_extension( filename, target );
-	#endif
-		bool stale = uf::io::exists( output ) ? uf::io::mtime( filename ) > uf::io::mtime( output ) : true;
-		if ( extension != target && stale ) {
-			UF_MSG_DEBUG_IN(Asset, "Converting image: {} => {}", filename, output );
-			pod::Vector2ui size = { 64, 64 };
-			uf::stl::string filter = "linear";
-			uf::stl::string format = "auto";
-			size = uf::vector::clamp( size, pod::Vector2ui{ 4, 4 }, asset.getDimensions() );
-
-			auto img = asset.scale( size, filter );
-			auto dtex = ext::texconv::convert( img, format );
-			ext::texconv::save( dtex, output );
-		}
-	#endif
+		::convertImage( asset, filename );
 		return true;
 	} );
 	uf::asset::registerLoader<pod::AudioClip>( uf::asset::Type::AUDIO, { "ogg", "wav", "adp" }, []( pod::AudioClip& asset, uf::asset::Payload& payload ) {
@@ -305,28 +358,7 @@ static uf::StaticInitialization assetCoreLoaders( []{
 		[[maybe_unused]] const uf::stl::string extension = uf::string::lowercase( uf::io::extension( filename, -1 ) );
 		asset.streamed = payload.metadata["streamed"].as<bool>( asset.streamed );
 		uf::audio::load(asset, filename);
-
-	#if UF_USE_ADP_ENCODER
-		uf::stl::string target = "adp";
-	#if !UF_CONVERSION_TO_CACHE
-		uf::stl::string output = uf::io::replace_extension( filename, target );
-		if ( !uf::vfs::isPhysical( filename ) ) output = "cache://" + output;
-	#else
-		uf::stl::string output = "cache://" + uf::io::replace_extension( filename, target );
-	#endif
-		bool stale = uf::io::exists( output ) ? uf::io::mtime( filename ) > uf::io::mtime( output ) : true;
-		if ( extension != target && stale ) {
-			pod::PCM pcm;
-			uf::stl::vector<uint8_t> encoded;
-			if ( uf::audio::decode( filename, pcm ) ) {
-				encoded = uf::audio::encode( target, pcm );
-			}				
-			if ( !encoded.empty() ) {
-				UF_MSG_DEBUG_IN(Asset, "Converting audio: {} => {}", filename, output);
-				uf::io::write( output, encoded.data(), encoded.size() );
-			}
-		}
-	#endif
+		::convertAudio( filename );
 		return true;
 	} );
 	uf::asset::registerLoader<uf::Serializer>( uf::asset::Type::JSON, { "json", "bson", "cbor", "msgpack", "ubjson", "bjdata", "toml" }, []( uf::Serializer& asset, uf::asset::Payload& payload ) {

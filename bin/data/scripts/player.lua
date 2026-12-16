@@ -271,48 +271,25 @@ end
 
 local footstepTimer = 0.0
 local waterStepLeft = false
-local surfaceTypes = {
-	"chainlink",
-	"concrete",
-	"dirt",
-	"duct",
-	"grass",
-	"gravel",
-	"hardboot_generic",
-	"ladder",
-	"metal",
-	"metalgrate",
-	"mud",
-	"sand",
-	"slosh",
-	"snow",
-	"softshoe_generic",
-	"tile",
-	"wade",
-	"wood",
-	"woodpanel"
-}
-
-local playFootstepSound = function( surface, isCrouching )
-	local variant = math.random(1, 4)
-	local path = "valve://sound/player/footsteps/" .. surface .. tostring(variant) .. ".wav"
-	local pitch = 0.95 + (math.random() * 0.10)
-	local vol = 1.0
-	
-	if isCrouching then vol = 0.5 end
-
+-- a step on what the player stands on: the sound its material's surface gives for a step (uf::graph::soundOf: what its importer says, a Source map's by its
+-- materials' $surfaceprop, else the engine's own in sounds/surfaces.json), left and right in turn, half as loud ducking
+local footstepLeft = false
+local playFootstepSound = function( materialID, isCrouching )
+	footstepLeft = not footstepLeft
+	local sound = graph:getSound( materialID, footstepLeft and "stepleft" or "stepright" )
+	if sound.filename == "" then return end
 	ent:callHook("sound:Emit.%UID%", {
-		filename = string.resolveURI(path, metadataJson["system"]["root"]),
+		filename = sound.filename,
 		spatial = true,
 		streamed = false,
-		volume = vol,
-		pitch = pitch,
+		volume = sound.volume * ( isCrouching and 0.5 or 1.0 ),
+		pitch = sound.pitch,
 		loop = false
 	}, 0)
 end
 
-local function getFloorSurface()
-	local surface = "concrete"
+-- the material the player stands on (its place in the graph's storage), -1 when it is not a mesh's
+local function getFloorMaterial()
 	local collisionEvents = physicsBody:getCollisionEvents()
 	for i, event in ipairs( collisionEvents ) do
 		if event.normal.y <= -0.7 then
@@ -325,18 +302,12 @@ local function getFloorSurface()
 				local viewID, triID = mesh:unpackID( packedID )
 				local drawCommand = mesh:fetchDrawCommand( viewID )
 				local instance = graph:getInstance( drawCommand.instanceID )
-				local materialName = string.lower( graph:getMaterialName( instance.materialID ) )
-
-				for _, key in ipairs(surfaceTypes) do
-					if string.find(materialName, key) then
-						return key
-					end
-				end
+				return instance.materialID
 			end
 			break
 		end
 	end
-	return surface
+	return -1
 end
 
 local airTime = 0.0
@@ -363,14 +334,14 @@ local tickFootsteps = function( inputState )
 
 		if isFloored and not wasFloored then
 			if airTime > 0.15 then
-				playFootstepSound( getFloorSurface(), isCrouching )
+				playFootstepSound( getFloorMaterial(), isCrouching )
 				footstepTimer = isRunning and 0.3 or 0.45
 			end
 			airTime = 0.0
 		end
 
 		if not isFloored and wasFloored and inputState.jump then
-			playFootstepSound( getFloorSurface(), isCrouching )
+			playFootstepSound( getFloorMaterial(), isCrouching )
 		end
 	end
 	wasFloored = isFloored
@@ -398,7 +369,7 @@ local tickFootsteps = function( inputState )
 		return
 	end
 
-	playFootstepSound( getFloorSurface(), isCrouching )
+	playFootstepSound( getFloorMaterial(), isCrouching )
 
 	if isRunning then
 		footstepTimer = 0.3

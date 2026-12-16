@@ -9,7 +9,7 @@ ifneq (,$(findstring -DUF_DEV_ENV,$(FLAGS)))
 	endif
 endif
 
-REQ_DEPS 			+= $(if $(RENDERER),$(RENDERER),vulkan opengl pvr) json:nlohmann zlib lz4 luajit simd ctti gltf imgui fmt ttf openal ogg wav pcm
+REQ_DEPS 			+= $(if $(RENDERER),$(RENDERER),vulkan opengl pvr) json:nlohmann zlib lz4 luajit simd ctti gltf imgui fmt ttf openal ogg wav adp pcm
 FLAGS 				+= -DUF_ENV_LINUX -fPIC
 DEPS 				+= -pthread -ldl -lX11 -lXrandr
 INCS 				:= -I./dep/master/include $(INCS)

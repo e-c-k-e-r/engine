@@ -1899,6 +1899,8 @@ namespace impl {
 			material.modeAlpha = pod::Material::AlphaMode::OPAQUE;
 			bool liquid = false;
 			if ( !ext::valve::loadVmt( vmt, vmtPath ) ) goto PEETAH;
+			// (what it is to walk on and hit: a model's own over it, see loadMdl)
+			if ( !graph.metadata["surfaces"].contains( matName ) ) graph.metadata["surfaces"][matName] = vmt["$surfaceprop"].is<uf::stl::string>() ? uf::string::lowercase( vmt["$surfaceprop"].as<uf::stl::string>() ) : uf::stl::string( "default" ); // (the game's, as it does for one that says none)
 
 			material.factorMetallic = vmt["$metalness"].as<float>(0.0f);
 			material.factorRoughness = vmt["$roughness"].as<float>(1.0f);
@@ -2111,6 +2113,7 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	impl::processNodes( graph, context );
 	impl::tagRegions( graph, context );
 	impl::loadMaterialImages( graph, storage );
+	impl::describeSurfaces( graph );
 	impl::readAmbientProbes( context, storage, uf::graph::tokenOf( graph ) );
 	if ( const size_t probes = storage.ambientProbes.count( graph.token ); probes > 0 ) UF_MSG_INFO("Ambient probes: {} ({:.1f} KiB)", probes, probes * sizeof(pod::AmbientProbes::Probe) / 1024.0);
 	if ( !storage.lightLayers.empty() ) {

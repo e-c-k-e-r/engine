@@ -435,6 +435,25 @@ void uf::graph::process( pod::Graph& graph ) {
 	}
 
 	// patch materials/textures
+	// what its materials are to walk on and hit and those surfaces' sounds, into the storage (a wave an export holds is by its place in it: beside its graph)
+	{
+		const auto& said = graph.metadata["surfaces"];
+		const uf::stl::string keyed = graph.metadata["key"].is<uf::stl::string>() && !graph.metadata["key"].as<uf::stl::string>().empty() ? graph.metadata["key"].as<uf::stl::string>() + ":" : uf::stl::string();
+		if ( ext::json::isObject( said ) ) for ( auto& name : graph.materials ) {
+			const uf::stl::string own = !keyed.empty() && name.starts_with( keyed ) ? name.substr( keyed.size() ) : name; // (an export's are its names with the key of what loads it)
+			const auto& surface = said.contains( name ) ? said[name] : said.contains( own ) ? said[own] : ext::json::Value();
+			if ( surface.is<uf::stl::string>() ) storage.surfaces[name] = surface.as<uf::stl::string>();
+		}
+		const uf::stl::string directory = uf::io::directory( graph.name );
+		if ( ext::json::isObject( graph.metadata["sounds"] ) ) ext::json::forEach( graph.metadata["sounds"], [&]( const uf::stl::string& surface, const ext::json::Value& events ) {
+			ext::json::forEach( events, [&]( const uf::stl::string& event, const ext::json::Value& sound ) {
+				if ( storage.sounds.contains( surface ) && storage.sounds[surface].contains( event ) ) return; // (the first graph's: a game's surfaces are the same in all of them)
+				auto& put = storage.sounds[surface][event] = sound;
+				ext::json::forEach( put["waves"], [&]( ext::json::Value& wave ) { if ( wave.is<uf::stl::string>() && wave.as<uf::stl::string>().find( "://" ) == uf::stl::string::npos ) wave = directory + wave.as<uf::stl::string>(); });
+			});
+		});
+	}
+
 	UF_DEBUG_TIMER_MULTITRACE("Patching textures/materials");
 	for ( auto& name : graph.materials ) {
 		auto& material = storage.materials[name];

@@ -7,6 +7,7 @@
 #include <uf/utils/math/physics/broadphase/bvh.h>
 #include <uf/engine/asset/pack.h>
 #include <uf/ext/meshopt/meshopt.h>
+#include <uf/utils/audio/audio.h>
 #include <atomic>
 
 #if !UF_ENV_DREAMCAST
@@ -321,6 +322,43 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 		if ( written.contains( "exporter" ) && ext::json::isObject( written["exporter"] ) ) written["exporter"].erase( "given" );
 		::leaveOutNothing( written );
 		if ( graph.metadata.contains( "key" ) && graph.metadata["key"].is<uf::stl::string>() ) written["key"] = graph.metadata["key"];
+	}
+	// the waves of its surfaces' sounds (its importer's: what a material plays when it is walked on or hit): one from a game's archives goes into the
+	// export (sounds/, beside its graph, read by its place there: uf::graph::process) with what the Dreamcast reads of it (.adp) when this can make one;
+	// one under data/ (the engine's own) is everywhere already
+	if ( serializer["metadata"].contains( "sounds" ) && ext::json::isObject( serializer["metadata"]["sounds"] ) ) {
+		uf::stl::unordered_map<uf::stl::string, uf::stl::string> copied; // where it was, where it is
+		ext::json::forEach( serializer["metadata"]["sounds"], [&]( const uf::stl::string&, ext::json::Value& events ) {
+			ext::json::forEach( events, [&]( const uf::stl::string&, ext::json::Value& sound ) {
+				ext::json::forEach( sound["waves"], [&]( ext::json::Value& wave ) {
+					const auto from = wave.as<uf::stl::string>( "" );
+					if ( from.find( "://" ) == uf::stl::string::npos || !uf::vfs::layoutOf( from ).empty() ) return;
+					auto it = copied.find( from );
+					if ( it == copied.end() ) {
+						uf::stl::string prefix, path;
+						uf::io::splitUri( from, prefix, path );
+						if ( path.starts_with( "sound/" ) ) path = path.substr( 6 );
+						const uf::stl::string to = "sounds/" + path;
+						uf::stl::vector<uint8_t> bytes;
+						if ( !uf::vfs::read( from, bytes ) ) {
+							UF_MSG_WARNING( "{}: {} is not there, its sound is not in the export", graph.name, from );
+							it = copied.emplace( from, from ).first;
+						} else {
+							uf::io::write( directory + "/" + to, bytes.data(), bytes.size() );
+						#if UF_USE_ADP_ENCODER
+							pod::PCM pcm;
+							if ( uf::audio::decode( from, pcm ) ) {
+								const auto adp = uf::audio::encode( "adp", pcm );
+								if ( !adp.empty() ) uf::io::write( directory + "/" + uf::io::replace_extension( to, "adp" ), adp.data(), adp.size() );
+							}
+						#endif
+							it = copied.emplace( from, to ).first;
+						}
+					}
+					wave = it->second;
+				});
+			});
+		});
 	}
 
 #if UF_GRAPH_LOAD_MULTITHREAD

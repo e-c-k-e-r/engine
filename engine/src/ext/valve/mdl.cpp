@@ -295,6 +295,12 @@ namespace impl {
 
 	// Read metadata
 	graph.metadata["valve"]["models"][filename]["mass"] = mdlHdr->mass;
+	// (what it is to walk on and hit, the model's whole: its materials are that, whatever they say)
+	if ( 0 < mdlHdr->surfacepropindex && (size_t) mdlHdr->surfacepropindex < mdlBuffer.size() ) {
+		const char* at = (const char*) mdlBuffer.data() + mdlHdr->surfacepropindex;
+		const uf::stl::string surface( at, strnlen( at, mdlBuffer.size() - mdlHdr->surfacepropindex ) );
+		if ( !surface.empty() ) graph.metadata["valve"]["models"][filename]["surfaceprop"] = uf::string::lowercase( surface );
+	}
 
 	// read the skeleton: source is right handed z up, x forward, y left; the engine is left handed y up, z forward, x right
 	// positions get the vertices' swizzle, and since it's a reflection a rotation turns into the one about the mirrored axis
@@ -1140,6 +1146,8 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 	}
 
 	impl::loadMaterialImages( graph, storage );
+	if ( graph.metadata["valve"]["models"][filename]["surfaceprop"].is<uf::stl::string>() ) for ( const auto& material : graph.materials ) graph.metadata["surfaces"][material] = graph.metadata["valve"]["models"][filename]["surfaceprop"];
+	impl::describeSurfaces( graph );
 	if ( !impl::readPhy( graph, filename, scale ) ) UF_MSG_DEBUG_IN( Asset, "No physics for the model: {}", filename );
 	impl::describeRig( graph, bones, chains, scale );
 

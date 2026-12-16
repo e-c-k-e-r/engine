@@ -1448,3 +1448,24 @@ TEST(GraphResidency_AGivenUpMeshLetsGoOfItsDrawables, {
 	EXPECT_TRUE( uf::graph::evictMesh( graph, 0 ) );
 	EXPECT_TRUE( owner.getComponent<pod::Drawable>().id == 0 );
 })
+
+// a material's sound for an event: its surface's (what its importer said), else the default's, else the engine's own (sounds/surfaces.json); a wave
+// not twice in a row; none for an event no one says
+TEST(GraphSounds_AMaterialSoundsAsItsSurfaceThenTheDefaults, {
+	GraphHolder held;
+	held.storage.materials["floor"] = pod::Material{};
+	held.storage.materials["unsaid"] = pod::Material{};
+	held.storage.surfaces["floor"] = "metal";
+	auto& step = held.storage.sounds["metal"]["stepleft"];
+	step["waves"] = ext::json::array();
+	step["waves"].emplace_back( "a.wav" ); step["waves"].emplace_back( "b.wav" );
+	step["volume"] = ext::json::array(); step["volume"].emplace_back( 0.5f ); step["volume"].emplace_back( 0.5f );
+	EXPECT_TRUE( uf::graph::surfaceOf( held.graph, 0 ) == "metal" );
+	EXPECT_TRUE( uf::graph::surfaceOf( held.graph, 1 ) == "default" );
+	const auto first = uf::graph::soundOf( held.graph, 0, "stepleft" ), second = uf::graph::soundOf( held.graph, 0, "stepleft" );
+	EXPECT_TRUE( ( first.filename == "a.wav" || first.filename == "b.wav" ) && second.filename != first.filename );
+	EXPECT_NEAR( first.volume, 0.5f, 1.0e-6f );
+	EXPECT_NEAR( first.pitch, 1.0f, 1.0e-6f );
+	EXPECT_TRUE( uf::graph::soundOf( held.graph, 1, "stepleft" ).filename.starts_with( "snd://footstep/" ) ); // (the engine's own default)
+	EXPECT_TRUE( uf::graph::soundOf( held.graph, 0, "strain" ).filename.empty() );
+})

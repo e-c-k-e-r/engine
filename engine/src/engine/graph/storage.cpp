@@ -11,6 +11,9 @@
 #include <uf/engine/ext.h>
 
 #include "graph_internal.h"
+#include <uf/utils/io/file.h>
+#include <cstdlib>
+#include <mutex>
 
 using namespace graphdetail;
 
@@ -192,6 +195,52 @@ uf::stl::string uf::graph::getMaterialName( pod::Graph& graph, size_t materialID
 	auto& storage = uf::graph::getStorage( graph );
 	if ( !(0 <= materialID && materialID < storage.materials.keys.size() ) ) return "";
 	return storage.materials.keys[materialID];
+}
+uf::stl::string uf::graph::surfaceOf( pod::Graph& graph, int32_t materialID ) {
+	auto& storage = uf::graph::getStorage( graph );
+	if ( materialID < 0 || (size_t) materialID >= storage.materials.keys.size() ) return "default";
+	auto found = storage.surfaces.find( storage.materials.keys[materialID] );
+	return found == storage.surfaces.end() ? uf::stl::string( "default" ) : found->second;
+}
+uf::graph::Sound uf::graph::soundOf( pod::Graph& graph, int32_t materialID, const uf::stl::string& event ) {
+	auto& storage = uf::graph::getStorage( graph );
+	// (what the engine's own surfaces sound like, for what no graph says: read once)
+	static std::mutex mutex;
+	static ext::json::Value own;
+	static bool read = false;
+	static uf::stl::unordered_map<uf::stl::string, size_t> last;
+	std::lock_guard<std::mutex> lock( mutex );
+	if ( !read ) {
+		read = true;
+		uf::Serializer file;
+		if ( uf::io::exists( "snd://surfaces.json" ) && file.readFromFile( "snd://surfaces.json" ) ) own = (const ext::json::Value&) file;
+	}
+	const auto surface = uf::graph::surfaceOf( graph, materialID );
+	const ext::json::Value* sound = NULL;
+	for ( const ext::json::Value* from : { &storage.sounds, &own } ) {
+		for ( const auto& name : { surface, uf::stl::string( "default" ) } ) {
+			if ( sound || !ext::json::isObject( *from ) || !from->contains( name ) || !( *from )[name].contains( event ) ) continue;
+			const auto& candidate = ( *from )[name][event];
+			if ( candidate.contains( "waves" ) && ext::json::isArray( candidate["waves"] ) && !candidate["waves"].empty() ) sound = &candidate;
+		}
+	}
+	uf::graph::Sound chosen;
+	if ( !sound ) return chosen;
+	const auto& waves = ( *sound )["waves"];
+	const size_t count = waves.size();
+	const auto at = surface + "/" + event;
+	size_t index = (size_t) std::rand() % count;
+	if ( count > 1 && last.count( at ) && index == last[at] ) index = ( index + 1 ) % count;
+	last[at] = index;
+	chosen.filename = waves[index].as<uf::stl::string>( "" );
+	const auto between = [&]( const char* key, float fallback ) {
+		if ( !sound->contains( key ) || !ext::json::isArray( ( *sound )[key] ) || ( *sound )[key].size() < 2 ) return fallback;
+		const float low = ( *sound )[key][0].as<float>( fallback ), high = ( *sound )[key][1].as<float>( low );
+		return low + ( high - low ) * ( (float) std::rand() / (float) RAND_MAX );
+	};
+	chosen.volume = between( "volume", 1.0f );
+	chosen.pitch = between( "pitch", 1.0f );
+	return chosen;
 }
 pod::Material uf::graph::getMaterial( pod::Graph& graph, size_t materialID ) {
 	auto& storage = uf::graph::getStorage( graph );

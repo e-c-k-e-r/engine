@@ -324,8 +324,12 @@ namespace {
 			return FMT_FORMAT( "{} made again as {} at the next frame", uf::renderer::backend->name, name.empty() ? uf::stl::string( uf::renderer::backend->name ) : name );
 		});
 
-		uf::console::registerCommand( "assets", "The asset map: `assets` (how many entries), `assets <text>` (the names that contain it)", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
+		uf::console::registerCommand( "assets", "The asset map: `assets` (how many entries), `assets <text>` (the names that contain it); `assets convert <folder>` (what the Dreamcast reads of every image and sound under it, into cache://)", [&]( const uf::stl::string& arguments ) -> uf::stl::string {
 			const auto filter = trimmed( arguments );
+			if ( filter.starts_with( "convert " ) ) {
+				const auto folder = trimmed( filter.substr( 8 ) );
+				return FMT_FORMAT( "{}: {} images and sounds as the Dreamcast reads them", folder, uf::asset::convertAll( folder ) );
+			}
 			uf::stl::vector<uf::stl::string> names;
 			size_t count = 0;
 			{

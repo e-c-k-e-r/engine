@@ -15,6 +15,13 @@ namespace binds {
 	pod::Instance getInstance( pod::Graph& self, size_t id ) {
 		return uf::graph::getInstance( self, id );
 	}
+	// what a material is to walk on and hit, and a sound of it for an event (uf::graph::soundOf: `filename` "" when it has none)
+	uf::stl::string getSurface( pod::Graph& self, int32_t id ) {
+		return uf::graph::surfaceOf( self, id );
+	}
+	uf::graph::Sound getSound( pod::Graph& self, int32_t id, const uf::stl::string& event ) {
+		return uf::graph::soundOf( self, id, event );
+	}
 	// put a graph `ik` chain (a source "rfoot", "lhand") at a world place by `weight` from the animation pose
 	bool ikTarget( pod::Graph& self, const uf::stl::string& chain, const pod::Vector3f& target, float weight ) {
 		return uf::graph::ikTarget( self, chain, target, weight );
@@ -42,6 +49,7 @@ UF_LUA_REGISTER_COMPONENT(pod::Material)
 UF_LUA_REGISTER_COMPONENT(pod::Graph)
 UF_LUA_NATIVE_DEFINE( pod, Graph )
 UF_LUA_NATIVE_DEFINE( pod, Material )
+UF_LUA_NATIVE_DEFINE( uf::graph, Sound )
 
 // bound by the Lua C API (native.h), as Sol had them: no constructors but Sol's default `new`
 namespace {
@@ -80,8 +88,13 @@ namespace {
 				.method<&make<pod::Material>>( "new" )
 				.global( "Material" )
 				.done();
+			Class<uf::graph::Sound>( L, "GraphSound" )
+				.field<&uf::graph::Sound::filename>( "filename" ).field<&uf::graph::Sound::volume>( "volume" ).field<&uf::graph::Sound::pitch>( "pitch" )
+				.done();
 			Class<pod::Graph>( L, "Graph" )
 				.method<&binds::getMaterialName>( "getMaterialName" )
+				.method<&binds::getSurface>( "getSurface" )
+				.method<&binds::getSound>( "getSound" )
 				.method<&binds::getMaterial>( "getMaterial" )
 				.method<&binds::getPrimitive>( "getPrimitive" )
 				.method<&binds::getInstance>( "getInstance" )

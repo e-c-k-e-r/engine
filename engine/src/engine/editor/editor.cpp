@@ -1345,7 +1345,8 @@ namespace {
 					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Apart, under", "dock": "left", "width": "45%" }, { "kind": "entry", "name": "export.root", "dock": "fill", "tooltip": "Material export path" } ] },
 					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "Variants", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.target", "items": [ "both", "pc", "dreamcast" ], "dock": "fill", "tooltip": "Platform-variants kept" } ] },
 					{ "kind": "button", "name": "export.go", "text": "Export its models", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 4 ], "tooltip": "Each model it loads, as a file of its own" },
-					{ "kind": "button", "name": "export.whole", "text": "Export the scene as one file", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ], "tooltip": "All of it, as scenes/{name}.pack" },
+					{ "kind": "button", "name": "export.whole", "text": "Export the scene as one file", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 4 ], "tooltip": "All of it, as scenes/{name}.pack" },
+					{ "kind": "button", "name": "export.base", "text": "Convert data/ for the Dreamcast", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ], "tooltip": "Its sounds and images as the Dreamcast reads them, for the disc" },
 					{ "kind": "label", "name": "export.result", "dock": "top", "wrap": true }
 				] },
 				{ "name": "assetsPage", "title": "Assets", "padding": [ 0, 6, 0, 0 ], "children": [
@@ -2006,7 +2007,12 @@ namespace {
 	const char* EXPORT_MATERIALS[] = { "inside", "apart" };
 	const char* EXPORT_TARGETS[] = { "both", "pc", "dreamcast" };
 	uf::stl::string exportResult;
-	int exportPending = 0; // 1: its models, 2: the scene as one file
+	int exportPending = 0; // 1: its models, 2: the scene as one file, 3: data/'s images and sounds as the Dreamcast reads them
+	// what data/ has that no scene names (a script's sounds, a menu's images), as the Dreamcast reads it: into cache://, which a disc is staged with
+	uf::stl::string convertBase() {
+		const size_t sounds = uf::asset::convertAll( "snd://" ), images = uf::asset::convertAll( "tex://" );
+		return FMT_FORMAT( "{} sounds and {} images of data/ as the Dreamcast reads them (in cache://, for the disc)", sounds, images );
+	}
 	ext::json::Value exportSettings() {
 		ext::json::Value settings = ::parsed( R"({ "pack": true, "materials": "inside", "materials root": "tex://", "target": "both" })" );
 		auto& scene = uf::scene::getCurrentScene();
@@ -2188,9 +2194,10 @@ namespace {
 		if ( auto* p = ::widget<uf::gui::Label>( "export.result" ) ) p->text = ::exportResult;
 		if ( auto* p = ::widget( "export.go" ) ) p->enabled = !::exportPending;
 		if ( auto* p = ::widget( "export.whole" ) ) p->enabled = !::exportPending;
+		if ( auto* p = ::widget( "export.base" ) ) p->enabled = !::exportPending;
 		// (the export is done a frame after it is asked for: what it says it is doing is drawn first)
 		if ( ::exportPending ) {
-			if ( ::exportResult == "exporting..." ) { ::exportResult = ::exportPending == 2 ? ::exportWhole() : ::exportScene(); ::exportPending = 0; }
+			if ( ::exportResult == "exporting..." ) { ::exportResult = ::exportPending == 3 ? ::convertBase() : ::exportPending == 2 ? ::exportWhole() : ::exportScene(); ::exportPending = 0; }
 			else ::exportResult = "exporting...";
 		}
 	}
@@ -2234,6 +2241,7 @@ namespace {
 		if ( auto* p = ::widget( "export.root" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { ::setExport( "materials root", e.value ); } );
 		on( "export.go", []{ ::exportPending = 1; } );
 		on( "export.whole", []{ ::exportPending = 2; } );
+		on( "export.base", []{ ::exportPending = 3; } );
 		for ( const char* name : { "bake.resolution", "bake.frames", "bake.lights" } ) if ( auto* p = ::widget( name ) ) p->on( "change", [name]( uf::gui::Panel&, const uf::gui::Event& e ) { ::setBake( uf::stl::string( name ).substr( 5 ), e.value ); } );
 		on( "bake.go", []{ ::baking.result = ::bake(); } );
 		const auto addChosen = []{ if ( auto* list = ::widget( "assets.list" ) ) { const auto uri = list->get( "value" ).as<uf::stl::string>( "" ); if ( !uri.empty() ) ::saveStatus = ::addAsset( uri ); } };
@@ -2318,7 +2326,7 @@ void uf::editor::initialize() {
 	::lookOf( uf::config["engine"]["editor"]["selection"].as<uf::stl::string>( ::nameOf( ::look ) ) );
 	// a scene loaded while it is paused would not be: what it loads runs on the clock it pauses (its assets are hooks queued in time)
 	uf::hooks.addHook( "game:Scene.Load", []( ext::json::Value& ){ if ( uf::editor::editing() ) { uf::physics::time::paused = false; uf::physics::time::steps = 0; } } );
-	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | export base (data/'s sounds and images as the Dreamcast reads them, into cache://) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const uf::stl::string verb = arguments.empty() ? "" : arguments[0];
 		if ( verb == "on" || verb == "off" || verb == "toggle" ) uf::editor::open( verb == "toggle" ? !uf::editor::editing() : verb == "on" );
 		else if ( !verb.empty() && !uf::editor::editing() ) return "error: not editing (editor on)";
@@ -2365,7 +2373,7 @@ void uf::editor::initialize() {
 		}
 		else if ( verb == "selection" ) { if ( arguments.size() < 2 || !::lookOf( arguments[1] ) ) return "invalid invocation: editor selection shape|outline|both"; }
 		else if ( verb == "save" ) return ( ::saveStatus = ::save() );
-		else if ( verb == "export" ) return ( ::exportResult = arguments.size() > 1 && arguments[1] == "scene" ? ::exportWhole() : ::exportScene() );
+		else if ( verb == "export" ) return ( ::exportResult = arguments.size() > 1 && arguments[1] == "scene" ? ::exportWhole() : arguments.size() > 1 && arguments[1] == "base" ? ::convertBase() : ::exportScene() );
 		else if ( verb == "add" && arguments.size() >= 2 ) {
 			// one of engine.editor.add's by its name, or a file
 			const auto list = uf::config["engine"]["editor"]["add"];

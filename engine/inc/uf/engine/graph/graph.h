@@ -182,6 +182,11 @@ namespace pod {
 
 			// ambient light about places, and objects given the light of their place as they move
 			pod::AmbientProbes ambientProbes;
+
+			// what each material is to walk on and hit (its surface: by its key here), and each surface's sounds by event, as the graphs in it say them
+			// (their importers': graph.metadata.surfaces and .sounds), put here as each is processed: what uf::graph::soundOf plays
+			uf::stl::unordered_map<uf::stl::string, uf::stl::string> surfaces;
+			ext::json::Value sounds;
 			uf::stl::unordered_set<uf::stl::string> ambientFollowers;
 
 			// flattened variants
@@ -428,6 +433,12 @@ namespace uf {
 		// to-do: the other storage values (although I don't foresee ever needing more)
 		uf::stl::string UF_API getMaterialName( pod::Graph& graph, size_t id );
 		pod::Material UF_API getMaterial( pod::Graph& graph, size_t id );
+		// what a material is to walk on and hit ("default" when its graph does not say), and a sound of that surface for an event (stepleft, stepright, impactsoft,
+		// impacthard, scrapesmooth, scraperough, bulletimpact, rolling, break, strain): one of its waves, not the one it gave last, with a volume and a pitch
+		// in the ranges it says; the surface's, else the default's, else what sounds/surfaces.json says of either; a filename of "" when none has one
+		struct Sound { uf::stl::string filename; float volume = 1.0f, pitch = 1.0f; };
+		uf::stl::string UF_API surfaceOf( pod::Graph& graph, int32_t materialID );
+		Sound UF_API soundOf( pod::Graph& graph, int32_t materialID, const uf::stl::string& event );
 		pod::Primitive UF_API getPrimitive( pod::Graph& graph, size_t id );
 		pod::Instance UF_API getInstance( pod::Graph& graph, size_t id );
 	}

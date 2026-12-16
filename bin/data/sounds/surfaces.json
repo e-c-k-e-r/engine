@@ -1,0 +1,8 @@
+// what the engine's own surfaces sound like, by event (uf::graph::soundOf): for a material whose graph does not say (a glTF model's, a shapes'), or an
+// event its surface has no sound for. A model's importer says its own (Source's: the game's surfaceproperties and sound scripts)
+{
+	"default": {
+		"stepleft": { "waves": [ "snd://footstep/1.ogg", "snd://footstep/2.ogg" ], "volume": [ 0.8, 1.0 ], "pitch": [ 0.95, 1.05 ] },
+		"stepright": { "waves": [ "snd://footstep/1.ogg", "snd://footstep/2.ogg" ], "volume": [ 0.8, 1.0 ], "pitch": [ 0.95, 1.05 ] }
+	}
+}

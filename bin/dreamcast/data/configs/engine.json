@@ -46,7 +46,7 @@
 				"auto validate": false
 			},
 			"loader": {
-				"assert": "auto",
+				"assert": false, // (a missing asset is said, not a crash: a sound a script names may not be on a disc)
 				"async": "auto"
 			},
 			"hooks": {

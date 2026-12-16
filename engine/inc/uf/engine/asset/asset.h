@@ -55,6 +55,11 @@ namespace uf {
 		// or a mount over what has it has its export (a scene's one file); an export is <name>.pack or the folder <name>/, beside it, else in `folder`
 		// (where one of a source in an archive is written: beside the file that loads it)
 		uf::stl::string UF_API readable( const uf::stl::string& uri, const uf::stl::string& folder = "" );
+		// what the Dreamcast reads of an image or a sound (its .dtex, its .adp), made in cache:// (what a disc is staged with) unless one newer than it is there,
+		// as its loader makes it when it is read: false when it is neither or nothing could be made (this build makes none); and of every one under a
+		// folder (sounds a script names, images only a menu shows: what no load on the PC made), how many there are now
+		bool UF_API convert( const uf::stl::string& filename );
+		size_t UF_API convertAll( const uf::stl::string& folder );
 		bool UF_API isExpected( const uf::asset::Payload&, uf::asset::Type expected );
 
 		// URL or file path
