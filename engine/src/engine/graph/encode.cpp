@@ -134,6 +134,7 @@ namespace {
 					a["descriptor"]["quantization"]["scale"] = uf::vector::encode( attribute.descriptor.quantization->scale );\
 					a["descriptor"]["quantization"]["offset"] = uf::vector::encode( attribute.descriptor.quantization->offset );\
 				}\
+				if ( attribute.descriptor.encoding == uf::renderer::AttributeDescriptor::Encoding::OCTAHEDRAL ) a["descriptor"]["encoding"] = "octahedral";\
 				a["buffer"] = attribute.buffer;\
 				a["offset"] = attribute.offset;\
 				a["stride"] = attribute.stride;\
@@ -581,7 +582,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 			// to-do: properly flag this
 			if ( true ) {
 				uf::Mesh minMesh = mesh.copy();
-				minMesh.minify();
+				minMesh.minify( uf::graph::minifyOf( graph ) );
 
 				json["min"] = encode( minMesh, settings, graph, minBuffer, minBinName );
 			}
@@ -599,6 +600,20 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 		}
 		if ( !stripBuffer.empty() ) {
 			uf::io::write(directory + "/" + stripBinName, stripBuffer);
+		}
+
+		// the collision models (uf::graph::colliderOf): meshes of their own, read whole (what a body is made of)
+		uf::stl::vector<uint8_t> colliderBuffer;
+		const uf::stl::string colliderBinName = "colliders." + (settings.compression == "none" ? "bin" : settings.compression);
+		for ( auto& name : graph.colliders ) {
+			auto found = storage.meshes.map.find( name );
+			if ( found == storage.meshes.map.end() ) continue;
+			auto json = encode( found->second, settings, graph, colliderBuffer, colliderBinName );
+			json["name"] = name;
+			serializer["colliders"].emplace_back( json );
+		}
+		if ( !colliderBuffer.empty() ) {
+			uf::io::write(directory + "/" + colliderBinName, colliderBuffer);
 		}
 	});
 

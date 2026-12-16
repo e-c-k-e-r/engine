@@ -79,3 +79,26 @@ TEST(Mesh_IndicesPastSixteenBitsStayWide, {
 	narrow.narrowIndices();
 	EXPECT_EQ( narrow.index.attributes.front().descriptor.size, sizeof( uint16_t ) );
 })
+
+// a minified mesh that keeps its normals keeps them octahedral, in two bytes, within a couple of degrees
+TEST(Mesh_MinifiedNormalsAreOctahedralToACoupleOfDegrees, {
+	uf::Mesh whole = skinnedOf( 200 );
+	auto& view = whole.buffer_views.front();
+	auto* normals = (pod::Vector3f*) const_cast<void*>( view["normal"].data() );
+	for ( size_t i = 0; i < whole.vertex.count; ++i ) {
+		const float a = i * 0.731f, b = i * 0.377f;
+		normals[i] = { std::cos( a ) * std::sin( b ), std::cos( b ), std::sin( a ) * std::sin( b ) };
+	}
+	uf::Mesh minified = whole.copy();
+	minified.minify( { .normals = true } );
+	const auto& from = whole.buffer_views.front();
+	const auto& to = minified.buffer_views.front();
+	EXPECT_TRUE( to.has( "normal" ) );
+	if ( !to.has( "normal" ) ) return;
+	EXPECT_EQ( to["normal"].attribute.descriptor.size, (size_t) 2 );
+	for ( size_t i = 0; i < whole.vertex.count; ++i ) {
+		const auto n = uf::mesh::fetchVertexAttribute<pod::Vector3f>( from, from["normal"], i ), m = uf::mesh::fetchVertexAttribute<pod::Vector3f>( to, to["normal"], i );
+		EXPECT_NEAR( uf::vector::norm( m ), 1.0f, 1.0e-4f );
+		EXPECT_GT( uf::vector::dot( n, m ), std::cos( 2.0f * 3.14159265f / 180.0f ) );
+	}
+})

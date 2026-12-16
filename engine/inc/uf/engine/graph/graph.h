@@ -56,6 +56,9 @@ namespace pod {
 		// Render information
 		uf::stl::vector<uf::stl::string> primitives; //
 		uf::stl::vector<uf::stl::string> meshes; //
+		// what bodies are made of instead of what is drawn (a model's collision model): meshes of the storage that are not drawn, each a drawn mesh's
+		// (uf::graph::colliderOf)
+		uf::stl::vector<uf::stl::string> colliders;
 
 		uf::stl::vector<uf::stl::string> images; //
 		uf::stl::vector<uf::stl::string> materials; //
@@ -456,6 +459,15 @@ namespace uf {
 		// in the ranges it says; the surface's, else the default's, else what sounds/surfaces.json says of either; a filename of "" when none has one
 		struct Sound { uf::stl::string filename; float volume = 1.0f, pitch = 1.0f; };
 		uf::stl::string UF_API surfaceOf( pod::Graph& graph, int32_t materialID );
+		// what its minified meshes keep (graph.metadata.minify: `normals`, octahedral, for what is lit by them rather than by its geometry's)
+		inline uf::Mesh::Minify minifyOf( const pod::Graph& graph ) {
+			uf::Mesh::Minify options;
+			if ( graph.metadata.contains( "minify" ) && ext::json::isObject( graph.metadata["minify"] ) && graph.metadata["minify"].contains( "normals" ) ) options.normals = graph.metadata["minify"]["normals"].as<bool>( false ); // (read where it is: a const lookup of what is not there aborts)
+			return options;
+		}
+		// a drawn mesh's collision model (its name in the storage), "" when it has none: a body of it is made of that
+		uf::stl::string UF_API colliderOf( const pod::Graph& graph, const uf::stl::string& meshName );
+		inline uf::stl::string colliderNameOf( const uf::stl::string& meshName ) { return meshName + "#collider"; }
 		Sound UF_API soundOf( pod::Graph& graph, int32_t materialID, const uf::stl::string& event );
 		// what moving bodies of graphs sound like by the physics' last collisions: each one its material's (a mesh's by the triangle it touched) impact as it
 		// meets what it hits (hard or soft by how fast, as loud as that squared), and its scrape while it slides along it (rough or smooth by how fast, as

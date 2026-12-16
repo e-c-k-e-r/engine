@@ -99,7 +99,10 @@ void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
 			bool isMesh = type == "mesh" || type == "hull";
 			// cringe
 			if ( isMesh ) {	
-				auto& bvh = storage.bvhs[meshName];
+				// (its collision model's, when it has one)
+				const auto collider = uf::graph::colliderOf( graph, meshName );
+				auto& bvh = storage.bvhs[collider.empty() ? meshName : collider];
+				const uf::Mesh& shape = collider.empty() ? mesh : storage.meshes.map[collider];
 				float mass = phyziks["mass"].as(0.0f);
 				auto created = entity.hasComponent<pod::PhysicsBody>();
 				auto& body = entity.getComponent<pod::PhysicsBody>();
@@ -116,7 +119,7 @@ void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
 					break;
 				}
 				if ( !initialized ) {
-					uf::physics::initialize( body, mesh, bvh, type != "mesh" );
+					uf::physics::initialize( body, shape, bvh, type != "mesh" );
 
 					uf::physics::configureMaterial( body, phyziks );
 					body.inverseInertiaTensor = uf::vector::decode( phyziks["inertia"], body.inverseInertiaTensor );

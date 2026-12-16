@@ -34,10 +34,11 @@ namespace binds {
 		auto type = attr.type();
 
 		const uint8_t* ptr = static_cast<const uint8_t*>(attr.data(view.vertex.first + index));
-		if ( attr.attribute.descriptor.quantized() ) { // (what its integers stand for)
+		if ( attr.attribute.descriptor.quantized() || attr.attribute.descriptor.encoding != uf::renderer::AttributeDescriptor::Encoding::PLAIN ) { // (what its integers stand for)
 			float values[4] = {};
 			uf::mesh::read( attr.attribute.descriptor, ptr, values, 4 );
-			res.assign( values, values + std::min<size_t>( comps, 4 ) );
+			const size_t n = attr.attribute.descriptor.encoding == uf::renderer::AttributeDescriptor::Encoding::OCTAHEDRAL ? 3 : std::min<size_t>( comps, 4 );
+			res.assign( values, values + n );
 			return res;
 		}
 

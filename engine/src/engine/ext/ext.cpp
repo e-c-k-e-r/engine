@@ -345,6 +345,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 		uf::physics::settings.substeps = configEnginePhysicsJson["substeps"].as(uf::physics::settings.substeps);
 		uf::physics::settings.maxSteps = configEnginePhysicsJson["max steps"].as(uf::physics::settings.maxSteps);
 		uf::physics::settings.restitutionThreshold = configEnginePhysicsJson["restitution threshold"].as(uf::physics::settings.restitutionThreshold);
+		uf::physics::settings.startAsleepInside = configEnginePhysicsJson["start asleep inside"].as(uf::physics::settings.startAsleepInside);
 
 		if ( ext::json::isObject( configEnginePhysicsSolverJson ) ) {
 			uf::physics::settings.useGjk = configEnginePhysicsSolverJson["gjk"].as(uf::physics::settings.useGjk);

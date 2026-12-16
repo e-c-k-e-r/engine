@@ -477,6 +477,38 @@ void uf::Mesh::quantizeSkin() {
 	}
 	relayout();
 }
+void uf::Mesh::octahedral( const uf::stl::string& name ) {
+	namespace Type = uf::renderer::enums::Type;
+	namespace Format = uf::renderer::enums::Format;
+	updateDescriptor();
+	for ( auto& attribute : vertex.attributes ) {
+		if ( attribute.descriptor.name != name || !attribute.pointer || vertex.count == 0 ) continue;
+		if ( attribute.descriptor.encoding != uf::renderer::AttributeDescriptor::Encoding::PLAIN || attribute.descriptor.components < 3 ) continue;
+		buffer_t bytes( vertex.count * 2 );
+		int8_t* out = (int8_t*) bytes.data();
+		for ( size_t i = 0; i < vertex.count; ++i ) {
+			float v[3] = {};
+			uf::mesh::read( attribute, i, v, 3 );
+			// onto the octahedron |x| + |y| + |z| = 1, its lower half folded over its upper
+			const float l1 = std::fabs( v[0] ) + std::fabs( v[1] ) + std::fabs( v[2] );
+			float x = l1 > 0.0f ? v[0] / l1 : 0.0f, y = l1 > 0.0f ? v[1] / l1 : 0.0f;
+			if ( v[2] < 0.0f ) {
+				const float fx = ( 1.0f - std::fabs( y ) ) * ( x >= 0.0f ? 1.0f : -1.0f ), fy = ( 1.0f - std::fabs( x ) ) * ( y >= 0.0f ? 1.0f : -1.0f );
+				x = fx; y = fy;
+			}
+			out[i * 2 + 0] = (int8_t) std::clamp( std::round( x * 127.0f ), -127.0f, 127.0f );
+			out[i * 2 + 1] = (int8_t) std::clamp( std::round( y * 127.0f ), -127.0f, 127.0f );
+		}
+		attribute.descriptor.type = Type::BYTE;
+		attribute.descriptor.components = 2;
+		attribute.descriptor.size = 2;
+		attribute.descriptor.format = Format::R8G8_SNORM;
+		attribute.descriptor.quantization = NULL;
+		attribute.descriptor.encoding = uf::renderer::AttributeDescriptor::Encoding::OCTAHEDRAL;
+		::replaceBuffer( *this, attribute, std::move( bytes ) );
+	}
+	relayout();
+}
 void uf::Mesh::narrowIndices() {
 	namespace Type = uf::renderer::enums::Type;
 	namespace Format = uf::renderer::enums::Format;
@@ -502,9 +534,12 @@ void uf::Mesh::narrowIndices() {
 	index.size = sizeof( uint16_t );
 	relayout();
 }
-void uf::Mesh::minify() {
-	prune( { "position", "uv", "st", "color", "joints", "weights" } ); // (what draws it: its vertices' colours, a skin's joints too)
+void uf::Mesh::minify( const Minify& options ) {
+	uf::stl::vector<uf::stl::string> kept = { "position", "uv", "st", "color", "joints", "weights" }; // (what draws it: its vertices' colours, a skin's joints too)
+	if ( options.normals ) kept.emplace_back( "normal" );
+	prune( kept );
 	quantize( { "position", "uv", "st" } );
+	if ( options.normals ) octahedral( "normal" );
 	quantizeSkin();
 	narrowIndices();
 	interleave();

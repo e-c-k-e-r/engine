@@ -299,6 +299,45 @@ TEST(GraphCache_SamplersAreWrittenAsWhatTheyDoAndReadBackTheSame, {
 	}
 })
 #endif
+// a collision model is read back with its draws: its views are made of them once they are read, not of the zeros there before (a body's BVH is built
+// from its views; one of none asserted)
+#if !UF_ENV_DREAMCAST
+TEST(GraphCache_ACollisionModelIsReadBackWithItsDraws, {
+	const uf::stl::string base = "user://cache/tests/graph-colliders";
+	uf::io::mkdir( base );
+	GraphHolder written;
+	written.graph.name = base + "/model.gltf";
+	auto& exporter = written.graph.metadata["exporter"];
+	exporter["pretty"] = false; exporter["encoding"] = "json"; exporter["compression"] = "none"; exporter["quantize"] = false; exporter["precision"] = 4;
+	exporter["combined"] = false; exporter["encode buffers"] = true; exporter["unwrap"] = false; exporter["conversion"] = "";
+	const auto name = uf::graph::colliderNameOf( "crate" );
+	auto& collider = written.storage.meshes[name];
+	collider.bindIndirect<pod::DrawCommand>();
+	collider.bind<pod::Vertex_3F, uint32_t>();
+	collider.insertVertices<pod::Vertex_3F>( { { pod::Vector3f{ 0, 0, 0 } }, { pod::Vector3f{ 1, 0, 0 } }, { pod::Vector3f{ 1, 0, 1 } }, { pod::Vector3f{ 0, 0, 1 } } } );
+	collider.insertIndices<uint32_t>( { 0, 1, 2, 2, 3, 0 } );
+	pod::DrawCommand command = {};
+	command.indices = 6; command.instances = 1; command.vertices = 4;
+	collider.insertIndirect( command );
+	collider.updateDescriptor();
+	written.graph.colliders = { name };
+	const auto path = uf::graph::save( written.graph, written.graph.name );
+
+	GraphHolder read;
+	uf::Serializer metadata;
+	metadata["storage"]["own"] = true;
+	uf::graph::load( read.graph, path, metadata );
+	EXPECT_EQ( read.graph.colliders.size(), size_t(1) );
+	if ( read.graph.colliders.size() == 1 ) {
+		const auto& mesh = read.storage.meshes.map.at( read.graph.colliders[0] );
+		EXPECT_EQ( mesh.buffer_views.size(), size_t(1) );
+		if ( mesh.buffer_views.size() == 1 ) {
+			EXPECT_EQ( mesh.buffer_views[0].index.count, size_t(6) );
+			EXPECT_EQ( mesh.buffer_views[0].vertex.count, size_t(4) );
+		}
+	}
+})
+#endif
 // a graph written with its materials apart (exporter.materials "apart") refers to each by its path, where it is a pack of its own, and is read
 // back from there: the material under its path, its albedo as an image of the graph under `<path>#albedo` (`test GraphCache`)
 #if !UF_ENV_DREAMCAST
@@ -1296,6 +1335,14 @@ TEST(GraphResidency_AMeshThatHasNoPlaceToLoadItFromOrThatTheWorldOrAMeshBodyIsMa
 		}
 		graph.nodes[0].metadata["tag"]["physics"]["type"] = "obb";
 		EXPECT_TRUE( uf::graph::canEvictMesh( graph, 0, &why ) );
+		// a mesh with a collision model: what its body is made of is that, the mesh goes
+		graph.colliders.emplace_back( uf::graph::colliderNameOf( graph.meshes[0] ) );
+		EXPECT_EQ( uf::graph::colliderOf( graph, graph.meshes[0] ), uf::graph::colliderNameOf( graph.meshes[0] ) );
+		for ( const char* type : { "mesh", "hull" } ) {
+			graph.nodes[0].metadata["tag"]["physics"]["type"] = type;
+			EXPECT_TRUE( uf::graph::canEvictMesh( graph, 0, &why ) );
+		}
+		EXPECT_TRUE( uf::graph::colliderOf( graph, "another" ).empty() );
 	}
 	{
 		Fixture f; pod::Graph graph;

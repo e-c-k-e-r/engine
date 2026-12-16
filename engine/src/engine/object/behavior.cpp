@@ -216,8 +216,8 @@ void uf::ObjectBehavior::body( uf::Object& self ) {
 			}
 			
 			uf::physics::initialize( body, pod::Capsule{ radius, up } );
-		} else if ( type == "mesh" ) {
-			// ...
+		} else if ( type == "mesh" || type == "hull" ) {
+			// (its graph's: of the mesh it is drawn as, or the collision model of it, uf::graph::reload)
 		} else {
 			UF_EXCEPTION("unregistered physics type '{}' of {}: {}", type, self.getName(), metadataJsonPhysics.dump());
 		}

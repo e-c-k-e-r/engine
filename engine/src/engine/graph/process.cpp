@@ -761,6 +761,12 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			node.metadata["physics"]["type"] = massScale ? "obb" : "mesh";
 			node.metadata["physics"]["mass"] = mass;
 			node.metadata["physics"]["category"] = massScale ? "dynamic" : "static";
+			// its collision model (the .phy's): solid as its convex pieces (a hull body's mesh is a hull a draw), moving or not, about its mass's centre
+			if ( !uf::graph::colliderOf( graph, meshName ).empty() ) {
+				node.metadata["physics"]["type"] = "hull";
+				const auto& collider = graph.metadata["valve"]["models"][meshName]["collider"];
+				if ( ext::json::isArray( collider["center"] ) ) node.metadata["physics"]["center"] = node.metadata["physics"]["offset"] = collider["center"];
+			}
 
 			node.metadata["holdable"] = (mass <= 35.0f) && !motionDisabled && !preventPickup;
 		}

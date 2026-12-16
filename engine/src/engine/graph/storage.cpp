@@ -230,6 +230,10 @@ uf::stl::string uf::graph::getMaterialName( pod::Graph& graph, size_t materialID
 	if ( !(0 <= materialID && materialID < storage.materials.keys.size() ) ) return "";
 	return storage.materials.keys[materialID];
 }
+uf::stl::string uf::graph::colliderOf( const pod::Graph& graph, const uf::stl::string& meshName ) {
+	const auto name = uf::graph::colliderNameOf( meshName );
+	return std::find( graph.colliders.begin(), graph.colliders.end(), name ) != graph.colliders.end() ? name : uf::stl::string();
+}
 uf::stl::string uf::graph::surfaceOf( pod::Graph& graph, int32_t materialID ) {
 	auto& storage = uf::graph::getStorage( graph );
 	if ( materialID < 0 || (size_t) materialID >= storage.materials.keys.size() ) return "default";

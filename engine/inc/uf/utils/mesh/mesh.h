@@ -36,6 +36,9 @@ namespace uf {
 			const Quantization* quantization = NULL;
 			bool quantized() const { return quantization != NULL; }
 			static const Quantization* intern( const Quantization& );
+			// how its components make what it stands for: as they are, or a unit vector folded onto an octahedron (two signed normalized components: a normal)
+			enum class Encoding : uint8_t { PLAIN, OCTAHEDRAL };
+			Encoding encoding = Encoding::PLAIN;
 			
 			bool operator==( const AttributeDescriptor& right ) const { return name == right.name;
 			/*
@@ -299,11 +302,15 @@ namespace uf {
 		void quantize( const uf::stl::vector<uf::stl::string>& names );
 		// a skin's weights as bytes (each vertex's summing to 255) and its joints as bytes when there are no more than 256
 		void quantizeSkin();
+		// a unit vector attribute (a normal) as two signed bytes, folded onto an octahedron
+		void octahedral( const uf::stl::string& name );
 		// its indices 16-bit when they fit (an end of strips too: all ones)
 		void narrowIndices();
 		// what a renderer that draws minified meshes reads (caps().minified): only what it draws by (positions, UVs, STs, colours, a skin's joints and
-		// weights), quantized, its indices narrowed, interleaved
-		void minify();
+		// weights; normals when asked, octahedral: what is lit by them instead of its geometry's), quantized, its indices narrowed, interleaved
+		struct Minify { bool normals = false; };
+		void minify( const Minify& options );
+		void minify() { minify( Minify() ); } // (a nested type's defaults are not known in a default argument)
 
 		void updateDescriptor();
 		// after a change of its attributes (their kind, their buffers), not only of their data: its views made again
@@ -583,9 +590,26 @@ namespace uf {
 		// a vertex's attribute as the floats it stands for, `n` of them at most (the rest left as they are): floats, halves (and the engine's older
 		// 16-bit quantization, USHORT: a half's bits), bfloats, a quantized attribute's integers through its scale and offset, a normalized byte's (UNORM)
 		// over 255, other integers as they are
+		// a unit vector folded onto an octahedron, its two components (-1 to 1) unfolded
+		inline void unfold( float x, float y, float* out ) {
+			float z = 1.0f - std::fabs( x ) - std::fabs( y );
+			const float t = std::max( -z, 0.0f );
+			x += x >= 0.0f ? -t : t;
+			y += y >= 0.0f ? -t : t;
+			const float l = std::sqrt( x * x + y * y + z * z );
+			const float s = l > 0.0f ? 1.0f / l : 0.0f;
+			out[0] = x * s; out[1] = y * s; out[2] = z * s;
+		}
 		inline void read( const uf::renderer::AttributeDescriptor& descriptor, const uint8_t* at, float* out, size_t n ) {
 			namespace Type = uf::renderer::enums::Type;
 			namespace Format = uf::renderer::enums::Format;
+			if ( descriptor.encoding == uf::renderer::AttributeDescriptor::Encoding::OCTAHEDRAL ) {
+				float v[3];
+				if ( descriptor.type == Type::SHORT ) uf::mesh::unfold( ( (const int16_t*) at )[0] * ( 1.0f / 32767.0f ), ( (const int16_t*) at )[1] * ( 1.0f / 32767.0f ), v );
+				else uf::mesh::unfold( ( (const int8_t*) at )[0] * ( 1.0f / 127.0f ), ( (const int8_t*) at )[1] * ( 1.0f / 127.0f ), v );
+				for ( size_t i = 0; i < n && i < 3; ++i ) out[i] = v[i];
+				return;
+			}
 			n = std::min( n, descriptor.components );
 			const auto* q = descriptor.quantization;
 			const bool quantized = q != NULL;

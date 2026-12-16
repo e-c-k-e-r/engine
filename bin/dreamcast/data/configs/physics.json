@@ -37,6 +37,7 @@
 			},
 			"async": false,
 			"fixed step": true,
+			"start asleep inside": 0.02, // m: a body that comes this far inside something still (a map's prop put in another's solid) starts asleep where it was put
 			"substeps": 2,
 			"max steps": 2, // fixed steps a frame at most: a slower frame is slow motion, not a spiral of catching up
 			"flatten transforms": false

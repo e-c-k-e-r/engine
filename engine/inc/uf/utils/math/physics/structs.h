@@ -391,6 +391,7 @@ namespace pod {
 		bool allowSleep = true;
 		bool kinematic = false;
 		bool frozen = false;
+		bool settled = false; // it has had a step (or was woken): what it came inside of is behind it
 		float frozenInverseMass = 0.0f;
 		pod::PhysicsBody* referenceFrame = NULL;
 		uint16_t constraints = 0;
@@ -546,6 +547,7 @@ namespace pod {
 		uint32_t substeps = 4; // number of substeps per frame tick
 		uint32_t maxSteps = 0; // fixed steps a frame at most (0: as many as the time asks): past it the world runs slower than real time, not a frame slower for each step it caught up
 		float restitutionThreshold = 1.0f;
+		float startAsleepInside = 0.02f; // (m) a body that comes this far inside something still starts asleep, where it was put (0: never)
 		uint32_t reserveCount = 32; // amount of elements to reserve for vectors used in this system, to-do: have it tie to a memory pool allocator
 
 		uint32_t broadphaseBvhCapacity = 1; // number of bodies per leaf node

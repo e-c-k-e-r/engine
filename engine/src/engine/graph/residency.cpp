@@ -82,7 +82,7 @@ bool uf::graph::canEvictMesh( pod::Graph& graph, int32_t meshID, uf::stl::string
 		if ( node.mesh != meshID || node.object == uf::graph::OBJECT_GIVEN_BACK ) continue;
 		if ( uf::graph::isStaticWorld( node ) ) return say( why, node.name == "worldspawn" ? "world" : "static" );
 		if ( 0 <= node.skin ) return say( why, "skinned" );
-		if ( meshBodyType( node.metadata["tag"]["physics"] ) ) return say( why, "mesh body" );
+		if ( meshBodyType( node.metadata["tag"]["physics"] ) && uf::graph::colliderOf( graph, key ).empty() ) return say( why, "mesh body" ); // (one with a collision model is made of that)
 	}
 	// hide every instance of it in any graph, not of the world or of what the grid and physics read
 	auto rows = storage.instances.map.find( graph.primitives[meshID] );
@@ -98,7 +98,7 @@ bool uf::graph::canEvictMesh( pod::Graph& graph, int32_t meshID, uf::stl::string
 		if ( entity.hasComponent<uf::Serializer>() ) {
 			auto& json = entity.getComponent<uf::Serializer>();
 			if ( json["gi"]["static"].as<bool>( false ) ) return say( why, "static" );
-			if ( meshBodyType( json["physics"] ) ) return say( why, "mesh body" );
+			if ( meshBodyType( json["physics"] ) && uf::graph::colliderOf( graph, key ).empty() ) return say( why, "mesh body" );
 		}
 	}
 	// a body that has it for a collider, whatever made it: what the step reads triangles from

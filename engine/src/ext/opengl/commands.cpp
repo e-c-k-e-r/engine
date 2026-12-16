@@ -218,7 +218,7 @@ namespace {
 
 	// an attribute as the floats it stands for (uf::mesh::read: halves, the engine's 16-bit quantizations)
 	void remapAttribute( uint8_t*& ptr, size_t& stride, GLenum& type, uf::stl::vector<float>& remapBuffer, const uf::renderer::AttributeDescriptor& descriptor, size_t vertexCount ) {
-		const size_t compCount = descriptor.components;
+		const size_t compCount = descriptor.encoding == uf::renderer::AttributeDescriptor::Encoding::OCTAHEDRAL ? 3 : descriptor.components;
 		remapBuffer.assign( vertexCount * compCount, 0.0f );
 		size_t inStride = stride > 0 ? stride : descriptor.size;
 		for ( size_t v = 0; v < vertexCount; ++v ) uf::mesh::read( descriptor, ptr + v * inStride, remapBuffer.data() + v * compCount, compCount );
@@ -608,10 +608,11 @@ void ext::opengl::CommandBuffer::drawIndexed( const ext::opengl::CommandBuffer::
 
 	// my copy of GLdc is already patched to handle these without needing a preprocessed buffer (not a quantized attribute's scale and offset)
 	auto remapped = []( const uf::renderer::AttributeDescriptor& descriptor, GLenum type ) {
+		const bool encoded = descriptor.quantized() || descriptor.encoding != uf::renderer::AttributeDescriptor::Encoding::PLAIN;
 	#if UF_ENV_DREAMCAST
-		return descriptor.quantized();
+		return encoded;
 	#else
-		return type != GL_FLOAT || descriptor.quantized();
+		return type != GL_FLOAT || encoded;
 	#endif
 	};
 	if ( vertexPtr && remapped( drawInfo.attributes.position.descriptor, vertexType ) ) ::remapAttribute( vertexPtr, vertexStride, vertexType, vertexBufferRemap, drawInfo.attributes.position.descriptor, drawInfo.descriptor.inputs.vertex.count );

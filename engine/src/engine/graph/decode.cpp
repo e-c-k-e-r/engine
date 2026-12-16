@@ -197,7 +197,8 @@ namespace {
 		return skin;
 	}
 
-	void decodeMesh( ext::json::Value& json, pod::Graph& graph, const uf::stl::string& meshName, uf::Mesh& mesh ) {
+	// (`whole`: read now whatever the graph streams: what a body is made of)
+	void decodeMesh( ext::json::Value& json, pod::Graph& graph, const uf::stl::string& meshName, uf::Mesh& mesh, bool whole = false ) {
 		#define DESERIALIZE_MESH(N) {\
 			auto& input = json["inputs"][#N];\
 			mesh.N.attributes.reserve( input["attributes"].size() );\
@@ -219,6 +220,7 @@ namespace {
 					q.offset = uf::vector::decode( value["descriptor"]["quantization"]["offset"], q.offset );\
 					attribute.descriptor.quantization = uf::renderer::AttributeDescriptor::intern( q );\
 				}\
+				if ( value["descriptor"]["encoding"].as<uf::stl::string>( "" ) == "octahedral" ) attribute.descriptor.encoding = uf::renderer::AttributeDescriptor::Encoding::OCTAHEDRAL;\
 				attribute.buffer = value["buffer"].as(attribute.buffer);\
 				attribute.offset = value["offset"].as(attribute.offset);\
 				attribute.stride = value["stride"].as(attribute.stride);\
@@ -237,7 +239,7 @@ namespace {
 		auto& meshStream = graph.streams.meshes[meshName];
 
 		mesh.buffers.reserve( json["buffers"].size() );
-		bool deferred = DEFERRED(graph.settings.stream.enabled);
+		bool deferred = !whole && DEFERRED(graph.settings.stream.enabled);
 
 		ext::json::forEach( json["buffers"], [&]( ext::json::Value& value ){
 			uf::stl::string filename;
@@ -778,6 +780,12 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 			if ( preferMinified && !hasMinifiedAsset && !graph.settings.stream.enabled )
 				meshesToMinify.emplace_back( name );
 		});
+		// the collision models, read whole (in this task: they are the storage's meshes too)
+		ext::json::forEach( serializer["colliders"], [&]( ext::json::Value& value ){
+			auto name = key + value["name"].as<uf::stl::string>();
+			decodeMesh( value, graph, name, storage.meshes[name], true );
+			graph.colliders.emplace_back( name );
+		});
 
 		UF_DEBUG_TIMER_MULTITRACE("Read meshes");
 	});
@@ -893,6 +901,8 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 	}
 	UF_DEBUG_TIMER_MULTITRACE("Processing IO");
 	uf::asset::processIO( graph.streams.queue, false, true );
+	// (a mesh's views are of its draws, which were read only now: made again; a streamed one's again as its buffers come)
+	for ( const auto* names : { &graph.meshes, &graph.colliders } ) for ( const auto& name : *names ) storage.meshes[name].updateDescriptor();
 
 	// a mesh read as strips: its primitives' draws, and their first level of detail (what streaming reads its indices by), are where its strips are
 	for ( size_t m = 0; m < graph.meshes.size() && m < graph.primitives.size(); ++m ) {
@@ -909,7 +919,7 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 	// process meshes that need to be minified because I can't easily tie it to the callback
 	UF_DEBUG_TIMER_MULTITRACE("Processing meshes for minification");
 	for ( auto& name : meshesToMinify ) {
-		storage.meshes[name].minify();
+		storage.meshes[name].minify( uf::graph::minifyOf( graph ) );
 	}
 
 	// re-reference all transform parents

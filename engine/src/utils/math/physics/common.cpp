@@ -17,6 +17,7 @@ void impl::wakeBody( pod::PhysicsBody& body ) {
 	bool wasAwake = body.activity.awake;
 	if ( !wasAwake ) {
 		body.activity.sleepTimer = 0.0f;
+		body.activity.settled = true; // (woken: it moves from here, whatever it is in)
 	}
 
 	body.activity.awake = true;

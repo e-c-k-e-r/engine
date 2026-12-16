@@ -566,6 +566,29 @@ void uf::physics::step( pod::World& world, float dt ) {
 			ignorePairs.insert( impl::makePairKey( *constraint->a, *constraint->b ) );
 		}
 
+		// a body that comes inside something still (a map's prop put in another's solid) starts asleep where it was put, until something that moves
+		// wakes it (not a character's, nor what a joint holds: they are placed to move); its contacts with what is still are not solved this step
+		uf::stl::vector<const pod::PhysicsBody*> putToSleep;
+		if ( uf::physics::settings.startAsleepInside > 0.0f ) for ( auto& [ ia, ib ] : island.pairs ) {
+			auto& a = *bodies[ia];
+			auto& b = *bodies[ib];
+			auto still = []( const pod::PhysicsBody& x ) { return x.inverseMass == 0.0f && !x.activity.kinematic && !( x.collider.category & pod::Collider::CATEGORY_TRIGGER ); };
+			auto fresh = []( const pod::PhysicsBody& x ) { return x.inverseMass != 0.0f && x.activity.awake && !x.activity.settled && x.activity.constraints == 0 && !( x.collider.category & pod::Collider::CATEGORY_CHARACTER ); };
+			pod::PhysicsBody* placed = fresh( a ) && still( b ) ? &a : fresh( b ) && still( a ) ? &b : NULL;
+			if ( !placed ) continue;
+			pod::Manifold probe;
+			if ( !impl::generateManifold( a, b, probe, dt ) ) continue;
+			float deepest = 0.0f;
+			for ( const auto& c : probe.points ) deepest = std::max( deepest, c.penetration );
+			if ( deepest <= uf::physics::settings.startAsleepInside ) continue;
+			impl::sleepBody( *placed );
+			putToSleep.emplace_back( placed );
+		}
+		auto sleptHere = [&]( const pod::PhysicsBody& a, const pod::PhysicsBody& b ) {
+			for ( const auto* x : putToSleep ) if ( ( x == &a && b.inverseMass == 0.0f ) || ( x == &b && a.inverseMass == 0.0f ) ) return true;
+			return false;
+		};
+
 		// iterate overlap pairs
 		{
 		UF_PROFILE_ZONE("physics: manifolds");
@@ -573,6 +596,7 @@ void uf::physics::step( pod::World& world, float dt ) {
 			auto& a = *bodies[ia];
 			auto& b = *bodies[ib];
 			auto pairKey = impl::makePairKey( a, b );
+			if ( !putToSleep.empty() && sleptHere( a, b ) ) continue;
 
 			pod::Manifold manifold;
 			// the contacts' buffer comes from last step's manifolds of this island and goes back if the pair isn't in contact, not allocated every step
@@ -624,6 +648,7 @@ void uf::physics::step( pod::World& world, float dt ) {
 			manifolds.emplace_back( std::move( manifold ) );
 		}
 		}
+		for ( auto index : island.indices ) bodies[index]->activity.settled = true;
 		// pass manifolds to solver
 		{ UF_PROFILE_ZONE("physics: velocity solver"); impl::solveIsland( manifolds, constraints, dt ); }
 		// do position correction

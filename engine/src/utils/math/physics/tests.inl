@@ -2264,7 +2264,7 @@ TEST(PhysicsEvents_EnterOnceThenSustain, {
 	uf::Object floorObj, ball;
 	uf::physics::create( world, floorObj, pod::Plane{ {0,1,0}, 0.0f }, 0.0f );
 	auto& b = uf::physics::create( world, ball, pod::Sphere{0.5f}, 1.0f );
-	b.transform->position = { 0, 0.45f, 0 };
+	b.transform->position = { 0, 0.49f, 0 }; // (touching it: one put deeper in starts asleep, settings.startAsleepInside)
 	// stays awake the first few steps: a grounded body sleeps after 0.125 s
 	for ( int i = 0; i < 6; ++i ) {
 		uf::physics::step( world, uf::physics::settings.timestep );
@@ -2334,6 +2334,87 @@ TEST(PhysicsLifecycle_DestroyedBodyIsInert, {
 	// and the object can get a new one
 	uf::physics::create( world, a, pod::Sphere{1.0f}, 1.0f );
 	EXPECT_EQ( world.bodies.size(), (size_t) 1 );
+})
+
+namespace {
+	// two boxes a draw each (0.5 m either side of x = -1 and of x = 1, a gap between them): a hull body of it is the two, not what is round both
+	uf::Mesh twoBoxes() {
+		uf::Mesh mesh;
+		mesh.bindIndirect<pod::DrawCommand>();
+		mesh.bind<pod::Vertex_3F, uint32_t>();
+		uf::stl::vector<pod::Vertex_3F> vertices;
+		uf::stl::vector<uint32_t> indices;
+		const uf::stl::vector<uint32_t> box = { 0,2,1, 1,2,3,  4,5,6, 5,7,6,  0,1,4, 1,5,4,  2,6,3, 3,6,7,  0,4,2, 2,4,6,  1,3,5, 3,7,5 };
+		for ( float x : { -1.0f, 1.0f } ) {
+			pod::DrawCommand draw;
+			draw.indexID = (uint32_t) indices.size(); draw.vertexID = (uint32_t) vertices.size(); draw.indices = (uint32_t) box.size(); draw.vertices = 8; draw.instances = 1;
+			for ( int i = 0; i < 8; ++i ) vertices.emplace_back( pod::Vertex_3F{ pod::Vector3f{ x + ( ( i & 1 ) ? 0.5f : -0.5f ), ( i & 2 ) ? 0.5f : -0.5f, ( i & 4 ) ? 0.5f : -0.5f } } );
+			indices.insert( indices.end(), box.begin(), box.end() );
+			mesh.insertIndirect( draw );
+		}
+		mesh.insertVertices<pod::Vertex_3F>( vertices );
+		mesh.insertIndices<uint32_t>( indices );
+		mesh.updateDescriptor();
+		return mesh;
+	}
+}
+
+// a hull body is each of its mesh's draws, a convex piece each (a model's collision model): what falls between them falls through, what falls on one
+// stays on it; and one that moves lands on all its pieces as one body
+TEST(PhysicsHull_EachDrawOfAHullsMeshIsAPieceOfIt, {
+	SettingsGuard guard( false );
+	{
+		pod::World world;
+		uf::Object still, between, onOne;
+		const auto mesh = twoBoxes();
+		auto& body = uf::physics::create( world, still, 0.0f );
+		uf::physics::initialize( body, mesh, true );
+		between.getComponent<pod::Transform<>>().position = { 0, 1.5f, 0 };
+		onOne.getComponent<pod::Transform<>>().position = { 1, 1.5f, 0 };
+		uf::physics::create( world, between, pod::Sphere{ 0.2f }, 1.0f );
+		uf::physics::create( world, onOne, pod::Sphere{ 0.2f }, 1.0f );
+		for ( int i = 0; i < 90; ++i ) uf::physics::tick( world, 1.0f / 60.0f );
+		EXPECT_LT( between.getComponent<pod::Transform<>>().position.y, -1.0f );
+		EXPECT_NEAR( onOne.getComponent<pod::Transform<>>().position.y, 0.7f, 0.03f );
+		uf::physics::destroy( between ); uf::physics::destroy( onOne ); uf::physics::destroy( still );
+	}
+	{
+		pod::World world;
+		uf::Object ground, moving;
+		const auto mesh = twoBoxes();
+		uf::physics::create( world, ground, pod::AABB{ { -5, -1, -5 }, { 5, 0, 5 } }, 0.0f );
+		moving.getComponent<pod::Transform<>>().position = { 0, 1.0f, 0 };
+		auto& body = uf::physics::create( world, moving, 4.0f );
+		uf::physics::initialize( body, mesh, true );
+		for ( int i = 0; i < 120; ++i ) uf::physics::tick( world, 1.0f / 60.0f );
+		const auto& t = moving.getComponent<pod::Transform<>>();
+		EXPECT_NEAR( t.position.y, 0.5f, 0.03f );
+		EXPECT_GT( std::fabs( uf::quaternion::rotate( t.orientation, pod::Vector3f{ 0, 1, 0 } ).y ), 0.999f ); // (level: on both)
+		uf::physics::destroy( moving ); uf::physics::destroy( ground );
+	}
+})
+
+// a body put deep inside something still (a map's prop inside another's solid) starts asleep where it was put, one that only touches it moves, and one
+// asleep so moves once it is pushed
+TEST(PhysicsStep_ABodyPutInsideSomethingStillStartsAsleepWhereItWasPut, {
+	SettingsGuard guard( false );
+	uf::physics::settings.startAsleepInside = 0.02f;
+	pod::World world;
+	uf::Object ground, inside, onTop;
+	inside.getComponent<pod::Transform<>>().position = { -1, -0.3f, 0 }; // (all of it in the ground, nearer its top)
+	onTop.getComponent<pod::Transform<>>().position = { 1, 0.26f, 0 }; // (just above it: it falls onto it)
+	uf::physics::create( world, ground, pod::AABB{ { -2, -1, -2 }, { 2, 0, 2 } }, 0.0f );
+	auto& deep = uf::physics::create( world, inside, pod::AABB{ { -0.25f, -0.25f, -0.25f }, { 0.25f, 0.25f, 0.25f } }, 1.0f );
+	uf::physics::create( world, onTop, pod::AABB{ { -0.25f, -0.25f, -0.25f }, { 0.25f, 0.25f, 0.25f } }, 1.0f );
+	for ( int i = 0; i < 30; ++i ) uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_FALSE( deep.activity.awake );
+	EXPECT_NEAR( inside.getComponent<pod::Transform<>>().position.y, -0.3f, 0.01f );
+	EXPECT_NEAR( onTop.getComponent<pod::Transform<>>().position.y, 0.25f, 0.02f ); // (it settled on the ground)
+	// pushed: it moves from there, the ground pushing it out as it would anything in it
+	uf::physics::applyImpulse( deep, { 0, 1, 0 } );
+	for ( int i = 0; i < 30; ++i ) uf::physics::tick( world, 1.0f / 60.0f );
+	EXPECT_GT( inside.getComponent<pod::Transform<>>().position.y, 0.1f ); // (out of the top, on it)
+	uf::physics::destroy( inside ); uf::physics::destroy( onTop ); uf::physics::destroy( ground );
 })
 
 // bodies of a compound (two colliders on one entity) share the entity's transform that the solver writes, so they are solved together not by two island tasks
@@ -3198,6 +3279,7 @@ TEST(Capsule_StartingInsideAStaticSphereIsPushedOutTheNearestWay, {
 	auto& capsule = uf::physics::create( world, capsuleObj, pod::Capsule{ 0.5f, { 0, 1.0f, 0 } }, 1.0f );
 	auto& sphere = uf::physics::create( world, sphereObj, pod::Sphere{ 1.2f }, 0.0f );
 	capsule.angularFactor = {};
+	uf::physics::setColliderCategory( capsule, "PLAYER" ); // (the player's: a body put inside something still that is not a character's starts asleep there)
 	sphere.transform->position = { 0, 0.15f, 0 };
 	capsule.transform->position = { 0, 1.0f, 0 };
 	for ( int i = 0; i < 240; ++i ) uf::physics::step( world, 1.0f / 60.0f );

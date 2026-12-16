@@ -148,6 +148,7 @@ bool uf::graph::release( pod::Graph& graph ) {
 			if ( auto id = meshIds.find( name ); id != meshIds.end() ) { uf::renderer::destroyMesh( id->second ); meshIds.erase( id ); } // (its drawables went with their entities)
 			mesh.destroy(); storage.bvhs.erase( name ); return uf::Mesh{};
 		} );
+		giveBack( storage.meshes, graph.colliders, [&]( const uf::stl::string& name, uf::Mesh& mesh ) { mesh.destroy(); storage.bvhs.erase( name ); return uf::Mesh{}; } );
 		giveBack( storage.primitives, graph.primitives );
 		for ( auto& name : graph.primitives ) {
 			auto found = storage.instances.map.find( name );

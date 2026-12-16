@@ -65,7 +65,7 @@ namespace {
 		const uint8_t* data = NULL;
 		size_t stride = 0;
 		uint32_t type = 0, components = 0;
-		bool quantized = false;
+		bool quantized = false, octahedral = false;
 		float scale[4] = { 1, 1, 1, 1 }, offset[4] = {};
 	};
 	Attribute attributeOf( const uf::Mesh::View& view, const char* name, size_t first ) {
@@ -78,6 +78,7 @@ namespace {
 			a.components = (uint32_t) attribute.components();
 			const auto& descriptor = attribute.attribute.descriptor;
 			a.quantized = descriptor.quantized();
+			a.octahedral = descriptor.encoding == uf::renderer::AttributeDescriptor::Encoding::OCTAHEDRAL;
 			if ( a.quantized ) for ( int c = 0; c < 4; ++c ) { a.scale[c] = descriptor.quantization->scale[c]; a.offset[c] = descriptor.quantization->offset[c]; }
 			break;
 		}
@@ -104,6 +105,13 @@ namespace {
 	}
 	FORCE_INLINE void fetch( const Attribute& a, size_t i, float* out, uint32_t n ) {
 		const uint8_t* p = a.data + a.stride * i;
+		if ( a.octahedral ) { // (a normal folded onto an octahedron: uf::mesh::unfold)
+			float v[3];
+			if ( a.type == Type::SHORT ) uf::mesh::unfold( ( (const int16_t*) p )[0] * ( 1.0f / 32767.0f ), ( (const int16_t*) p )[1] * ( 1.0f / 32767.0f ), v );
+			else uf::mesh::unfold( ( (const int8_t*) p )[0] * ( 1.0f / 127.0f ), ( (const int8_t*) p )[1] * ( 1.0f / 127.0f ), v );
+			for ( uint32_t c = 0; c < n && c < 3; ++c ) out[c] = v[c];
+			return;
+		}
 		const uint32_t k = std::min( n, a.components );
 		switch ( a.type ) {
 			case Type::FLOAT: for ( uint32_t c = 0; c < k; ++c ) out[c] = ( (const float*) p )[c]; break;
@@ -128,7 +136,7 @@ namespace {
 	// (2 or 3) of them; the rest through it
 	template<uint32_t n> FORCE_INLINE void fetchOf( const Attribute& a, size_t i, float* out ) {
 		const uint8_t* p = a.data + a.stride * i;
-		if ( a.components >= n ) {
+		if ( a.components >= n && !a.octahedral ) {
 			if ( a.type == Type::FLOAT ) {
 				const float* f = (const float*) p;
 				out[0] = f[0]; out[1] = f[1]; if constexpr ( n > 2 ) out[2] = f[2];

@@ -38,6 +38,7 @@
 			"async": false,
 			"fixed step": true,
 			"restitution threshold": 1.0, // m/s: a pair that closes slower does not bounce
+			"start asleep inside": 0.02, // m: a body that comes this far inside something still (a map's prop put in another's solid) starts asleep where it was put
 			"substeps": 4
 		}
 	}

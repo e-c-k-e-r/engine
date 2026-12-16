@@ -563,7 +563,8 @@ namespace impl {
 		uf::stl::vector<uint32_t> indices;
 		pod::Vector3f center = {};
 	};
-	bool readHull( const uint8_t* data, size_t size, float scale, impl::PhyHull& hull ) {
+	// (`pieces`: each convex piece (ledge) of it too, a hull of its own)
+	bool readHull( const uint8_t* data, size_t size, float scale, impl::PhyHull& hull, uf::stl::vector<impl::PhyHull>* pieces = NULL ) {
 		auto i32 = [&]( size_t at ) { int32_t v = 0; if ( at + 4 <= size ) std::memcpy( &v, data + at, 4 ); return v; };
 		auto f32 = [&]( size_t at ) { float v = 0; if ( at + 4 <= size ) std::memcpy( &v, data + at, 4 ); return v; };
 		if ( size < 28 + 48 || std::memcmp( data, "VPHY", 4 ) != 0 ) return false;
@@ -575,7 +576,8 @@ namespace impl {
 		hull.center = convert( f32( surface + 0 ), f32( surface + 4 ), f32( surface + 8 ) );
 		int32_t root = i32( surface + 32 );
 
-		// node is 28 bytes (right child offset, ledge offset or 0, bound), left child follows
+		// node is 28 bytes (right child offset, ledge offset, bound), left child follows; a node with no right child is a convex piece (a ledge), one
+		// with children has a ledge too: the hull round all below it, not a piece
 		// ledge is 16 bytes then 16 per triangle (edge point indices at +4)
 		uf::stl::unordered_map<uint64_t, uint32_t> remap;
 		uf::stl::vector<size_t> pending = { surface + (size_t) root };
@@ -584,19 +586,23 @@ namespace impl {
 			size_t node = pending.back(); pending.pop_back();
 			if ( node + 28 > size ) return false;
 			int32_t right = i32( node ), ledgeOffset = i32( node + 4 );
-			if ( ledgeOffset == 0 ) {
+			if ( right != 0 ) {
 				pending.emplace_back( node + (size_t) right );
 				pending.emplace_back( node + 28 );
 				continue;
 			}
+			if ( ledgeOffset == 0 ) continue;
 			size_t ledge = node + (size_t) ledgeOffset;
 			size_t points = ledge + (size_t) i32( ledge );
 			int16_t triangles = 0;
 			if ( ledge + 16 > size ) return false;
 			std::memcpy( &triangles, data + ledge + 12, 2 );
+			impl::PhyHull* piece = pieces ? &pieces->emplace_back() : NULL;
+			uf::stl::unordered_map<uint32_t, uint32_t> own; // (its points in the piece)
+			if ( piece ) piece->center = hull.center;
 			for ( int t = 0; t < triangles; ++t ) {
 				size_t triangle = ledge + 16 + (size_t) t * 16;
-				uint32_t corner[3];
+				uint32_t corner[3], mine[3];
 				for ( int e = 0; e < 3; ++e ) {
 					uint32_t index = (uint32_t) i32( triangle + 4 + e * 4 ) & 0xFFFF;
 					uint64_t key = ( (uint64_t) ledge << 16 ) | index;
@@ -606,22 +612,34 @@ namespace impl {
 						hull.points.emplace_back( convert( f32( points + index * 16 + 0 ), f32( points + index * 16 + 4 ), f32( points + index * 16 + 8 ) ) );
 					}
 					corner[e] = found->second;
+					if ( piece ) {
+						auto at = own.find( index );
+						if ( at == own.end() ) { at = own.emplace( index, (uint32_t) piece->points.size() ).first; piece->points.emplace_back( hull.points[corner[e]] ); }
+						mine[e] = at->second;
+					}
 				}
 				if ( corner[0] == corner[1] || corner[1] == corner[2] || corner[0] == corner[2] ) continue;
 				hull.indices.insert( hull.indices.end(), { corner[0], corner[1], corner[2] } );
+				if ( piece ) piece->indices.insert( piece->indices.end(), { mine[0], mine[1], mine[2] } );
 			}
+			if ( piece && ( piece->points.size() < 4 || piece->indices.size() < 12 ) ) pieces->pop_back(); // (not a solid)
 		}
 		if ( hull.points.size() < 4 || hull.indices.size() < 12 ) return false;
 
-		pod::Vector3f middle = {};
-		for ( auto& p : hull.points ) middle += p;
-		middle = middle / (float) hull.points.size();
-		for ( size_t i = 0; i + 2 < hull.indices.size(); i += 3 ) {
-			auto& a = hull.points[hull.indices[i]];
-			auto& b = hull.points[hull.indices[i + 1]];
-			auto& c = hull.points[hull.indices[i + 2]];
-			if ( uf::vector::dot( uf::vector::cross( b - a, c - a ), a - middle ) < 0.0f ) std::swap( hull.indices[i + 1], hull.indices[i + 2] );
-		}
+		// each triangle facing away from the middle (of the whole, of each piece)
+		auto outward = []( impl::PhyHull& h ) {
+			pod::Vector3f middle = {};
+			for ( auto& p : h.points ) middle += p;
+			middle = middle / (float) h.points.size();
+			for ( size_t i = 0; i + 2 < h.indices.size(); i += 3 ) {
+				auto& a = h.points[h.indices[i]];
+				auto& b = h.points[h.indices[i + 1]];
+				auto& c = h.points[h.indices[i + 2]];
+				if ( uf::vector::dot( uf::vector::cross( b - a, c - a ), a - middle ) < 0.0f ) std::swap( h.indices[i + 1], h.indices[i + 2] );
+			}
+		};
+		outward( hull );
+		if ( pieces ) for ( auto& p : *pieces ) outward( p );
 		return true;
 	}
 
@@ -731,6 +749,53 @@ namespace impl {
 			ragdoll["collide"].emplace_back( pair );
 		}
 		return !bodies.empty();
+	}
+}
+
+namespace impl {
+	// a model of one solid (a prop: a ragdoll's are its bones') collides as its .phy says rather than as it is drawn: its convex pieces' triangles as the
+	// graph's collision model of its mesh (uf::graph::colliderOf), about its mass's centre (graph.metadata.valve.models[filename].collider.center)
+	bool readCollider( pod::Graph& graph, const uf::stl::string& filename, const uf::stl::string& meshName, float scale ) {
+		const uf::stl::string phyPath = filename.substr( 0, filename.find_last_of('.') ) + ".phy";
+		uf::stl::vector<uint8_t> buffer;
+		if ( !uf::vfs::exists( uf::io::normalize( phyPath ) ) || !uf::io::readAsBuffer( buffer, phyPath ) || buffer.size() < 16 ) return false; // (as its other files are found: a map's in the game's archives; none: it is only seen)
+		const int32_t headerSize = *(const int32_t*)( buffer.data() + 0 );
+		const int32_t solids = *(const int32_t*)( buffer.data() + 8 );
+		if ( solids != 1 || headerSize < 0 || (size_t) headerSize + 4 > buffer.size() ) return false;
+		const size_t length = (size_t) *(const int32_t*)( buffer.data() + headerSize );
+		if ( (size_t) headerSize + 4 + length > buffer.size() ) return false;
+		impl::PhyHull hull;
+		uf::stl::vector<impl::PhyHull> pieces;
+		if ( !impl::readHull( buffer.data() + headerSize + 4, length, scale, hull, &pieces ) ) return false;
+
+		// a draw a convex piece: what a hull body is, each of its mesh's draws a hull of its own (one body, solid as its pieces); its triangles a mesh's
+		if ( pieces.empty() ) pieces.emplace_back( hull );
+		uf::Mesh mesh;
+		mesh.bindIndirect<pod::DrawCommand>();
+		mesh.bind<pod::Vertex_3F, uint32_t>();
+		uf::stl::vector<pod::Vertex_3F> vertices;
+		uf::stl::vector<uint32_t> indices;
+		for ( const auto& piece : pieces ) {
+			pod::DrawCommand draw;
+			draw.indexID = (uint32_t) indices.size();
+			draw.vertexID = (uint32_t) vertices.size();
+			draw.indices = (uint32_t) piece.indices.size();
+			draw.vertices = (uint32_t) piece.points.size();
+			draw.instances = 1;
+			for ( const auto& p : piece.points ) vertices.emplace_back( pod::Vertex_3F{ p - hull.center } );
+			indices.insert( indices.end(), piece.indices.begin(), piece.indices.end() ); // (each draw's from its first vertex)
+			mesh.insertIndirect( draw );
+		}
+		mesh.insertVertices<pod::Vertex_3F>( vertices );
+		mesh.insertIndices<uint32_t>( indices );
+		mesh.updateDescriptor();
+
+		auto& storage = uf::graph::getStorage( graph );
+		const auto name = uf::graph::colliderNameOf( meshName );
+		storage.meshes[name] = std::move( mesh );
+		if ( std::find( graph.colliders.begin(), graph.colliders.end(), name ) == graph.colliders.end() ) graph.colliders.emplace_back( name );
+		graph.metadata["valve"]["models"][filename]["collider"]["center"] = uf::vector::encode( hull.center );
+		return true;
 	}
 }
 
@@ -1088,7 +1153,9 @@ namespace impl {
 }
 
 bool ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename ) {
-	return impl::readMdl( graph, filename, impl::sourceToMeters, "", NULL );
+	if ( !impl::readMdl( graph, filename, impl::sourceToMeters, "", NULL ) ) return false;
+	impl::readCollider( graph, filename, filename, impl::sourceToMeters );
+	return true;
 }
 
 void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, const uf::Serializer& metadata ) {
@@ -1103,6 +1170,7 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 	uf::stl::vector<impl::MdlChain> chains;
 	int32_t meshID = (int32_t) graph.meshes.size();
 	if ( !impl::readMdl( graph, filename, scale, key, &bones, &chains ) ) return;
+	impl::readCollider( graph, filename, key + filename, scale );
 
 	// the nodes: bones each at its own index (the vertices' joints refer to it), then the model
 	const int32_t modelID = (int32_t) bones.size();
