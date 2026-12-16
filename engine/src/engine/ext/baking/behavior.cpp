@@ -126,6 +126,9 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 	for ( size_t i = 0; i < metadata.max.layers; ++i ) images.emplace_back( uf::renderer::bakedLayer( metadata.bake, i ) );
 	uf::renderer::destroyBake( metadata.bake );
 	metadata.bake = 0;
+	// (what is between charts and past their slanted edges, as the light beside it: `baking.dilate` texels out)
+	const size_t dilate = this->getComponent<uf::Serializer>()["baking"]["dilate"].as<size_t>( 2 );
+	for ( auto& image : images ) uf::lightmap::dilate( image, dilate );
 
 	// the light about places, from what they say of the surfaces of the models they are of (beside them, `<model>.probes`, read with them), for what moves;
 	// before they are written (the Dreamcast's copy is made in them)

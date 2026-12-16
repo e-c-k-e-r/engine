@@ -52,6 +52,36 @@ void uf::lightmap::encode( const pod::Vector3f& color, uint8_t* rgbe ) {
 	rgbe[2] = (uint8_t) std::clamp( std::lround( color.z * scale ), 0l, 255l );
 	rgbe[3] = (uint8_t) std::clamp( exponent + 128, 1, 255 );
 }
+void uf::lightmap::dilate( pod::Image& image, size_t passes ) {
+	if ( image.channels != 4 || image.bpp != 32 || image.size.x == 0 || image.size.y == 0 ) return;
+	const int32_t w = (int32_t) image.size.x, h = (int32_t) image.size.y;
+	auto& pixels = image.pixels;
+	uf::stl::vector<uint8_t> was;
+	for ( size_t pass = 0; pass < passes; ++pass ) {
+		was = pixels;
+		bool any = false;
+		for ( int32_t y = 0; y < h; ++y ) for ( int32_t x = 0; x < w; ++x ) {
+			const size_t at = ( (size_t) y * w + x ) * 4;
+			if ( was[at + 3] != 0 ) continue;
+			pod::Vector3f sum = { 0, 0, 0 };
+			int32_t count = 0;
+			for ( int32_t dy = -1; dy <= 1; ++dy ) for ( int32_t dx = -1; dx <= 1; ++dx ) {
+				const int32_t nx = x + dx, ny = y + dy;
+				if ( ( !dx && !dy ) || nx < 0 || ny < 0 || nx >= w || ny >= h ) continue;
+				const uint8_t* texel = &was[( (size_t) ny * w + nx ) * 4];
+				if ( texel[3] == 0 ) continue;
+				const auto light = uf::lightmap::decode( texel );
+				sum = { sum.x + light.x, sum.y + light.y, sum.z + light.z };
+				++count;
+			}
+			if ( !count ) continue;
+			uf::lightmap::encode( { sum.x / count, sum.y / count, sum.z / count }, &pixels[at] );
+			if ( pixels[at + 3] == 0 ) pixels[at + 3] = 1; // (black, but drawn: the next pass takes it as it does a face's)
+			any = true;
+		}
+		if ( !any ) break;
+	}
+}
 float uf::lightmap::level( const pod::LightLayers& lights, int32_t id ) {
 	return levelOf( lights, id );
 }

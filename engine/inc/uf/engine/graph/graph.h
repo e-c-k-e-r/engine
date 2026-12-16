@@ -440,6 +440,9 @@ namespace uf {
 		bool UF_API attach( uf::Object&, const uf::Serializer& options = ext::json::null() );
 		void UF_API preprocess( pod::Graph&, const uf::Serializer& = ext::json::null(), const uf::stl::string& = "" ); // applies pre-processing for format importing
 		void UF_API postprocess( pod::Graph& ); // applies post-processing for format importing
+		// the lightmap STs of its meshes that ask for them (`exporter.unwrap`, or a tag's `unwrap mesh`): each lightmap page's (its draws' auxID) triangles, where
+		// they are in the world, laid out by uf::mesh::unwrap (graph.metadata.baking: `resolution`, `settings` `padding`, `texelsPerUnit`, `angle`); how many pages
+		size_t UF_API unwrap( pod::Graph& );
 		void UF_API import( pod::Graph::Storage& to, pod::Graph::Storage& from, bool move = true  ); // moves storage from one to the other
 		size_t UF_API releaseReplacedImages( pod::Graph::Storage& to, pod::Graph::Storage& from, size_t* shared = NULL );
 		uf::stl::string UF_API save( const pod::Graph&, const uf::stl::string& ); // saves a graph to disk
@@ -490,6 +493,9 @@ namespace uf {
 		// layers of the graph's atlases when saved: structure in `json`, pixels in `blob`
 		bool UF_API pack( const pod::LightLayers& lights, const uf::stl::vector<uf::stl::string>& imageKeys, ext::json::Value& json, uf::stl::vector<uint8_t>& blob );
 		bool UF_API unpack( ext::json::Value& json, const uf::stl::vector<uint8_t>& blob, const uf::stl::string& keyPrefix, pod::LightLayers& lights );
+		// a baked page's texels no face drew (alpha 0: between charts, past a slanted edge) as the ones beside them that one did, `passes` texels out, so what
+		// is drawn by a chart's edge is its own light
+		void UF_API dilate( pod::Image& image, size_t passes );
 	}
 }
 

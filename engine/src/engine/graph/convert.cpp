@@ -284,14 +284,14 @@ void uf::graph::preprocess( pod::Graph& graph, const uf::Serializer& metadata, c
 void uf::graph::postprocess( pod::Graph& graph ) {
 	auto& storage = uf::graph::getStorage( graph );
 	// post-processing
-#if UF_USE_XATLAS
-	// generate STs
+	// generate STs (the engine's, or xatlas's where it is built and `baking.unwrapper` says so)
 	if ( graph.metadata["exporter"]["unwrap"].as<bool>(true) || graph.metadata["exporter"]["unwrap"].as<uf::stl::string>() == "tagged" ) {
-		//UF_MSG_DEBUG( "Generating ST's..." );
-		size_t atlases = ext::xatlas::unwrap( graph );
-		//UF_MSG_DEBUG( "Generated ST's for {} lightmaps", atlases );
+	#if UF_USE_XATLAS
+		if ( graph.metadata["baking"]["unwrapper"].as<uf::stl::string>("") == "xatlas" ) ext::xatlas::unwrap( graph );
+		else
+	#endif
+		uf::graph::unwrap( graph );
 	}
-#endif
 #if UF_USE_MESHOPT
 	// cleanup if blender's exporter is poopy
 	if ( graph.metadata["exporter"]["optimize"].as<bool>(false) || graph.metadata["exporter"]["optimize"].as<uf::stl::string>("") == "tagged" || ext::json::isObject( graph.metadata["exporter"]["optimize"] ) ) {

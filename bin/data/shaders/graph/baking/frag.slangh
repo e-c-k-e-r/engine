@@ -162,7 +162,11 @@ void main( FragmentInput input, uint primitiveID : SV_PrimitiveID ) {
 #endif
 	surface.fragment.rgb = surface.light.rgb;
 
-	if ( length( surface.fragment.rgb ) < 0.001 ) discard;
-		
+	// a texel no light reaches is still a face's: black of an alpha of one (RGBE's nothing), which what fills the space between charts after leaves as it
+	// is; it does not darken what another face on the same texel lit
+	if ( length( surface.fragment.rgb ) < 0.001 ) {
+		if ( outAlbedos[uvw].a == 0 ) outAlbedos[uvw] = float4( 0, 0, 0, 1.0 / 255.0 );
+		return;
+	}
 	outAlbedos[uvw] = encodeRGBE(surface.fragment.rgb);
 }
