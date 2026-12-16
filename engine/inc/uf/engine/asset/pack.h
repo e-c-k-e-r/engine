@@ -52,6 +52,10 @@ namespace uf {
 			constexpr uint16_t RANGED = 1 << 0; // read by parts: never compressed
 			constexpr uint16_t PREFAB = 1 << 1; // loads as an entity
 		}
+		// what a pack's variants were kept for (its header's `targets`)
+		namespace targets {
+			constexpr uint32_t DREAMCAST = 1 << 0;
+		}
 
 		struct UF_API Entry {
 			uf::stl::string path, variant;
@@ -158,6 +162,14 @@ namespace uf {
 		std::shared_ptr<Reader> UF_API containerOf( const uf::stl::string& uri );
 		// what loading a pack loads: its manifest's (pack.json) "root", else its graph.json, else its first prefab, as a path in it; "": none
 		uf::stl::string UF_API rootOf( const uf::stl::string& uri );
+
+		// for a finished image (a release's disc), what a target never reads left out (the Dreamcast: an entry whose path it has a variant of, dtex,
+		// or min where its graph does not want its meshes whole; a graph's image it has the dtex of; a file it reads another of beside it, X.png
+		// beside X.dtex, X.ogg or X.wav beside X.adp): a pack written again without them (its header saying for what); how many were left out
+		size_t UF_API strip( const uf::stl::string& file, uint32_t targets, uf::stl::string* why = NULL );
+		// a folder laid out as data/ is (a disc's stage): its packs stripped, and the images and sounds loose in it the target reads another of (beside
+		// them, or converted into the cache it has: what the PC's has is what is staged); what was left out, said
+		uf::stl::string UF_API stripFolder( const uf::stl::string& folder, uint32_t targets );
 
 		// what is written under a mount of it is kept in a pack's writer instead (an exporter that writes files writes a pack): *.bin are buffers read
 		// by range (ranged), JSON and msgpack are compressed, the rest is kept as it is

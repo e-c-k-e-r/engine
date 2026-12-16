@@ -521,6 +521,92 @@ bool uf::pack::replace( const uf::stl::string& file, const Writer& writer ) {
 	return true;
 #endif
 }
+size_t uf::pack::strip( const uf::stl::string& file, uint32_t targets, uf::stl::string* why ) {
+	if ( !( targets & targets::DREAMCAST ) ) return 0;
+	Reader reader;
+	if ( !reader.open( file ) ) { if ( why ) *why = reader.why; return 0; }
+	const auto& entries = reader.entries();
+	const auto folderOf = []( const uf::stl::string& path ) { const auto at = path.rfind( '/' ); return at == uf::stl::string::npos ? uf::stl::string() : path.substr( 0, at + 1 ); };
+	const auto stemOf = []( const uf::stl::string& path ) { const auto slash = path.rfind( '/' ), dot = path.rfind( '.' ); return dot == uf::stl::string::npos || ( slash != uf::stl::string::npos && dot < slash ) ? path : path.substr( 0, dot ); };
+	// what its graphs say: which want their meshes whole, which images have their dtex (and which do not: a file both are in is kept)
+	uf::stl::unordered_set<uf::stl::string> whole, dtexed, kept;
+	uf::stl::vector<uint8_t> bytes;
+	for ( const auto& entry : entries ) {
+		if ( !entry.variant.empty() || !( entry.path == "graph.json" || entry.path.ends_with( "/graph.json" ) ) || !reader.read( entry, bytes ) ) continue;
+		ext::json::Value graph;
+		ext::json::DecodingSettings settings;
+		settings.encoding = entry.format == Format::MSGPACK ? "msgpack" : "json";
+		ext::json::decode( graph, bytes, settings );
+		const auto folder = folderOf( entry.path );
+		if ( ext::json::isObject( graph["metadata"] ) && ext::json::isObject( graph["metadata"]["renderer"] ) && graph["metadata"]["renderer"]["minified"].is<bool>() && !graph["metadata"]["renderer"]["minified"].as<bool>() ) whole.insert( folder );
+		ext::json::forEach( graph["images"], [&]( ext::json::Value& image ) {
+			if ( !image["filename"].is<uf::stl::string>() ) return;
+			const auto filename = image["filename"].as<uf::stl::string>();
+			if ( filename.find( "://" ) != uf::stl::string::npos ) return;
+			( ext::json::isObject( image["dtex"] ) ? dtexed : kept ).insert( folder + filename );
+		});
+	}
+	const auto has = [&]( const uf::stl::string& path, const uf::stl::string& variant ) { return reader.find( path, { variant } ) != NULL; };
+	Writer writer;
+	writer.targets = reader.header().targets | targets;
+	size_t left = 0;
+	for ( const auto& entry : entries ) {
+		bool leave = false;
+		if ( entry.variant.empty() ) {
+			const auto extension = uf::string::lowercase( uf::io::extension( entry.path ) );
+			const auto name = uf::io::filename( entry.path );
+			if ( has( entry.path, "dtex" ) ) leave = true;
+			else if ( name.starts_with( "meshes" ) && has( entry.path, "min" ) && !whole.count( folderOf( entry.path ) ) ) leave = true;
+			else if ( dtexed.count( entry.path ) && !kept.count( entry.path ) ) leave = true;
+			else if ( ( extension == "png" || extension == "jpg" ) && has( stemOf( entry.path ) + ".dtex", "" ) ) leave = true;
+			else if ( ( extension == "ogg" || extension == "wav" ) && has( stemOf( entry.path ) + ".adp", "" ) ) leave = true;
+		}
+		if ( leave ) { ++left; continue; }
+		if ( !reader.read( entry, bytes ) ) { if ( why ) *why = FMT_FORMAT( "{} could not be read", entry.path ); return 0; }
+		writer.add( entry.path, bytes, entry.format, entry.compression, entry.variant, entry.flags );
+	}
+	if ( !left ) return 0;
+	if ( !uf::pack::replace( file, writer ) ) { if ( why ) *why = "it could not be written"; return 0; }
+	return left;
+}
+uf::stl::string uf::pack::stripFolder( const uf::stl::string& folder, uint32_t targets ) {
+	if ( !( targets & targets::DREAMCAST ) ) return "nothing is left out for no target";
+	const uf::stl::string base = folder.empty() || folder.back() == '/' ? folder : folder + "/";
+	uf::stl::string prefix, relative;
+	uf::io::splitUri( folder, prefix, relative );
+	if ( !relative.empty() && relative.back() != '/' ) relative += '/';
+	size_t entries = 0, files = 0, packs = 0, before = 0, after = 0;
+	uf::stl::vector<uf::stl::string> said;
+	uf::stl::unordered_set<uf::stl::string> seen; // (a file listed by more than one mount)
+	for ( const auto& path : uf::vfs::list( folder, "", true ) ) {
+		if ( path.compare( 0, relative.size(), relative ) != 0 ) continue; // (another mount's, by another base)
+		const auto listed = path.substr( relative.size() );
+		if ( !seen.insert( listed ).second ) continue;
+		if ( listed.starts_with( "cache/" ) || listed.starts_with( "configs/" ) ) continue;
+		const auto file = base + listed;
+		const auto extension = uf::string::lowercase( uf::io::extension( listed, -1 ) );
+		if ( extension == "pack" ) {
+			const size_t size = uf::vfs::size( file );
+			uf::stl::string why;
+			const size_t left = uf::pack::strip( file, targets, &why );
+			if ( !why.empty() ) said.emplace_back( FMT_FORMAT( "{}: {}", listed, why ) );
+			if ( left ) { entries += left; ++packs; before += size; after += uf::vfs::size( file ); }
+			continue;
+		}
+		// (loose: its own beside it, or what the cache has of it, as the Dreamcast looks for it there (uf::io::preferred): the cache is staged)
+		const bool image = extension == "png" || extension == "jpg", sound = extension == "ogg" || extension == "wav";
+		if ( !image && !sound ) continue;
+		const auto other = uf::io::replace_extension( listed, image ? "dtex" : "adp" );
+		const bool beside = uf::io::exists( base + other ), cached = uf::vfs::exists( uf::io::normalize( "cache://" + uf::io::locate( uf::vfs::uriOf( other ) ) ) ) && uf::io::exists( base + "cache/" );
+		if ( !beside && !cached ) continue;
+		const size_t size = uf::vfs::size( file );
+		if ( std::remove( uf::vfs::resolveBase( file ).c_str() ) != 0 ) { said.emplace_back( FMT_FORMAT( "{} could not be taken out", listed ) ); continue; }
+		++files; before += size;
+	}
+	uf::stl::string out = FMT_FORMAT( "{} entries of {} packs ({} KiB to {} KiB) and {} loose files left out", entries, packs, before / 1024, after / 1024, files );
+	for ( const auto& s : said ) out += "\n  " + s;
+	return out;
+}
 bool uf::pack::update( const uf::stl::string& file, const uf::stl::unordered_map<uf::stl::string, uf::stl::string>& files ) {
 	Reader reader;
 	if ( !reader.open( file ) ) { UF_MSG_ERROR( "{}: {}", file, reader.why ); return false; }
@@ -728,6 +814,13 @@ namespace {
 			out << reader.entries().size() << " entries, " << size << " bytes (" << stored << " stored)";
 			return out.str();
 		}
+		if ( arguments.size() >= 2 && arguments[0] == "strip" ) {
+			const uint32_t targets = arguments.size() > 2 && arguments[2] != "dreamcast" ? 0 : uf::pack::targets::DREAMCAST;
+			if ( uf::string::lowercase( uf::io::extension( arguments[1], -1 ) ) != "pack" ) return uf::pack::stripFolder( arguments[1], targets );
+			uf::stl::string why;
+			const size_t left = uf::pack::strip( arguments[1], targets, &why );
+			return why.empty() ? FMT_FORMAT( "{}: {} entries left out", arguments[1], left ) : FMT_FORMAT( "{}: {}", arguments[1], why );
+		}
 		if ( arguments.size() == 2 ) {
 			uf::pack::Writer writer;
 			const size_t added = writer.addFolder( arguments[0] );
@@ -736,9 +829,9 @@ namespace {
 			if ( uf::io::write( arguments[1], bytes.data(), bytes.size() ) != bytes.size() ) return FMT_FORMAT( "{} could not be written", arguments[1] );
 			return FMT_FORMAT( "{}: {} entries, {} bytes", arguments[1], added, bytes.size() );
 		}
-		return "`pack <folder> <file>` packs a folder; `pack list <file>` says what a pack holds";
+		return "`pack <folder> <file>` packs a folder; `pack list <file>` says what a pack holds; `pack strip <file|folder> [dreamcast]` leaves out what the Dreamcast never reads (a release's disc)";
 	}
 	static uf::StaticInitialization PackCommand( []{
-		uf::console::registerCommand( "pack", "Packs: `pack <folder> <file>` packs what is under a folder (a VFS path, or one on disk) into one file; `pack list <file>` says what a pack holds", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string { return command( arguments ); });
+		uf::console::registerCommand( "pack", "Packs: `pack <folder> <file>` packs what is under a folder (a VFS path, or one on disk) into one file; `pack list <file>` says what a pack holds; `pack strip <file|folder> [dreamcast]` leaves out of a pack, or of a disc's stage, what the Dreamcast never reads", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string { return command( arguments ); });
 	});
 }

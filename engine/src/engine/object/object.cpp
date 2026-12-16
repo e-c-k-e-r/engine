@@ -2,6 +2,7 @@
 #include <uf/engine/object/behavior.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/asset/asset.h>
+#include <uf/engine/asset/pack.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/time/time.h>
 #include <uf/utils/math/transform.h>
@@ -275,6 +276,8 @@ bool uf::Object::load( const uf::Serializer& _json ) {
 		// process queue
 		for ( size_t i = 0; i < queue.size(); ++i ) {
 			uf::stl::string filename = uf::io::resolveURI( queue[i].filename, queue[i].root );
+			// (a pack: what it holds, its root: an exported prefab)
+			if ( uf::string::lowercase( uf::io::extension( filename, -1 ) ) == "pack" ) { const auto root = uf::pack::rootOf( filename ); if ( !root.empty() ) filename = root; }
 			uf::stl::string nextRoot = uf::io::directory( filename );
 
 			uf::Serializer chain;

@@ -233,6 +233,49 @@ TEST(Pack_APackIsReadAsAFolderOfItsOwnNameAndLoadsAsItsManifestsRoot, {
 	std::filesystem::remove( uf::vfs::resolveBase( file ).c_str() );
 })
 
+// a release's disc: what the Dreamcast never reads is left out of a pack (the full of what it has a variant of, a file beside its own, a graph's image it
+// has the dtex of), the rest as it was, and the header says for what
+TEST(Pack_StrippedForTheDreamcastItKeepsWhatTheDreamcastReads, {
+	const uf::stl::string file = "user://tmp/strip_test.pack";
+	uf::pack::Writer writer;
+	writer.add( "models/a/graph.json", bytesOf( R"({ "images": [ { "name": "0", "filename": "image.0.png", "dtex": { "filename": "images.dtex.bin" } }, { "name": "1", "filename": "image.1.png" } ] })" ), uf::pack::Format::JSON, uf::pack::Compression::LZ4 );
+	writer.add( "models/a/image.0.png", repeated( 40 ) ); // (its dtex is in images.dtex.bin)
+	writer.add( "models/a/image.1.png", repeated( 41 ) ); // (none: kept)
+	writer.add( "models/a/images.dtex.bin", repeated( 42 ) );
+	writer.add( "models/a/meshes.bin", repeated( 300 ) );
+	writer.add( "models/a/meshes.bin", repeated( 30 ), uf::pack::Format::RAW, uf::pack::Compression::NONE, "min" );
+	writer.add( "models/b/graph.json", bytesOf( R"({ "metadata": { "renderer": { "minified": false } } })" ), uf::pack::Format::JSON );
+	writer.add( "models/b/meshes.bin", repeated( 301 ) ); // (its graph wants it whole: kept)
+	writer.add( "models/b/meshes.bin", repeated( 31 ), uf::pack::Format::RAW, uf::pack::Compression::NONE, "min" );
+	writer.add( "materials/c/albedo.png", repeated( 50 ) );
+	writer.add( "materials/c/albedo.png", repeated( 51 ), uf::pack::Format::RAW, uf::pack::Compression::NONE, "dtex" );
+	writer.add( "scenes/d/lightmap.0.png", repeated( 60 ) );
+	writer.add( "scenes/d/lightmap.0.dtex", repeated( 61 ) );
+	writer.add( "sounds/e.ogg", repeated( 70 ) );
+	writer.add( "sounds/e.adp", repeated( 71 ) );
+	writer.add( "sounds/f.ogg", repeated( 72 ) ); // (no adp: kept)
+	EXPECT_TRUE( writer.write( file ) );
+
+	uf::stl::string why;
+	EXPECT_EQ( uf::pack::strip( file, uf::pack::targets::DREAMCAST, &why ), (size_t) 5 );
+	EXPECT_TRUE( why.empty() );
+	uf::pack::Reader reader;
+	EXPECT_TRUE( reader.open( file ) );
+	EXPECT_EQ( reader.header().targets, uf::pack::targets::DREAMCAST );
+	const auto has = [&]( const char* path, const char* variant = "" ) { return reader.find( path, { variant } ) != NULL; };
+	EXPECT_FALSE( has( "models/a/image.0.png" ) ); EXPECT_TRUE( has( "models/a/image.1.png" ) ); EXPECT_TRUE( has( "models/a/images.dtex.bin" ) );
+	EXPECT_FALSE( has( "models/a/meshes.bin" ) ); EXPECT_TRUE( has( "models/a/meshes.bin", "min" ) );
+	EXPECT_TRUE( has( "models/b/meshes.bin" ) ); EXPECT_TRUE( has( "models/b/meshes.bin", "min" ) );
+	EXPECT_FALSE( has( "materials/c/albedo.png" ) ); EXPECT_TRUE( has( "materials/c/albedo.png", "dtex" ) );
+	EXPECT_FALSE( has( "scenes/d/lightmap.0.png" ) ); EXPECT_TRUE( has( "scenes/d/lightmap.0.dtex" ) );
+	EXPECT_FALSE( has( "sounds/e.ogg" ) ); EXPECT_TRUE( has( "sounds/e.adp" ) ); EXPECT_TRUE( has( "sounds/f.ogg" ) );
+	uf::stl::vector<uint8_t> out;
+	const auto* kept = reader.find( "models/a/image.1.png" );
+	EXPECT_TRUE( kept && reader.read( *kept, out ) && out == repeated( 41 ) );
+	EXPECT_EQ( uf::pack::strip( file, uf::pack::targets::DREAMCAST ), (size_t) 0 ); // (nothing more)
+	std::filesystem::remove( uf::vfs::resolveBase( file ).c_str() );
+})
+
 // a scene of one file: laid out as data/ is, mounted over it, read by the names its folder had (a folder's path joined to a name too), its model's export
 // read for its source, and written again in place, what its mounts read then the new one
 TEST(Pack_ASceneOfOneFileIsMountedOverDataAndWrittenAgainInPlace, {

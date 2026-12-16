@@ -1359,6 +1359,7 @@ namespace {
 					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "Variants", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.target", "items": [ "both", "pc", "dreamcast" ], "dock": "fill", "tooltip": "Platform-variants kept" } ] },
 					{ "kind": "button", "name": "export.go", "text": "Export its models", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 4 ], "tooltip": "Each model it loads, as a file of its own" },
 					{ "kind": "button", "name": "export.whole", "text": "Export the scene as one file", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 4 ], "tooltip": "All of it, as scenes/{name}.pack" },
+					{ "kind": "button", "name": "export.prefab", "text": "Export the selection as a prefab", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 4 ], "tooltip": "As entities/prefabs/{name}.pack, its models each a file of its own" },
 					{ "kind": "button", "name": "export.base", "text": "Convert data/ for the Dreamcast", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ], "tooltip": "Its sounds and images as the Dreamcast reads them, for the disc" },
 					{ "kind": "label", "name": "export.result", "dock": "top", "wrap": true }
 				] },
@@ -2005,6 +2006,7 @@ namespace {
 		all.clear();
 		if ( kind == 0 ) {
 			for ( const auto& file : uf::vfs::list( "ent://", ".json", true ) ) if ( !file.starts_with( "gui/" ) && !file.starts_with( "test/" ) ) all.emplace_back( "/" + file );
+			for ( const auto& file : uf::vfs::list( "ent://", ".pack", true ) ) all.emplace_back( "ent://" + file ); // (exported prefabs)
 		} else if ( kind == 1 ) {
 			for ( const auto& file : uf::vfs::list( "mdl://", "", true ) ) {
 				const auto extension = uf::string::lowercase( uf::io::extension( file, -1 ) );
@@ -2155,6 +2157,76 @@ namespace {
 		if ( !failed.empty() ) { out += FMT_FORMAT( "\n{} not:", failed.size() ); for ( const auto& f : failed ) out += "\n  " + f; }
 		return out;
 	}
+	// the selection as a prefab of its own, entities/prefabs/<name>.pack (added as any prefab is: the Assets tab, `editor add`): its definition as it is now
+	// (its file's, or what it was added from, with what was changed of it), not where it is, what it names beside it named from anywhere; and the models it
+	// loads exported as the Export tab does (each a file of its own, beside its source: the prefab names them, it does not hold them)
+	uf::stl::string exportPrefab() {
+		auto* chosen = ::selection();
+		auto& scene = uf::scene::getCurrentScene();
+		if ( !chosen || chosen == &scene || chosen == ::entity || chosen == &scene.getPlayer() ) return "nothing to export: select what is to be a prefab";
+		uf::Object* owner = NULL; int32_t index = -1;
+		if ( ::nodeOf( *chosen, owner, index ) ) return FMT_FORMAT( "{} is not exported: it is a node of its graph", chosen->getName() );
+		ext::json::Value definition;
+		uf::stl::string from;
+		for ( const auto& s : ::structure ) if ( s.added && s.uid == chosen->getUid() ) { definition = s.made.definition; from = s.made.file; }
+		const bool added = !definition.is_null();
+		if ( !added ) {
+			from = chosen->getComponent<uf::ObjectBehavior::Metadata>().system.filename;
+			if ( from.empty() ) return FMT_FORMAT( "{} is not exported: it has no file (made by the game)", chosen->getName() );
+			uf::Serializer file;
+			if ( !file.readFromFile( from ) ) return FMT_FORMAT( "{} is not exported: {} could not be read", chosen->getName(), from );
+			definition = (const ext::json::Value&) file;
+		}
+		if ( auto it = ::edits.find( chosen->getUid() ); it != ::edits.end() && chosen->hasComponent<uf::Serializer>() ) for ( const auto& path : it->second.paths ) {
+			uf::stl::vector<uf::stl::string> full = { "metadata" };
+			full.insert( full.end(), path.begin(), path.end() );
+			ext::json::Value* at = &definition;
+			for ( const auto& key : full ) at = &(*at)[key];
+			*at = ::get( *chosen, full );
+		}
+		if ( definition.is_object() ) definition.erase( "transform" ); // (where it is: where it is added)
+		// (what it names beside its file, named from anywhere)
+		const auto root = from.empty() ? uf::stl::string() : uf::io::directory( from );
+		const auto anywhere = [&]( ext::json::Value& value ) {
+			if ( !value.is_string() ) return;
+			const auto said = value.as<uf::stl::string>();
+			if ( said.starts_with( "./" ) || said.starts_with( "../" ) ) value = uf::io::locate( said, root );
+		};
+		for ( const char* key : { "import", "include" } ) if ( definition.contains( key ) ) anywhere( definition[key] );
+		for ( const char* key : { "imports", "includes", "assets" } ) if ( definition.contains( key ) && definition[key].is_array() ) ext::json::forEach( definition[key], [&]( ext::json::Value& item ) {
+			if ( ext::json::isObject( item ) && item.contains( "filename" ) ) anywhere( item["filename"] ); else anywhere( item );
+		});
+		// its models, each a file of its own
+		const auto settings = ::exportSettings();
+		ext::json::Value exporter;
+		for ( const char* key : { "pack", "materials", "materials root" } ) exporter[key] = settings[key];
+		const ext::json::Value& metadata = chosen->getComponent<uf::Serializer>();
+		const ext::json::Value graph = metadata.contains( "graph" ) ? metadata["graph"] : ext::json::object();
+		uf::stl::vector<uf::stl::string> models;
+		if ( chosen->hasComponent<pod::Graph>() ) for ( const auto& source : uf::graph::sourcesOf( *chosen ) ) {
+			const auto& at = chosen->getComponent<uf::ObjectBehavior::Metadata>().system.root;
+			const auto to = uf::graph::exportFrom( source, graph, exporter, at.empty() ? root : at );
+			models.emplace_back( to.empty() ? FMT_FORMAT( "{} (not exported)", source ) : to );
+		}
+		// the prefab: one file, what loading it loads its root
+		auto stem = ::stemOf( from.empty() ? chosen->getName() : from );
+		const auto name = definition.contains( "name" ) && definition["name"].is_string() ? definition["name"].as<uf::stl::string>() : chosen->getName();
+		if ( !name.empty() ) { stem = name; for ( auto& c : stem ) c = std::isalnum( (unsigned char) c ) || c == '-' ? (char) std::tolower( (unsigned char) c ) : '_'; }
+		uf::pack::Writer writer;
+		const uf::stl::string text = ext::json::encode( definition, ext::json::EncodingSettings{ .pretty = true } );
+		writer.add( stem + ".json", text.data(), text.size(), uf::pack::Format::JSON, uf::pack::Compression::NONE, "", uf::pack::flags::PREFAB );
+		uf::Serializer manifest;
+		manifest["root"] = stem + ".json";
+		manifest["kind"] = "prefab";
+		const uf::stl::string said = manifest.serialize();
+		writer.add( "pack.json", said.data(), said.size(), uf::pack::Format::JSON );
+		const auto file = "ent://prefabs/" + stem + ".pack";
+		uf::io::mkdir( "ent://prefabs" );
+		if ( !writer.write( file ) ) return FMT_FORMAT( "{} could not be written", file );
+		uf::stl::string out = FMT_FORMAT( "{} exported as {} (add it from the Assets tab, or `editor add {}`)", chosen->getName(), file, file );
+		for ( const auto& m : models ) out += "\n  " + m;
+		return out;
+	}
 	// the whole loaded scene as one file, scenes/<name>.pack, laid out as data/ is (the scene `<name>.pack` loads it): the files of its folder as they are
 	// now, with what was changed of them (what Save would write); every model it loads as its export, a folder beside its source (one in an archive's
 	// beside the file that loads it), made from its source, or as it is read now where its source is not read; written over the file it came from
@@ -2297,9 +2369,10 @@ namespace {
 		if ( auto* p = ::widget( "export.go" ) ) p->enabled = !::exportPending;
 		if ( auto* p = ::widget( "export.whole" ) ) p->enabled = !::exportPending;
 		if ( auto* p = ::widget( "export.base" ) ) p->enabled = !::exportPending;
+		if ( auto* p = ::widget( "export.prefab" ) ) p->enabled = !::exportPending && ::selection();
 		// (the export is done a frame after it is asked for: what it says it is doing is drawn first)
 		if ( ::exportPending ) {
-			if ( ::exportResult == "exporting..." ) { ::exportResult = ::exportPending == 3 ? ::convertBase() : ::exportPending == 2 ? ::exportWhole() : ::exportScene(); ::exportPending = 0; }
+			if ( ::exportResult == "exporting..." ) { ::exportResult = ::exportPending == 4 ? ::exportPrefab() : ::exportPending == 3 ? ::convertBase() : ::exportPending == 2 ? ::exportWhole() : ::exportScene(); ::exportPending = 0; }
 			else ::exportResult = "exporting...";
 		}
 	}
@@ -2344,6 +2417,7 @@ namespace {
 		on( "export.go", []{ ::exportPending = 1; } );
 		on( "export.whole", []{ ::exportPending = 2; } );
 		on( "export.base", []{ ::exportPending = 3; } );
+		on( "export.prefab", []{ ::exportPending = 4; } );
 		if ( auto* p = ::widget( "stream.world" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { const int i = e.value.as<int>( 0 ); if ( 0 <= i && i < 3 ) ::setStream( "stream", ::streamValue( ::STREAM_WORLD[i] ) ); } );
 		if ( auto* p = ::widget( "stream.policy" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { const int i = e.value.as<int>( 0 ); if ( 0 <= i && i < 5 ) { ext::json::Value v; v = uf::stl::string( ::STREAM_POLICIES[i] ); ::setStream( "policy", v ); } } );
 		if ( auto* p = ::widget( "stream.load" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { ::setStream( "load", e.value ); } );
@@ -2435,7 +2509,7 @@ void uf::editor::initialize() {
 	::lookOf( uf::config["engine"]["editor"]["selection"].as<uf::stl::string>( ::nameOf( ::look ) ) );
 	// a scene loaded while it is paused would not be: what it loads runs on the clock it pauses (its assets are hooks queued in time)
 	uf::hooks.addHook( "game:Scene.Load", []( ext::json::Value& ){ if ( uf::editor::editing() ) { uf::physics::time::paused = false; uf::physics::time::steps = 0; } } );
-	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | export base (data/'s sounds and images as the Dreamcast reads them, into cache://) | bake (the Bake tab's model's lightmaps, and the probes of the light about places from them) | probes (those probes from the lightmaps as they are) | grid <x> <y> <z> (the cells the Bake tab's model is cut into as it is read: each a lightmap) | stream world auto|on|off, policy <name>, load <metres>, despawn on|off (the Stream tab: what of the world is kept) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | export base (data/'s sounds and images as the Dreamcast reads them, into cache://) | export prefab (the selection, as entities/prefabs/<name>.pack) | bake (the Bake tab's model's lightmaps, and the probes of the light about places from them) | probes (those probes from the lightmaps as they are) | grid <x> <y> <z> (the cells the Bake tab's model is cut into as it is read: each a lightmap) | stream world auto|on|off, policy <name>, load <metres>, despawn on|off (the Stream tab: what of the world is kept) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const uf::stl::string verb = arguments.empty() ? "" : arguments[0];
 		if ( verb == "on" || verb == "off" || verb == "toggle" ) uf::editor::open( verb == "toggle" ? !uf::editor::editing() : verb == "on" );
 		else if ( !verb.empty() && !uf::editor::editing() ) return "error: not editing (editor on)";
@@ -2502,7 +2576,7 @@ void uf::editor::initialize() {
 			const auto grid = ::gridOf( *owner );
 			return FMT_FORMAT( "{}: a grid of {} x {} x {}, read when the scene is loaded again", owner->getName(), grid.x, grid.y, grid.z );
 		}
-		else if ( verb == "export" ) return ( ::exportResult = arguments.size() > 1 && arguments[1] == "scene" ? ::exportWhole() : arguments.size() > 1 && arguments[1] == "base" ? ::convertBase() : ::exportScene() );
+		else if ( verb == "export" ) return ( ::exportResult = arguments.size() > 1 && arguments[1] == "scene" ? ::exportWhole() : arguments.size() > 1 && arguments[1] == "base" ? ::convertBase() : arguments.size() > 1 && arguments[1] == "prefab" ? ::exportPrefab() : ::exportScene() );
 		else if ( verb == "add" && arguments.size() >= 2 ) {
 			// one of engine.editor.add's by its name, or a file
 			const auto list = uf::config["engine"]["editor"]["add"];
