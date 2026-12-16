@@ -190,6 +190,7 @@ namespace {
 		uf::settings::declare( { "engine.scenes.gi.static", "light that bounces (global illumination)", Apply::RENDERER, json( "[true,false]" ), "vulkan" } );
 		uf::settings::declare( { "engine.scenes.gi.cascades", "the bounced light's detail about the eye (radiance cascades)", Apply::RENDERER, json( "[true,false]" ), "vulkan" } );
 		uf::settings::declare( { "engine.scenes.gi.screen", "the bounced light made for one pixel in this many across (1: each)", Apply::RENDERER, json( "[1,2,4]" ), "vulkan" } );
+		uf::settings::declare( { "engine.scenes.rt.paths", "where rays are traced: the places a path of the bounced light goes (0: none, the grid's light)", Apply::LIVE, json( "[0,1,2,3,4]" ), "vulkan" } );
 
 		// a backend's own: read at its start (a change makes it again)
 		for ( auto& backend : uf::renderer::backends() ) {
@@ -199,6 +200,7 @@ namespace {
 			uf::settings::declare( { block + "pipelines.vsync", "frames wait for the display", Apply::RENDERER, json( "[true,false]" ), backend } );
 			uf::settings::declare( { block + "pipelines.bloom", "bright light bleeds", Apply::RENDERER, json( "[true,false]" ), backend } );
 			uf::settings::declare( { block + "pipelines.dof", "what is out of focus is blurred (depth of field)", Apply::RENDERER, json( "[true,false]" ), backend } );
+			uf::settings::declare( { block + "pipelines.rt", "rays traced from what is drawn: the lights' shadows, and the bounced light by paths (a device that traces rays)", Apply::RENDERER, json( "[true,false]" ), backend } );
 			uf::settings::declare( { block + "validation.enabled", "the validation layer", Apply::RENDERER, json( "[true,false]" ), backend } );
 			uf::settings::declare( { block + "timeout", "seconds a wait for the GPU takes before it counts as a lost device (0: forever)", Apply::RENDERER, json( "{\"min\":0}" ), backend } );
 		}

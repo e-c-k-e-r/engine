@@ -421,6 +421,11 @@ void ext::vulkan::initialize( bool soft ) {
 		device.initialize();
 		swapchain.initialize( device );
 	}
+	// (its shading traces rays where the device does: elsewhere as it would without)
+	if ( ext::vulkan::settings::pipelines::rt && !ext::vulkan::canTrace() ) {
+		UF_MSG_WARNING( "Vulkan: rt is on, but the device does not trace rays (ray queries, acceleration structures): drawn without" );
+		ext::vulkan::settings::pipelines::rt = false;
+	}
 
 	if ( ext::vulkan::settings::invariant::deviceAddressing ) {
 		ext::vulkan::scratchBuffer.alignment = ext::vulkan::settings::scratchBufferAlignment;
@@ -1329,9 +1334,6 @@ namespace {
 		ext::vulkan::settings::pipelines::fsr = configRenderPipelinesJson["fsr"].as( ext::vulkan::settings::pipelines::fsr );
 	#endif
 	
-		if ( ext::vulkan::settings::pipelines::rt ) {
-			uf::config["engine"]["scenes"]["lights"]["shadows"]["enabled"] = false;
-		}
 	#define JSON_TO_FORMAT( key ) if ( configRenderJson["formats"][#key].is<uf::stl::string>() ) {\
 			uf::stl::string format = configRenderJson["formats"][#key].as<uf::stl::string>();\
 			format = uf::string::replace( uf::string::uppercase(format), " ", "_" );\
@@ -1383,6 +1385,7 @@ namespace {
 		.screenshot = captureFrame,
 		.describe = ext::vulkan::describe,
 		.lost = []{ return ext::vulkan::states::lost.load(); },
+		.traces = []{ return ext::vulkan::settings::pipelines::rt; },
 		.lose = []{ ext::vulkan::deviceLost( VK_ERROR_DEVICE_LOST ); },
 		.caps = {
 			.overlayShapes = true,

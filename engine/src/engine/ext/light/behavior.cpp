@@ -137,13 +137,14 @@ bool ext::LightBehavior::scheduled( uf::Entity& self ) {
 	return due;
 }
 namespace {
-	// its shadow map (the backend's, see uf::renderer::Shadow), when it casts shadows and the renderer draws them: decided at its start and again with another renderer (a swap)
+	// its shadow map (the backend's, see uf::renderer::Shadow), when it casts shadows and the renderer draws them (not where its shading traces rays: those are its
+	// shadows): decided at its start and again with another renderer (a swap, a restart with another setting)
 	void shadowMap( uf::Object& self ) {
 		auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
 		auto& metadataJson = this->getComponent<uf::Serializer>();
 		auto& transform = this->getComponent<pod::Transform<>>();
 		auto& camera = this->getComponent<uf::Camera>();
-		if ( !metadataJson["light"]["shadows"].as<bool>() || !uf::renderer::caps().shadows ) {
+		if ( !metadataJson["light"]["shadows"].as<bool>() || !uf::renderer::caps().shadows || uf::renderer::traces() ) {
 			metadata.map.enabled = false;
 			::roundRobin.lights.erase( std::remove( ::roundRobin.lights.begin(), ::roundRobin.lights.end(), this ), ::roundRobin.lights.end() );
 			::roundRobin.current = 0;

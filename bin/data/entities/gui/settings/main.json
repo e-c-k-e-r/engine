@@ -21,6 +21,8 @@
 				{ "name": "engine.scenes.gi.static", "label": "Global Illumination" },
 				{ "name": "engine.scenes.gi.cascades", "label": "Illumination Detail" },
 				{ "name": "engine.scenes.gi.screen", "label": "Illumination Resolution", "choices": [ { "text": "Full", "value": 1 }, { "text": "Half", "value": 2 }, { "text": "Quarter", "value": 4 } ] },
+				{ "name": "engine.ext.vulkan.pipelines.rt", "label": "Ray Tracing" },
+				{ "name": "engine.scenes.rt.paths", "label": "Path Traced Bounces", "choices": [ { "text": "Off", "value": 0 }, 1, 2, 3, 4 ] },
 				{ "name": "engine.ext.vulkan.framebuffer.msaa", "label": "Antialiasing", "choices": [ { "text": "Off", "value": 1 }, { "text": "2x MSAA", "value": 2 }, { "text": "4x MSAA", "value": 4 }, { "text": "8x MSAA", "value": 8 } ] },
 				{ "name": "engine.ext.vulkan.pipelines.bloom", "label": "Bloom" },
 				{ "name": "engine.ext.vulkan.pipelines.dof", "label": "Depth of Field" }
