@@ -625,6 +625,7 @@ namespace impl {
 	bool readPhy( pod::Graph& graph, const uf::stl::string& filename, float scale ) {
 		uf::stl::string phyPath = filename.substr( 0, filename.find_last_of('.') ) + ".phy";
 		uf::stl::vector<uint8_t> buffer;
+		if ( !uf::io::exists( phyPath ) ) return false; // (a model with no physics: a prop that is only seen)
 		if ( !uf::io::readAsBuffer( buffer, phyPath ) || buffer.size() < 16 ) return false;
 
 		int32_t headerSize = *(const int32_t*)( buffer.data() + 0 );
