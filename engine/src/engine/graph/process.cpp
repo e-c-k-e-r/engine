@@ -274,11 +274,9 @@ void uf::graph::process( pod::Graph& graph ) {
 		
 		if ( graphMetadataJson["lights"]["lightmap"].as<bool>() ) {
 			for ( auto& pair : filenames ) {
-				auto i = pair.first;
 				auto f = uf::io::resolveURI( pair.second, uf::io::directory( graph.name ) );
 				if ( !uf::io::exists( f ) ) {
-					graphMetadataJson["lights"]["lightmap"] = false;
-					UF_MSG_ERROR( "lightmap does not exist: {} {}, disabling lightmaps", i, f )
+					graphMetadataJson["lights"]["lightmap"] = false; // (not baked: none is used)
 					break;
 				}
 			}
