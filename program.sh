@@ -23,4 +23,7 @@ echo PATH: ${PATH}
 [ -f "${NAME}.exe" ] && NAME="${NAME}.exe"
 echo Executing ${NAME} $@
 ${NAME} $@
-tskill program
+status=$?
+# (Windows: what is left of it; its own status either way)
+command -v tskill > /dev/null && tskill program
+exit ${status}

@@ -100,11 +100,10 @@ cdi: dc-stage
 gdi: dc-stage
 	$(KOS_BASE)/utils/gd-rom/bin/gd-rom --elf $(TARGET) --output ./bin/dreamcast/$(TARGET_NAME).gdi $(ISO_IGNORE) -g "$(TARGET_NAME)" $(DC_STAGE)/
 
-# a release's disc: the stage without what the Dreamcast never reads (the PC's of what it has its own of: `pack strip`), by the PC's build (done when
-# it says what it left out: program.sh's own exit status is its last line's)
+# a release's disc: the stage without what the Dreamcast never reads (the PC's of what it has its own of: `pack strip`), by the PC's build
 .PHONY: dc-strip
 dc-strip: dc-stage
-	printf 'pack strip ./dreamcast/stage dreamcast\nquit\n' | ./program.sh --headless 2>&1 | grep "Console: .* left out"
+	printf 'pack strip ./dreamcast/stage dreamcast\nquit\n' | ./program.sh --headless
 
 gdi-release: dc-strip
 	$(KOS_BASE)/utils/gd-rom/bin/gd-rom --elf $(TARGET) --output ./bin/dreamcast/$(TARGET_NAME).gdi $(ISO_IGNORE) -g "$(TARGET_NAME)" $(DC_STAGE)/
