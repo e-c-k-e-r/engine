@@ -523,7 +523,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 			// to-do: properly flag this
 			if ( true ) {
 				uf::Mesh minMesh = mesh.copy();
-				minMesh.prune( { "position", "uv", "st", "joints", "weights" } ); // (a skin's too: what draws it is made of them)
+				minMesh.prune( { "position", "uv", "st", "color", "joints", "weights" } ); // (what draws it: its vertices' colours, a skin's joints too)
 				minMesh.convert<float, uint16_t>();
 				minMesh.interleave();
 
