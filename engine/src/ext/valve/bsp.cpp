@@ -1188,6 +1188,97 @@ namespace impl {
 		return (uint32_t) graph.materials.size() - 1;
 	}
 
+	// the world cut where the map is: each face goes to the cluster of a leaf that holds it (vvis' groups of leaves, what the PVS is of), and clusters
+	// that touch are put together into chunks of about `triangles` and no wider than `metres` (`valve.chunks`), never across an area (what the
+	// mapper's func_areaportals part: rooms, doors, windows). A face in no cluster goes to the chunk nearest it; empty when the map has no PVS
+	struct Chunks {
+		uf::stl::unordered_map<uint32_t, uint32_t> ofFace; // a face's chunk
+		uf::stl::vector<uf::stl::vector<int32_t>> clusters; // a chunk's
+	};
+	Chunks chunksOf( pod::Graph& graph, const impl::BspContext& context, const uf::stl::vector<impl::Meshlet>& mlets ) {
+		Chunks chunks;
+		if ( context.visibility.size() < 8 || context.leafs.empty() ) return chunks;
+		const int32_t clusters = *(const int32_t*) context.visibility.data();
+		if ( clusters <= 0 ) return chunks;
+		const size_t triangles = graph.metadata["valve"]["chunks"]["triangles"].as<size_t>( 4096 );
+		const float metres = graph.metadata["valve"]["chunks"]["metres"].as<float>( 32.0f );
+
+		struct Cluster { int32_t area = -1; pod::Vector3f lo = {}, hi = {}; bool any = false; size_t triangles = 0; int32_t chunk = -1; };
+		uf::stl::vector<Cluster> all( clusters );
+		uf::stl::unordered_map<uint32_t, int32_t> clusterOf; // a face's
+		for ( const auto& leaf : context.leafs ) {
+			if ( leaf.cluster < 0 || leaf.cluster >= clusters ) continue;
+			auto& cluster = all[leaf.cluster];
+			const pod::Vector3f lo = { (float) leaf.mins[0], (float) leaf.mins[1], (float) leaf.mins[2] }, hi = { (float) leaf.maxs[0], (float) leaf.maxs[1], (float) leaf.maxs[2] };
+			cluster.lo = cluster.any ? uf::vector::min( cluster.lo, lo ) : lo;
+			cluster.hi = cluster.any ? uf::vector::max( cluster.hi, hi ) : hi;
+			if ( cluster.area < 0 ) cluster.area = leaf.area_flags & 0x01FF;
+			cluster.any = true;
+			for ( uint32_t i = 0; i < leaf.numleaffaces && leaf.firstleafface + i < context.leaffaces.size(); ++i ) clusterOf.emplace( context.leaffaces[leaf.firstleafface + i], leaf.cluster );
+		}
+		for ( const auto& mlet : mlets ) {
+			auto found = clusterOf.find( (uint32_t) mlet.primitive.instance.lightmapID );
+			if ( found != clusterOf.end() ) all[found->second].triangles += mlet.indices.size() / 3;
+		}
+		// (boxes in the map's units: touching is within one)
+		const auto touch = []( const Cluster& a, const Cluster& b ) {
+			return a.lo.x <= b.hi.x + 1 && b.lo.x <= a.hi.x + 1 && a.lo.y <= b.hi.y + 1 && b.lo.y <= a.hi.y + 1 && a.lo.z <= b.hi.z + 1 && b.lo.z <= a.hi.z + 1;
+		};
+		const float units = metres / impl::sourceToMeters;
+		uf::stl::vector<int32_t> order;
+		for ( int32_t c = 0; c < clusters; ++c ) if ( all[c].any ) order.push_back( c );
+		std::sort( order.begin(), order.end(), [&]( int32_t a, int32_t b ) {
+			if ( all[a].area != all[b].area ) return all[a].area < all[b].area;
+			if ( all[a].lo.x != all[b].lo.x ) return all[a].lo.x < all[b].lo.x;
+			return all[a].lo.y < all[b].lo.y;
+		});
+		for ( int32_t seed : order ) {
+			if ( all[seed].chunk >= 0 ) continue;
+			const int32_t chunk = (int32_t) chunks.clusters.size();
+			auto& members = chunks.clusters.emplace_back();
+			pod::Vector3f lo = all[seed].lo, hi = all[seed].hi;
+			size_t count = all[seed].triangles;
+			all[seed].chunk = chunk; members.push_back( seed );
+			// (grown from the seed by what touches what is in it)
+			for ( size_t next = 0; next < members.size(); ++next ) {
+				const auto& from = all[members[next]];
+				for ( int32_t c : order ) {
+					auto& other = all[c];
+					if ( other.chunk >= 0 || other.area != all[seed].area || !touch( from, other ) ) continue;
+					const pod::Vector3f wider = uf::vector::max( hi, other.hi ) - uf::vector::min( lo, other.lo );
+					if ( count + other.triangles > triangles && count > 0 ) continue;
+					if ( std::max( wider.x, wider.y ) > units ) continue;
+					other.chunk = chunk; members.push_back( c );
+					lo = uf::vector::min( lo, other.lo ); hi = uf::vector::max( hi, other.hi ); count += other.triangles;
+				}
+			}
+		}
+		// each face's chunk; one in no cluster the chunk whose clusters' middle is nearest it
+		uf::stl::vector<pod::Vector3f> middles( chunks.clusters.size() );
+		for ( size_t chunk = 0; chunk < chunks.clusters.size(); ++chunk ) {
+			pod::Vector3f sum = {};
+			for ( int32_t c : chunks.clusters[chunk] ) sum += ( all[c].lo + all[c].hi ) * 0.5f;
+			middles[chunk] = impl::convertPos( sum / (float) chunks.clusters[chunk].size() );
+		}
+		size_t strays = 0;
+		for ( const auto& mlet : mlets ) {
+			const uint32_t face = (uint32_t) mlet.primitive.instance.lightmapID;
+			if ( chunks.ofFace.count( face ) ) continue;
+			auto found = clusterOf.find( face );
+			if ( found != clusterOf.end() && all[found->second].chunk >= 0 ) { chunks.ofFace[face] = (uint32_t) all[found->second].chunk; continue; }
+			const pod::Vector3f at = mlet.primitive.instance.bounds.center;
+			uint32_t nearest = 0; float best = std::numeric_limits<float>::max();
+			for ( size_t chunk = 0; chunk < middles.size(); ++chunk ) {
+				const float away = uf::vector::distanceSquared( middles[chunk], at );
+				if ( away < best ) { best = away; nearest = (uint32_t) chunk; }
+			}
+			chunks.ofFace[face] = nearest;
+			++strays;
+		}
+		UF_MSG_INFO( "World: {} chunks of {} clusters (about {} triangles, {} m at most, an area each), {} faces in no cluster", chunks.clusters.size(), order.size(), triangles, metres, strays );
+		return chunks;
+	}
+
 	void compileWorldModel( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, const impl::Lightmaps& faceLightmaps, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>& primitives ) {
 		uf::meshgrid::Grid grid;
 		grid.divisions = {8, 1, 8};
@@ -1203,7 +1294,18 @@ namespace impl {
 			uf::mesh::tangents( mlet.vertices, mlet.indices );
 		}
 
-		auto partitioned = uf::meshgrid::partition( grid, mlets, EPS, true, true );
+		// by the map's own cut (chunks of clusters), else a grid of it (a map with no PVS)
+		const auto chunks = impl::chunksOf( graph, context, mlets );
+		uf::stl::vector<impl::Meshlet> partitioned;
+		if ( !chunks.clusters.empty() ) {
+			for ( auto& mlet : mlets ) {
+				auto found = chunks.ofFace.find( (uint32_t) mlet.primitive.instance.lightmapID );
+				mlet.primitive.instance.auxID = found != chunks.ofFace.end() ? found->second : 0;
+				partitioned.emplace_back( std::move( mlet ) );
+			}
+			auto& said = graph.metadata["chunks"];
+			for ( size_t chunk = 0; chunk < chunks.clusters.size(); ++chunk ) for ( int32_t cluster : chunks.clusters[chunk] ) said[chunk]["clusters"].emplace_back( cluster );
+		} else partitioned = uf::meshgrid::partition( grid, mlets, EPS, true, true );
 
 		uf::stl::unordered_map<size_t, uf::stl::vector<impl::Meshlet>> nodeGroups;
 		for ( auto& slice : partitioned ) {

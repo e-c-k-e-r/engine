@@ -1082,6 +1082,18 @@ namespace {
 		return true;
 	}
 
+	// a value as a file says it: what an object's keys say, not the nulls reading a key that is not there leaves in it (what a behavior reads of its settings)
+	ext::json::Value said( const ext::json::Value& value ) {
+		if ( !ext::json::isObject( value ) ) return value;
+		ext::json::Value out = ext::json::object();
+		ext::json::forEach( value, [&]( const uf::stl::string& key, const ext::json::Value& v ) {
+			if ( ext::json::isNull( v ) ) return;
+			auto inner = ::said( v );
+			if ( ( ext::json::isNull( inner ) || ( ext::json::isObject( inner ) && inner.empty() ) ) && !( ext::json::isObject( v ) && v.empty() ) ) return; // (one made of nulls only)
+			out[key] = inner;
+		});
+		return out;
+	}
 	// where an entity's changes are written: its own file, or the file of the graph it is a node of (`metadata.graph.tags`, by its name), or nowhere
 	struct Target {
 		uf::stl::string file;
@@ -1261,10 +1273,10 @@ namespace {
 					// `metadata`, which is put over what the node's entity is made with
 					const bool understood = !path.empty() && ( path[0] == "physics" || path[0] == "light" );
 					uf::stl::vector<uf::stl::string> into = understood ? path : full;
-					put( into, ::get( *entity, full ) );
+					put( into, ::said( ::get( *entity, full ) ) );
 					continue;
 				}
-				put( full, ::get( *entity, full ) );
+				put( full, ::said( ::get( *entity, full ) ) );
 			}
 			if ( !ok ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} is not what was expected", entity->getName(), target.file ) ); texts.erase( target.file ); continue; }
 			saved.emplace_back( uid );
@@ -1334,6 +1346,7 @@ namespace {
 					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Resolution", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.resolution", "integer": true, "speed": 4, "min": 64, "max": 8192, "dock": "fill", "tooltip": "Lightmap size" } ] },
 					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Frames", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.frames", "integer": true, "speed": 1, "min": 1, "max": 4096, "dock": "fill", "tooltip": "Baking iterations" } ] },
 					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "Lights", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.lights", "integer": true, "speed": 1, "min": 1, "max": 8192, "dock": "fill", "tooltip": "Maximum light / shadow count" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Grid (cells)", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.grid.x", "integer": true, "speed": 1, "min": 1, "max": 64, "dock": "left", "width": "18%", "tooltip": "Cells along x: each a lightmap of its own" }, { "kind": "number", "name": "bake.grid.y", "integer": true, "speed": 1, "min": 1, "max": 64, "dock": "left", "width": "18%", "tooltip": "Cells along y" }, { "kind": "number", "name": "bake.grid.z", "integer": true, "speed": 1, "min": 1, "max": 64, "dock": "fill", "tooltip": "Cells along z" } ] },
 					{ "kind": "label", "name": "bake.target", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 6 ] },
 					{ "kind": "button", "name": "bake.go", "text": "Bake", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ] },
 					{ "kind": "label", "name": "bake.result", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 6 ] },
@@ -1348,6 +1361,13 @@ namespace {
 					{ "kind": "button", "name": "export.whole", "text": "Export the scene as one file", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 4 ], "tooltip": "All of it, as scenes/{name}.pack" },
 					{ "kind": "button", "name": "export.base", "text": "Convert data/ for the Dreamcast", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ], "tooltip": "Its sounds and images as the Dreamcast reads them, for the disc" },
 					{ "kind": "label", "name": "export.result", "dock": "top", "wrap": true }
+				] },
+				{ "name": "streamPage", "title": "Stream", "padding": [ 0, 6, 0, 0 ], "scroll": true, "children": [
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "World", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "stream.world", "items": [ "auto", "on", "off" ], "dock": "fill", "tooltip": "Kept by its regions where the renderer streams (auto: the Dreamcast, GL), always, or never" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Policy", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "stream.policy", "items": [ "auto", "distance", "path", "view", "pvs" ], "dock": "fill", "tooltip": "What is kept about the viewer (auto: what each region sees, else portals, else distance)" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Reach", "dock": "left", "width": "45%" }, { "kind": "number", "name": "stream.load", "speed": 1, "min": -1, "max": 1000, "dock": "fill", "tooltip": "How far it is kept, metres or portals (-1: the policy's own)" } ] },
+					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "Entities", "dock": "left", "width": "45%" }, { "kind": "checkbox", "name": "stream.despawn", "dock": "left", "tooltip": "Far ones taken out, and made again as they come near" } ] },
+					{ "kind": "label", "name": "stream.status", "dock": "top", "wrap": true }
 				] },
 				{ "name": "assetsPage", "title": "Assets", "padding": [ 0, 6, 0, 0 ], "children": [
 					{ "kind": "dropdown", "name": "assets.kind", "items": [ "Prefabs", "Models", "Mounted" ], "dock": "top", "margin": [ 0, 0, 0, 6 ], "tooltip": "Mount locations" },
@@ -1907,12 +1927,37 @@ namespace {
 		::baking.reload = false;
 		return FMT_FORMAT( "baking {} lightmaps of {} into {}...", layers, owner->getName(), uf::io::directory( graph.name ) );
 	}
+	// the grid a model is cut into as it is read (`graph.grid.size`: cells along x, y and z, each a lightmap and a draw of its own; its importer's, glTF and
+	// shapes: Source and Dark maps are cut where the map is), [1, 1, 1] when it says none; it is read again for it to take (Reload Scene)
+	pod::Vector3ui gridOf( uf::Object& owner ) {
+		const ext::json::Value& metadata = owner.getComponent<uf::Serializer>();
+		pod::Vector3ui size = { 1, 1, 1 };
+		if ( !metadata.contains( "graph" ) || !metadata["graph"].contains( "grid" ) || !metadata["graph"]["grid"].contains( "size" ) ) return size;
+		const auto& said = metadata["graph"]["grid"]["size"];
+		if ( said.is<size_t>() ) { const uint32_t d = said.as<uint32_t>( 1 ); return { d, d, d }; }
+		return uf::vector::max( uf::vector::decode( said, size ), pod::Vector3ui{ 1, 1, 1 } );
+	}
+	bool gridChanged = false;
+	void setGrid( size_t axis, uint32_t cells ) {
+		auto* owner = ::bakeTarget();
+		if ( !owner ) return;
+		auto size = ::gridOf( *owner );
+		size[axis] = std::max<uint32_t>( 1, cells );
+		ext::json::Value grid;
+		grid["size"] = uf::vector::encode( size );
+		::gridChanged = ::set( *owner, { "metadata", "graph", "grid" }, grid ) || ::gridChanged;
+	}
 	void syncBake() {
 		const auto settings = ::bakeSettings();
 		const auto show = []( const char* name, const ext::json::Value& value ) { if ( auto* p = ::widget<uf::gui::Number>( name ) ) if ( !p->held && !p->typing() ) p->set( "value", value ); };
 		show( "bake.resolution", settings["resolution"] );
 		show( "bake.frames", settings["frames"] );
 		show( "bake.lights", settings["lights"] );
+		if ( auto* owner = ::bakeTarget() ) {
+			const auto grid = ::gridOf( *owner );
+			ext::json::Value v;
+			v = grid.x; show( "bake.grid.x", v ); v = grid.y; show( "bake.grid.y", v ); v = grid.z; show( "bake.grid.z", v );
+		}
 		if ( ::baking.baker ) {
 			// (the files' times as they are: uf::io::mtime remembers the last it was asked)
 			bool written = true;
@@ -1928,11 +1973,11 @@ namespace {
 		const bool busy = ::baking.baker != 0;
 		if ( auto* p = ::widget<uf::gui::Label>( "bake.target" ) ) {
 			auto* owner = ::bakeTarget();
-			p->text = owner ? FMT_FORMAT( "Bakes {} ({})", owner->getName(), owner->getComponent<pod::Graph>().name ) : uf::stl::string( "Nothing in the scene to bake" );
+			p->text = owner ? FMT_FORMAT( "Bakes {} ({}){}", owner->getName(), owner->getComponent<pod::Graph>().name, ::gridChanged ? ": its grid is read when the scene is loaded again" : "" ) : uf::stl::string( "Nothing in the scene to bake" );
 		}
 		if ( auto* p = ::widget<uf::gui::Label>( "bake.result" ) ) p->text = ::baking.result;
 		if ( auto* p = ::widget( "bake.go" ) ) p->enabled = !busy;
-		if ( auto* p = ::widget( "bake.reload" ) ) p->visible = ::baking.reload;
+		if ( auto* p = ::widget( "bake.reload" ) ) p->visible = ::baking.reload || ::gridChanged;
 	}
 
 	// the Assets tab: what is mounted (data/, addons, packs) to add at the pivot as the bar's Add does: prefabs (entities/, imported), models (models/: glTF,
@@ -2006,6 +2051,46 @@ namespace {
 	// the Export tab: the scene's exporter settings (its metadata's `exporter`, saved into its file as any change is), every model it loads exported with them
 	const char* EXPORT_MATERIALS[] = { "inside", "apart" };
 	const char* EXPORT_TARGETS[] = { "both", "pc", "dreamcast" };
+
+	// the Stream tab: what of the scene's world is kept (its metadata's `regions`, saved into its file as any change is: ext::WorldRegionBehavior, which every
+	// scene has), and what is kept now
+	const char* STREAM_WORLD[] = { "auto", "on", "off" };
+	const char* STREAM_POLICIES[] = { "auto", "distance", "path", "view", "pvs" };
+	ext::json::Value streamSettings() {
+		ext::json::Value settings = ::parsed( R"({ "stream": "auto", "policy": "auto", "load": -1, "despawn": false })" );
+		auto& scene = uf::scene::getCurrentScene();
+		if ( !scene.hasComponent<uf::Serializer>() ) return settings;
+		const ext::json::Value& metadata = scene.getComponent<uf::Serializer>();
+		if ( metadata.contains( "regions" ) && ext::json::isObject( metadata["regions"] ) ) ext::json::forEach( metadata["regions"], [&]( const uf::stl::string& key, const ext::json::Value& value ) { if ( !ext::json::isNull( value ) ) settings[key] = value; } );
+		return settings;
+	}
+	void setStream( const uf::stl::string& key, const ext::json::Value& value ) {
+		auto settings = ::streamSettings();
+		settings[key] = value;
+		::set( uf::scene::getCurrentScene(), { "metadata", "regions" }, settings );
+	}
+	// (`stream` as the scene says it: "auto", or on and off)
+	ext::json::Value streamValue( const uf::stl::string& said ) { ext::json::Value v; if ( said == "auto" ) v = "auto"; else v = said == "on"; return v; }
+	struct { double at = 0; uf::stl::string text; } streamStatus;
+	void syncStream() {
+		const auto settings = ::streamSettings();
+		const auto indexOf = []( const char* const* items, size_t count, const uf::stl::string& value ) { for ( size_t i = 0; i < count; ++i ) if ( value == items[i] ) return (int) i; return 0; };
+		const auto& stream = settings["stream"];
+		const uf::stl::string world = stream.is<uf::stl::string>() ? stream.as<uf::stl::string>( "auto" ) : stream.as<bool>( false ) ? "on" : "off";
+		if ( auto* p = ::widget<uf::gui::Dropdown>( "stream.world" ) ) if ( !p->popup ) p->choose( indexOf( ::STREAM_WORLD, 3, world ), false );
+		if ( auto* p = ::widget<uf::gui::Dropdown>( "stream.policy" ) ) if ( !p->popup ) p->choose( indexOf( ::STREAM_POLICIES, 5, settings["policy"].as<uf::stl::string>( "auto" ) ), false );
+		if ( auto* p = ::widget<uf::gui::Number>( "stream.load" ) ) if ( !p->held && !p->typing() ) p->set( "value", settings["load"] );
+		if ( auto* p = ::widget<uf::gui::Checkbox>( "stream.despawn" ) ) p->checked = settings["despawn"].as<bool>( false );
+		// (what is kept now, as the console's `regions` says it: once a second, only while it is seen)
+		auto* page = ::widget( "streamPage" );
+		if ( page && page->visible && uf::time::current - ::streamStatus.at > 1.0 ) {
+			::streamStatus.at = uf::time::current;
+			auto said = uf::console::execute( "regions" );
+			const auto line = said.find( '\n' );
+			::streamStatus.text = uf::string::replace( said.substr( 0, line ), " ", "\n" );
+		}
+		if ( auto* p = ::widget<uf::gui::Label>( "stream.status" ) ) p->text = ::streamStatus.text;
+	}
 	uf::stl::string exportResult;
 	int exportPending = 0; // 1: its models, 2: the scene as one file, 3: data/'s images and sounds as the Dreamcast reads them
 	// what data/ has that no scene names (a script's sounds, a menu's images), as the Dreamcast reads it: into cache://, which a disc is staged with
@@ -2242,8 +2327,13 @@ namespace {
 		on( "export.go", []{ ::exportPending = 1; } );
 		on( "export.whole", []{ ::exportPending = 2; } );
 		on( "export.base", []{ ::exportPending = 3; } );
+		if ( auto* p = ::widget( "stream.world" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { const int i = e.value.as<int>( 0 ); if ( 0 <= i && i < 3 ) ::setStream( "stream", ::streamValue( ::STREAM_WORLD[i] ) ); } );
+		if ( auto* p = ::widget( "stream.policy" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { const int i = e.value.as<int>( 0 ); if ( 0 <= i && i < 5 ) { ext::json::Value v; v = uf::stl::string( ::STREAM_POLICIES[i] ); ::setStream( "policy", v ); } } );
+		if ( auto* p = ::widget( "stream.load" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { ::setStream( "load", e.value ); } );
+		if ( auto* p = ::widget( "stream.despawn" ) ) p->on( "change", []( uf::gui::Panel& box, const uf::gui::Event& ) { ext::json::Value v; v = ( (uf::gui::Checkbox&) box ).checked; ::setStream( "despawn", v ); } );
 		for ( const char* name : { "bake.resolution", "bake.frames", "bake.lights" } ) if ( auto* p = ::widget( name ) ) p->on( "change", [name]( uf::gui::Panel&, const uf::gui::Event& e ) { ::setBake( uf::stl::string( name ).substr( 5 ), e.value ); } );
 		on( "bake.go", []{ ::baking.result = ::bake(); } );
+		for ( size_t axis = 0; axis < 3; ++axis ) if ( auto* p = ::widget( FMT_FORMAT( "bake.grid.{}", "xyz"[axis] ).c_str() ) ) p->on( "change", [axis]( uf::gui::Panel&, const uf::gui::Event& e ) { ::setGrid( axis, e.value.as<uint32_t>( 1 ) ); } );
 		const auto addChosen = []{ if ( auto* list = ::widget( "assets.list" ) ) { const auto uri = list->get( "value" ).as<uf::stl::string>( "" ); if ( !uri.empty() ) ::saveStatus = ::addAsset( uri ); } };
 		on( "assets.add", addChosen );
 		if ( auto* p = ::widget( "assets.list" ) ) p->on( "use", [addChosen]( uf::gui::Panel&, const uf::gui::Event& ) { addChosen(); } );
@@ -2251,6 +2341,7 @@ namespace {
 			ext::json::Value payload;
 			payload["scene"] = ::sceneName();
 			::baking.reload = false;
+			::gridChanged = false;
 			::baking.result.clear();
 			uf::hooks.call( "game:Scene.Load", payload );
 		} );
@@ -2261,6 +2352,7 @@ namespace {
 		::syncOutline();
 		::syncInspector();
 		::syncExport();
+		::syncStream();
 		::syncMaterials();
 		::syncBake();
 		::syncAssets();
@@ -2326,7 +2418,7 @@ void uf::editor::initialize() {
 	::lookOf( uf::config["engine"]["editor"]["selection"].as<uf::stl::string>( ::nameOf( ::look ) ) );
 	// a scene loaded while it is paused would not be: what it loads runs on the clock it pauses (its assets are hooks queued in time)
 	uf::hooks.addHook( "game:Scene.Load", []( ext::json::Value& ){ if ( uf::editor::editing() ) { uf::physics::time::paused = false; uf::physics::time::steps = 0; } } );
-	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | export base (data/'s sounds and images as the Dreamcast reads them, into cache://) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | export base (data/'s sounds and images as the Dreamcast reads them, into cache://) | grid <x> <y> <z> (the cells the Bake tab's model is cut into as it is read: each a lightmap) | stream world auto|on|off, policy <name>, load <metres>, despawn on|off (the Stream tab: what of the world is kept) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const uf::stl::string verb = arguments.empty() ? "" : arguments[0];
 		if ( verb == "on" || verb == "off" || verb == "toggle" ) uf::editor::open( verb == "toggle" ? !uf::editor::editing() : verb == "on" );
 		else if ( !verb.empty() && !uf::editor::editing() ) return "error: not editing (editor on)";
@@ -2373,6 +2465,24 @@ void uf::editor::initialize() {
 		}
 		else if ( verb == "selection" ) { if ( arguments.size() < 2 || !::lookOf( arguments[1] ) ) return "invalid invocation: editor selection shape|outline|both"; }
 		else if ( verb == "save" ) return ( ::saveStatus = ::save() );
+		else if ( verb == "stream" && arguments.size() >= 3 ) {
+			// (what the Stream tab sets: world auto|on|off, policy <name>, load <metres>, despawn on|off)
+			const auto& key = arguments[1];
+			ext::json::Value v;
+			if ( key == "world" ) ::setStream( "stream", ::streamValue( arguments[2] ) );
+			else if ( key == "policy" ) { v = arguments[2]; ::setStream( "policy", v ); }
+			else if ( key == "load" ) { v = (float) std::atof( arguments[2].c_str() ); ::setStream( "load", v ); }
+			else if ( key == "despawn" ) { v = arguments[2] == "on"; ::setStream( "despawn", v ); }
+			else return "invalid invocation: editor stream world auto|on|off | policy <name> | load <metres> | despawn on|off";
+			return uf::editor::dump( ::streamSettings() );
+		}
+		else if ( verb == "grid" && arguments.size() >= 4 ) {
+			auto* owner = ::bakeTarget();
+			if ( !owner ) return "error: no model to cut";
+			for ( size_t axis = 0; axis < 3; ++axis ) ::setGrid( axis, (uint32_t) std::max( 1, std::atoi( arguments[1 + axis].c_str() ) ) );
+			const auto grid = ::gridOf( *owner );
+			return FMT_FORMAT( "{}: a grid of {} x {} x {}, read when the scene is loaded again", owner->getName(), grid.x, grid.y, grid.z );
+		}
 		else if ( verb == "export" ) return ( ::exportResult = arguments.size() > 1 && arguments[1] == "scene" ? ::exportWhole() : arguments.size() > 1 && arguments[1] == "base" ? ::convertBase() : ::exportScene() );
 		else if ( verb == "add" && arguments.size() >= 2 ) {
 			// one of engine.editor.add's by its name, or a file

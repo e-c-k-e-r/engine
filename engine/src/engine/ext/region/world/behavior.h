@@ -49,6 +49,7 @@ namespace ext {
 					float ms = 0.0f;
 				} entities;
 				bool stream = false;
+				bool streamAuto = false; // (`"stream": "auto"`: where the renderer streams, uf::renderer::caps().streams: the Dreamcast, GL)
 				struct {
 					uf::stl::string policy = "";
 					float load = -1.0f;

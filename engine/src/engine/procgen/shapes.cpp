@@ -18,7 +18,7 @@ namespace {
 
 	// a face: a to b along its texture's u, a to d along its v, counter-clockwise seen from outside (a triangle has c == d)
 	struct Quad { V a, b, c, d; pod::Vector4ub color; bool smooth = false; }; // (smooth: its normals are its corners' from the middle, a sphere's)
-	struct Part { size_t node = 0; int32_t material = -1; float tile = 1.0f; uf::stl::vector<Quad> quads; uf::stl::vector<pod::Vector4f> st; };
+	struct Part { size_t node = 0; int32_t material = -1; float tile = 1.0f; uf::stl::vector<Quad> quads; uf::stl::vector<pod::Vector4f> st; uf::stl::vector<uint32_t> cell; }; // (cell: each quad's, see `grid`)
 
 	float length( const V& v ) { return std::sqrt( uf::vector::dot( v, v ) ); }
 	pod::Vector4ub colourOf( const ext::json::Value& json ) {
@@ -69,14 +69,16 @@ namespace {
 		}
 	}
 
-	// each face its own rectangle of the lightmap, as big as it is at `density` texels a metre (a texel round it), packed in rows; smaller all round until they fit
-	void pack( uf::stl::vector<Part>& parts, uint32_t size, float density ) {
+	// each face its own rectangle of its cell's lightmap, as big as it is at `density` texels a metre (a texel round it), packed in rows; smaller all round
+	// until they fit, each cell on its own
+	void pack( uf::stl::vector<Part>& parts, uint32_t size, float density, uint32_t cells );
+	void packCell( uf::stl::vector<Part>& parts, uint32_t size, float density, uint32_t cell ) {
 		struct Slot { size_t part, quad; uint32_t w, h; };
 		uf::stl::vector<Slot> slots;
-		for ( size_t p = 0; p < parts.size(); ++p ) parts[p].st.assign( parts[p].quads.size(), {} );
 		for ( ; density > 0.25f; density *= 0.8f ) {
 			slots.clear();
 			for ( size_t p = 0; p < parts.size(); ++p ) for ( size_t q = 0; q < parts[p].quads.size(); ++q ) {
+				if ( parts[p].cell[q] != cell ) continue;
 				const auto& f = parts[p].quads[q];
 				const uint32_t w = (uint32_t) std::ceil( std::max( length( f.b - f.a ), length( f.c - f.d ) ) * density ) + 2;
 				const uint32_t h = (uint32_t) std::ceil( std::max( length( f.d - f.a ), length( f.c - f.b ) ) * density ) + 2;
@@ -94,7 +96,11 @@ namespace {
 			}
 			if ( fits ) return;
 		}
-		UF_MSG_WARNING( "shapes: the faces do not fit a lightmap of {}", size );
+		UF_MSG_WARNING( "shapes: the faces of cell {} do not fit a lightmap of {}", cell, size );
+	}
+	void pack( uf::stl::vector<Part>& parts, uint32_t size, float density, uint32_t cells ) {
+		for ( auto& part : parts ) part.st.assign( part.quads.size(), {} );
+		for ( uint32_t cell = 0; cell < cells; ++cell ) ::packCell( parts, size, density, cell );
 	}
 
 	// a texture: a file's (read through the asset system: the PC makes its dtex, the Dreamcast reads that), or made here: `{ "checker": cells, "size": pixels, "colors": [ a, b ] }`
@@ -179,13 +185,46 @@ void uf::procgen::loadShapes( pod::Graph& graph, const uf::stl::string& filename
 
 	const bool lightmapped = file["lightmap"].is_object();
 	const float tessellate = std::max( 0.1f, file["tessellate"].as<float>( 2.0f ) ); // (metres)
-	if ( lightmapped ) ::pack( parts, file["lightmap"]["size"].as<uint32_t>( 512 ), file["lightmap"]["density"].as<float>( 8.0f ) );
+	// a grid over it (`grid.size`: cells along x, y and z, the editor's Bake tab's): a face is of the cell its middle is in, which is a lightmap of its own and
+	// a draw of its own of each node with faces in it (none: one cell)
+	pod::Vector3ui divisions = { 1, 1, 1 };
+	uint32_t cells = 1;
+	if ( graph.metadata["grid"]["size"].is<size_t>() ) { const uint32_t d = graph.metadata["grid"]["size"].as<uint32_t>( 1 ); divisions = { d, d, d }; }
+	else if ( graph.metadata["grid"]["size"].is_array() ) divisions = uf::vector::decode( graph.metadata["grid"]["size"], divisions );
+	divisions = uf::vector::max( divisions, pod::Vector3ui{ 1, 1, 1 } );
+	{
+		const auto middleOf = [&]( const Part& part, const Quad& f ) {
+			const auto& transform = graph.nodes[part.node].transform;
+			return transform.position + uf::quaternion::rotate( transform.orientation, ( f.a + f.b + f.c + f.d ) * 0.25f );
+		};
+		V lo = {}, hi = {};
+		bool any = false;
+		for ( auto& part : parts ) for ( auto& f : part.quads ) { const V at = middleOf( part, f ); lo = any ? uf::vector::min( lo, at ) : at; hi = any ? uf::vector::max( hi, at ) : at; any = true; }
+		const V span = uf::vector::max( hi - lo, V{ 1.0e-4f, 1.0e-4f, 1.0e-4f } );
+		uf::stl::unordered_map<uint32_t, uint32_t> dense; // (the cells with faces, numbered in order)
+		for ( auto& part : parts ) {
+			part.cell.resize( part.quads.size() );
+			for ( size_t q = 0; q < part.quads.size(); ++q ) {
+				const V at = ( middleOf( part, part.quads[q] ) - lo ) / span;
+				uint32_t c[3];
+				for ( int k = 0; k < 3; ++k ) c[k] = std::min<uint32_t>( divisions[k] - 1, (uint32_t) std::max( 0.0f, at[k] * divisions[k] ) );
+				const uint32_t index = c[0] + divisions.x * ( c[1] + divisions.y * c[2] );
+				part.cell[q] = dense.emplace( index, (uint32_t) dense.size() ).first->second;
+			}
+		}
+		cells = std::max<uint32_t>( 1, (uint32_t) dense.size() );
+	}
+	if ( lightmapped ) ::pack( parts, file["lightmap"]["size"].as<uint32_t>( 512 ), file["lightmap"]["density"].as<float>( 8.0f ), cells );
 
-	// a mesh to each node with a shape (a primitive to it)
+	// a mesh to each node with a shape (a primitive to it in each cell it has faces in)
 	for ( auto& part : parts ) {
-		Meshlet meshlet;
+		uf::stl::vector<Meshlet> meshlets;
+		uf::stl::unordered_map<uint32_t, size_t> ofCell;
 		for ( size_t q = 0; q < part.quads.size(); ++q ) {
 			const auto& f = part.quads[q];
+			auto placed = ofCell.find( part.cell[q] );
+			if ( placed == ofCell.end() ) { placed = ofCell.emplace( part.cell[q], meshlets.size() ).first; meshlets.emplace_back().primitive.instance.auxID = part.cell[q]; }
+			Meshlet& meshlet = meshlets[placed->second];
 			const V n = f.smooth ? V{} : uf::vector::normalize( uf::vector::cross( f.b - f.a, f.d - f.a ) );
 			const float u = std::max( length( f.b - f.a ), length( f.c - f.d ) ) / part.tile, v = std::max( length( f.d - f.a ), length( f.c - f.b ) ) / part.tile;
 			const pod::Vector4f st = lightmapped ? part.st[q] : pod::Vector4f{};
@@ -216,18 +255,19 @@ void uf::procgen::loadShapes( pod::Graph& graph, const uf::stl::string& filename
 		}
 		auto& node = graph.nodes[part.node];
 		const auto name = key + node.name + FMT_FORMAT( "_{}", part.node );
-		meshlet.primitive.instance.materialID = (uint32_t) std::max<int32_t>( 0, part.material );
-		meshlet.primitive.instance.lightmapID = -1;
-		meshlet.primitive.instance.auxID = 0; // (its lightmap: lightmap.0.png beside the file)
-		meshlet.primitive.instance.primitiveID = 0;
-		meshlet.primitive.drawCommand.indices = meshlet.indices.size();
-		meshlet.primitive.drawCommand.vertices = meshlet.vertices.size();
-		meshlet.primitive.instance.bounds = uf::mesh::bounds( meshlet.vertices );
-		meshlet.primitive.instance.bounds.center = ( meshlet.primitive.instance.bounds.max + meshlet.primitive.instance.bounds.min ) * 0.5f;
-		meshlet.primitive.instance.bounds.extent = uf::vector::abs( meshlet.primitive.instance.bounds.max - meshlet.primitive.instance.bounds.min ) * 0.5f;
-		uf::mesh::tangents( meshlet.vertices, meshlet.indices );
-		uf::stl::vector<Meshlet> meshlets;
-		meshlets.emplace_back( std::move( meshlet ) );
+		for ( size_t m = 0; m < meshlets.size(); ++m ) {
+			auto& meshlet = meshlets[m];
+			meshlet.primitive.instance.materialID = (uint32_t) std::max<int32_t>( 0, part.material );
+			meshlet.primitive.instance.lightmapID = -1;
+			// (auxID: its cell's lightmap, lightmap.<cell>.png beside the file)
+			meshlet.primitive.instance.primitiveID = (uint32_t) m;
+			meshlet.primitive.drawCommand.indices = meshlet.indices.size();
+			meshlet.primitive.drawCommand.vertices = meshlet.vertices.size();
+			meshlet.primitive.instance.bounds = uf::mesh::bounds( meshlet.vertices );
+			meshlet.primitive.instance.bounds.center = ( meshlet.primitive.instance.bounds.max + meshlet.primitive.instance.bounds.min ) * 0.5f;
+			meshlet.primitive.instance.bounds.extent = uf::vector::abs( meshlet.primitive.instance.bounds.max - meshlet.primitive.instance.bounds.min ) * 0.5f;
+			uf::mesh::tangents( meshlet.vertices, meshlet.indices );
+		}
 		graph.meshes.emplace_back( name );
 		graph.primitives.emplace_back( name );
 		storage.meshes[name].compile( meshlets, storage.primitives[name] );

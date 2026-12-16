@@ -465,6 +465,8 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 				float simplify = 1.0f;
 			} meshopt;
 
+			// the model's grid (`grid`: what the editor's Bake tab says), a mesh's tag's over it
+			if ( ext::json::isObject( graph.metadata["grid"] ) && !ext::json::isNull( graph.metadata["grid"]["size"] ) ) meshgrid.metadata = graph.metadata["grid"];
 			ext::json::forEach( graph.metadata["tags"], [&]( const uf::stl::string& key, ext::json::Value& value ) {
 				if ( !ext::json::isObject( value["grid"] ) ) return; // no tag["grid"] defined
 				if (  ext::json::isNull( value["grid"]["size"] ) ) return; // no tag["grid"]["size"] defined

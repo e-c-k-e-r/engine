@@ -57,6 +57,14 @@ namespace {
 		if ( policy.hops && !policy.alone() ) policy.hops = false;
 		return policy;
 	}
+	// a policy by its name, "auto" what the world has: what each region sees (a BSP's PVS), else portals to walk (Dark's rooms), else distance
+	Policy policyFor( const ext::WorldRegionBehavior::Metadata& metadata, const uf::stl::string& name ) {
+		if ( name != "auto" ) return ::policyOf( name );
+		const auto& map = metadata.regions.map;
+		bool sees = false, links = false;
+		for ( uf::region::Id id = 0; id < map.size() && !sees; ++id ) { sees = !map.visible( id ).empty(); links = links || !map.neighbours( id ).empty(); }
+		return ::policyOf( sees ? "pvs" : links ? "path" : "distance" );
+	}
 	float defaultLoad( const Policy& policy ) { return policy.hops ? 2.0f : ( policy.pvs ? 60.0f : 40.0f ); }
 	float defaultKeep( const Policy& policy ) { return policy.hops ? 3.0f : ( policy.pvs ? 75.0f : 50.0f ); }
 	// what is kept to when only what is loaded to is said: a portal more, or a quarter more of the way
@@ -156,7 +164,8 @@ namespace {
 		metadata.worldStreamer = uf::region::Streamer();
 		metadata.orphans = 0;
 		uf::stl::vector<pod::Vector3f> lo, hi;
-		if ( !uf::graph::worldDrawBoxes( graph, lo, hi ) ) { metadata.drawCount = 0; return; }
+		uf::stl::vector<uint32_t> chunkOf;
+		if ( !uf::graph::worldDrawBoxes( graph, lo, hi, &chunkOf ) ) { metadata.drawCount = 0; return; }
 		for ( size_t draw = 0; draw < lo.size(); ++draw ) {
 			uf::region::Region region;
 			region.bounds.lo = lo[draw]; region.bounds.hi = hi[draw]; region.bounds.valid = true;
@@ -164,8 +173,16 @@ namespace {
 			metadata.drawMap.add( region );
 		}
 		metadata.drawRooms.resize( lo.size() );
+		// a world its importer cut into chunks of regions (Source's clusters) says which a draw is of: those, not what its box overlaps
+		const auto& chunks = graph.metadata["chunks"];
 		for ( size_t draw = 0; draw < lo.size(); ++draw ) {
-			metadata.regions.map.overlapping( metadata.drawMap.at( (uf::region::Id) draw ).bounds, metadata.drawRooms[draw] );
+			if ( ext::json::isArray( chunks ) && draw < chunkOf.size() && chunkOf[draw] < chunks.size() ) {
+				ext::json::forEach( chunks[chunkOf[draw]]["clusters"], [&]( const ext::json::Value& cluster ) {
+					const auto id = metadata.regions.map.find( cluster.as<uint64_t>( 0 ) );
+					if ( id != uf::region::NONE ) metadata.drawRooms[draw].push_back( id );
+				});
+			}
+			if ( metadata.drawRooms[draw].empty() ) metadata.regions.map.overlapping( metadata.drawMap.at( (uf::region::Id) draw ).bounds, metadata.drawRooms[draw] );
 			metadata.orphans += metadata.drawRooms[draw].empty();
 		}
 		metadata.drawCount = lo.size();
@@ -444,7 +461,7 @@ namespace {
 
 	void look( uf::Object& self ) {
 		auto& metadata = this->getComponent<ext::WorldRegionBehavior::Metadata>();
-		const Policy policy = policyOf( metadata.settings.policy );
+		const Policy policy = ::policyFor( metadata, metadata.settings.policy );
 		auto& settings = metadata.streamer.settings;
 		settings.load = metadata.settings.load >= 0.0f ? metadata.settings.load : defaultLoad( policy );
 		settings.keep = metadata.settings.keep >= 0.0f ? metadata.settings.keep : ( metadata.settings.load >= 0.0f ? keepFor( policy, settings.load ) : defaultKeep( policy ) );
@@ -468,7 +485,7 @@ namespace {
 		// meshes' ring: wider than the draws' (half as far again, a portal more) unless said; asked for as it comes in, given up when past it and hidden
 		if ( metadata.settings.evict ) if ( auto* graph = graphOf( metadata ) ) {
 			const bool own = !metadata.settings.geometry.policy.empty();
-			const Policy ring = own ? policyOf( metadata.settings.geometry.policy ) : policy;
+			const Policy ring = own ? ::policyFor( metadata, metadata.settings.geometry.policy ) : policy;
 			auto& here = metadata.geometry.settings;
 			here.load = metadata.settings.geometry.load >= 0.0f ? metadata.settings.geometry.load : ( own ? defaultLoad( ring ) : ( policy.hops ? settings.load + 1.0f : settings.load * 1.5f ) );
 			here.keep = metadata.settings.geometry.keep >= 0.0f ? metadata.settings.geometry.keep : ( metadata.settings.geometry.load >= 0.0f ? keepFor( ring, here.load ) : ( own ? defaultKeep( ring ) : ( policy.hops ? settings.keep + 1.0f : settings.keep * 1.5f ) ) );
@@ -503,7 +520,7 @@ namespace {
 			}
 			if ( metadata.drawCount > 0 ) {
 				const bool own = !metadata.settings.world.policy.empty();
-				const Policy ring = own ? policyOf( metadata.settings.world.policy ) : policy;
+				const Policy ring = own ? ::policyFor( metadata, metadata.settings.world.policy ) : policy;
 				auto& here = metadata.worldStreamer.settings;
 				here.load = metadata.settings.world.load >= 0.0f ? metadata.settings.world.load : ( own ? defaultLoad( ring ) : ( policy.hops ? settings.load + 1.0f : settings.load * 1.5f ) );
 				here.keep = metadata.settings.world.keep >= 0.0f ? metadata.settings.world.keep : ( metadata.settings.world.load >= 0.0f ? keepFor( ring, here.load ) : ( own ? defaultKeep( ring ) : ( policy.hops ? settings.keep + 1.0f : settings.keep * 1.5f ) ) );
@@ -548,7 +565,7 @@ namespace {
 			if ( metadata.baselines.empty() ) takeBaselines( metadata, *graph );
 			if ( metadata.removed.size() < metadata.regions.map.size() ) metadata.removed.resize( metadata.regions.map.size(), 0 );
 			const bool own = !metadata.settings.entities.policy.empty();
-			const Policy ring = own ? policyOf( metadata.settings.entities.policy ) : policy;
+			const Policy ring = own ? ::policyFor( metadata, metadata.settings.entities.policy ) : policy;
 			auto& here = metadata.entityStreamer.settings;
 			here.load = metadata.settings.entities.load >= 0.0f ? metadata.settings.entities.load : ( own ? defaultLoad( ring ) : ( policy.hops ? settings.load + 1.0f : settings.load * 1.5f ) );
 			here.keep = metadata.settings.entities.keep >= 0.0f ? metadata.settings.entities.keep : ( metadata.settings.entities.load >= 0.0f ? keepFor( ring, here.load ) : ( own ? defaultKeep( ring ) : ( policy.hops ? settings.keep + 1.0f : settings.keep * 1.5f ) ) );
@@ -603,7 +620,7 @@ namespace {
 
 		if ( metadata.settings.freeze ) {
 			const bool own = !metadata.settings.activity.policy.empty();
-			const Policy ring = own ? policyOf( metadata.settings.activity.policy ) : policy;
+			const Policy ring = own ? ::policyFor( metadata, metadata.settings.activity.policy ) : policy;
 			auto& alive = metadata.activity.settings;
 			alive.load = metadata.settings.activity.load >= 0.0f ? metadata.settings.activity.load : ( own ? defaultLoad( ring ) : settings.load );
 			alive.keep = metadata.settings.activity.keep >= 0.0f ? metadata.settings.activity.keep : ( metadata.settings.activity.load >= 0.0f ? keepFor( ring, alive.load ) : ( own ? defaultKeep( ring ) : settings.keep ) );
@@ -1100,8 +1117,11 @@ void ext::WorldRegionBehavior::tick( uf::Object& self ) {
 		return;
 	}
 	metadata.checkTime = now + ( metadata.pending ? 0.0 : metadata.settings.cooldown );
+	// (nothing it keeps: every scene has it, this renderer streams nothing unless told)
+	const auto& on = metadata.settings;
+	if ( !( on.stream || on.hide || on.evict || on.freeze || on.despawn ) && !on.debug.draw ) return;
 	findRegions( self );
-	if ( !metadata.built ) return;
+	if ( !metadata.built ) { metadata.checkTime = now + std::max( metadata.settings.cooldown, 2.0f ); return; } // (a world with none, or none yet: looked for again now and then)
 	look( self );
 	if ( metadata.settings.debug.draw ) drawRegions( metadata );
 }
@@ -1129,7 +1149,7 @@ void ext::WorldRegionBehavior::Metadata::serialize( uf::Object& self, uf::Serial
 	serializer["regions"]["entities"]["budget"] = /*this->*/settings.entities.budget;
 	serializer["regions"]["entities"]["nodes"] = /*this->*/settings.entities.nodes;
 	serializer["regions"]["entities"]["ms"] = /*this->*/settings.entities.ms;
-	serializer["regions"]["stream"] = /*this->*/settings.stream;
+	if ( settings.streamAuto ) serializer["regions"]["stream"] = "auto"; else serializer["regions"]["stream"] = /*this->*/settings.stream;
 	serializer["regions"]["world"]["policy"] = /*this->*/settings.world.policy;
 	serializer["regions"]["world"]["load"] = /*this->*/settings.world.load;
 	serializer["regions"]["world"]["keep"] = /*this->*/settings.world.keep;
@@ -1162,7 +1182,8 @@ void ext::WorldRegionBehavior::Metadata::deserialize( uf::Object& self, uf::Seri
 	/*this->*/settings.entities.budget = serializer["regions"]["entities"]["budget"].as( /*this->*/settings.entities.budget );
 	/*this->*/settings.entities.nodes = serializer["regions"]["entities"]["nodes"].as( /*this->*/settings.entities.nodes );
 	/*this->*/settings.entities.ms = serializer["regions"]["entities"]["ms"].as( /*this->*/settings.entities.ms );
-	/*this->*/settings.stream = serializer["regions"]["stream"].as( /*this->*/settings.stream );
+	/*this->*/settings.streamAuto = serializer["regions"]["stream"].is<uf::stl::string>() && serializer["regions"]["stream"].as<uf::stl::string>() == "auto";
+	/*this->*/settings.stream = settings.streamAuto ? uf::renderer::caps().streams : serializer["regions"]["stream"].as( /*this->*/settings.stream );
 	/*this->*/settings.world.policy = serializer["regions"]["world"]["policy"].as( /*this->*/settings.world.policy );
 	/*this->*/settings.world.load = serializer["regions"]["world"]["load"].as( /*this->*/settings.world.load );
 	/*this->*/settings.world.keep = serializer["regions"]["world"]["keep"].as( /*this->*/settings.world.keep );

@@ -240,8 +240,9 @@ size_t uf::graph::worldDrawCount( pod::Graph& graph ) {
 	return world.primitives ? world.primitives->size() : 0;
 }
 
-bool uf::graph::worldDrawBoxes( pod::Graph& graph, uf::stl::vector<pod::Vector3f>& lo, uf::stl::vector<pod::Vector3f>& hi ) {
+bool uf::graph::worldDrawBoxes( pod::Graph& graph, uf::stl::vector<pod::Vector3f>& lo, uf::stl::vector<pod::Vector3f>& hi, uf::stl::vector<uint32_t>* chunks ) {
 	lo.clear(); hi.clear();
+	if ( chunks ) chunks->clear();
 	auto& storage = uf::graph::getStorage( graph );
 	std::lock_guard<std::mutex> lock( *storage.mutex );
 	auto world = worldMeshOf( graph, storage );
@@ -258,6 +259,7 @@ bool uf::graph::worldDrawBoxes( pod::Graph& graph, uf::stl::vector<pod::Vector3f
 			least = uf::vector::min( least, at ); most = uf::vector::max( most, at );
 		}
 		lo.emplace_back( least ); hi.emplace_back( most );
+		if ( chunks ) chunks->emplace_back( primitive.instance.auxID );
 	}
 	return true;
 }
