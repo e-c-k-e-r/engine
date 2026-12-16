@@ -213,6 +213,12 @@ namespace {
 				attribute.descriptor.name = value["descriptor"]["name"].as(attribute.descriptor.name);\
 				attribute.descriptor.type = (uf::renderer::enums::Type::type_t) value["descriptor"]["type"].as(attribute.descriptor.type);\
 				attribute.descriptor.components = value["descriptor"]["components"].as(attribute.descriptor.components);\
+				if ( value["descriptor"]["quantization"].isObject() ) {\
+					uf::renderer::AttributeDescriptor::Quantization q;\
+					q.scale = uf::vector::decode( value["descriptor"]["quantization"]["scale"], q.scale );\
+					q.offset = uf::vector::decode( value["descriptor"]["quantization"]["offset"], q.offset );\
+					attribute.descriptor.quantization = uf::renderer::AttributeDescriptor::intern( q );\
+				}\
 				attribute.buffer = value["buffer"].as(attribute.buffer);\
 				attribute.offset = value["offset"].as(attribute.offset);\
 				attribute.stride = value["stride"].as(attribute.stride);\
@@ -903,10 +909,7 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 	// process meshes that need to be minified because I can't easily tie it to the callback
 	UF_DEBUG_TIMER_MULTITRACE("Processing meshes for minification");
 	for ( auto& name : meshesToMinify ) {
-		auto& mesh = storage.meshes[name];
-		mesh.prune( { "position", "uv", "st", "color", "joints", "weights" } );
-		mesh.convert<float, uint16_t>();
-		mesh.interleave();
+		storage.meshes[name].minify();
 	}
 
 	// re-reference all transform parents

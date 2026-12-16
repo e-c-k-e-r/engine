@@ -1,6 +1,8 @@
 #include <uf/utils/mesh/mesh.h>
 #include <uf/utils/memory/memcpy.h>
 #include <uf/utils/mesh/algorithms.h>
+#include <cfloat>
+#include <mutex>
 
 // Used for per-vertex colors
 UF_VERTEX_DESCRIPTOR(pod::Vertex_3F2F3F4F,
@@ -179,6 +181,12 @@ void uf::Mesh::updateDescriptor() {
 		buffer_state[i].size = buffers[i].size();
 	}
 }
+// what is cached of its layout let go and made again (its views keep their attributes' descriptors: a change of them is not only of where they are)
+void uf::Mesh::relayout() {
+	buffer_views.clear();
+	buffer_state.clear();
+	updateDescriptor();
+}
 void uf::Mesh::bind( const uf::Mesh& mesh ) {
 	vertex.attributes = mesh.vertex.attributes;
 	index.attributes = mesh.index.attributes;
@@ -191,6 +199,10 @@ void uf::Mesh::bind( const uf::Mesh& mesh ) {
 void uf::Mesh::insert( const uf::Mesh& mesh ) {
 	if ( vertex.attributes.empty() && index.attributes.empty() && instance.attributes.empty() && indirect.attributes.empty() ) bind( mesh );
 	UF_ASSERT_MSG( topology == mesh.topology, "a mesh of strips and one of triangles are not put together" );
+	for ( const auto& mine : vertex.attributes ) for ( const auto& theirs : mesh.vertex.attributes ) {
+		if ( mine.descriptor != theirs.descriptor ) continue;
+		UF_ASSERT_MSG( mine.descriptor.quantization == theirs.descriptor.quantization, "meshes quantized over other ranges are not put together" );
+	}
 	
 	insertVertices(mesh);
 	insertIndices(mesh);
@@ -323,7 +335,179 @@ void uf::Mesh::interleave() {
 		attr.buffer = newBufferIndex;
 	}
 
+	relayout();
+}
+
+const uf::renderer::AttributeDescriptor::Quantization* uf::renderer::AttributeDescriptor::intern( const Quantization& q ) {
+	static std::mutex mutex;
+	static uf::stl::unordered_map<uint64_t, uf::stl::vector<Quantization*>> kept; // by their bits (never let go: what a descriptor points at is there as long as it is)
+	uint64_t key = 14695981039346656037ull;
+	const uint8_t* bytes[2] = { (const uint8_t*) &q.scale, (const uint8_t*) &q.offset };
+	for ( auto* b : bytes ) for ( size_t i = 0; i < sizeof( pod::Vector4f ); ++i ) key = ( key ^ b[i] ) * 1099511628211ull;
+	std::lock_guard<std::mutex> lock( mutex );
+	auto& same = kept[key];
+	for ( const auto* k : same ) if ( k->scale == q.scale && k->offset == q.offset ) return k;
+	return same.emplace_back( new Quantization( q ) );
+}
+namespace {
+	// an attribute's buffer made of `bytes`, its own (one it shared is left to the others), read tightly from its start
+	void replaceBuffer( uf::Mesh& mesh, uf::Mesh::Attribute& attribute, uf::Mesh::buffer_t&& bytes ) {
+		bool shared = false;
+		for ( const auto& other : mesh.vertex.attributes ) if ( &other != &attribute && other.buffer == attribute.buffer ) shared = true;
+		if ( shared ) {
+			attribute.buffer = (int32_t) mesh.buffers.size();
+			mesh.buffers.emplace_back();
+		}
+		mesh.buffers[attribute.buffer] = std::move( bytes );
+		attribute.offset = 0;
+		attribute.stride = attribute.descriptor.size;
+	}
+}
+void uf::Mesh::quantize( const uf::stl::vector<uf::stl::string>& names ) {
+	namespace Type = uf::renderer::enums::Type;
+	namespace Format = uf::renderer::enums::Format;
 	updateDescriptor();
+	for ( auto& attribute : vertex.attributes ) {
+		if ( std::find( names.begin(), names.end(), attribute.descriptor.name ) == names.end() ) continue;
+		const auto type = attribute.descriptor.type;
+		if ( attribute.descriptor.quantized() || !attribute.pointer || vertex.count == 0 ) continue;
+		if ( type != Type::FLOAT && type != Type::HALF && type != Type::USHORT && type != Type::BFLOAT ) continue;
+		const size_t components = std::min<size_t>( attribute.descriptor.components, 4 );
+		if ( components == 0 ) continue;
+
+		// each component's range, its middle and the step that spans it in 16 bits either side
+		float lo[4] = { FLT_MAX, FLT_MAX, FLT_MAX, FLT_MAX }, hi[4] = { -FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX }, v[4] = {};
+		for ( size_t i = 0; i < vertex.count; ++i ) {
+			uf::mesh::read( attribute, i, v, components );
+			for ( size_t c = 0; c < components; ++c ) { lo[c] = std::min( lo[c], v[c] ); hi[c] = std::max( hi[c], v[c] ); }
+		}
+		uf::renderer::AttributeDescriptor::Quantization q;
+		q.scale = { 1, 1, 1, 1 };
+		for ( size_t c = 0; c < components; ++c ) {
+			if ( !std::isfinite( lo[c] ) || !std::isfinite( hi[c] ) ) { q.scale[c] = 1; q.offset[c] = 0; continue; }
+			q.offset[c] = ( lo[c] + hi[c] ) * 0.5f;
+			const float step = ( hi[c] - lo[c] ) * 0.5f / 32767.0f;
+			q.scale[c] = step > 0.0f ? step : 1.0f;
+		}
+
+		buffer_t bytes( vertex.count * components * sizeof( int16_t ) );
+		int16_t* out = (int16_t*) bytes.data();
+		for ( size_t i = 0; i < vertex.count; ++i ) {
+			uf::mesh::read( attribute, i, v, components );
+			for ( size_t c = 0; c < components; ++c ) out[i * components + c] = (int16_t) std::clamp( std::round( ( v[c] - q.offset[c] ) / q.scale[c] ), -32767.0f, 32767.0f );
+		}
+
+		attribute.descriptor.type = Type::SHORT;
+		attribute.descriptor.components = components;
+		attribute.descriptor.size = components * sizeof( int16_t );
+		attribute.descriptor.quantization = uf::renderer::AttributeDescriptor::intern( q );
+		switch ( components ) {
+			case 1: attribute.descriptor.format = Format::R16_SINT; break;
+			case 2: attribute.descriptor.format = Format::R16G16_SINT; break;
+			case 3: attribute.descriptor.format = Format::R16G16B16_SINT; break;
+			default: attribute.descriptor.format = Format::R16G16B16A16_SINT; break;
+		}
+		::replaceBuffer( *this, attribute, std::move( bytes ) );
+	}
+	relayout();
+}
+void uf::Mesh::quantizeSkin() {
+	namespace Type = uf::renderer::enums::Type;
+	namespace Format = uf::renderer::enums::Format;
+	updateDescriptor();
+	Attribute* joints = NULL, * weights = NULL;
+	for ( auto& attribute : vertex.attributes ) {
+		if ( !attribute.pointer ) continue;
+		if ( attribute.descriptor.name == "joints" ) joints = &attribute;
+		else if ( attribute.descriptor.name == "weights" ) weights = &attribute;
+	}
+	if ( vertex.count == 0 ) return;
+	// weights as bytes over 255, each vertex's summing to 255 (each rounded down, the units left to those with the most left over: each within a unit)
+	if ( weights && weights->descriptor.type != Type::UBYTE ) {
+		buffer_t bytes( vertex.count * 4 );
+		for ( size_t i = 0; i < vertex.count; ++i ) {
+			float w[4] = {};
+			uf::mesh::read( *weights, i, w, 4 );
+			float sum = 0;
+			for ( auto& x : w ) { x = std::max( x, 0.0f ); sum += x; }
+			uint8_t* to = bytes.data() + i * 4;
+			if ( !( sum > 0.0f ) ) { to[0] = to[1] = to[2] = to[3] = 0; continue; }
+			float left[4];
+			int total = 0;
+			for ( int k = 0; k < 4; ++k ) {
+				const float exact = w[k] / sum * 255.0f;
+				to[k] = (uint8_t) std::clamp( (int) std::floor( exact ), 0, 255 );
+				left[k] = exact - to[k];
+				total += to[k];
+			}
+			for ( ; total < 255; ++total ) {
+				int most = 0;
+				for ( int k = 1; k < 4; ++k ) if ( left[k] > left[most] ) most = k;
+				++to[most];
+				left[most] = -1.0f;
+			}
+		}
+		weights->descriptor.type = Type::UBYTE;
+		weights->descriptor.components = 4;
+		weights->descriptor.size = 4;
+		weights->descriptor.format = Format::R8G8B8A8_UNORM;
+		weights->descriptor.quantization = NULL;
+		::replaceBuffer( *this, *weights, std::move( bytes ) );
+	}
+	// joints as bytes, when none is past 255
+	if ( joints && joints->descriptor.type != Type::UBYTE ) {
+		buffer_t bytes( vertex.count * 4 );
+		bool fits = true;
+		for ( size_t i = 0; i < vertex.count && fits; ++i ) {
+			uint32_t j[4] = {};
+			uf::mesh::readIntegers( *joints, i, j, 4 );
+			for ( int k = 0; k < 4; ++k ) {
+				if ( j[k] > 255 ) { fits = false; break; }
+				bytes[i * 4 + k] = (uint8_t) j[k];
+			}
+		}
+		if ( fits ) {
+			joints->descriptor.type = Type::UBYTE;
+			joints->descriptor.components = 4;
+			joints->descriptor.size = 4;
+			joints->descriptor.format = Format::R8G8B8A8_UINT;
+			joints->descriptor.quantization = NULL;
+			::replaceBuffer( *this, *joints, std::move( bytes ) );
+		}
+	}
+	relayout();
+}
+void uf::Mesh::narrowIndices() {
+	namespace Type = uf::renderer::enums::Type;
+	namespace Format = uf::renderer::enums::Format;
+	updateDescriptor();
+	if ( index.attributes.size() != 1 || index.count == 0 ) return;
+	auto& attribute = index.attributes.front();
+	if ( attribute.descriptor.size != sizeof( uint32_t ) || !attribute.pointer ) return;
+	const uint32_t* from = (const uint32_t*) attribute.pointer;
+	const bool strips = topology == uf::mesh::Topology::STRIP;
+	for ( size_t i = 0; i < index.count; ++i ) {
+		if ( strips && from[i] == 0xFFFFFFFFu ) continue;
+		if ( from[i] >= 0xFFFFu ) return; // (all ones is an end of strips)
+	}
+	buffer_t bytes( index.count * sizeof( uint16_t ) );
+	uint16_t* to = (uint16_t*) bytes.data();
+	for ( size_t i = 0; i < index.count; ++i ) to[i] = from[i] == 0xFFFFFFFFu ? (uint16_t) 0xFFFFu : (uint16_t) from[i];
+	buffers[attribute.buffer] = std::move( bytes );
+	attribute.offset = 0;
+	attribute.stride = sizeof( uint16_t );
+	attribute.descriptor.size = sizeof( uint16_t );
+	attribute.descriptor.type = Type::USHORT;
+	attribute.descriptor.format = Format::R16_UINT;
+	index.size = sizeof( uint16_t );
+	relayout();
+}
+void uf::Mesh::minify() {
+	prune( { "position", "uv", "st", "color", "joints", "weights" } ); // (what draws it: its vertices' colours, a skin's joints too)
+	quantize( { "position", "uv", "st" } );
+	quantizeSkin();
+	narrowIndices();
+	interleave();
 }
 
 void uf::Mesh::prune( const uf::stl::vector<uf::stl::string>& keep ) {
@@ -365,7 +549,7 @@ void uf::Mesh::prune( const uf::stl::vector<uf::stl::string>& keep ) {
 	remap_input(instance);
 	remap_input(indirect);
 
-	updateDescriptor();
+	relayout();
 }
 
 void uf::Mesh::clearAttribute( uf::Mesh::Input& input, const uf::Mesh::Attribute& attribute ) {

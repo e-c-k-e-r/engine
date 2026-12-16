@@ -5,45 +5,23 @@
 
 template<typename T>
 T uf::mesh::fetchVertexAttribute( const uf::Mesh::View& view, const uf::Mesh::AttributeView& attributeView, size_t index ) {
-	#define CAST_VERTEX(type) {\
-		const type* vertices = (type*) attributeView.data(view.vertex.first + index);\
-		for ( auto i = 0; i < T::size; ++i ) res[i] = vertices[i];\
-		return res;\
-	}
-	#define DEQUANTIZE_VERTEX(type) {\
-		const type* vertices = (type*) attributeView.data(view.vertex.first + index);\
-		for ( auto i = 0; i < T::size; ++i ) res[i] = uf::quant::dequantize(vertices[i]);\
-		return res;\
-	}
-
 	// direct copy
-	if ( uf::renderer::typeToEnum<typename T::type_t>() == attributeView.type() && T::size == attributeView.components() ) {
+	if ( uf::renderer::typeToEnum<typename T::type_t>() == attributeView.type() && T::size == attributeView.components() && !attributeView.attribute.descriptor.quantized() ) {
 		return uf::vector::copy<typename T::type_t, T::size>( (typename T::type_t*) attributeView.data( view.vertex.first + index ) );
 	}
-
-	// implicit copy
+	// what it stands for (uf::mesh::read), integers as they are (joints)
 	T res;
-	switch ( attributeView.type() ) {
-		// dequantize
-		case uf::renderer::enums::Type::USHORT:
-		case uf::renderer::enums::Type::SHORT: {
-			DEQUANTIZE_VERTEX(uint16_t);
-		} break;
-		case uf::renderer::enums::Type::FLOAT: {
-			CAST_VERTEX(float);
-		} break;
-	#if UF_USE_FLOAT16
-		case uf::renderer::enums::Type::HALF: {
-			CAST_VERTEX(std::float16_t);
-		} break;
-	#endif
-	#if UF_USE_BFLOAT16
-		case uf::renderer::enums::Type::BFLOAT: {
-			CAST_VERTEX(std::bfloat16_t);
-		} break;
-	#endif
-		default: UF_EXCEPTION("unsupported attribute type: {}", attributeView.attribute.descriptor.type); break;
+	const uint8_t* at = (const uint8_t*) attributeView.data( view.vertex.first + index );
+	if constexpr ( std::is_integral_v<typename T::type_t> ) {
+		uint32_t values[T::size > 4 ? T::size : 4] = {};
+		uf::mesh::readIntegers( attributeView.attribute.descriptor, at, values, T::size );
+		for ( auto i = 0; i < T::size; ++i ) res[i] = (typename T::type_t) values[i];
+	} else {
+		float values[T::size > 4 ? T::size : 4] = {};
+		uf::mesh::read( attributeView.attribute.descriptor, at, values, T::size );
+		for ( auto i = 0; i < T::size; ++i ) res[i] = (typename T::type_t) values[i];
 	}
+	return res;
 }
 
 template<typename T>

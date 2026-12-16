@@ -1,30 +1,18 @@
 #include <uf/utils/mesh/skinning.h>
 #include <uf/utils/math/matrix.h>
-#include <uf/utils/math/quant.h>
 #include <algorithm>
 
 namespace {
-	// a vertex's attribute: floats (float, half, or 16 bit quantized, as uf::mesh reads them) or integers (joints)
+	// a vertex's attribute as what it stands for (uf::mesh::read): floats, or integers (joints)
 	template<typename T, size_t N> void readAttribute( const uf::Mesh::Attribute& attribute, size_t vertex, T* out ) {
-		const uint8_t* at = attribute.pointer + attribute.stride * vertex;
-		const size_t n = std::min( N, (size_t) attribute.descriptor.components );
-		for ( size_t i = 0; i < N; ++i ) out[i] = T( 0 );
-		switch ( attribute.descriptor.type ) {
-			case uf::renderer::enums::Type::FLOAT: for ( size_t i = 0; i < n; ++i ) out[i] = (T) ( (const float*) at )[i]; break;
-		#if UF_USE_FLOAT16
-			case uf::renderer::enums::Type::HALF: for ( size_t i = 0; i < n; ++i ) out[i] = (T) (float) ( (const std::float16_t*) at )[i]; break;
-		#endif
-			case uf::renderer::enums::Type::USHORT:
-			case uf::renderer::enums::Type::SHORT:
-				if constexpr ( std::is_integral_v<T> ) for ( size_t i = 0; i < n; ++i ) out[i] = (T) ( (const uint16_t*) at )[i];
-				else for ( size_t i = 0; i < n; ++i ) out[i] = (T) uf::quant::dequantize( ( (const uint16_t*) at )[i] );
-				break;
-			case uf::renderer::enums::Type::UBYTE:
-				if constexpr ( std::is_integral_v<T> ) for ( size_t i = 0; i < n; ++i ) out[i] = (T) at[i];
-				else for ( size_t i = 0; i < n; ++i ) out[i] = (T) ( at[i] / 255.0f );
-				break;
-			case uf::renderer::enums::Type::UINT: for ( size_t i = 0; i < n; ++i ) out[i] = (T) ( (const uint32_t*) at )[i]; break;
-			default: break;
+		if constexpr ( std::is_integral_v<T> ) {
+			uint32_t values[N] = {};
+			uf::mesh::readIntegers( attribute, vertex, values, N );
+			for ( size_t i = 0; i < N; ++i ) out[i] = (T) values[i];
+		} else {
+			float values[N] = {};
+			uf::mesh::read( attribute, vertex, values, N );
+			for ( size_t i = 0; i < N; ++i ) out[i] = (T) values[i];
 		}
 	}
 }

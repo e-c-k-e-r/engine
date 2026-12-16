@@ -15,6 +15,7 @@
 
 namespace uf {
 	namespace renderer {
+	// (32-bit for GLdc's and the PVR's: what the engine builds at run time inserts 32-bit lists; a scene's meshes are narrowed when minified, uf::Mesh::narrowIndices)
 	#if UF_ENV_DREAMCAST && !UF_USE_OPENGL_GLDC && !UF_USE_PVR
 		typedef uint16_t index_t;
 	#else
@@ -29,6 +30,12 @@ namespace uf {
 			uf::stl::string name = "";
 			enums::Type::type_t type = 0;
 			size_t components = 0;
+			// a quantized attribute's integers as what they stand for: each component q * scale + offset; one kept once for all that have it (intern), as
+			// every mesh and draw holds a dozen of these per input; none for any other
+			struct Quantization { pod::Vector4f scale = { 1, 1, 1, 1 }, offset = {}; };
+			const Quantization* quantization = NULL;
+			bool quantized() const { return quantization != NULL; }
+			static const Quantization* intern( const Quantization& );
 			
 			bool operator==( const AttributeDescriptor& right ) const { return name == right.name;
 			/*
@@ -288,8 +295,19 @@ namespace uf {
 		uf::Mesh expand();
 		void interleave();
 		void prune( const uf::stl::vector<uf::stl::string>& keep );
+		// these float attributes as 16-bit integers over each of their components' range in the mesh (what they stand for: their descriptors' quantization)
+		void quantize( const uf::stl::vector<uf::stl::string>& names );
+		// a skin's weights as bytes (each vertex's summing to 255) and its joints as bytes when there are no more than 256
+		void quantizeSkin();
+		// its indices 16-bit when they fit (an end of strips too: all ones)
+		void narrowIndices();
+		// what a renderer that draws minified meshes reads (caps().minified): only what it draws by (positions, UVs, STs, colours, a skin's joints and
+		// weights), quantized, its indices narrowed, interleaved
+		void minify();
 
 		void updateDescriptor();
+		// after a change of its attributes (their kind, their buffers), not only of their data: its views made again
+		void relayout();
 		
 		void bind( const uf::Mesh& );
 		void insert( const uf::Mesh& );
@@ -447,7 +465,7 @@ namespace uf {
 				}
 			}
 
-			updateDescriptor();
+			relayout();
 		}
 	};
 }
@@ -561,6 +579,51 @@ namespace uf {
 
 		template <typename T, typename = void> struct has_normal : std::false_type {};
 		template <typename T> struct has_normal<T, std::void_t<decltype(std::declval<T>().normal)>> : std::true_type {};
+
+		// a vertex's attribute as the floats it stands for, `n` of them at most (the rest left as they are): floats, halves (and the engine's older
+		// 16-bit quantization, USHORT: a half's bits), bfloats, a quantized attribute's integers through its scale and offset, a normalized byte's (UNORM)
+		// over 255, other integers as they are
+		inline void read( const uf::renderer::AttributeDescriptor& descriptor, const uint8_t* at, float* out, size_t n ) {
+			namespace Type = uf::renderer::enums::Type;
+			namespace Format = uf::renderer::enums::Format;
+			n = std::min( n, descriptor.components );
+			const auto* q = descriptor.quantization;
+			const bool quantized = q != NULL;
+			switch ( descriptor.type ) {
+				case Type::FLOAT: for ( size_t i = 0; i < n; ++i ) out[i] = ( (const float*) at )[i]; return;
+				case Type::USHORT:
+					if ( quantized ) for ( size_t i = 0; i < n; ++i ) out[i] = ( (const uint16_t*) at )[i] * q->scale[i] + q->offset[i];
+					else for ( size_t i = 0; i < n; ++i ) out[i] = uf::quant::dequantize( ( (const uint16_t*) at )[i] );
+					return;
+			#if UF_USE_FLOAT16
+				case Type::HALF: for ( size_t i = 0; i < n; ++i ) out[i] = (float) ( (const std::float16_t*) at )[i]; return;
+			#endif
+				case Type::BFLOAT: for ( size_t i = 0; i < n; ++i ) { const uint32_t bits = (uint32_t) ( (const uint16_t*) at )[i] << 16; memcpy( &out[i], &bits, sizeof( float ) ); } return;
+				case Type::SHORT: for ( size_t i = 0; i < n; ++i ) out[i] = quantized ? ( (const int16_t*) at )[i] * q->scale[i] + q->offset[i] : ( (const int16_t*) at )[i]; return;
+				case Type::BYTE: for ( size_t i = 0; i < n; ++i ) out[i] = quantized ? ( (const int8_t*) at )[i] * q->scale[i] + q->offset[i] : ( (const int8_t*) at )[i]; return;
+				case Type::UBYTE: {
+					const bool normalized = descriptor.format == Format::R8_UNORM || descriptor.format == Format::R8G8_UNORM || descriptor.format == Format::R8G8B8_UNORM || descriptor.format == Format::R8G8B8A8_UNORM || descriptor.format == Format::B8G8R8A8_UNORM;
+					for ( size_t i = 0; i < n; ++i ) out[i] = quantized ? at[i] * q->scale[i] + q->offset[i] : normalized ? at[i] * ( 1.0f / 255.0f ) : at[i];
+				} return;
+				case Type::UINT: for ( size_t i = 0; i < n; ++i ) out[i] = quantized ? ( (const uint32_t*) at )[i] * q->scale[i] + q->offset[i] : ( (const uint32_t*) at )[i]; return;
+				case Type::INT: for ( size_t i = 0; i < n; ++i ) out[i] = quantized ? ( (const int32_t*) at )[i] * q->scale[i] + q->offset[i] : ( (const int32_t*) at )[i]; return;
+				default: return;
+			}
+		}
+		inline void read( const uf::Mesh::Attribute& attribute, size_t vertex, float* out, size_t n ) { read( attribute.descriptor, attribute.pointer + attribute.stride * vertex, out, n ); }
+		// one whose values are integers (a skin's joints) as they are: a 16-bit one is not a half here
+		inline void readIntegers( const uf::renderer::AttributeDescriptor& descriptor, const uint8_t* at, uint32_t* out, size_t n ) {
+			namespace Type = uf::renderer::enums::Type;
+			n = std::min( n, descriptor.components );
+			switch ( descriptor.type ) {
+				case Type::UBYTE: case Type::BYTE: for ( size_t i = 0; i < n; ++i ) out[i] = at[i]; return;
+				case Type::USHORT: case Type::SHORT: for ( size_t i = 0; i < n; ++i ) out[i] = ( (const uint16_t*) at )[i]; return;
+				case Type::UINT: case Type::INT: for ( size_t i = 0; i < n; ++i ) out[i] = ( (const uint32_t*) at )[i]; return;
+				case Type::FLOAT: for ( size_t i = 0; i < n; ++i ) out[i] = (uint32_t) ( (const float*) at )[i]; return;
+				default: return;
+			}
+		}
+		inline void readIntegers( const uf::Mesh::Attribute& attribute, size_t vertex, uint32_t* out, size_t n ) { readIntegers( attribute.descriptor, attribute.pointer + attribute.stride * vertex, out, n ); }
 
 		size_t UF_API fetchIndex( const void* pointer, size_t stride, size_t index );
 		pod::Vector3f UF_API fetchVertex( const uf::Mesh::View& view, const uf::Mesh::AttributeView& positions, size_t index );

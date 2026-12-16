@@ -34,6 +34,12 @@ namespace binds {
 		auto type = attr.type();
 
 		const uint8_t* ptr = static_cast<const uint8_t*>(attr.data(view.vertex.first + index));
+		if ( attr.attribute.descriptor.quantized() ) { // (what its integers stand for)
+			float values[4] = {};
+			uf::mesh::read( attr.attribute.descriptor, ptr, values, 4 );
+			res.assign( values, values + std::min<size_t>( comps, 4 ) );
+			return res;
+		}
 
 		for ( size_t i = 0; i < comps; ++i ) {
 			switch ( type ) {

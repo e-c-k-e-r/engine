@@ -130,6 +130,10 @@ namespace {
 				a["descriptor"]["name"] = attribute.descriptor.name;\
 				a["descriptor"]["type"] = attribute.descriptor.type;\
 				a["descriptor"]["components"] = attribute.descriptor.components;\
+				if ( attribute.descriptor.quantized() ) {\
+					a["descriptor"]["quantization"]["scale"] = uf::vector::encode( attribute.descriptor.quantization->scale );\
+					a["descriptor"]["quantization"]["offset"] = uf::vector::encode( attribute.descriptor.quantization->offset );\
+				}\
 				a["buffer"] = attribute.buffer;\
 				a["offset"] = attribute.offset;\
 				a["stride"] = attribute.stride;\
@@ -307,6 +311,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 			for ( const auto& primitive : found->second ) for ( size_t level = 1; level < 4; ++level ) if ( primitive.lod.levels[level].indices > 0 ) return false;
 		}
 		strips = mesh.copy();
+		strips.narrowIndices(); // (as the minified mesh's)
 		return ext::meshopt::stripify( strips );
 	#else
 		return false;
@@ -576,9 +581,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 			// to-do: properly flag this
 			if ( true ) {
 				uf::Mesh minMesh = mesh.copy();
-				minMesh.prune( { "position", "uv", "st", "color", "joints", "weights" } ); // (what draws it: its vertices' colours, a skin's joints too)
-				minMesh.convert<float, uint16_t>();
-				minMesh.interleave();
+				minMesh.minify();
 
 				json["min"] = encode( minMesh, settings, graph, minBuffer, minBinName );
 			}

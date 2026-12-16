@@ -59,11 +59,14 @@ namespace {
 		return { m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12], m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13], m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14], m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15] };
 	}
 
-	// a mesh attribute of a draw (from its first vertex), read as floats whatever it is kept as: quantized shorts and halves are IEEE halves
+	// a mesh attribute of a draw (from its first vertex), read as the floats it stands for as uf::mesh::read does: a quantized one's integers through its
+	// scale and offset, the engine's older 16-bit quantization (unsigned, not quantized) and halves as IEEE halves, bytes over 255
 	struct Attribute {
 		const uint8_t* data = NULL;
 		size_t stride = 0;
 		uint32_t type = 0, components = 0;
+		bool quantized = false;
+		float scale[4] = { 1, 1, 1, 1 }, offset[4] = {};
 	};
 	Attribute attributeOf( const uf::Mesh::View& view, const char* name, size_t first ) {
 		Attribute a;
@@ -73,9 +76,20 @@ namespace {
 			a.stride = attribute.stride();
 			a.type = attribute.type();
 			a.components = (uint32_t) attribute.components();
+			const auto& descriptor = attribute.attribute.descriptor;
+			a.quantized = descriptor.quantized();
+			if ( a.quantized ) for ( int c = 0; c < 4; ++c ) { a.scale[c] = descriptor.quantization->scale[c]; a.offset[c] = descriptor.quantization->offset[c]; }
 			break;
 		}
 		return a;
+	}
+	// a quantized position's: its integers as they are, what they stand for made by the matrix that is given them (dequantizing(): times it)
+	Attribute integersOf( const Attribute& a ) { Attribute raw = a; raw.quantized = false; return raw; }
+	pod::Matrix4f dequantizing( const Attribute& a ) {
+		pod::Matrix4f m = uf::matrix::identity();
+		m[0] = a.scale[0]; m[5] = a.scale[1]; m[10] = a.scale[2];
+		m[12] = a.offset[0]; m[13] = a.offset[1]; m[14] = a.offset[2];
+		return m;
 	}
 	FORCE_INLINE float half( uint16_t h ) {
 		const uint32_t sign = (uint32_t) ( h & 0x8000 ) << 16;
@@ -93,11 +107,45 @@ namespace {
 		const uint32_t k = std::min( n, a.components );
 		switch ( a.type ) {
 			case Type::FLOAT: for ( uint32_t c = 0; c < k; ++c ) out[c] = ( (const float*) p )[c]; break;
-			case Type::SHORT: case Type::USHORT: case Type::HALF: for ( uint32_t c = 0; c < k; ++c ) out[c] = ::half( ( (const uint16_t*) p )[c] ); break;
-			case Type::UBYTE: for ( uint32_t c = 0; c < k; ++c ) out[c] = p[c] / 255.0f; break;
+			case Type::SHORT:
+				if ( a.quantized ) for ( uint32_t c = 0; c < k; ++c ) out[c] = ( (const int16_t*) p )[c] * a.scale[c] + a.offset[c];
+				else for ( uint32_t c = 0; c < k; ++c ) out[c] = ( (const int16_t*) p )[c];
+				break;
+			case Type::USHORT:
+				if ( a.quantized ) for ( uint32_t c = 0; c < k; ++c ) out[c] = ( (const uint16_t*) p )[c] * a.scale[c] + a.offset[c];
+				else for ( uint32_t c = 0; c < k; ++c ) out[c] = ::half( ( (const uint16_t*) p )[c] );
+				break;
+			case Type::HALF: for ( uint32_t c = 0; c < k; ++c ) out[c] = ::half( ( (const uint16_t*) p )[c] ); break;
+			case Type::UBYTE:
+				if ( a.quantized ) for ( uint32_t c = 0; c < k; ++c ) out[c] = p[c] * a.scale[c] + a.offset[c];
+				else for ( uint32_t c = 0; c < k; ++c ) out[c] = p[c] / 255.0f;
+				break;
 			case Type::BFLOAT: for ( uint32_t c = 0; c < k; ++c ) { const uint32_t bits = (uint32_t) ( (const uint16_t*) p )[c] << 16; memcpy( &out[c], &bits, 4 ); } break;
 			default: break;
 		}
+	}
+	// the kinds a vertex is read as most (floats; a quantized mesh's 16-bit integers: what is minified) without the general one's switch and loop, `n`
+	// (2 or 3) of them; the rest through it
+	template<uint32_t n> FORCE_INLINE void fetchOf( const Attribute& a, size_t i, float* out ) {
+		const uint8_t* p = a.data + a.stride * i;
+		if ( a.components >= n ) {
+			if ( a.type == Type::FLOAT ) {
+				const float* f = (const float*) p;
+				out[0] = f[0]; out[1] = f[1]; if constexpr ( n > 2 ) out[2] = f[2];
+				return;
+			}
+			if ( a.type == Type::SHORT ) {
+				const int16_t* q = (const int16_t*) p;
+				if ( a.quantized ) {
+					out[0] = q[0] * a.scale[0] + a.offset[0]; out[1] = q[1] * a.scale[1] + a.offset[1];
+					if constexpr ( n > 2 ) out[2] = q[2] * a.scale[2] + a.offset[2];
+				} else {
+					out[0] = q[0]; out[1] = q[1]; if constexpr ( n > 2 ) out[2] = q[2];
+				}
+				return;
+			}
+		}
+		::fetch( a, i, out, n );
 	}
 	FORCE_INLINE uint32_t indexAt( const uint8_t* indices, size_t stride, size_t i ) {
 		switch ( stride ) {
@@ -253,8 +301,8 @@ namespace {
 			n = *(const pod::Vector3f*) ( shade.turned.data + shade.turned.stride * index );
 		} else {
 			float a[3] = { 0, 0, 0 }, b[3] = { 0, 0, 0 };
-			::fetch( shade.from, index, a, 3 );
-			::fetch( shade.turned, index, b, 3 );
+			::fetchOf<3>( shade.from, index, a );
+			::fetchOf<3>( shade.turned, index, b );
 			p = { a[0], a[1], a[2] }; n = { b[0], b[1], b[2] };
 		}
 		float visibility = 1.0f;
@@ -357,12 +405,13 @@ namespace {
 
 	// a draw's strips (restarts of ~0 between them): each triangle tested as a list's is, the ones kept sent as strips again, a strip broken where one is not;
 	// a strip begun on an odd triangle is led by its first vertex twice, so the PVR turns its triangles as the source's (an odd one's area is the other way)
-	size_t strips( ParameterList& out, const Pass& pass, const Made* made, const Extra* extra, const uint32_t* strip, size_t n, const Screen& screen ) {
+	// (16- or 32-bit indices, an end all ones of its size)
+	template<typename I> size_t strips( ParameterList& out, const Pass& pass, const Made* made, const Extra* extra, const I* strip, size_t n, const Screen& screen ) {
 		size_t sent = 0;
 		const bool culls = pass.cull == Cull::CW || pass.cull == Cull::CCW, keepClockwise = pass.cull == Cull::CCW;
 		for ( size_t start = 0; start < n; ) {
 			size_t end = start;
-			while ( end < n && strip[end] != ~0u ) ++end;
+			while ( end < n && strip[end] != (I) ~0u ) ++end;
 			bool open = false; // (the triangle before was sent: the list's last vertex is its strip's)
 			for ( size_t j = start + 2; j < end; ++j ) {
 				const bool odd = ( j - start ) & 1;
@@ -1160,11 +1209,13 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				}
 			}
 			// its triangles as strips, made once: in the order that makes them long, then strung together (each kept triangle a vertex instead of three); a
-			// mesh of strips is sent as it is (32-bit indices read where they are: their ends are the walker's, ~0; narrower ones widened once)
+			// mesh of strips is sent as it is (16- and 32-bit indices read where they are; bytes widened once)
 			const uint32_t* strip = NULL;
+			const uint16_t* strip16 = NULL;
 			size_t stripLength = 0;
 			if ( stripMesh && command.indices > 0 ) {
 				if ( indices.stride == sizeof( uint32_t ) ) { strip = (const uint32_t*) indices.data; stripLength = command.indices; }
+				else if ( indices.stride == sizeof( uint16_t ) ) { strip16 = (const uint16_t*) indices.data; stripLength = command.indices; }
 				else {
 					if ( held->strips.size() != mesh.indirect.count ) held->strips.assign( mesh.indirect.count, {} );
 					auto& own = held->strips[i];
@@ -1286,15 +1337,17 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				if ( shadowRead && lighting.shadowed >= 0 ) { shade.map = &reading; shade.model = &object->model; }
 				for ( uint32_t p = 0; p < count; ++p ) passes[p].shade = lit || offsetLit ? &shade : NULL;
 
-				// its vertices, made once for all its passes
-				const pod::Matrix4f clip = uf::matrix::multiply( viewProjection, object->model );
+				// its vertices, made once for all its passes (quantized positions' integers taken as they are, the clip matrix dequantizing them)
+				const bool integers = from.quantized;
+				const Attribute places = integers ? ::integersOf( from ) : from;
+				const pod::Matrix4f clip = integers ? uf::matrix::multiply( uf::matrix::multiply( viewProjection, object->model ), ::dequantizing( from ) ) : uf::matrix::multiply( viewProjection, object->model );
 			#if UF_USE_SH4ZAM
 				shz_xmtrx_load_unaligned_4x4( &clip[0] );
 			#endif
 				::reserve( reached );
 				for ( uint32_t v = 0; v < reached; ++v ) {
 					float p[3] = { 0, 0, 0 };
-					::fetch( from, v, p, 3 );
+					::fetchOf<3>( places, v, p );
 				#if UF_USE_SH4ZAM
 					shz_vec4_t in; in.x = p[0]; in.y = p[1]; in.z = p[2]; in.w = 1.0f;
 					const shz_vec4_t c = shz_xmtrx_transform_vec4( in );
@@ -1305,8 +1358,8 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				#endif
 					Vertex& m = *(Vertex*) &::made[v];
 					float uv[2] = { 0, 0 };
-					if ( uvs.data ) ::fetch( uvs, v, uv, 2 );
-					if ( sts.data ) ::fetch( sts, v, &::extra[v].s, 2 );
+					if ( uvs.data ) ::fetchOf<2>( uvs, v, uv );
+					if ( sts.data ) ::fetchOf<2>( sts, v, &::extra[v].s );
 					m.u = uv[0]; m.v = uv[1];
 					m.argb = uniform || !colors.data ? constantARGB : fogged ? ::tinted( ::colorAt( colors, v ), hue ) : ::colorAt( colors, v );
 					m.oargb = vertexFog ? (uint32_t) frame.fog.at( m.z, fogScale ) << 24 : 0; // (its fog in the offset colour's alpha)
@@ -1319,6 +1372,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					*out.grow( 1 ) = Parameter( pass.header );
 					++s.counts.headers;
 					if ( strip ) { s.counts.vertices += ::strips( out, pass, ::made.data(), ::extra.data(), strip, stripLength, placed ); continue; }
+					if ( strip16 ) { s.counts.vertices += ::strips( out, pass, ::made.data(), ::extra.data(), strip16, stripLength, placed ); continue; }
 					for ( size_t t = 0; t + 2 < command.indices; t += 3 ) {
 						s.counts.vertices += ::triangle( out, pass, ::made.data(), ::extra.data(), ::indexAt( indices.data, indices.stride, t ), ::indexAt( indices.data, indices.stride, t + 1 ), ::indexAt( indices.data, indices.stride, t + 2 ), placed );
 					}

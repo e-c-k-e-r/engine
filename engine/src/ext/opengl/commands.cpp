@@ -216,34 +216,12 @@ namespace {
 		return true;
 	}
 
-	void remapAttribute( uint8_t*& ptr, size_t& stride, GLenum& type, uf::stl::vector<float>& remapBuffer, size_t compCount, uf::renderer::enums::Type::type_t enumType, size_t vertexCount ) {
-		remapBuffer.resize( vertexCount * compCount );
-		size_t inStride = stride > 0 ? stride : (compCount * sizeof(uint16_t));
-		for ( size_t v = 0; v < vertexCount; ++v ) {
-			uint8_t* basePtr = ptr + (v * inStride);
-			for ( size_t c = 0; c < compCount; ++c ) {
-				size_t outIdx = v * compCount + c;
-				switch ( enumType ) {
-					case uf::renderer::enums::Type::SHORT:
-					case uf::renderer::enums::Type::USHORT:
-						remapBuffer[outIdx] = uf::quant::dequantize( ((uint16_t*)basePtr)[c] );
-					break;
-				#if UF_USE_FLOAT16
-					case uf::renderer::enums::Type::HALF:
-						remapBuffer[outIdx] = ((float16*)basePtr)[c];
-					break;
-				#endif
-				#if UF_USE_BFLOAT16
-					case uf::renderer::enums::Type::BFLOAT:
-						remapBuffer[outIdx] = ((bfloat16*)basePtr)[c];
-					break;
-				#endif
-					default:
-						remapBuffer[outIdx] = 0.0f;
-					break;
-				}
-			}
-		}
+	// an attribute as the floats it stands for (uf::mesh::read: halves, the engine's 16-bit quantizations)
+	void remapAttribute( uint8_t*& ptr, size_t& stride, GLenum& type, uf::stl::vector<float>& remapBuffer, const uf::renderer::AttributeDescriptor& descriptor, size_t vertexCount ) {
+		const size_t compCount = descriptor.components;
+		remapBuffer.assign( vertexCount * compCount, 0.0f );
+		size_t inStride = stride > 0 ? stride : descriptor.size;
+		for ( size_t v = 0; v < vertexCount; ++v ) uf::mesh::read( descriptor, ptr + v * inStride, remapBuffer.data() + v * compCount, compCount );
 		ptr = (uint8_t*) remapBuffer.data();
 		type = GL_FLOAT;
 		stride = 0;
@@ -628,13 +606,18 @@ void ext::opengl::CommandBuffer::drawIndexed( const ext::opengl::CommandBuffer::
 	STATIC_THREAD_LOCAL(uf::stl::vector<float>, uvBufferRemap);
 	STATIC_THREAD_LOCAL(uf::stl::vector<float>, stBufferRemap);
 
-	// my copy of GLdc is already patched to handle these without needing a preprocessed buffer
-#if !UF_ENV_DREAMCAST
-	if ( vertexPtr && vertexType != GL_FLOAT ) ::remapAttribute( vertexPtr, vertexStride, vertexType, vertexBufferRemap, drawInfo.attributes.position.descriptor.components, drawInfo.attributes.position.descriptor.type, drawInfo.descriptor.inputs.vertex.count );
-	if ( normalPtr && normalType != GL_FLOAT ) ::remapAttribute( normalPtr, normalStride, normalType, normalBufferRemap, drawInfo.attributes.normal.descriptor.components, drawInfo.attributes.normal.descriptor.type, drawInfo.descriptor.inputs.vertex.count );
-	if ( uvPtr && uvType != GL_FLOAT ) ::remapAttribute( uvPtr, uvStride, uvType, uvBufferRemap, drawInfo.attributes.uv.descriptor.components, drawInfo.attributes.uv.descriptor.type, drawInfo.descriptor.inputs.vertex.count );
-	if ( stPtr && stType != GL_FLOAT ) ::remapAttribute( stPtr, stStride, stType, stBufferRemap, drawInfo.attributes.st.descriptor.components, drawInfo.attributes.st.descriptor.type, drawInfo.descriptor.inputs.vertex.count );
-#endif
+	// my copy of GLdc is already patched to handle these without needing a preprocessed buffer (not a quantized attribute's scale and offset)
+	auto remapped = []( const uf::renderer::AttributeDescriptor& descriptor, GLenum type ) {
+	#if UF_ENV_DREAMCAST
+		return descriptor.quantized();
+	#else
+		return type != GL_FLOAT || descriptor.quantized();
+	#endif
+	};
+	if ( vertexPtr && remapped( drawInfo.attributes.position.descriptor, vertexType ) ) ::remapAttribute( vertexPtr, vertexStride, vertexType, vertexBufferRemap, drawInfo.attributes.position.descriptor, drawInfo.descriptor.inputs.vertex.count );
+	if ( normalPtr && remapped( drawInfo.attributes.normal.descriptor, normalType ) ) ::remapAttribute( normalPtr, normalStride, normalType, normalBufferRemap, drawInfo.attributes.normal.descriptor, drawInfo.descriptor.inputs.vertex.count );
+	if ( uvPtr && remapped( drawInfo.attributes.uv.descriptor, uvType ) ) ::remapAttribute( uvPtr, uvStride, uvType, uvBufferRemap, drawInfo.attributes.uv.descriptor, drawInfo.descriptor.inputs.vertex.count );
+	if ( stPtr && remapped( drawInfo.attributes.st.descriptor, stType ) ) ::remapAttribute( stPtr, stStride, stType, stBufferRemap, drawInfo.attributes.st.descriptor, drawInfo.descriptor.inputs.vertex.count );
 
 	if ( drawInfo.attributes.normal.pointer ) {
 		if ( !::shadowState.normalArrayEnabled ) {
