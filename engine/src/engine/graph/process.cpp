@@ -295,6 +295,11 @@ void uf::graph::process( pod::Graph& graph ) {
 				auto& image = storage.images[graph.images.emplace_back(f)].data;
 				if ( !graph.settings.stream.textures ) {
 					image.open( f, false );
+				} else {
+					// (streamed in as its graph's images are, from the file this platform reads of it: not in its images, it had none and stayed dark)
+					const auto file = uf::io::preferred( f );
+					graph.streams.images[f] = { file, 0, 0 };
+					image.setFilename( file );
 				}
 
 				texture.index = imageID;
