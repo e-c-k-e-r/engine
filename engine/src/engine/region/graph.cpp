@@ -20,6 +20,95 @@ namespace {
 		}
 		return false;
 	}
+
+	// the cells along x, y and z of the grid a graph is cut by (`grid.size`: the editor's; else its world's tag's), none: { 0, 0, 0 }
+	pod::Vector3ui gridOf( pod::Graph& graph ) {
+		const auto decode = []( ext::json::Value& size ) {
+			if ( size.is<size_t>() ) { const uint32_t d = size.as<uint32_t>( 1 ); return pod::Vector3ui{ d, d, d }; }
+			if ( ext::json::isArray( size ) ) return uf::vector::max( uf::vector::decode( size, pod::Vector3ui{ 1, 1, 1 } ), pod::Vector3ui{ 1, 1, 1 } );
+			return pod::Vector3ui{ 0, 0, 0 };
+		};
+		auto divisions = ext::json::isObject( graph.metadata["grid"] ) ? decode( graph.metadata["grid"]["size"] ) : pod::Vector3ui{ 0, 0, 0 };
+		const int32_t world = graph.settings.stream.world;
+		if ( divisions.x == 0 && 0 <= world && world < (int32_t) graph.nodes.size() && ext::json::isObject( graph.metadata["tags"] ) && ext::json::isObject( graph.metadata["tags"][graph.nodes[world].name] ) ) {
+			auto& tag = graph.metadata["tags"][graph.nodes[world].name];
+			if ( ext::json::isObject( tag["grid"] ) ) divisions = decode( tag["grid"]["size"] );
+		}
+		return divisions;
+	}
+
+	// a graph cut by a grid with no regions of its own: the cells it has anything in, each with what is in it (a node at the top and all below it, by the
+	// middle of what it draws, else where it is); its world is not in one, its draws are of the cells they overlap
+	void gridRegions( pod::Graph& graph, uf::region::GraphRegions& out ) {
+		const auto divisions = ::gridOf( graph );
+		if ( divisions.x == 0 || divisions.x * divisions.y * divisions.z <= 1 ) return;
+		auto& storage = uf::graph::getStorage( graph );
+		const int32_t world = graph.settings.stream.world;
+		struct Box { pod::Vector3f lo, hi; bool valid = false; void add( const pod::Vector3f& p ) { lo = valid ? uf::vector::min( lo, p ) : p; hi = valid ? uf::vector::max( hi, p ) : p; valid = true; } };
+		const auto boxOf = [&]( const pod::Node& node ) {
+			Box box;
+			const auto model = uf::transform::model( node.transform );
+			if ( 0 <= node.mesh && node.mesh < (int32_t) graph.primitives.size() ) {
+				auto found = storage.primitives.map.find( graph.primitives[node.mesh] );
+				if ( found != storage.primitives.map.end() ) for ( auto& primitive : found->second ) {
+					const auto& bounds = primitive.instance.bounds;
+					if ( bounds.min.x > bounds.max.x || bounds.min.y > bounds.max.y || bounds.min.z > bounds.max.z ) continue;
+					for ( int corner = 0; corner < 8; ++corner ) box.add( uf::matrix::multiply( model, pod::Vector3f{ corner & 1 ? bounds.max.x : bounds.min.x, corner & 2 ? bounds.max.y : bounds.min.y, corner & 4 ? bounds.max.z : bounds.min.z }, 1.0f ) );
+				}
+			}
+			if ( !box.valid ) box.add( uf::matrix::multiply( model, pod::Vector3f{}, 1.0f ) );
+			return box;
+		};
+		Box whole;
+		uf::stl::vector<Box> boxes( graph.nodes.size() );
+		for ( size_t index = 0; index < graph.nodes.size(); ++index ) {
+			boxes[index] = boxOf( graph.nodes[index] );
+			whole.add( boxes[index].lo ); whole.add( boxes[index].hi );
+		}
+		if ( !whole.valid ) return;
+		const pod::Vector3f span = uf::vector::max( whole.hi - whole.lo, pod::Vector3f{ 1.0e-4f, 1.0e-4f, 1.0e-4f } );
+		const auto cellOf = [&]( const pod::Vector3f& at ) {
+			uint32_t c[3];
+			for ( int k = 0; k < 3; ++k ) c[k] = std::min<uint32_t>( divisions[k] - 1, (uint32_t) std::max( 0.0f, ( at[k] - whole.lo[k] ) / span[k] * divisions[k] ) );
+			return pod::Vector3ui{ c[0], c[1], c[2] };
+		};
+		const auto regionAt = [&]( const pod::Vector3ui& c ) {
+			const uint64_t key = c.x + (uint64_t) divisions.x * ( c.y + (uint64_t) divisions.y * c.z );
+			if ( const auto id = out.map.find( key ); id != uf::region::NONE ) return id;
+			uf::region::Region region;
+			for ( int k = 0; k < 3; ++k ) { region.bounds.lo[k] = whole.lo[k] + span[k] * c[k] / divisions[k]; region.bounds.hi[k] = whole.lo[k] + span[k] * ( c[k] + 1 ) / divisions[k]; }
+			region.bounds.valid = true;
+			region.anchor = region.center();
+			const auto id = out.map.ensure( key, region );
+			out.node.push_back( -1 );
+			out.members.emplace_back();
+			return id;
+		};
+		// (the world's draws: its cells, those its draws overlap)
+		if ( 0 <= world && world < (int32_t) graph.nodes.size() && 0 <= graph.nodes[world].mesh && graph.nodes[world].mesh < (int32_t) graph.primitives.size() ) {
+			auto found = storage.primitives.map.find( graph.primitives[graph.nodes[world].mesh] );
+			const auto model = uf::transform::model( graph.nodes[world].transform );
+			if ( found != storage.primitives.map.end() ) for ( auto& primitive : found->second ) {
+				const auto& bounds = primitive.instance.bounds;
+				if ( bounds.min.x > bounds.max.x || bounds.min.y > bounds.max.y || bounds.min.z > bounds.max.z ) continue;
+				regionAt( cellOf( uf::matrix::multiply( model, ( bounds.min + bounds.max ) * 0.5f, 1.0f ) ) );
+			}
+		}
+		for ( size_t index = 0; index < graph.nodes.size(); ++index ) {
+			const auto& node = graph.nodes[index];
+			if ( node.parent >= 0 || (int32_t) index == world || out.regionOf[index] != uf::region::NONE ) continue;
+			const auto id = regionAt( cellOf( ( boxes[index].lo + boxes[index].hi ) * 0.5f ) );
+			uf::stl::vector<int32_t> stack{ (int32_t) index };
+			while ( !stack.empty() ) {
+				const int32_t at = stack.back(); stack.pop_back();
+				if ( at < 0 || at >= (int32_t) graph.nodes.size() || out.regionOf[at] != uf::region::NONE ) continue;
+				out.regionOf[at] = id;
+				out.members[id].push_back( at );
+				for ( int32_t child : graph.nodes[at].children ) stack.push_back( child );
+			}
+		}
+		for ( auto& members : out.members ) std::sort( members.begin(), members.end() );
+	}
 }
 
 size_t uf::region::fromGraph( pod::Graph& graph, GraphRegions& out ) {
@@ -112,5 +201,8 @@ size_t uf::region::fromGraph( pod::Graph& graph, GraphRegions& out ) {
 	}
 	std::sort( said.begin(), said.end() );
 	for ( auto& [from, to] : said ) if ( !std::binary_search( said.begin(), said.end(), std::make_pair( to, from ) ) ) ++out.oneSided;
+
+	// none of its own: its grid's cells, when it is cut by one
+	if ( out.map.size() == 0 ) ::gridRegions( graph, out );
 	return out.map.size();
 }

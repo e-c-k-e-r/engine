@@ -516,7 +516,9 @@ namespace {
 			if ( uf::graph::worldDrawCount( *graph ) != metadata.drawCount ) buildDraws( metadata, *graph );
 			if ( metadata.drawCount == 0 && !metadata.warnedStream && metadata.built ) {
 				metadata.warnedStream = true;
-				UF_MSG_WARNING( "Regions: `stream` has no effect on {}: its world mesh has no cache to be read from again (it was imported from the game's files), so none of its draws can be given up", graph->name );
+				const char* why = graph->settings.stream.world < 0 ? "it has no world mesh (a worldspawn's) whose draws it gives up" : "its world mesh has no cache to be read from again (it was imported from its source), so none of its draws can be given up";
+				if ( metadata.settings.streamAuto ) { UF_MSG_DEBUG_IN( Scene, "Regions: `stream` has no effect on {}: {}", graph->name, why ); } // (every scene's, where the renderer streams)
+				else { UF_MSG_WARNING( "Regions: `stream` has no effect on {}: {}", graph->name, why ); }
 			}
 			if ( metadata.drawCount > 0 ) {
 				const bool own = !metadata.settings.world.policy.empty();
