@@ -194,6 +194,10 @@ namespace ext {
 		void encode( State&, const View&, Frame& );
 		void encodeOverlay( State&, Frame& );
 		void encodeWorld( State&, const View*, Frame& ); // world text and debug lines
+	#if !UF_ENV_DREAMCAST
+		// (the PC's) the frame as the PVR would draw it, the projected shadows' map into its texture first
+		void drawReference( State&, const Frame&, uf::raster::Buffer<uint32_t>& image );
+	#endif
 		void forgetMaps(); // the shadow maps made and being made (the frames they were of are gone)
 		// (tests) clip-space vertices sent as a draw's are: its triangles as a list, or the same triangles as strips (strip: restarts of ~0 between them)
 		size_t sendForTests( ParameterList&, const pod::Vector4f* clip, const uint32_t* colors, size_t count, const uint32_t* indices, size_t n, bool strip, Cull cull, uint32_t width, uint32_t height );

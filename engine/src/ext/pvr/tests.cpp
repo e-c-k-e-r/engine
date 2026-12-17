@@ -597,6 +597,120 @@ TEST(PVRBackend_AScenesOwnModesAreItsViews, {
 	for ( auto id : { a, b, c } ) ext::pvr::destroyView( id );
 })
 
+namespace {
+	// a whole scene through the backend: a white floor 12 m square, a red box 1 m above it (what moves: a caster), a sun straight down, and an eye above
+	// and to the side looking at the box (the floor's two triangles reach behind it: cut at the near plane); drawn with the shadows given by the scene's
+	// metadata, as the PC draws a frame (the shadow map first)
+	pod::Matrix4f lookAt( const pod::Vector3f& eye, const pod::Vector3f& at ) {
+		const pod::Vector3f z = uf::vector::normalize( at - eye ), x = uf::vector::normalize( uf::vector::cross( pod::Vector3f{ 0, 1, 0 }, z ) ), y = uf::vector::cross( z, x );
+		pod::Matrix4f m = uf::matrix::identity();
+		m[0] = x.x; m[4] = x.y; m[8] = x.z; m[12] = -uf::vector::dot( x, eye );
+		m[1] = y.x; m[5] = y.y; m[9] = y.z; m[13] = -uf::vector::dot( y, eye );
+		m[2] = z.x; m[6] = z.y; m[10] = z.z; m[14] = -uf::vector::dot( z, eye );
+		return m;
+	}
+	uf::Mesh box( const pod::Vector3f& lo, const pod::Vector3f& hi, uint32_t instance ) {
+		uf::stl::vector<pod::Vertex_3F> corners;
+		for ( int c = 0; c < 8; ++c ) corners.push_back( { pod::Vector3f{ c & 1 ? hi.x : lo.x, c & 2 ? hi.y : lo.y, c & 4 ? hi.z : lo.z } } );
+		const uf::stl::vector<uint32_t> faces = { 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6 }; // (each face outward)
+		uf::Mesh mesh;
+		mesh.bindIndirect<pod::DrawCommand>();
+		mesh.bind<pod::Vertex_3F, uint32_t>();
+		// (a floor: its top face only)
+		const bool flat = lo.y == hi.y;
+		mesh.insertVertices<pod::Vertex_3F>( corners );
+		mesh.insertIndices<uint32_t>( flat ? uf::stl::vector<uint32_t>{ 2, 6, 7, 2, 7, 3 } : faces ); // (a floor faces up)
+		pod::DrawCommand command = {};
+		command.indices = flat ? 6 : (uint32_t) faces.size();
+		command.instances = 1;
+		command.instanceID = instance;
+		command.vertices = 8;
+		mesh.insertIndirect( command );
+		mesh.updateDescriptor();
+		return mesh;
+	}
+	uf::raster::Buffer<uint32_t> shadowed( const char* shadows ) {
+		ext::pvr::vram::initialize();
+		auto& s = ext::pvr::state();
+		const auto scene = ext::pvr::createScene();
+		const uf::Mesh floor = box( { -6, 0, -6 }, { 6, 0, 6 }, 0 ), caster = box( { -0.5f, 1, -0.5f }, { 0.5f, 1.5f, 0.5f }, 1 );
+		pod::Instance instances[2] = {};
+		for ( int i = 0; i < 2; ++i ) {
+			instances[i].objectID = i; instances[i].materialID = i;
+			const pod::Vector3f lo = i ? pod::Vector3f{ -0.5f, 1, -0.5f } : pod::Vector3f{ -6, 0, -6 }, hi = i ? pod::Vector3f{ 0.5f, 1.5f, 0.5f } : pod::Vector3f{ 6, 0, 6 };
+			instances[i].bounds.min = lo; instances[i].bounds.max = hi; instances[i].bounds.center = ( lo + hi ) * 0.5f; instances[i].bounds.extent = ( hi - lo ) * 0.5f;
+		}
+		pod::Instance::Object objects[2] = {};
+		for ( auto& o : objects ) { o.model = uf::matrix::identity(); o.previous = o.model; o.color = { 1, 1, 1, 1 }; }
+		pod::Material materials[2] = {};
+		materials[0].colorBase = { 1, 1, 1, 1 };
+		materials[1].colorBase = { 1, 0, 0, 1 };
+		pod::Light lights[2] = {};
+		lights[0].type = 4; lights[0].direction = { 0, -1, 0 }; lights[0].color = { 1, 1, 1 }; lights[0].intensity = 1;
+		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::INSTANCES, instances, sizeof( instances ), {} );
+		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::OBJECTS, objects, sizeof( objects ), {} );
+		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::MATERIALS, materials, sizeof( materials ), {} );
+		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::LIGHTS, lights, sizeof( lights ), {} );
+		uf::renderer::DrawState state;
+		state.cull = uf::renderer::Cull::NONE;
+		const auto floorMesh = ext::pvr::registerMesh( floor ), casterMesh = ext::pvr::registerMesh( caster );
+		ext::pvr::addDrawable( scene, floorMesh, state, NULL );
+		ext::pvr::addDrawable( scene, casterMesh, state, NULL );
+		ext::json::Value metadata;
+		metadata["pvr"]["shadows"] = shadows;
+		metadata["pvr"]["lighting"] = "directional";
+		const auto viewId = ext::pvr::createView( uf::renderer::ViewDesc{ .metadata = &metadata } );
+		uf::renderer::Camera camera;
+		camera.eyes[0].view = lookAt( { 0, 3, -3 }, { 0, 0.5f, 0 } );
+		camera.eyes[0].projection = uf::matrix::perspective( 1.5707963f, 1.0f, 0.1f, 0.0f );
+		camera.sky[0] = camera.eyes[0].view;
+		camera.position = { 0, 3, -3 };
+		ext::pvr::setCamera( viewId, camera );
+		ext::pvr::setScene( viewId, scene );
+		ext::pvr::Frame frame;
+		ext::pvr::begin( s, frame );
+		frame.width = frame.height = 96;
+		ext::pvr::encode( s, *s.views.get( viewId ), frame );
+		uf::raster::Buffer<uint32_t> image;
+		ext::pvr::drawReference( s, frame, image );
+		ext::pvr::releaseAll();
+		ext::pvr::vram::destroy();
+		return image;
+	}
+	// what a mode's receiver pass did: pixels darker than with no shadows (and none lighter), and what they were
+	struct Darkened { size_t count = 0, lighter = 0, red = 0; };
+	Darkened against( const uf::raster::Buffer<uint32_t>& off, const uf::raster::Buffer<uint32_t>& on ) {
+		Darkened d;
+		for ( size_t i = 0; i < off.data.size() && i < on.data.size(); ++i ) {
+			if ( off.data[i] == on.data[i] ) continue;
+			int darker = 0, lighter = 0;
+			for ( int shift = 0; shift < 24; shift += 8 ) {
+				const int a = ( off.data[i] >> shift ) & 255, b = ( on.data[i] >> shift ) & 255;
+				if ( b < a ) ++darker; else if ( b > a ) ++lighter;
+			}
+			if ( lighter ) ++d.lighter;
+			if ( darker ) {
+				++d.count;
+				const uint32_t c = off.data[i];
+				if ( ( ( c >> 16 ) & 255 ) > 200 && ( ( c >> 8 ) & 255 ) < 60 ) ++d.red; // (the caster's own red)
+			}
+		}
+		return d;
+	}
+}
+
+// blobs and projected shadows: what is under the caster (the floor) is drawn again darker; the caster is not, and nothing is lighter for it
+TEST(PVRBackend_BlobAndProjectedShadowsDarkenTheFloorUnderTheCaster, {
+	const auto off = shadowed( "off" );
+	EXPECT_GT( drawn( off, 0xFF000000 ), (size_t) 2000 ); // (the floor and the box are there)
+	for ( const char* mode : { "blob", "projected" } ) {
+		const auto d = against( off, shadowed( mode ) );
+		EXPECT_GT( d.count, (size_t) 20 );
+		EXPECT_EQ( d.lighter, (size_t) 0 );
+		EXPECT_EQ( d.red, (size_t) 0 );
+	}
+})
+
 // a triangle across the near plane is drawn as what is in front of it: the same pixels as that part sent whole; one with a corner on the plane is a triangle,
 // not a quad of no area
 TEST(PVRBackend_ANearPlaneCutDrawsWhatIsInFront, {

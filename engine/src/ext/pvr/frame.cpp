@@ -739,9 +739,52 @@ namespace {
 		b.layout = { b.memory, (uint16_t) SIDE, (uint16_t) SIDE, Pixel::RGB565 };
 		return true;
 	}
+	// a receiver pass's triangle: its draw's made vertices `i` with their own texture coordinates and colours, a hair nearer (tested GEQUAL: its triangles
+	// are not the receiver's strips, so their depths differ in the last bits); how it is shown (Shown::CUT: across the near plane, cut there as the draw's
+	// own are); the header before its first
+	enum class Shown : uint8_t { NO, YES, CUT };
+	Shown shownOf( const Made* made, const uint32_t* i, Cull cull ) {
+		const uint8_t all = codesOf( made[i[0]] ) & codesOf( made[i[1]] ) & codesOf( made[i[2]] ), any = codesOf( made[i[0]] ) | codesOf( made[i[1]] ) | codesOf( made[i[2]] );
+		if ( all & NEAR_PLANE ) return Shown::NO;
+		if ( any & NEAR_PLANE ) return Shown::CUT;
+		return !( all & OUTSIDE ) && ::facing( vertexOf( made[i[0]] ), vertexOf( made[i[1]] ), vertexOf( made[i[2]] ), cull ) ? Shown::YES : Shown::NO;
+	}
+	struct Over { float u = 0, v = 0; uint32_t argb = 0, oargb = 0; };
+	constexpr float NEARER = 1.0005f;
+	size_t over( ParameterList& out, const Header& header, bool& headed, const Made* made, const Extra* extra, const uint32_t* i, const Over* corners, Shown shown, Cull cull, const Screen& screen ) {
+		const size_t before = out.size();
+		if ( !headed ) *out.grow( 1 ) = Parameter( header );
+		if ( shown == Shown::CUT ) {
+			Made m[3];
+			Extra e[3];
+			for ( int k = 0; k < 3; ++k ) {
+				Vertex v = vertexOf( made[i[k]] );
+				v.u = corners[k].u; v.v = corners[k].v; v.argb = corners[k].argb; v.oargb = corners[k].oargb;
+				m[k] = Parameter( v ); e[k] = extra[i[k]];
+			}
+			Pass pass;
+			pass.cull = cull;
+			Screen nearer = screen;
+			nearer.depth *= NEARER;
+			const size_t sent = ::cut( out, pass, m, e, 0, 1, 2, nearer );
+			if ( !sent ) { out.shrink( before ); return 0; }
+			headed = true;
+			return sent;
+		}
+		headed = true;
+		Parameter* to = out.grow( 3 );
+		for ( int k = 0; k < 3; ++k ) {
+			Vertex v = vertexOf( made[i[k]] );
+			v.flags = pcw::VERTEX | ( k == 2 ? pcw::END_OF_STRIP : 0 );
+			v.z *= NEARER;
+			v.u = corners[k].u; v.v = corners[k].v; v.argb = corners[k].argb; v.oargb = corners[k].oargb;
+			to[k] = Parameter( v );
+		}
+		return 3;
+	}
 	// a receiver's triangles under blobs drawn again over what is there, multiplied by each one's texture laid on them from above (a vertex's place under its
 	// middle), the less the further below the caster's feet a vertex is (none `below` metres under them, nor above them); its triangles walked once
-	size_t blobbed( ParameterList& out, const Header& header, const Made* made, const pod::Vector3f* worlds, const Attribute& indices, size_t n, bool strips, Cull cull, const Blob* const* blobs, size_t count, float below ) {
+	size_t blobbed( ParameterList& out, const Header& header, const Made* made, const Extra* extra, const Screen& screen, const pod::Vector3f* worlds, const Attribute& indices, size_t n, bool strips, Cull cull, const Blob* const* blobs, size_t count, float below ) {
 		size_t sent = 0;
 		bool headed = false;
 		uint32_t i[3];
@@ -752,33 +795,25 @@ namespace {
 			const float x0 = std::min( { w0.x, w1.x, w2.x } ), x1 = std::max( { w0.x, w1.x, w2.x } );
 			const float z0 = std::min( { w0.z, w1.z, w2.z } ), z1 = std::max( { w0.z, w1.z, w2.z } );
 			const float y0 = std::min( { w0.y, w1.y, w2.y } ), y1 = std::max( { w0.y, w1.y, w2.y } );
-			bool tested = false, shown = false;
+			bool tested = false;
+			Shown shown = Shown::NO;
 			for ( size_t b = 0; b < count; ++b ) {
 				const Blob& blob = *blobs[b];
 				if ( x1 < blob.x - blob.radius || x0 > blob.x + blob.radius || z1 < blob.z - blob.radius || z0 > blob.z + blob.radius ) continue;
 				if ( y0 > blob.bottom + 0.1f || y1 < blob.bottom - below ) continue;
-				if ( !tested ) {
-					tested = true;
-					const uint8_t all = codesOf( made[i[0]] ) & codesOf( made[i[1]] ) & codesOf( made[i[2]] ), any = codesOf( made[i[0]] ) | codesOf( made[i[1]] ) | codesOf( made[i[2]] );
-					shown = !( any & NEAR_PLANE ) && !( all & OUTSIDE ) && ::facing( vertexOf( made[i[0]] ), vertexOf( made[i[1]] ), vertexOf( made[i[2]] ), cull );
-				}
-				if ( !shown ) break;
-				if ( !headed ) { *out.grow( 1 ) = Parameter( header ); headed = true; }
-				Parameter* to = out.grow( 3 );
+				if ( !tested ) { tested = true; shown = ::shownOf( made, i, cull ); }
+				if ( shown == Shown::NO ) break;
+				Over corners[3];
 				for ( int k = 0; k < 3; ++k ) {
 					const pod::Vector3f& w = worlds[i[k]];
-					Vertex v = vertexOf( made[i[k]] );
-					v.flags = pcw::VERTEX | ( k == 2 ? pcw::END_OF_STRIP : 0 );
-					v.z *= 1.0005f; // (a hair nearer, tested GEQUAL: its triangles are not the receiver's strips, so their depths differ in the last bits)
-					v.u = 0.5f + ( w.x - blob.x ) / ( 2.0f * blob.radius );
-					v.v = 0.5f + ( w.z - blob.z ) / ( 2.0f * blob.radius );
+					corners[k].u = 0.5f + ( w.x - blob.x ) / ( 2.0f * blob.radius );
+					corners[k].v = 0.5f + ( w.z - blob.z ) / ( 2.0f * blob.radius );
 					const float strength = w.y > blob.bottom + 0.1f ? 0.0f : std::clamp( 1.0f - ( blob.bottom - w.y ) / below, 0.0f, 1.0f );
 					const uint32_t c = (uint32_t) ( strength * 255.0f + 0.5f );
-					v.argb = 0xFF000000u | ( c << 16 ) | ( c << 8 ) | c; // (texel x strength + (1 - strength): as much of the blob as it is near)
-					v.oargb = ( ( 255 - c ) << 16 ) | ( ( 255 - c ) << 8 ) | ( 255 - c );
-					to[k] = Parameter( v );
+					corners[k].argb = 0xFF000000u | ( c << 16 ) | ( c << 8 ) | c; // (texel x strength + (1 - strength): as much of the blob as it is near)
+					corners[k].oargb = ( ( 255 - c ) << 16 ) | ( ( 255 - c ) << 8 ) | ( 255 - c );
 				}
-				sent += 3;
+				sent += ::over( out, header, headed, made, extra, i, corners, shown, cull, screen );
 			}
 		}
 		return sent;
@@ -811,7 +846,7 @@ namespace {
 	}
 	// a receiver's triangles under a caster's square in the map, looking at the light, drawn again over what is there multiplied by the map (each vertex
 	// where it is along the light: `onMaps`; how it looks at the light: `facings`, below 0 toward it)
-	size_t projected( ParameterList& out, const Header& header, const Made* made, const pod::Vector2f* onMaps, const float* facings, const Attribute& indices, size_t n, bool strips, Cull cull, const pod::Vector4f* casters, size_t count ) {
+	size_t projected( ParameterList& out, const Header& header, const Made* made, const Extra* extra, const Screen& screen, const pod::Vector2f* onMaps, const float* facings, const Attribute& indices, size_t n, bool strips, Cull cull, const pod::Vector4f* casters, size_t count ) {
 		size_t sent = 0;
 		bool headed = false;
 		uint32_t i[3];
@@ -824,19 +859,11 @@ namespace {
 			bool under = false;
 			for ( size_t k = 0; k < count && !under; ++k ) under = !( s1 < casters[k].x || s0 > casters[k].z || t1 < casters[k].y || t0 > casters[k].w );
 			if ( !under ) continue;
-			const uint8_t all = codesOf( made[i[0]] ) & codesOf( made[i[1]] ) & codesOf( made[i[2]] ), any = codesOf( made[i[0]] ) | codesOf( made[i[1]] ) | codesOf( made[i[2]] );
-			if ( ( any & NEAR_PLANE ) || ( all & OUTSIDE ) || !::facing( vertexOf( made[i[0]] ), vertexOf( made[i[1]] ), vertexOf( made[i[2]] ), cull ) ) continue;
-			if ( !headed ) { *out.grow( 1 ) = Parameter( header ); headed = true; }
-			Parameter* to = out.grow( 3 );
-			for ( int k = 0; k < 3; ++k ) {
-				Vertex v = vertexOf( made[i[k]] );
-				v.flags = pcw::VERTEX | ( k == 2 ? pcw::END_OF_STRIP : 0 );
-				v.z *= 1.0005f; // (a hair nearer, tested GEQUAL, as a blob's)
-				v.u = onMaps[i[k]].x; v.v = onMaps[i[k]].y;
-				v.argb = 0xFFFFFFFF; v.oargb = 0;
-				to[k] = Parameter( v );
-			}
-			sent += 3;
+			const Shown shown = ::shownOf( made, i, cull );
+			if ( shown == Shown::NO ) continue;
+			Over corners[3];
+			for ( int k = 0; k < 3; ++k ) { corners[k].u = onMaps[i[k]].x; corners[k].v = onMaps[i[k]].y; corners[k].argb = 0xFFFFFFFF; }
+			sent += ::over( out, header, headed, made, extra, i, corners, shown, cull, screen );
 		}
 		return sent;
 	}
@@ -1445,7 +1472,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 						desc.source = Blend::ZERO; desc.destination = Blend::OTHER_COLOR; // (what is there, times the blob)
 						desc.texture.enabled = true; desc.texture.layout = s.blob.layout; desc.texture.shading = Shading::MODULATE;
 						desc.texture.clampU = desc.texture.clampV = true;
-						const size_t sent = ::blobbed( frame.lists[(uint8_t) List::TR], compile( desc ), ::made.data(), worlds.data(), indices, command.indices, stripMesh, cull, reaching.data(), reaching.size(), BLOB_BELOW );
+						const size_t sent = ::blobbed( frame.lists[(uint8_t) List::TR], compile( desc ), ::made.data(), ::extra.data(), placed, worlds.data(), indices, command.indices, stripMesh, cull, reaching.data(), reaching.size(), BLOB_BELOW );
 						if ( sent ) { ++s.counts.headers; s.counts.vertices += sent; }
 					}
 				}
@@ -1481,7 +1508,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					desc.source = Blend::ZERO; desc.destination = Blend::OTHER_COLOR; // (what is there, times the map)
 					desc.texture.enabled = true; desc.texture.layout = shadowMap.layout; desc.texture.shading = Shading::REPLACE;
 					desc.texture.clampU = desc.texture.clampV = true;
-					const size_t sent = ::projected( frame.lists[(uint8_t) List::TR], compile( desc ), ::made.data(), onMaps.data(), turned.data ? facings.data() : NULL, indices, command.indices, stripMesh, cull, shadowed.data(), shadowed.size() );
+					const size_t sent = ::projected( frame.lists[(uint8_t) List::TR], compile( desc ), ::made.data(), ::extra.data(), placed, onMaps.data(), turned.data ? facings.data() : NULL, indices, command.indices, stripMesh, cull, shadowed.data(), shadowed.size() );
 					if ( sent ) { ++s.counts.headers; s.counts.vertices += sent; }
 				}
 				// its silhouette in the map

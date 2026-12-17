@@ -34,6 +34,24 @@ bool ext::pvr::settings::shadowsOf( const uf::stl::string& name, Shadows& out ) 
 }
 float ext::pvr::settings::shadowScale = 0.5f;
 
+#if !UF_ENV_DREAMCAST
+// the shadow map first, into its texture as the PVR writes one (16-bit rows), then the frame that reads it
+void ext::pvr::drawReference( State& s, const Frame& frame, uf::raster::Buffer<uint32_t>& image ) {
+	if ( s.shadowMap.drawn ) {
+		static uf::raster::Buffer<uint32_t> map;
+		static uf::stl::vector<uint16_t> rows;
+		reference::draw( s.shadowMap.frame, vram::memory(), map );
+		rows.resize( map.data.size() );
+		for ( size_t i = 0; i < rows.size(); ++i ) {
+			const uint32_t c = map.data[i];
+			rows[i] = (uint16_t) ( ( ( ( c >> 19 ) & 31 ) << 11 ) | ( ( ( c >> 10 ) & 63 ) << 5 ) | ( ( c >> 3 ) & 31 ) );
+		}
+		vram::write( s.shadowMap.memory, rows.data(), rows.size() * 2 );
+	}
+	reference::draw( frame, vram::memory(), image );
+}
+#endif
+
 namespace {
 	using namespace ext::pvr;
 
@@ -220,19 +238,7 @@ namespace {
 	#else
 		{
 			UF_PROFILE_ZONE( "pvr reference" );
-			// the shadow map first, into its texture as the PVR writes one (16-bit rows), then the frame that reads it
-			if ( s.shadowMap.drawn ) {
-				static uf::raster::Buffer<uint32_t> map;
-				static uf::stl::vector<uint16_t> rows;
-				reference::draw( s.shadowMap.frame, vram::memory(), map );
-				rows.resize( map.data.size() );
-				for ( size_t i = 0; i < rows.size(); ++i ) {
-					const uint32_t c = map.data[i];
-					rows[i] = (uint16_t) ( ( ( ( c >> 19 ) & 31 ) << 11 ) | ( ( ( c >> 10 ) & 63 ) << 5 ) | ( ( c >> 3 ) & 31 ) );
-				}
-				vram::write( s.shadowMap.memory, rows.data(), rows.size() * 2 );
-			}
-			reference::draw( s.frame, vram::memory(), s.image );
+			drawReference( s, s.frame, s.image );
 			if ( uf::renderer::window ) uf::renderer::window->blit( s.image.data.data(), { (int32_t) s.image.width, (int32_t) s.image.height } );
 		}
 	#endif
