@@ -37,7 +37,9 @@ namespace uf {
 				return a.x * b.x + a.y * b.y + a.z * b.z;
 			#endif
 			}
-			extern UF_API uint8_t displayedTable[256]; // a light's display value for each 256th of x / (1 + x)
+			// a light's display value by the root of the light (DISPLAYED_STEPS a unit of it: lights to 64, finer near black than the tone's 256ths)
+			constexpr float DISPLAYED_STEPS = 128.0f;
+			extern UF_API uint8_t displayedTable[1024];
 		}
 
 		struct UF_API Lighting {
@@ -131,10 +133,11 @@ namespace uf {
 
 		// a light as a display shows it, 0-255: tone-mapped (x / (1 + x)) and gamma-encoded (1 / 2.2), as a lightmap is made colour for a renderer that does
 		// not decode it as it draws (uf::image::decodeRGBE)
+		// (one table read by the light's root, light / sqrt(light): no reciprocal and no tone worked out a channel)
 		FORCE_INLINE uint8_t displayed( float light ) {
 			if ( !( light > 0.0f ) ) return 0;
-			uint32_t i = (uint32_t) ( light * uf::mesh::lighting::inverse( 1.0f + light ) * 255.0f + 0.5f );
-			return uf::mesh::lighting::displayedTable[i > 255 ? 255 : i];
+			const int32_t i = (int32_t) ( light * uf::mesh::lighting::inverseRoot( light ) * uf::mesh::lighting::DISPLAYED_STEPS + 0.5f );
+			return uf::mesh::lighting::displayedTable[i > 1023 ? 1023 : i];
 		}
 		// a packed ARGB colour lit: each channel times its light as displayed, the alpha kept (c v / 255 rounded, by shifts: the SH4 divides in software)
 		FORCE_INLINE uint32_t displayed( const pod::Vector3f& light, uint32_t argb ) {

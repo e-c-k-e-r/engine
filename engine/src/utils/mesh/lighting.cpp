@@ -4,9 +4,17 @@
 #include <algorithm>
 #include <cmath>
 
-uint8_t uf::mesh::lighting::displayedTable[256];
+uint8_t uf::mesh::lighting::displayedTable[1024];
 namespace {
-	struct Displayed { Displayed() { for ( int i = 0; i < 256; ++i ) uf::mesh::lighting::displayedTable[i] = (uint8_t) ( std::pow( i / 255.0f, 1.0f / 2.2f ) * 255.0f + 0.5f ); } } const displayed;
+	struct Displayed {
+		Displayed() {
+			for ( int i = 0; i < 1024; ++i ) {
+				const float root = i / uf::mesh::lighting::DISPLAYED_STEPS, light = root * root;
+				uf::mesh::lighting::displayedTable[i] = (uint8_t) ( std::pow( light / ( 1.0f + light ), 1.0f / 2.2f ) * 255.0f + 0.5f );
+			}
+			uf::mesh::lighting::displayedTable[1023] = 255; // (the last: all that is brighter, to its limit)
+		}
+	} const displayed;
 
 	// the light's falloff at a squared distance (the world's), and its window to nothing at its radius
 	float falloff( const float a[3], float d2 ) {
