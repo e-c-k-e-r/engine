@@ -2893,6 +2893,31 @@ TEST(Ray_OriginOutside_HitsTheNearSurface, {
 	}
 })
 
+// a convex hull away from the origin and turned (a Source prop's .phy) is hit where it is, as far along as the same box as an OBB, and a ray beside
+// it misses (the ray was cast in the hull's own space against its support points in the world's: the editor's clicks went through props)
+TEST(Ray_HitsAConvexHullWhereItIs, {
+	for ( float turn : { 0.0f, 0.7f } ) {
+		float t[2] = {};
+		for ( int k = 0; k < 2; ++k ) {
+			pod::World world;
+			uf::Object obj;
+			auto& body = makeGjkBody( world, obj, k == 0 ? 4 : 2, { 10, 2, -5 }, turn );
+			impl::buildBroadphaseBVH( world.dynamicBvh, world.bodies );
+			const auto q = uf::physics::rayCast( pod::Ray{ { 10.1f, 7, -4.9f }, { 0, -1, 0 } }, world, 100.0f );
+			EXPECT_TRUE( q.hit && q.body == &body );
+			t[k] = q.contact.penetration;
+			if ( k == 0 ) {
+				EXPECT_NEAR( q.contact.point.y, 7.0f - q.contact.penetration, 1.0e-4f );
+				EXPECT_TRUE( q.contact.normal.y > 0.0f );
+				EXPECT_FALSE( uf::physics::rayCast( pod::Ray{ { 12, 7, -5 }, { 0, -1, 0 } }, world, 100.0f ).hit );
+				const auto inside = uf::physics::rayCast( pod::Ray{ { 10, 2, -5 }, { 0, 0, 1 } }, world, 100.0f ); // (from in it: where it starts)
+				EXPECT_TRUE( inside.hit && inside.contact.penetration == 0.0f && inside.contact.normal.z < -0.99f );
+			}
+		}
+		EXPECT_NEAR( t[0], t[1], 1.0e-3f );
+	}
+})
+
 namespace {
 	struct FrictionRig {
 		pod::World world;
