@@ -214,6 +214,24 @@ namespace {
 	// a map's square in the world along a light (its axes across the light, where its middle is along them, its side): render-to-texture shadows' and shadow maps'
 	struct Projection { pod::Vector3f u = {}, v = {}, light = {}; float u0 = 0, v0 = 0, size = 16; };
 	FORCE_INLINE pod::Vector2f onMap( const Projection& p, const pod::Vector3f& w ) { return { ( uf::vector::dot( w, p.u ) - p.u0 ) / p.size + 0.5f, ( uf::vector::dot( w, p.v ) - p.v0 ) / p.size + 0.5f }; }
+	// the same from an object's space (its model matrix, column by column), `scale` times: the two rows that take a place there straight to it, and the
+	// light's way there (how a normal there looks at it, unturned: n . (M^T l) = (M n) . l)
+	struct ObjectOnMap { float s[4], t[4]; pod::Vector3f light; };
+	ObjectOnMap onMapOf( const Projection& p, const pod::Matrix4f& m, float scale ) {
+		ObjectOnMap o;
+		const float k = scale / p.size;
+		for ( int c = 0; c < 4; ++c ) {
+			o.s[c] = ( m[c * 4] * p.u.x + m[c * 4 + 1] * p.u.y + m[c * 4 + 2] * p.u.z ) * k;
+			o.t[c] = ( m[c * 4] * p.v.x + m[c * 4 + 1] * p.v.y + m[c * 4 + 2] * p.v.z ) * k;
+		}
+		o.s[3] += ( 0.5f - p.u0 / p.size ) * scale;
+		o.t[3] += ( 0.5f - p.v0 / p.size ) * scale;
+		for ( int c = 0; c < 3; ++c ) o.light[c] = m[c * 4] * p.light.x + m[c * 4 + 1] * p.light.y + m[c * 4 + 2] * p.light.z;
+		return o;
+	}
+	FORCE_INLINE pod::Vector2f onMap( const ObjectOnMap& o, const float* p ) {
+		return { o.s[0] * p[0] + o.s[1] * p[1] + o.s[2] * p[2] + o.s[3], o.t[0] * p[0] + o.t[1] * p[1] + o.t[2] * p[2] + o.t[3] };
+	}
 	// along the light casting shadows that gives `eye` the most (a sun's way, or from the light to the eye), `size` metres round the eye, snapped to its texels
 	// so what it shows does not crawl as the eye moves; the light's place in LIGHTS, -1: none
 	int32_t projectionOf( Projection& p, const pod::Light* lights, size_t count, const pod::Vector3f& eye, float size, uint32_t side ) {
@@ -717,7 +735,7 @@ namespace {
 		for ( size_t t = 0; t < count; ++t ) {
 			const float* a = screenAt[triangles[t][0]]; const float* b = screenAt[triangles[t][1]]; const float* c = screenAt[triangles[t][2]];
 			if ( !( std::fabs( ( b[0] - a[0] ) * ( c[1] - a[1] ) - ( b[1] - a[1] ) * ( c[0] - a[0] ) ) >= DEGENERATE ) ) continue;
-			if ( kept != t ) memcpy( triangles[kept], triangles[t], sizeof( triangles[t] ) );
+			if ( kept != t ) for ( int k = 0; k < 3; ++k ) triangles[kept][k] = triangles[t][k];
 			++kept;
 		}
 		count = kept;
@@ -725,9 +743,7 @@ namespace {
 			if ( t == 0 ) frame.add( List::OP_MODIFIER, compileVolume( List::OP_MODIFIER, Volume::OTHER ) );
 			if ( t + 1 == count ) frame.add( List::OP_MODIFIER, compileVolume( List::OP_MODIFIER, Volume::INCLUDE_LAST ) );
 			VolumeTriangle v;
-			memcpy( v.a, screenAt[triangles[t][0]], sizeof( v.a ) );
-			memcpy( v.b, screenAt[triangles[t][1]], sizeof( v.b ) );
-			memcpy( v.c, screenAt[triangles[t][2]], sizeof( v.c ) );
+			for ( int k = 0; k < 3; ++k ) { v.a[k] = screenAt[triangles[t][0]][k]; v.b[k] = screenAt[triangles[t][1]][k]; v.c[k] = screenAt[triangles[t][2]][k]; } // (not memcpy: a call at -Os)
 			frame.add( List::OP_MODIFIER, v );
 		}
 		return count;
@@ -881,18 +897,40 @@ namespace {
 			f.add( List::OP, v );
 		}
 	}
-	// a receiver's triangles under a caster's square in the map, looking at the light, drawn again over what is there multiplied by the map (each vertex
-	// where it is along the light: `onMaps`; how it looks at the light: `facings`, below 0 toward it)
-	size_t projected( ParameterList& out, const Header& header, const Made* made, const Extra* extra, const Screen& screen, const pod::Vector2f* onMaps, const float* facings, const Attribute& indices, size_t n, bool strips, Cull cull, const pod::Vector4f* casters, size_t count ) {
+	// a receiver's triangles under a caster's square in the map, looking at the light, drawn again over what is there multiplied by the map: each vertex
+	// where it is along the light, and how it looks at it (below 0 toward it), worked out as a triangle shown on the screen first needs it (`from` its
+	// places, `turned` its normals, if it has them)
+	size_t projected( ParameterList& out, const Header& header, const Made* made, const Extra* extra, const Screen& screen, const ObjectOnMap& map, const Attribute& from, const Attribute& turned, uint32_t reached, const Attribute& indices, size_t n, bool strips, Cull cull, const pod::Vector4f* casters, size_t count ) {
+		static uf::stl::vector<pod::Vector2f> onMaps;
+		static uf::stl::vector<float> facings;
+		static uf::stl::vector<uint32_t> stamps; // (a vertex's is `stamp` when it is worked out for this draw)
+		static uint32_t stamp = 0;
+		if ( stamps.size() < reached ) { onMaps.resize( reached ); facings.resize( reached ); stamps.resize( reached, 0 ); }
+		if ( ++stamp == 0 ) { std::fill( stamps.begin(), stamps.end(), 0 ); stamp = 1; }
 		size_t sent = 0;
 		bool headed = false;
 		uint32_t i[3];
 		for ( size_t t = 0; ::nextTriangle( indices, n, strips, t, i ); ) {
-			if ( facings && facings[i[0]] + facings[i[1]] + facings[i[2]] >= 0.0f ) continue;
+			const Shown shown = ::shownOf( made, i, cull );
+			if ( shown == Shown::NO ) continue;
+			for ( int k = 0; k < 3; ++k ) {
+				const uint32_t v = i[k];
+				if ( stamps[v] == stamp ) continue;
+				stamps[v] = stamp;
+				float p[3] = { 0, 0, 0 };
+				::fetch( from, v, p, 3 );
+				onMaps[v] = ::onMap( map, p );
+				if ( turned.data ) {
+					float m[3] = { 0, 0, 0 };
+					::fetch( turned, v, m, 3 );
+					facings[v] = m[0] * map.light.x + m[1] * map.light.y + m[2] * map.light.z;
+				}
+			}
+			if ( turned.data && facings[i[0]] + facings[i[1]] + facings[i[2]] >= 0.0f ) continue;
 			const pod::Vector2f& a = onMaps[i[0]];
 			const pod::Vector2f& b = onMaps[i[1]];
 			const pod::Vector2f& c = onMaps[i[2]];
-			const float s0 = std::min( { a.x, b.x, c.x } ), s1 = std::max( { a.x, b.x, c.x } ), t0 = std::min( { a.y, b.y, c.y } ), t1 = std::max( { a.y, b.y, c.y } );
+			const float s0 = std::min( std::min( a.x, b.x ), c.x ), s1 = std::max( std::max( a.x, b.x ), c.x ), t0 = std::min( std::min( a.y, b.y ), c.y ), t1 = std::max( std::max( a.y, b.y ), c.y );
 			// (the casters' squares it is under, as one)
 			pod::Vector4f square = { 1e30f, 1e30f, -1e30f, -1e30f };
 			for ( size_t k = 0; k < count; ++k ) {
@@ -900,8 +938,6 @@ namespace {
 				square = { std::min( square.x, casters[k].x ), std::min( square.y, casters[k].y ), std::max( square.z, casters[k].z ), std::max( square.w, casters[k].w ) };
 			}
 			if ( !( square.x <= square.z ) ) continue;
-			const Shown shown = ::shownOf( made, i, cull );
-			if ( shown == Shown::NO ) continue;
 			Over corners[3];
 			for ( int k = 0; k < 3; ++k ) { corners[k].u = onMaps[i[k]].x; corners[k].v = onMaps[i[k]].y; corners[k].argb = 0xFFFFFFFF; }
 			sent += ::over( out, header, headed, made, extra, i, corners, shown, cull, screen, square );
@@ -1627,7 +1663,8 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					}
 				}
 				// the map's casters over it, as a receiver (its vertices along the light, how each looks at it)
-				bool underMap = false;
+				static uf::stl::vector<pod::Vector4f> squares; // (the casters' squares its bounds are under)
+				squares.clear();
 				if ( projecting && !caster && !d.state.sky && list != List::TR && !shadowed.empty() ) {
 					// (its bounds along the light first: under no caster's square, nothing to do)
 					pod::Vector4f square = { 1e30f, 1e30f, -1e30f, -1e30f };
@@ -1636,52 +1673,40 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 						const pod::Vector2f m = ::onMap( projection, { p.x, p.y, p.z } );
 						square = { std::min( square.x, m.x ), std::min( square.y, m.y ), std::max( square.z, m.x ), std::max( square.w, m.y ) };
 					}
-					for ( const auto& other : shadowed ) underMap = underMap || !bounded || !( square.z < other.x || square.x > other.z || square.w < other.y || square.y > other.w );
+					for ( const auto& other : shadowed ) if ( !bounded || !( square.z < other.x || square.x > other.z || square.w < other.y || square.y > other.w ) ) squares.push_back( other );
 				}
-				if ( underMap ) {
-					static uf::stl::vector<pod::Vector2f> onMaps;
-					static uf::stl::vector<float> facings;
-					if ( onMaps.size() < reached ) { onMaps.resize( reached ); facings.resize( reached ); }
-					for ( uint32_t v = 0; v < reached; ++v ) {
-						float p[3] = { 0, 0, 0 }, n[3] = { 0, 0, 0 };
-						::fetch( from, v, p, 3 );
-						const pod::Vector4f c = ::clipOf( object->model, { p[0], p[1], p[2] } );
-						onMaps[v] = ::onMap( projection, { c.x, c.y, c.z } );
-						if ( turned.data ) {
-							::fetch( turned, v, n, 3 );
-							const pod::Vector3f world = uf::matrix::multiply( object->model, pod::Vector3f{ n[0], n[1], n[2] }, 0.0f );
-							facings[v] = uf::vector::dot( world, projection.light );
-						}
-					}
+				if ( !squares.empty() ) {
 					HeaderDesc desc;
 					desc.list = List::TR; desc.cull = cull; desc.depth = Depth::GEQUAL; desc.depthWrite = false;
 					desc.source = Blend::ZERO; desc.destination = Blend::OTHER_COLOR; // (what is there, times the map)
 					desc.texture.enabled = true; desc.texture.layout = shadowMap.layout; desc.texture.shading = Shading::REPLACE;
 					desc.texture.clampU = desc.texture.clampV = true;
-					const size_t sent = ::projected( frame.lists[(uint8_t) List::TR], compile( desc ), ::made.data(), ::extra.data(), placed, onMaps.data(), turned.data ? facings.data() : NULL, indices, command.indices, stripMesh, cull, shadowed.data(), shadowed.size() );
+					const size_t sent = ::projected( frame.lists[(uint8_t) List::TR], compile( desc ), ::made.data(), ::extra.data(), placed, ::onMapOf( projection, object->model, 1.0f ), from, turned, reached, indices, command.indices, stripMesh, cull, squares.data(), squares.size() );
 					if ( sent ) { ++s.counts.headers; s.counts.vertices += sent; }
 				}
 				// its silhouette in the map
 				if ( caster && projecting ) {
 					const auto& silhouette = ::silhouetteOf( *held, i, mesh.indirect.count, positions, indices, command.indices, stripMesh, reached );
-					// each corner along the light, flat (a triangle wholly off the map not sent)
+					// each corner along the light, flat, and which edges of the map it is past (a triangle wholly past one not sent)
 					static uf::stl::vector<pod::Vector2f> pixels;
-					if ( pixels.size() < silhouette.corners.size() ) pixels.resize( silhouette.corners.size() );
+					static uf::stl::vector<uint8_t> past;
+					if ( pixels.size() < silhouette.corners.size() ) { pixels.resize( silhouette.corners.size() ); past.resize( silhouette.corners.size() ); }
+					const ObjectOnMap toPixels = ::onMapOf( projection, object->model, (float) MAP_SIDE );
 					for ( size_t k = 0; k < silhouette.corners.size(); ++k ) {
 						float p[3] = { 0, 0, 0 };
 						::fetch( from, silhouette.corners[k], p, 3 );
-						const pod::Vector4f c = ::clipOf( object->model, { p[0], p[1], p[2] } );
-						pixels[k] = ::onMap( projection, { c.x, c.y, c.z } ) * (float) MAP_SIDE;
+						const pod::Vector2f at = pixels[k] = ::onMap( toPixels, p );
+						past[k] = ( at.x < 0.0f ? 1 : 0 ) | ( at.x > MAP_SIDE ? 2 : 0 ) | ( at.y < 0.0f ? 4 : 0 ) | ( at.y > MAP_SIDE ? 8 : 0 );
 					}
 					auto& out = shadowMap.frame.lists[(uint8_t) List::OP];
 					const uint32_t grey = ext::pvr::argb( frame.shadowScale / 256.0f, frame.shadowScale / 256.0f, frame.shadowScale / 256.0f, 1.0f );
 					bool headed = false;
 					for ( size_t t = 0; t + 2 < silhouette.triangles.size(); t += 3 ) {
 						const uint32_t* tri = &silhouette.triangles[t];
+						if ( past[tri[0]] & past[tri[1]] & past[tri[2]] ) continue;
 						const pod::Vector2f& a = pixels[tri[0]];
 						const pod::Vector2f& b = pixels[tri[1]];
 						const pod::Vector2f& c = pixels[tri[2]];
-						if ( std::max( { a.x, b.x, c.x } ) < 0.0f || std::min( { a.x, b.x, c.x } ) > MAP_SIDE || std::max( { a.y, b.y, c.y } ) < 0.0f || std::min( { a.y, b.y, c.y } ) > MAP_SIDE ) continue;
 						if ( !( std::fabs( ( b.x - a.x ) * ( c.y - a.y ) - ( b.y - a.y ) * ( c.x - a.x ) ) >= DEGENERATE ) ) continue;
 						if ( !headed ) { *out.grow( 1 ) = Parameter( ::flatHeader() ); headed = true; }
 						Parameter* to = out.grow( 3 );

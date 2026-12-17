@@ -3,6 +3,7 @@
 #include <uf/ext/pvr/formats.h>
 #include <uf/utils/memory/allocator.h>
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 // a frame of what the TA is given: each list's parameters in the order sent, and the frame's registers the lists are drawn with
@@ -16,8 +17,15 @@ namespace ext {
 			uint32_t words[8] = {};
 
 			Parameter() = default;
-			Parameter( const Header& h ) { memcpy( words, &h, sizeof( words ) ); }
-			Parameter( const Vertex& v ) { memcpy( words, &v, sizeof( words ) ); }
+			// (word by word, not zeroed then copied: on the SH4 at -Os each copy of 32 bytes is a call to memcpy, two for every vertex sent)
+			Parameter( const Header& h ) : words{ h.cmd, h.mode1, h.mode2, h.mode3, h.extra[0], h.extra[1], h.extra[2], h.extra[3] } {}
+			Parameter( const Vertex& v ) : words{ v.flags, std::bit_cast<uint32_t>( v.x ), std::bit_cast<uint32_t>( v.y ), std::bit_cast<uint32_t>( v.z ), std::bit_cast<uint32_t>( v.u ), std::bit_cast<uint32_t>( v.v ), v.argb, v.oargb } {}
+			// a modifier volume's triangle's half (0: its flags and first two corners and a half, 1: the rest)
+			Parameter( const VolumeTriangle& t, int half ) : words{
+				half ? std::bit_cast<uint32_t>( t.c[1] ) : t.flags, half ? std::bit_cast<uint32_t>( t.c[2] ) : std::bit_cast<uint32_t>( t.a[0] ),
+				half ? t.pad[0] : std::bit_cast<uint32_t>( t.a[1] ), half ? t.pad[1] : std::bit_cast<uint32_t>( t.a[2] ),
+				half ? t.pad[2] : std::bit_cast<uint32_t>( t.b[0] ), half ? t.pad[3] : std::bit_cast<uint32_t>( t.b[1] ),
+				half ? t.pad[4] : std::bit_cast<uint32_t>( t.b[2] ), half ? t.pad[5] : std::bit_cast<uint32_t>( t.c[0] ) } {}
 			uint32_t type() const { return words[0] & pcw::TYPE_MASK; }
 			Header header() const { Header h; memcpy( &h, words, sizeof( h ) ); return h; }
 			Vertex vertex() const { Vertex v; memcpy( &v, words, sizeof( v ) ); return v; }
@@ -77,7 +85,7 @@ namespace ext {
 			void clear() { for ( auto& list : lists ) list.clear(); }
 			void add( List list, const Header& h ) { *lists[(uint8_t) list].grow( 1 ) = Parameter( h ); }
 			void add( List list, const Vertex& v ) { *lists[(uint8_t) list].grow( 1 ) = Parameter( v ); }
-			void add( List list, const VolumeTriangle& t ) { memcpy( lists[(uint8_t) list].grow( 2 ), &t, sizeof( t ) ); }
+			void add( List list, const VolumeTriangle& t ) { Parameter* to = lists[(uint8_t) list].grow( 2 ); to[0] = Parameter( t, 0 ); to[1] = Parameter( t, 1 ); }
 		};
 	}
 }

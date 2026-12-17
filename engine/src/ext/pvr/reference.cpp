@@ -262,7 +262,7 @@ namespace {
 			}
 			if ( parameter.type() != pcw::VERTEX || i + 1 >= list.size() ) continue;
 			VolumeTriangle t;
-			memcpy( &t, &list[i], sizeof( t ) );
+			memcpy( (void*) &t, (const void*) &list[i], sizeof( t ) ); // (its two parameters' words)
 			++i;
 			auto at = []( const float* k ) { uf::raster::Vertex v; v.x = k[0]; v.y = k[1]; v.z = k[2]; v.invW = k[2]; return v; };
 			uf::raster::Triangle triangle;
