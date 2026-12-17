@@ -630,7 +630,7 @@ namespace {
 		return mesh;
 	}
 	// boxes (each its own instance, object and material; one flat in y is its top face only) drawn `frames` times with the shadows given (the last returned)
-	struct Box { pod::Vector3f lo, hi; pod::Vector4f color = { 1, 1, 1, 1 }; bool blended = false; };
+	struct Box { pod::Vector3f lo, hi; pod::Vector4f color = { 1, 1, 1, 1 }; bool blended = false, additive = false; };
 	uf::raster::Buffer<uint32_t> drawnScene( const char* shadows, const uf::stl::vector<Box>& boxes, const pod::Vector3f& eye, const pod::Vector3f& at, int frames = 1, const uf::renderer::ViewSettings* settings = NULL ) {
 		ext::pvr::vram::initialize();
 		auto& s = ext::pvr::state();
@@ -649,6 +649,7 @@ namespace {
 			objects[i].model = uf::matrix::identity(); objects[i].previous = objects[i].model; objects[i].color = { 1, 1, 1, 1 };
 			materials[i].colorBase = b.color;
 			if ( b.blended ) materials[i].modeAlpha = pod::Material::AlphaMode::BLEND;
+			if ( b.additive ) materials[i].modeAlpha = pod::Material::AlphaMode::ADDITIVE;
 		}
 		pod::Light lights[2] = {};
 		lights[0].type = 4; lights[0].direction = { 0, -1, 0 }; lights[0].color = { 1, 1, 1 }; lights[0].intensity = 1; lights[0].indexMap = pod::Light::CASTS;
@@ -758,6 +759,34 @@ TEST(PVRBackend_AScenesFogByDistanceTakesFarThingsToItsColour, {
 	EXPECT_GT( farFogged & 255, 200u ); // (blue)
 	EXPECT_LT( ( farFogged >> 16 ) & 255, 40u );
 	EXPECT_LT( clear.at( 48, 30 ) & 255, 40u ); // (not blue without: its face is away from the sun, a dark red)
+})
+
+// an additive draw is added to what is behind it (a blended one of all alpha hides it), and in fog fades out rather than turning the fog's colour
+TEST(PVRBackend_AnAdditiveDrawAddsToWhatIsBehindAndFadesInFog, {
+	const Box floor = { { -6, 0, -6 }, { 6, 0, 6 }, { 0, 1, 0, 1 } };
+	Box red = { { -0.5f, 1, -0.5f }, { 0.5f, 1.5f, 0.5f }, { 1, 0, 0, 1 } };
+	const auto blended = drawnScene( "off", { floor, { red.lo, red.hi, red.color, true } }, { 0, 3, -3 }, { 0, 0.5f, 0 } );
+	red.additive = true;
+	const auto added = drawnScene( "off", { floor, red }, { 0, 3, -3 }, { 0, 0.5f, 0 } );
+	// (where the blended box hides the floor, red over no green: the added one is red and green)
+	size_t hidden = 0, summed = 0;
+	for ( size_t i = 0; i < blended.data.size() && i < added.data.size(); ++i ) {
+		const uint32_t over = blended.data[i], sum = added.data[i];
+		if ( !( ( ( over >> 16 ) & 255 ) > 100 && ( ( over >> 8 ) & 255 ) < 40 ) ) continue;
+		++hidden;
+		if ( ( ( sum >> 16 ) & 255 ) > 100 && ( ( sum >> 8 ) & 255 ) > 100 ) ++summed;
+	}
+	EXPECT_GT( hidden, (size_t) 50 );
+	EXPECT_GT( summed, hidden * 9 / 10 );
+	// (past the fog's end: nothing added, not blue)
+	uf::renderer::ViewSettings settings;
+	settings.fog.distance = { 5, 40, 1 };
+	settings.fog.distanceColor = { 0, 0, 1 };
+	const Box far = { { -20, 0, 60 }, { 20, 30, 61 }, { 1, 0, 0, 1 }, false, true };
+	const uint32_t faded = drawnScene( "off", { far }, { 0, 1, -2 }, { 0, 1, 10 }, 1, &settings ).at( 48, 30 );
+	EXPECT_LT( faded & 255, 40u );
+	EXPECT_LT( ( faded >> 16 ) & 255, 40u );
+	EXPECT_GT( ( drawnScene( "off", { far }, { 0, 1, -2 }, { 0, 1, 10 } ).at( 48, 30 ) >> 16 ) & 255, 100u ); // (red without the fog)
 })
 
 // shadow volumes: a caster is darkened in another's (a box under a higher one), not in its own

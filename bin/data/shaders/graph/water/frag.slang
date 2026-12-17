@@ -138,5 +138,7 @@ float4 main( FragmentInput input, uint primitiveID : SV_PrimitiveID ) : SV_Targe
 		const float3 colour = float3( packed & 255u, ( packed >> 8 ) & 255u, ( packed >> 16 ) & 255u ) / 255.0;
 		result.rgb = lerp( result.rgb, colour, saturate( ( length( position - eye ) - distance.x ) / max( distance.y - distance.x, 0.0001 ) ) * distance.z );
 	}
+	// (the forward pass blends premultiplied)
+	result.rgb *= result.a;
 	return result;
 }

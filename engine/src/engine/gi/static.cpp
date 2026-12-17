@@ -81,6 +81,7 @@ bool uf::gi::stopsLight( pod::Graph::Storage& storage, int32_t materialID ) {
 	const auto it = storage.materials.map.find( storage.materials.keys[materialID] );
 	if ( it == storage.materials.map.end() ) return true;
 	const pod::Material& material = it->second;
+	if ( material.modeAlpha == pod::Material::AlphaMode::ADDITIVE ) return false;
 	if ( material.modeAlpha != pod::Material::AlphaMode::BLEND && material.modeAlpha != pod::Material::AlphaMode::MASK ) return true;
 	if ( 0 <= material.indexAlbedo ) return true;
 	return material.modeAlpha == pod::Material::AlphaMode::MASK ? material.colorBase[3] >= std::abs( material.factorAlphaCutoff ) : material.colorBase[3] >= 0.5f;

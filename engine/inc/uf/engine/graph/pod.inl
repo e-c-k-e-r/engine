@@ -9,6 +9,7 @@ namespace pod {
 			static constexpr int32_t BLEND = 1;
 			static constexpr int32_t MASK = 2;
 			static constexpr int32_t EMISSIVE = 3;
+			static constexpr int32_t ADDITIVE = 4; // added to what is behind it by its alpha, never darkening it (Source's $additive)
 		};
 
 		struct CullMode {

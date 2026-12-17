@@ -1040,9 +1040,13 @@ namespace {
 		size_t triangle = 0;
 	};
 	Kept kept;
+	// whether a material is drawn over what is behind it (blended or added), what casts no shadow and takes none
+	FORCE_INLINE bool translucent( const pod::Material& material ) { return material.modeAlpha == pod::Material::AlphaMode::BLEND || material.modeAlpha == pod::Material::AlphaMode::ADDITIVE; }
+	// an added colour fogged: its alpha less by the fog (0-255), so it fades out (Source's fog to black) and the table's colour is not added
+	FORCE_INLINE uint32_t faded( uint32_t argb, uint8_t fog ) { const uint32_t t = ( argb >> 24 ) * ( 255u - fog ) + 128u; return ( argb & 0x00FFFFFFu ) | ( ( t + ( t >> 8 ) ) >> 8 ) << 24; }
 	// whether an instance is a static occluder: not blended, not skinned, and no caster (what has a lightmap, or is bigger than CASTER_RADIUS metres round)
 	bool occludes( State& s, const Scene& scene, const pod::Instance& instance, const pod::Instance::Object& object, const pod::Material& material, bool sts ) {
-		if ( material.modeAlpha == pod::Material::AlphaMode::BLEND || instance.jointID >= 0 ) return false;
+		if ( ::translucent( material ) || instance.jointID >= 0 ) return false;
 		if ( sts && ::textureOf( s, scene, instance.lightmapID ) ) return true;
 		const auto& b = instance.bounds;
 		if ( !( b.min.x <= b.max.x ) ) return true;
@@ -1380,7 +1384,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				const auto* instance = element<pod::Instance>( *scene, A::INSTANCES, commands[i].instanceID + k );
 				const auto* object = instance ? element<pod::Instance::Object>( *scene, A::OBJECTS, instance->objectID ) : NULL;
 				const auto* material = instance ? element<pod::Material>( *scene, A::MATERIALS, instance->materialID ) : NULL;
-				if ( !object || !material || material->modeAlpha == pod::Material::AlphaMode::BLEND || ( sts && ::textureOf( s, *scene, instance->lightmapID ) ) ) continue;
+				if ( !object || !material || ::translucent( *material ) || ( sts && ::textureOf( s, *scene, instance->lightmapID ) ) ) continue;
 				const auto& bounds = instance->bounds;
 				if ( !( bounds.min.x <= bounds.max.x ) ) continue;
 				pod::Vector3f lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
@@ -1516,9 +1520,11 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				const bool uniform = constant != pod::Vector4f{ 1, 1, 1, 1 };
 				const uint32_t constantARGB = ::argbOf( hued ? constant * hue : constant );
 
-				// what it is drawn with: its texture by its UVs (modulated by a colour), its lightmap by its STs as a second pass multiplying what is there (GLdc's)
+				// what it is drawn with: its texture by its UVs (modulated by a colour), its lightmap by its STs as a second pass multiplying what is there (GLdc's);
+				// an additive one is light added, unlit and with no lightmap (whose pass would darken what it is added to as well), its fog fading it out
+				const bool additive = material->modeAlpha == pod::Material::AlphaMode::ADDITIVE, fades = additive && fogged;
 				const auto* albedo = ::textureOf( s, *scene, material->indexAlbedo );
-				const auto* lightmap = sts.data ? ::textureOf( s, *scene, instance->lightmapID ) : NULL;
+				const auto* lightmap = sts.data && !additive ? ::textureOf( s, *scene, instance->lightmapID ) : NULL;
 				// lit (Vulkan's Lambert): without a lightmap by the lights that reach it and the ambient, in its vertices' colours; with one by the lights that
 				// move alone, added to its lightmap in the offset colour of the pass that draws it
 				// where it is: its bounds' centre in the world and its radius
@@ -1529,7 +1535,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				const float scale = std::sqrt( object->model[0] * object->model[0] + object->model[1] * object->model[1] + object->model[2] * object->model[2] );
 				const float radius = bounded ? std::sqrt( bounds.extent.x * bounds.extent.x + bounds.extent.y * bounds.extent.y + bounds.extent.z * bounds.extent.z ) * scale : 0.0f;
 				// (a blended one casts none: Vulkan's shadows take only its solid texels, few; a masked one casts as a solid one)
-				const bool caster = ( shadowing || blobbing || projecting || mapping ) && !lightmap && !d.state.sky && bounded && radius <= CASTER_RADIUS && material->modeAlpha != pod::Material::AlphaMode::BLEND;
+				const bool caster = ( shadowing || blobbing || projecting || mapping ) && !lightmap && !d.state.sky && bounded && radius <= CASTER_RADIUS && !::translucent( *material );
 				// whether any of it is on the screen: its bounds not wholly past one edge or behind the eye (a skinned one's are not where its joints take it:
 				// always); one that is not is not lit, made or sent, and is no receiver, but what it casts is still cast
 				bool seen = true;
@@ -1548,7 +1554,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					seen = all == 0;
 				}
 				bool lit = false, offsetLit = false;
-				if ( seen && lightable && normals.data ) {
+				if ( seen && lightable && normals.data && !additive ) {
 					lighting.choose( lights, lightCount, object->model, center, radius, lightmap != NULL, uf::renderer::caps().lights );
 					// the light all around it (a lightmap has its own): its place's, else the scene's
 					if ( !lightmap ) {
@@ -1563,8 +1569,8 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					lit = lightmap == NULL;
 					offsetLit = lightmap != NULL && !lighting.empty();
 				}
-				const bool colored = uniform || colors.data || hued || lit;
-				const List list = material->modeAlpha == pod::Material::AlphaMode::BLEND ? List::TR : material->modeAlpha == pod::Material::AlphaMode::MASK ? List::PT : List::OP;
+				const bool colored = uniform || colors.data || hued || lit || fades;
+				const List list = ::translucent( *material ) ? List::TR : material->modeAlpha == pod::Material::AlphaMode::MASK ? List::PT : List::OP;
 				if ( list == List::PT ) {
 					// one reference for the frame (a register): the first cut material's, drawn at an alpha at least its cutoff (as the shaders' test, a byte at
 					// least the reference); one of another cutoff is drawn by the first's, and said once
@@ -1582,9 +1588,9 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					desc.list = list;
 					desc.cull = cull;
 					desc.alpha = list != List::OP;
-					desc.fog = fogged ? Fog::TABLE : Fog::NONE;
+					desc.fog = fogged && !additive ? Fog::TABLE : Fog::NONE;
 					desc.modifier = shadowing && !d.state.sky && list != List::TR && !( mapping && lit ); // (in a shadow volume: darker; a caster too, in another's)
-					if ( list != List::OP ) { desc.source = Blend::SOURCE_ALPHA; desc.destination = Blend::INVERSE_SOURCE_ALPHA; }
+					if ( list != List::OP ) { desc.source = Blend::SOURCE_ALPHA; desc.destination = additive ? Blend::ONE : Blend::INVERSE_SOURCE_ALPHA; }
 					if ( list == List::TR ) desc.depthWrite = false; // (what is seen through it is drawn after it, in the PVR's order; a punch-through is solid where drawn, and writes)
 					bool st = false;
 					if ( albedo && uvs.data ) ::sample( desc, *albedo, colored ? Shading::MODULATE_ALPHA : Shading::REPLACE );
@@ -1648,6 +1654,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					m.u = uv[0]; m.v = uv[1];
 					m.argb = uniform || !colors.data ? constantARGB : hued ? ::tinted( ::colorAt( colors, v ), hue ) : ::colorAt( colors, v );
 					m.oargb = vertexFog ? (uint32_t) frame.fog.at( m.z, fogScale ) << 24 : 0; // (its fog in the offset colour's alpha)
+					if ( fades ) m.argb = ::faded( m.argb, frame.fog.at( m.z, fogScale ) );
 					if ( lit || offsetLit ) m.flags |= UNLIT; // (lit as it is first sent)
 				}
 

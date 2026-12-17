@@ -432,10 +432,12 @@ void ext::opengl::CommandBuffer::drawIndexed( const ext::opengl::CommandBuffer::
 		::shadowState.projectionDirty = false;
 	}
 
-	// as the shaders do: a mask (2) is cut at its cutoff and drawn opaque, a blend (1) is blended and only what is clear is cut, emissive (3) is opaque
+	// as the shaders do: a mask (2) is cut at its cutoff and drawn opaque, a blend (1) is blended and only what is clear is cut, emissive (3) is opaque,
+	// an additive one (4) is added to what is behind it by its alpha
 	const int32_t alphaMode = drawInfo.blend.modeAlpha;
-	const bool needsBlend = alphaMode == 1;
-	const bool needsTest = alphaMode == 1 || alphaMode == 2;
+	const bool additive = alphaMode == 4;
+	const bool needsBlend = alphaMode == 1 || additive;
+	const bool needsTest = alphaMode == 1 || alphaMode == 2 || additive;
 	const float alphaCutoff = alphaMode == 2 ? std::abs( drawInfo.blend.alphaCutoff ) : 0.0001f;
 
 	if ( needsTest ) {
@@ -457,7 +459,7 @@ void ext::opengl::CommandBuffer::drawIndexed( const ext::opengl::CommandBuffer::
 			GL_ERROR_CHECK(glEnable(GL_BLEND));
 			::shadowState.blendEnabled = true;
 		}
-		GL_ERROR_CHECK(glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
+		GL_ERROR_CHECK(glBlendFunc(GL_SRC_ALPHA, additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA));
 	} else if ( ::shadowState.blendEnabled ) {
 		GL_ERROR_CHECK(glDisable(GL_BLEND));
 		::shadowState.blendEnabled = false;

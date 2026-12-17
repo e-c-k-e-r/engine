@@ -104,6 +104,9 @@ FragmentOutput main(
 	// alpha mode EMISSIVE
 	} else if ( material.modeAlpha == 3 ) {
 		A.a = 1;
+	// alpha mode ADDITIVE: only the forward pass adds (a graph drawn here, the sky's, leaves it out)
+	} else if ( material.modeAlpha == 4 ) {
+		discard;
 	}
 	if ( A.a < 0.0001 ) discard;
 

@@ -11,7 +11,7 @@ float4 main( FragmentInput input ) : SV_Target0 {
 	float4 color = samplerTexture.Sample( input.inUv ) * input.inColor;
 	if ( color.a == 0.0f ) discard;
 	
-	outColor.rgb = color.rgb;
+	outColor.rgb = color.rgb * color.a; // (the forward pass blends premultiplied)
 	outColor.a = color.a;
 	return outColor;
 }
