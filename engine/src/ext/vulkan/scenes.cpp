@@ -170,7 +170,7 @@ bool ext::vulkan::sceneTraced( uf::renderer::SceneId id, uint64_t& version, uf::
 		const auto& material = materials[i];
 		const auto mode = material.modeAlpha;
 		const bool thinGlass = material.factorTransmission > 0.0f && mode == pod::Material::AlphaMode::OPAQUE && ( material.factorThickness > 0.0f || material.factorRoughness <= 0.15f );
-		notOpaque[i] = mode == pod::Material::AlphaMode::MASK || mode == pod::Material::AlphaMode::BLEND || mode == pod::Material::AlphaMode::ADDITIVE || thinGlass ? 1 : 0;
+		notOpaque[i] = mode == pod::Material::AlphaMode::MASK || mode == pod::Material::AlphaMode::BLEND || thinGlass ? 1 : 0;
 	}
 	return true;
 }

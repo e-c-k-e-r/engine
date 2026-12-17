@@ -151,7 +151,7 @@ void uf::procgen::loadShapes( pod::Graph& graph, const uf::stl::string& filename
 		material.factorMetallic = json["metallic"].as<float>( 0.0f );
 		material.factorAlphaCutoff = json["cutoff"].as<float>( 0.5f );
 		const auto alpha = json["alpha"].as<uf::stl::string>( "opaque" );
-		material.modeAlpha = alpha == "blend" ? pod::Material::AlphaMode::BLEND : alpha == "mask" ? pod::Material::AlphaMode::MASK : alpha == "additive" ? pod::Material::AlphaMode::ADDITIVE : 0;
+		material.modeAlpha = alpha == "blend" ? pod::Material::AlphaMode::BLEND : alpha == "mask" ? pod::Material::AlphaMode::MASK : 0;
 		uf::Image image;
 		if ( !json["texture"].is_null() && ::texture( json["texture"], root, image, filename, name ) ) {
 			const auto imageKey = key + name;

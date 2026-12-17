@@ -149,44 +149,6 @@ namespace {
 	bool same( const pod::Vector3f& a, const pod::Vector3f& b ) { return a[0] == b[0] && a[1] == b[1] && a[2] == b[2]; }
 	bool same( const pod::Quaternion<>& a, const pod::Quaternion<>& b ) { return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]; }
 
-	// a massless body moved since the last step by anything but its own velocity (see PhysicsBody::moved): the velocity that move had over a step,
-	// found before the step's own move; it is a moving one while it moves and a few steps after (a frame of several steps moves it in its first)
-	constexpr uint8_t STILL_AFTER = 8;
-	void moving( pod::PhysicsBody& body, float dt ) {
-		auto& moved = body.moved;
-		moved.velocity = moved.angularVelocity = {};
-		if ( body.inverseMass != 0.0f ) { moved.valid = false; return; }
-		if ( !moved.valid || dt <= 0.0f ) return;
-		// (its sim transform compared as it is, the body's own place, with its offset, worked out only when it moved)
-		const auto& sim = *body.transform;
-		const bool turned = !same( sim.orientation, moved.orientation );
-		if ( !same( sim.position, moved.position ) || turned ) {
-			pod::Transform<> was = sim;
-			was.position = moved.position; was.orientation = moved.orientation;
-			const pod::Transform<> offset = { .position = body.offsetPosition, .orientation = body.offsetOrientation, .scale = { 1, 1, 1 }, .reference = &was };
-			const auto before = uf::transform::flatten( offset ), now = impl::getTransform( body );
-			moved.velocity = ( now.position - before.position ) / dt;
-			if ( turned ) {
-				auto dq = uf::quaternion::multiply( now.orientation, uf::quaternion::inverse( before.orientation ) );
-				if ( dq.w < 0.0f ) dq = dq * -1.0f;
-				const float s = std::sqrt( std::max( 0.0f, 1.0f - dq.w * dq.w ) );
-				if ( s > 1.0e-6f ) moved.angularVelocity = pod::Vector3f{ dq.x, dq.y, dq.z } / s * ( 2.0f * std::acos( std::min( 1.0f, dq.w ) ) / dt );
-			}
-			moved.still = 0;
-			activate( body );
-		} else if ( moved.still < 255 ) ++moved.still;
-	}
-	// its own velocity again after the step, and where it is now
-	void moveEnded( pod::PhysicsBody& body ) {
-		if ( body.inverseMass != 0.0f ) return;
-		auto& moved = body.moved;
-		if ( moved.valid ) { body.velocity = moved.ownVelocity; body.angularVelocity = moved.ownAngularVelocity; }
-		moved.position = body.transform->position;
-		moved.orientation = body.transform->orientation;
-		moved.velocity = moved.angularVelocity = {};
-		moved.valid = true;
-	}
-
 	// bodies of one object share its pose and sim transform (compound colliders chain through `next`), the first owns them
 	bool bridged( const pod::PhysicsBody& body ) { return body.entityTransform && body.owner == &body; }
 	uint32_t bridgePass = 0; // under worldMutex
@@ -516,7 +478,6 @@ void uf::physics::step( pod::World& world, float dt ) {
 	uf::profile::count( "physics: steps" );
 
 	checkStage( "the start of a step (what was adopted from the entities, and what the step before left)", bodies );
-	for ( auto* body : bodies ) ::moving( *body, dt );
 	for ( auto* body : bodies ) impl::integrateKinematic( *body, dt );
 	{ std::lock_guard<std::mutex> mediaLock( world.media.mutex ); for ( auto* body : bodies ) impl::integrate( *body, dt ); }
 	checkStage( "integrating the velocities", bodies );
@@ -525,11 +486,7 @@ void uf::physics::step( pod::World& world, float dt ) {
 	bool kinematicMoving = false;
 	for ( auto* body : bodies ) {
 		if ( body->inverseMass != 0.0f ) continue;
-		// (one moved between steps: that move's velocity is its own while the step solves, what it pushes and carries)
-		auto& moved = body->moved;
-		moved.ownVelocity = body->velocity; moved.ownAngularVelocity = body->angularVelocity;
-		body->velocity += moved.velocity; body->angularVelocity += moved.angularVelocity;
-		bool moving = body->activity.awake && ( uf::vector::magnitude( body->velocity ) > 0.0f || uf::vector::magnitude( body->angularVelocity ) > 0.0f || ( moved.valid && moved.still < ::STILL_AFTER ) );
+		bool moving = body->activity.awake && ( uf::vector::magnitude( body->velocity ) > 0.0f || uf::vector::magnitude( body->angularVelocity ) > 0.0f );
 		kinematicMoving |= moving;
 		if ( moving || body->activity.kinematic ) body->bounds = impl::computeAABB( *body );
 		if ( moving == body->activity.kinematic ) continue;
@@ -789,7 +746,6 @@ void uf::physics::step( pod::World& world, float dt ) {
 	stage.next("physics: snap & unflatten");
 	// snap velocities of bodies
 	for ( auto* b : bodies ) impl::snapVelocity( *b, dt );
-	for ( auto* b : bodies ) ::moveEnded( *b );
 	checkStage( "snapping the velocities", bodies );
 
 	stage.end();

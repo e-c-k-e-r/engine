@@ -517,17 +517,6 @@ namespace pod {
 		// sync() reads the entity's, present() writes it
 		pod::Transform<> sim;
 		bool simTouched = false;
-		// a massless body moved between steps by anything but its velocity (its entity's transform written, turned by applyRotation, carried by its
-		// parent) moves as one its velocity moves would (impl.cpp, moving()): where its sim was at the end of the last step, the velocity of the move found
-		// this step (added to its own while the step solves: what it pushes and carries), its own, and the steps since it last moved
-		struct Moved {
-			bool valid = false;
-			uint8_t still = 255;
-			pod::Vector3f position = {};
-			pod::Quaternion<> orientation = { 0, 0, 0, 1 };
-			pod::Vector3f velocity = {}, angularVelocity = {};
-			pod::Vector3f ownVelocity = {}, ownAngularVelocity = {};
-		} moved;
 		// the world inverse inertia and the centre while an island's velocities are solved (neither moves then), made once
 		// for the island instead of for each contact and iteration (impl::solveIsland); a dynamic body is in one island
 		struct Solving {

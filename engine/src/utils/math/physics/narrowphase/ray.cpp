@@ -266,10 +266,9 @@ bool impl::rayMesh( const pod::Ray& r, const pod::PhysicsBody& body, pod::RayQue
 
 	const auto transform = impl::getTransform( body );
 
-	// the ray in the mesh's own space, its direction scaled as its origin is: a point along it at t is the world's at t
 	pod::Ray ray;
 	ray.origin	= impl::applyInverse( transform, r.origin );
-	ray.direction = uf::quaternion::rotate( uf::quaternion::inverse( transform.orientation ), r.direction ) / transform.scale;
+	ray.direction = uf::quaternion::rotate( uf::quaternion::inverse( transform.orientation ), r.direction );
 
 	thread_local uf::stl::vector<pod::BVH::index_t> candidates;
 	candidates.clear();
@@ -301,62 +300,36 @@ bool impl::rayMesh( const pod::Ray& r, const pod::PhysicsBody& body, pod::RayQue
 	return rayHit.hit;
 }
 
-// a ray through a body's convex pieces (each a buffer view of its hull mesh, closed), each clipped by its faces' planes (turned out from its middle): in
-// the piece from where it has gone into the last face's side to where it comes out of the first; one that starts in a piece hits where it starts
 bool impl::rayHull( const pod::Ray& r, const pod::PhysicsBody& body, pod::RayQuery& rayHit ) {
 	const auto& bvh  = *body.collider.convexHull.bvh;
 	const auto& meshData = *body.collider.convexHull.mesh;
 
 	const auto transform = impl::getTransform( body );
 
-	// the ray in the hull's own space, its direction scaled as its origin is: a point along it at t is the world's at t
 	pod::Ray ray;
 	ray.origin	= impl::applyInverse( transform, r.origin );
-	ray.direction = uf::quaternion::rotate( uf::quaternion::inverse( transform.orientation ), r.direction ) / transform.scale;
+	ray.direction = uf::quaternion::rotate( uf::quaternion::inverse( transform.orientation ), r.direction );
 
 	thread_local uf::stl::vector<pod::BVH::index_t> candidates;
 	candidates.clear();
 	impl::queryBVH( bvh, ray, candidates );
 
-	for ( auto viewID : candidates ) {
-		if ( viewID >= meshData.buffer_views.size() ) continue;
-		const auto& view = meshData.buffer_views[viewID];
-		auto& indices = view["index"];
-		auto& positions = view["position"];
-		if ( view.vertex.count == 0 ) continue;
-		pod::Vector3f middle = {};
-		for ( size_t i = 0; i < view.vertex.count; ++i ) middle += uf::mesh::fetchVertex( view, positions, i );
-		middle /= (float) view.vertex.count;
+	for ( auto hullID : candidates ) {
+		auto hullView = impl::physicsBodyHullView( body, hullID );
 
-		float enter = -FLT_MAX, leave = FLT_MAX;
-		pod::Vector3f entered = {};
-		bool faces = false, outside = false;
-		for ( size_t i = 0, slots = uf::mesh::triangleSlots( view ); i < slots && !outside; ++i ) {
-			if ( !uf::mesh::isTriangle( view, indices, i ) ) continue;
-			const auto tri = uf::mesh::fetchTriangle( view, indices, positions, i );
-			auto n = uf::vector::cross( tri.points[1] - tri.points[0], tri.points[2] - tri.points[0] );
-			const float length = uf::vector::norm( n );
-			if ( length < 1.0e-12f ) continue;
-			n /= length;
-			if ( uf::vector::dot( n, middle - tri.points[0] ) > 0.0f ) n = -n;
-			const float away = uf::vector::dot( n, ray.origin - tri.points[0] ), toward = uf::vector::dot( n, ray.direction );
-			faces = true;
-			if ( std::fabs( toward ) < 1.0e-12f ) { outside = away > 0.0f; continue; } // (along the face: out of the piece if on its outside)
-			const float t = -away / toward;
-			if ( toward < 0.0f ) { if ( t > enter ) { enter = t; entered = n; } }
-			else leave = std::min( leave, t );
-		}
-		if ( !faces || outside || enter > leave || leave < 0.0f ) continue;
-		const bool inside = enter < 0.0f;
-		const float t = inside ? 0.0f : enter;
+		float t;
+		pod::Vector3f normal;
+
+		if ( !impl::gjk( ray, hullView, rayHit.contact.penetration, t, normal ) ) continue;
 		if ( t >= rayHit.contact.penetration ) continue;
 
 		rayHit.hit = true;
 		rayHit.body = &body;
-		rayHit.contact.point = r.origin + r.direction * t;
-		rayHit.contact.normal = inside ? -r.direction : uf::vector::normalize( uf::quaternion::rotate( transform.orientation, entered / transform.scale ) );
+
+		rayHit.contact.point = impl::apply( transform, ray.origin + ray.direction * t );
+		rayHit.contact.normal = uf::quaternion::rotate( transform.orientation, normal );
 		rayHit.contact.penetration = t;
-		rayHit.contact.featureA = viewID;
+		rayHit.contact.featureA = hullID;
 	}
 
 	return rayHit.hit;

@@ -59,9 +59,6 @@ void main( FragmentInput input ) {
 	} else if ( material.modeAlpha == 2 ) {
 		if ( A.a < abs(material.factorAlphaCutoff) ) discard;
 		A.a = 1;
-	// alpha mode ADDITIVE: casts nothing
-	} else if ( material.modeAlpha == 4 ) {
-		discard;
 	}
 	if ( A.a < 1 ) discard;
 }

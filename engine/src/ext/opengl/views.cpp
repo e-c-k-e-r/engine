@@ -146,11 +146,7 @@ void ext::opengl::setScale( uf::renderer::ViewId id, float scale ) {
 }
 void ext::opengl::setSettings( uf::renderer::ViewId id, const uf::renderer::ViewSettings& settings ) {
 	std::lock_guard<std::mutex> lock( ::viewsMutex );
-	if ( auto* view = ::viewOf( id ) ) {
-		view->settings = settings;
-		view->mode->fog.distance = settings.fog.distance;
-		view->mode->fog.color = settings.fog.distanceColor;
-	}
+	if ( auto* view = ::viewOf( id ) ) view->settings = settings;
 }
 void ext::opengl::setCamera( uf::renderer::ViewId id, const uf::renderer::Camera& camera ) {
 	std::lock_guard<std::mutex> lock( ::viewsMutex );

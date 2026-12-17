@@ -1104,30 +1104,8 @@ namespace impl {
 		}
 	}
 
-	// how a material is drawn over what is behind it, as its VMT says: opaque unless it says otherwise (basealpha is often not opacity: $basealphaenvmapmask,
-	// $selfillum), blended ($translucent), cut ($alphatest), its own light ($selfillum), added ($additive, over the rest); a liquid's is its own
-	int32_t alphaModeOf( uf::Serializer& vmt ) {
-		int32_t mode = pod::Material::AlphaMode::OPAQUE;
-		if ( vmt["$translucent"].as<int>(0) == 1 ) mode = pod::Material::AlphaMode::BLEND;
-		if ( vmt["$alphatest"].as<int>(0) == 1 ) mode = pod::Material::AlphaMode::MASK;
-		if ( vmt["$selfillum"].as<int>(0) == 1 ) mode = pod::Material::AlphaMode::EMISSIVE;
-		if ( vmt["$additive"].as<int>(0) == 1 ) mode = pod::Material::AlphaMode::ADDITIVE;
-		return mode;
-	}
-
-	// a model's faces by what draws them: the world's own, its 3D skybox's, its water, and its added ones (an additive material's: the world is drawn
-	// deferred, which adds nothing to what is behind it, so these are a node of their own, drawn forward)
-	void gatherModelFaces( pod::Graph& graph, impl::BspContext& context, int m, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::stl::unordered_map<uint64_t, impl::Meshlet>& skyboxMeshlets, uf::stl::unordered_map<int32_t, impl::Meshlet>& waterMeshlets, uf::stl::unordered_map<uint64_t, impl::Meshlet>& addedMeshlets ) {
+	void gatherModelFaces( pod::Graph& graph, impl::BspContext& context, int m, uf::stl::unordered_map<uint64_t, impl::Meshlet>& meshlets, uf::stl::unordered_map<uint64_t, impl::Meshlet>& skyboxMeshlets, uf::stl::unordered_map<int32_t, impl::Meshlet>& waterMeshlets ) {
 		const auto& model = context.models[m];
-		uf::stl::vector<int8_t> additive( m == 0 ? graph.materials.size() : 0, -1 ); // (a material's, read once: -1 not yet)
-		const auto added = [&]( size_t materialID ) {
-			if ( materialID >= additive.size() ) return false;
-			if ( additive[materialID] < 0 ) {
-				uf::Serializer vmt;
-				additive[materialID] = ext::valve::loadVmt( vmt, FMT_FORMAT( "materials/{}.vmt", graph.materials[materialID] ) ) && impl::alphaModeOf( vmt ) == pod::Material::AlphaMode::ADDITIVE;
-			}
-			return additive[materialID] == 1;
-		};
 		for ( auto i = 0; i < model.numfaces; ++i ) {
 			const auto faceID = model.firstface + i;
 			const auto& face = context.faces[faceID];
@@ -1169,11 +1147,10 @@ namespace impl {
 			}
 
 			const bool isWater = !isSkybox && m == 0 && face.dispinfo == -1 && ( context.texinfos[face.texinfo].flags & 0x8 ) != 0;
-			const bool isAdded = !isSkybox && !isWater && added( materialID );
 
 			// read brush
 			uint64_t mletKey = ((uint64_t)faceID << 32) | (uint32_t)materialID;
-			auto& meshlet = (isSkybox ? skyboxMeshlets[mletKey] : ( isWater ? waterMeshlets[materialID] : isAdded ? addedMeshlets[mletKey] : meshlets[mletKey] )); // (the skybox's by face too: lit by their lightmaps)
+			auto& meshlet = (isSkybox ? skyboxMeshlets[mletKey] : ( isWater ? waterMeshlets[materialID] : meshlets[mletKey] )); // (the skybox's by face too: lit by their lightmaps)
 			meshlet.primitive.instance.materialID = materialID;
 			meshlet.primitive.instance.lightmapID = faceID; // preserve face index for atlasing
 
@@ -1245,11 +1222,8 @@ namespace impl {
 			const auto base = name.substr( 0, name.size() - uf::stl::string( FULLBRIGHT ).size() );
 			auto material = storage.materials[base];
 			if ( ext::json::isObject( graph.metadata["surfaces"] ) && graph.metadata["surfaces"].contains( base ) ) graph.metadata["surfaces"][name] = graph.metadata["surfaces"][base]; // (walked on as it is)
-			// (one that is already lights itself, or is added to what is behind it, the same)
-			if ( material.modeAlpha != pod::Material::AlphaMode::ADDITIVE ) {
-				material.colorEmissive = { 1.0f, 1.0f, 1.0f, 1.0f };
-				material.modeAlpha = pod::Material::AlphaMode::EMISSIVE;
-			}
+			material.colorEmissive = { 1.0f, 1.0f, 1.0f, 1.0f };
+			material.modeAlpha = pod::Material::AlphaMode::EMISSIVE; // (one that is already lights itself: the same)
 			storage.materials[name] = material;
 		}
 	}
@@ -1550,23 +1524,6 @@ namespace impl {
 		graph.root.children.emplace_back(nodeID);
 	}
 
-	// the world's faces of additive materials, lit by an atlas of their lightmaps as a brush model's are, and as solid as the rest of the world
-	void compileAdded( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, const impl::Lightmaps& faceLightmaps, uf::stl::unordered_map<uint64_t, impl::Meshlet>& addedMeshlets ) {
-		const uf::stl::string meshName = "model_0_added";
-		graph.meshes.emplace_back( meshName );
-		graph.primitives.emplace_back( meshName );
-		auto& mesh = storage.meshes[meshName];
-		auto& primitives = storage.primitives[meshName];
-		impl::compileBrushModel( graph, storage, context, "lightmap.model_0_added", faceLightmaps, addedMeshlets, mesh, primitives );
-		const auto nodeID = graph.nodes.size();
-		auto& node = graph.nodes.emplace_back();
-		node.name = "worldspawn_added";
-		node.mesh = (int32_t) ( graph.meshes.size() - 1 );
-		node.metadata["physics"]["type"] = "mesh";
-		node.metadata["physics"]["category"] = "static";
-		graph.root.children.emplace_back( nodeID );
-	}
-
 	void compileWater( pod::Graph& graph, pod::Graph::Storage& storage, int m, uf::stl::unordered_map<int32_t, impl::Meshlet>& waterMeshlets ) {
 		auto meshName = FMT_FORMAT("model_{}_water", m);
 		graph.meshes.emplace_back(meshName);
@@ -1669,8 +1626,7 @@ namespace impl {
 			uf::stl::unordered_map<uint64_t, impl::Meshlet> meshlets;
 			uf::stl::unordered_map<uint64_t, impl::Meshlet> skyboxMeshlets; // segregate skybox geometry
 			uf::stl::unordered_map<int32_t, impl::Meshlet> waterMeshlets; // and the world's water
-			uf::stl::unordered_map<uint64_t, impl::Meshlet> addedMeshlets; // and what is added to the world
-			impl::gatherModelFaces( graph, context, m, meshlets, skyboxMeshlets, waterMeshlets, addedMeshlets );
+			impl::gatherModelFaces( graph, context, m, meshlets, skyboxMeshlets, waterMeshlets );
 
 			if ( !meshlets.empty() ) {
 				auto meshName = FMT_FORMAT("model_{}", m);
@@ -1688,7 +1644,6 @@ namespace impl {
 
 			if ( !skyboxMeshlets.empty() ) impl::compileSkybox( graph, storage, context, m, faceLightmaps, skyboxMeshlets );
 			if ( !waterMeshlets.empty() ) impl::compileWater( graph, storage, m, waterMeshlets );
-			if ( !addedMeshlets.empty() ) impl::compileAdded( graph, storage, context, faceLightmaps, addedMeshlets );
 		}
 	}
 
@@ -1712,9 +1667,9 @@ namespace impl {
 	}
 	// infodecals laid on the world's faces as Source lays one: on the faces whose plane it is on (within DECAL_PLANE units), its texture's size times its
 	// $decalscale, across a face by the surface's own axes (a floor's or a ceiling's along the world's x, a wall's down), cut to each face (a displacement's
-	// triangles near it, as far either way as its smaller half reaches). And the overlays (info_overlay,
+	// triangles near it, as far either way as its smaller half reaches); an additive one (no such blend here) is left out. And the overlays (info_overlay,
 	// as VBSP compiled them): each on the faces it lists, its corners' texture's range laid across them by the two triangles of its quad, the later in their
-	// order a hair higher. All lit by the faces' lightmaps (an atlas of them, as a brush model's) but an unlit shader's, a hair off them
+	// order a hair higher. All lit by the faces' lightmaps (an atlas of them, as a brush model's), a hair off them
 	constexpr float DECAL_PLANE = 4.0f, DECAL_LIFT = 0.01f; // (Source units; metres)
 	void compileDecals( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, const impl::Lightmaps& faceLightmaps ) {
 		if ( ( context.decals.empty() && context.overlays.empty() ) || context.models.empty() ) return;
@@ -1806,20 +1761,12 @@ namespace impl {
 			return any;
 		};
 		// the polygon fanned onto a face, as a face is, each corner's texture coordinates by `uvOf`, `lift` metres off it
-		// (one of an unlit shader is its own colour, as Source draws it: no lightmap, its material's full bright one)
-		uf::stl::unordered_map<uint32_t, bool> unlit;
-		const auto unlitOf = [&]( uint32_t material ) {
-			auto it = unlit.find( material );
-			if ( it != unlit.end() ) return it->second;
-			uf::Serializer vmt;
-			return unlit[material] = ext::valve::loadVmt( vmt, FMT_FORMAT( "materials/{}.vmt", graph.materials[material] ) ) && vmt["shader"].as<uf::stl::string>( "" ) == "unlitgeneric";
-		};
 		const auto lay = [&]( int32_t faceID, uint32_t material, float lift, auto&& uvOf ) {
 			if ( polygon.size() < 3 ) return false;
 			const auto& face = context.faces[faceID];
 			auto& meshlet = meshlets[( (uint64_t) faceID << 32 ) | material];
 			meshlet.primitive.instance.materialID = material;
-			meshlet.primitive.instance.lightmapID = unlitOf( material ) ? -1 : faceID;
+			meshlet.primitive.instance.lightmapID = faceID;
 			const auto& info = context.texinfos[face.texinfo];
 			const pod::Vector3f normal = impl::convertPos( normalOf( face ), 1.0f );
 			const auto vertexOf = [&]( const pod::Vector3f& p ) {
@@ -1844,6 +1791,7 @@ namespace impl {
 			uf::Serializer vmt;
 			float scale = 1.0f;
 			if ( ext::valve::loadVmt( vmt, FMT_FORMAT( "materials/{}.vmt", name ) ) ) {
+				if ( vmt["$additive"].as<int>( 0 ) != 0 ) continue;
 				scale = vmt["$decalscale"].as<float>( 1.0f );
 			}
 			const auto size = storage.images[name].data.getDimensions();
@@ -2336,7 +2284,7 @@ namespace impl {
 				auto& metadataDoor = metadata["door"];
 				const auto pyr = impl::str2vec<pod::Vector3f>( metadata["movedir"].as<uf::stl::string>( "0 0 0" ) );
 				const float pitch = pyr.x * DEG_2_RAD, yaw = pyr.y * DEG_2_RAD;
-				metadataDoor["direction"] = uf::vector::encode( uf::vector::normalize( pod::Vector3f{ std::cos( yaw ) * std::cos( pitch ), -std::sin( pitch ), -( std::sin( yaw ) * std::cos( pitch ) ) } ) );
+				metadataDoor["direction"] = uf::vector::encode( uf::vector::normalize( pod::Vector3f{ -( std::sin( yaw ) * std::cos( pitch ) ), -std::sin( pitch ), std::cos( yaw ) * std::cos( pitch ) } ) ); // (Source's forward in the engine's axes, as convertPos)
 				metadataDoor["travel"] = metadata["movedistance"].as<float>( 100.0f ) * impl::sourceToMeters;
 				metadataDoor["speed"] = metadata["speed"].as<float>( 100.0f ) * impl::sourceToMeters;
 				metadataDoor["wait"] = -1.0f;
@@ -2411,17 +2359,16 @@ namespace impl {
 			if ( vmt["$phong"].as<int>(0) == 1 ) {
 				material.factorRoughness = std::min(material.factorRoughness, 0.5f);
 			}
-			material.modeAlpha = impl::alphaModeOf( vmt );
-			if ( material.modeAlpha == pod::Material::AlphaMode::MASK ) material.factorAlphaCutoff = vmt["$alphatestreference"].as<float>(0.5f);
+			if ( vmt["$translucent"].as<int>(0) == 1 ) {
+				material.modeAlpha = pod::Material::AlphaMode::BLEND;
+			}
+			if ( vmt["$alphatest"].as<int>(0) == 1 ) {
+				material.modeAlpha = pod::Material::AlphaMode::MASK;
+				material.factorAlphaCutoff = vmt["$alphatestreference"].as<float>(0.5f);
+			}
 			if ( vmt["$nocull"].as<int>(0) == 1 ) {
 				material.modeCull = pod::Material::CullMode::NONE;
 			}
-			// its tint ($color, a model's $color2) and opacity ($alpha), what its texture is multiplied by
-			for ( const char* key : { "$color", "$color2" } ) {
-				float tint[3];
-				if ( vmt[key].is<uf::stl::string>() && ext::valve::colorOf( vmt[key].as<uf::stl::string>(), tint ) ) for ( int i = 0; i < 3; ++i ) material.colorBase[i] *= tint[i];
-			}
-			material.colorBase[3] *= std::clamp( vmt["$alpha"].as<float>(1.0f), 0.0f, 1.0f );
 			liquid = ext::valve::isWater( vmt["shader"].as<uf::stl::string>(""), vmt["%compilewater"].as<int>(0), !ext::json::isNull( vmt["$abovewater"] ) );
 			if ( liquid ) {
 				const auto water = ext::valve::water( vmt["$color"].as<uf::stl::string>(""), vmt["$fogcolor"].as<uf::stl::string>(""), vmt["$fogend"].as<float>(0.0f), vmt["$abovewater"].as<int>(1) != 0 );
@@ -2450,8 +2397,10 @@ namespace impl {
 				}
 			}
 
-			// its own light (an added one's self-illumination mask is no light of its own)
-			if ( material.modeAlpha == pod::Material::AlphaMode::EMISSIVE ) material.colorEmissive = { 1.0f, 1.0f, 1.0f, 1.0f };
+			if ( vmt["$selfillum"].as<int>(0) == 1 ) {
+				material.colorEmissive = { 1.0f, 1.0f, 1.0f, 1.0f };
+				material.modeAlpha = pod::Material::AlphaMode::EMISSIVE;
+			}
 			// cubemap
 			if ( vmt["$envmap"].as<uf::stl::string>() != "" ) {
 				// reflective materials are glossier, `engine.ext.valve.envmap` { roughness, metallic, shaders }

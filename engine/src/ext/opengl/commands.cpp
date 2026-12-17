@@ -85,11 +85,6 @@ namespace {
 		pod::Vector4f color = {1,1,1,1};
 		float lineWidth = 1.0f;
 
-		// fog (CommandBuffer::fog): its colour, and whether the one set is black (an additive draw's; -1: neither yet)
-		bool fogEnabled = false;
-		pod::Vector4f fogColor = {0,0,0,1};
-		int fogBlack = -1;
-
 		// culling
 		bool cullEnabled = false;
 		GLenum cullFace = GL_BACK;
@@ -131,7 +126,6 @@ namespace {
 
 			color = {-1,-1,-1,-1};
 			lineWidth = 1.0f;
-			fogBlack = -1;
 
 			cullEnabled = false;
 			cullFace = GL_BACK;
@@ -330,22 +324,6 @@ void ext::opengl::CommandBuffer::record( const CommandBuffer& commandBuffer ) {
 	infos.insert( infos.end(), commandBuffer.infos.begin(), commandBuffer.infos.end() );
 }
 void ext::opengl::CommandBuffer::forgetState() { ::shadowState = {}; }
-void ext::opengl::CommandBuffer::fog( const pod::Vector3f& distance, const pod::Vector3f& color ) {
-	const bool on = distance.z > 0.0f && distance.y > distance.x;
-	if ( on ) {
-		// GL's reaches all of its colour at its end: the most of it is met at the end by a ramp that goes on past it (as far as the most is short of all)
-		GL_ERROR_CHECK(glFogi(GL_FOG_MODE, GL_LINEAR));
-		GL_ERROR_CHECK(glFogf(GL_FOG_START, distance.x));
-		GL_ERROR_CHECK(glFogf(GL_FOG_END, distance.x + ( distance.y - distance.x ) / std::min( 1.0f, distance.z )));
-		::shadowState.fogColor = { color.x, color.y, color.z, 1.0f };
-		::shadowState.fogBlack = -1;
-	}
-	if ( on != ::shadowState.fogEnabled ) {
-		if ( on ) { GL_ERROR_CHECK(glEnable(GL_FOG)); }
-		else { GL_ERROR_CHECK(glDisable(GL_FOG)); }
-		::shadowState.fogEnabled = on;
-	}
-}
 void ext::opengl::CommandBuffer::submit() {
 	if ( infos.empty() ) return;
 	mutex->lock();
@@ -454,12 +432,10 @@ void ext::opengl::CommandBuffer::drawIndexed( const ext::opengl::CommandBuffer::
 		::shadowState.projectionDirty = false;
 	}
 
-	// as the shaders do: a mask (2) is cut at its cutoff and drawn opaque, a blend (1) is blended and only what is clear is cut, emissive (3) is opaque,
-	// an additive one (4) is added to what is behind it by its alpha
+	// as the shaders do: a mask (2) is cut at its cutoff and drawn opaque, a blend (1) is blended and only what is clear is cut, emissive (3) is opaque
 	const int32_t alphaMode = drawInfo.blend.modeAlpha;
-	const bool additive = alphaMode == 4;
-	const bool needsBlend = alphaMode == 1 || additive;
-	const bool needsTest = alphaMode == 1 || alphaMode == 2 || additive;
+	const bool needsBlend = alphaMode == 1;
+	const bool needsTest = alphaMode == 1 || alphaMode == 2;
 	const float alphaCutoff = alphaMode == 2 ? std::abs( drawInfo.blend.alphaCutoff ) : 0.0001f;
 
 	if ( needsTest ) {
@@ -481,16 +457,10 @@ void ext::opengl::CommandBuffer::drawIndexed( const ext::opengl::CommandBuffer::
 			GL_ERROR_CHECK(glEnable(GL_BLEND));
 			::shadowState.blendEnabled = true;
 		}
-		GL_ERROR_CHECK(glBlendFunc(GL_SRC_ALPHA, additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA));
+		GL_ERROR_CHECK(glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
 	} else if ( ::shadowState.blendEnabled ) {
 		GL_ERROR_CHECK(glDisable(GL_BLEND));
 		::shadowState.blendEnabled = false;
-	}
-
-	if ( ::shadowState.fogEnabled && (int) additive != ::shadowState.fogBlack ) {
-		const pod::Vector4f black = { 0, 0, 0, 1 };
-		GL_ERROR_CHECK(glFogfv(GL_FOG_COLOR, additive ? &black[0] : &::shadowState.fogColor[0]));
-		::shadowState.fogBlack = additive;
 	}
 
 	if ( drawInfo.descriptor.cullMode != GL_NONE ) {

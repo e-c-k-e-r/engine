@@ -34,7 +34,6 @@ namespace {\
 		ext::lua::onInitialization( []{\
 			ext::lua::state.new_usertype<type>(UF_NS_GET_LAST(type), __VA_ARGS__);\
 			ext::lua::componentGetters[UF_NS_REMOVE_FIRST(type)] = &ext::lua::getComponent<type>;\
-			ext::lua::componentCheckers[UF_NS_REMOVE_FIRST(type)] = &ext::lua::hasComponent<type>;\
 		});\
 	});\
 }
@@ -43,7 +42,6 @@ namespace {\
 	static uf::StaticInitialization TOKEN_PASTE(STATIC_INITIALIZATION_, __LINE__)( []{\
 		ext::lua::onInitialization( []{\
 			ext::lua::componentGetters[UF_NS_REMOVE_FIRST(type)] = &ext::lua::getComponent<type>;\
-			ext::lua::componentCheckers[UF_NS_REMOVE_FIRST(type)] = &ext::lua::hasComponent<type>;\
 		});\
 	});\
 }
@@ -53,7 +51,6 @@ namespace {\
 		ext::lua::onInitialization( []{\
 			ext::lua::state.new_usertype<type>(UF_NS_GET_LAST(type), __VA_ARGS__);\
 			ext::lua::componentGetters[UF_NS_REMOVE_FIRST(type)] = &ext::lua::getComponent<type>;\
-			ext::lua::componentCheckers[UF_NS_REMOVE_FIRST(type)] = &ext::lua::hasComponent<type>;\
 		});\
 	});\
 }

@@ -76,8 +76,6 @@ void ext::opengl::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 			clearCommandInfo.depth = 1.0f;
 			commands.record(clearCommandInfo);
 		}
-		// the world is fogged, as it is now (read as it is drawn: setSettings changes it without remaking these)
-		commands.record( [this]{ CommandBuffer::fog( this->fog.distance, this->fog.color ); } );
 		// draw normal geometry
 		for ( auto graphic : graphics ) {
 			if ( graphic->descriptor.renderMode != this->getName() ) continue;
@@ -94,7 +92,6 @@ void ext::opengl::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 			GraphicDescriptor descriptor = bindGraphicDescriptor(graphic->descriptor, currentSubpass);
 			graphic->record( commands, descriptor, currentPass, currentDraw++ );
 		}
-		commands.record( []{ CommandBuffer::fog( {}, {} ); } );
 	} commands.end();
 }
 

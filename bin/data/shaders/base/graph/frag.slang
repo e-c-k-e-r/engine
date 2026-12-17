@@ -180,8 +180,7 @@ float4 main( FragmentInput input, uint primitiveID : SV_PrimitiveID ) : SV_Targe
 	if ( surface.material.albedo.a < 0.0001 && dot(surface.light.rgb, float3(1.0)) < 0.0001 ) discard;
 
 	surface.fragment = float4(0.0);
-	// (a lightmap is all of its light, as the deferred pass has it; else it is as bright as it is)
-	if ( !surface.material.lightmapped ) surface.light.rgb += surface.material.albedo.rgb /* ubo.settings.lighting.ambient.rgb*/ * surface.material.occlusion;
+	surface.light.rgb += surface.material.albedo.rgb /* ubo.settings.lighting.ambient.rgb*/ * surface.material.occlusion;
 
 /*	
 #if PBR
@@ -192,19 +191,14 @@ float4 main( FragmentInput input, uint primitiveID : SV_PrimitiveID ) : SV_Targe
 */	
 	outFragColor.rgb = surface.fragment.rgb + surface.light.rgb;
 	outFragColor.a = surface.material.albedo.a;
-	// ADDITIVE: added to what is behind it, hiding none of it
-	const bool additive = material.modeAlpha == 4;
-	// fogged by its distance as the deferred pass fogs what is behind it (a map's fog), but the sky's; what is added fades to nothing
+	// fogged by its distance as the deferred pass fogs what is behind it (a map's fog), but the sky's
 	if ( ubo.settings.fog.distance.z > 0.0 && surface.object.flags.x == 0 ) {
 		const float3 distance = ubo.settings.fog.distance;
 		const uint packed = ubo.settings.fog.distanceColor;
-		const float3 colour = additive ? float3( 0.0 ) : float3( packed & 255u, ( packed >> 8 ) & 255u, ( packed >> 16 ) & 255u ) / 255.0;
+		const float3 colour = float3( packed & 255u, ( packed >> 8 ) & 255u, ( packed >> 16 ) & 255u ) / 255.0;
 		const float fogged = saturate( ( length( surface.position.world - ubo.eyes[0].eyePos.xyz ) - distance.x ) / max( distance.y - distance.x, 0.0001 ) ) * distance.z;
 		outFragColor.rgb = lerp( outFragColor.rgb, colour, fogged );
 	}
-	// the forward pass blends premultiplied (one, one minus the source's alpha): its colour times its alpha, over what its alpha leaves
-	outFragColor.rgb *= outFragColor.a;
-	if ( additive ) outFragColor.a = 0.0;
 #endif
 	return outFragColor;
 }

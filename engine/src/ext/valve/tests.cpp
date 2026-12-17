@@ -207,16 +207,12 @@ TEST(Mdl_AMaterialIsOpaqueUnlessItSaysItIsNot, {
 	if ( !available() ) return;
 	Model model;
 	auto& graph = model.graph;
-	const char* names[] = { "models/props_vehicles/car005a_01", "effects/fogcards/fogcard_01a", "models/pigeon/pigeon_sheet", "glass/glasswindow007a" };
+	const char* names[] = { "models/props_vehicles/car005a_01", "effects/fogcards/fogcard_01a", "models/pigeon/pigeon_sheet" };
 	for ( auto name : names ) impl::addMaterial( graph, name );
 	impl::loadMaterialImages( graph, model.storage() );
 	auto& materials = model.storage().materials;
 	EXPECT_TRUE( materials["models/props_vehicles/car005a_01"].modeAlpha == pod::Material::AlphaMode::OPAQUE );
-	EXPECT_TRUE( materials["glass/glasswindow007a"].modeAlpha == pod::Material::AlphaMode::BLEND );
-	// `$additive` over `$translucent`, tinted by its `$color` ([.60 .45 .32])
-	const auto& fogcard = materials["effects/fogcards/fogcard_01a"];
-	EXPECT_TRUE( fogcard.modeAlpha == pod::Material::AlphaMode::ADDITIVE );
-	EXPECT_NEAR( fogcard.colorBase[0], 0.60f, 1.0e-4f ); EXPECT_NEAR( fogcard.colorBase[2], 0.32f, 1.0e-4f );
+	EXPECT_TRUE( materials["effects/fogcards/fogcard_01a"].modeAlpha == pod::Material::AlphaMode::BLEND );
 	EXPECT_TRUE( materials["models/pigeon/pigeon_sheet"].modeAlpha == pod::Material::AlphaMode::MASK ); // `"$alphatest" 1`, a value with no quotes
 })
 

@@ -180,15 +180,6 @@ ext::vulkan::RenderTarget& ext::vulkan::DeferredRenderMode::getRenderTarget( siz
 }
 
 namespace {
-	// the forward pass's colour blends premultiplied: what its shaders give is already times its alpha, over what that alpha leaves of what is behind,
-	// so one with an alpha of 0 is added (a material's ADDITIVE) and the rest blend as before
-	void premultiplied( ext::vulkan::RenderTarget& target, size_t attachment ) {
-		auto& blend = target.attachments[attachment].blendState;
-		blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-		blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-		blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-		blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-	}
 	// what a pipeline of the shading's header reads of the frame (display/deferred/comp/comp.slangh): its IDs and what the modes say, its depth, its colour,
 	// bright, motion (and the resolved depth, multisampled), in the shading's layouts
 	void aliasShadingAttachments( ext::vulkan::Shader& shader, ext::vulkan::DeferredRenderMode& mode, size_t msaa ) {
@@ -377,7 +368,6 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 
 		attachmentsPlus.color = forwardRenderTarget.aliasAttachment(this->getAttachment("color"));
 		attachmentsPlus.depth = forwardRenderTarget.aliasAttachment(this->getAttachment("depth_resolved"));
-		::premultiplied( forwardRenderTarget, attachmentsPlus.color );
 
 		metadata.attachments["color+"] = attachmentsPlus.color;
 		metadata.attachments["depth+"] = attachmentsPlus.depth;
@@ -1027,7 +1017,7 @@ void ext::vulkan::DeferredRenderMode::tick() {
 		forwardRenderTarget.height = renderTarget.height;
 		forwardRenderTarget.scale = renderTarget.scale;
 		forwardRenderTarget.attachments.clear();
-		::premultiplied( forwardRenderTarget, forwardRenderTarget.aliasAttachment(this->getAttachment("color")) );
+		forwardRenderTarget.aliasAttachment(this->getAttachment("color"));
 		forwardRenderTarget.aliasAttachment(this->getAttachment("depth_resolved"));
 		forwardRenderTarget.initialize( *forwardRenderTarget.device );
 	}

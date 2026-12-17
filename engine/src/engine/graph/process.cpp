@@ -87,7 +87,7 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 					tag["renderer"]["cull mode"] = "none";
 				}
 				// forward tests the world's depth, sky is seen through the sky camera
-				if ( ( material.modeAlpha == pod::Material::AlphaMode::BLEND || material.modeAlpha == pod::Material::AlphaMode::ADDITIVE ) && !state.sky ) state.forward = true;
+				if ( material.modeAlpha == pod::Material::AlphaMode::BLEND && !state.sky ) state.forward = true;
 			}
 		}
 	}
@@ -544,7 +544,6 @@ void uf::graph::process( pod::Graph& graph ) {
 				else if ( mode == "blend" ) material.modeAlpha = pod::Material::AlphaMode::BLEND;
 				else if ( mode == "mask" ) material.modeAlpha = pod::Material::AlphaMode::MASK;
 				else if ( mode == "emissive" ) material.modeAlpha = pod::Material::AlphaMode::EMISSIVE;
-				else if ( mode == "additive" ) material.modeAlpha = pod::Material::AlphaMode::ADDITIVE;
 				else UF_MSG_WARNING("Invalid AlphaMode enum string specified: {}", mode);
 			} else {
 				material.modeAlpha = tag["material"]["modeAlpha"].as(material.modeAlpha);
@@ -808,9 +807,9 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		else if ( ext::json::isObject( metadataValve["rotating"] ) ) {
 			node.metadata["rotating"] = metadataValve["rotating"];
 			loadJson["assets"].emplace_back("lua://valve/rotating.lua");
-			if ( ext::json::isNull( node.metadata["physics"] ) ) {
+			if ( ext::json::isNull( node.metadata["physics"] ) ) { // solid unless its flag 64 says not
 				node.metadata["physics"]["type"] = "mesh";
-				node.metadata["physics"]["category"] = "trigger";
+				node.metadata["physics"]["category"] = ( metadataValve["spawnflags"].as<int>( 0 ) & 64 ) ? "trigger" : "static";
 			}
 		}
 		// bind train / moving platform
