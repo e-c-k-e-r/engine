@@ -161,10 +161,17 @@ void ext::pvr::releaseAll() {
 }
 
 // views: a camera and what it draws
-uf::renderer::ViewId ext::pvr::createView( const uf::renderer::ViewDesc& ) {
+uf::renderer::ViewId ext::pvr::createView( const uf::renderer::ViewDesc& desc ) {
+	View view;
+	// (the scene's own modes, over the settings')
+	if ( desc.metadata && desc.metadata->contains( "pvr" ) ) {
+		const auto& own = (*desc.metadata)["pvr"];
+		view.ownLighting = own.contains( "lighting" ) && settings::lightingOf( own["lighting"].as<uf::stl::string>( "" ), view.lighting );
+		view.ownShadows = own.contains( "shadows" ) && settings::shadowsOf( own["shadows"].as<uf::stl::string>( "" ), view.shadows );
+	}
 	auto& s = state();
 	std::lock_guard<std::mutex> lock( s.mutex );
-	return s.views.add( View{} );
+	return s.views.add( view );
 }
 void ext::pvr::setSky( uf::renderer::ViewId id, uf::renderer::TextureId cube ) {
 	auto& s = state();

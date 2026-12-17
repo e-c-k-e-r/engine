@@ -82,11 +82,41 @@ namespace ext {
 			uf::renderer::DrawState state;
 			bool visible = true;
 		};
+		// engine.ext.pvr, read before initialize
+		namespace settings {
+			extern bool strips; // a draw's triangles sent as strips (meshopt's), else as a list
+			extern bool dma; // (Dreamcast) a list sent to the TA by DMA (ch2, waited on), else through the store queues (KallistiOS's list ends go through them either way)
+			extern uint32_t vertexBuffer; // (Dreamcast) the TA's vertex buffer, bytes (two of it: one filled while the other is drawn); what is past it is lost
+			extern bool tileCut; // (Dreamcast) a render target (the projected shadows' map) drawn through its own tiles, not the screen's
+			// how draws are lit: not at all (their textures as they are); by the light all around them (an ambient cube: their place's probes, the scene's
+			// ambient, their lights folded in); and their lights as directions from where they are; and each light at each vertex
+			enum class Lighting : uint8_t { FLAT, AMBIENT, DIRECTIONAL, VERTEX };
+			extern Lighting lighting; // "flat", "ambient", "directional", "vertex"
+			// how moving things cast shadows: not at all; blobs (what is under each drawn again, multiplied by a soft dark disc laid on it from above, less as the
+			// caster is higher); shadow volumes (their bounds pushed away from their light as modifier volumes: what is in one is drawn darker); render-to-texture
+			// shadows (the casters drawn flat into a map along the light, what is under the map and looks at the light drawn again multiplied by it). Each is as
+			// dark as `shadowScale` (0-1) at its darkest
+			// shadow maps (the casters' depth along the light drawn by the SH4, read by the vertices its light lights: only its share taken, a caster shadowing
+			// itself; what is not lit by its vertices takes shadow volumes)
+			enum class Shadows : uint8_t { OFF, BLOB, VOLUMES, PROJECTED, MAPS };
+			extern Shadows shadows; // "off", "blob", "volumes", "projected", "maps"
+			extern float shadowScale;
+			// a mode by its name (false: none of them, `out` as it was)
+			bool lightingOf( const uf::stl::string& name, Lighting& out );
+			bool shadowsOf( const uf::stl::string& name, Shadows& out );
+		}
+
 		struct View {
 			uf::renderer::Camera camera;
 			uf::renderer::ViewSettings settings;
 			uf::renderer::SceneId scene = 0;
 			uf::renderer::TextureId sky = 0; // a cube, drawn behind everything
+			// the scene's own modes (its metadata's `pvr`: `lighting`, `shadows`), else the settings'
+			bool ownLighting = false, ownShadows = false;
+			settings::Lighting lighting = settings::Lighting::DIRECTIONAL;
+			settings::Shadows shadows = settings::Shadows::OFF;
+			settings::Lighting lightingMode() const { return ownLighting ? lighting : settings::lighting; }
+			settings::Shadows shadowsMode() const { return ownShadows ? shadows : settings::shadows; }
 		};
 
 		struct State {
@@ -132,26 +162,6 @@ namespace ext {
 			struct { size_t headers = 0, vertices = 0, items = 0; } counts; // the last frame's
 		};
 		State& state();
-		// engine.ext.pvr, read before initialize
-		namespace settings {
-			extern bool strips; // a draw's triangles sent as strips (meshopt's), else as a list
-			extern bool dma; // (Dreamcast) a list sent to the TA by DMA (ch2, waited on), else through the store queues (KallistiOS's list ends go through them either way)
-			extern uint32_t vertexBuffer; // (Dreamcast) the TA's vertex buffer, bytes (two of it: one filled while the other is drawn); what is past it is lost
-			extern bool tileCut; // (Dreamcast) a render target (the projected shadows' map) drawn through its own tiles, not the screen's
-			// how draws are lit: not at all (their textures as they are); by the light all around them (an ambient cube: their place's probes, the scene's
-			// ambient, their lights folded in); and their lights as directions from where they are; and each light at each vertex
-			enum class Lighting : uint8_t { FLAT, AMBIENT, DIRECTIONAL, VERTEX };
-			extern Lighting lighting; // "flat", "ambient", "directional", "vertex"
-			// how moving things cast shadows: not at all; blobs (what is under each drawn again, multiplied by a soft dark disc laid on it from above, less as the
-			// caster is higher); shadow volumes (their bounds pushed away from their light as modifier volumes: what is in one is drawn darker); render-to-texture
-			// shadows (the casters drawn flat into a map along the light, what is under the map and looks at the light drawn again multiplied by it). Each is as
-			// dark as `shadowScale` (0-1) at its darkest
-			// shadow maps (the casters' depth along the light drawn by the SH4, read by the vertices its light lights: only its share taken, a caster shadowing
-			// itself; what is not lit by its vertices takes shadow volumes)
-			enum class Shadows : uint8_t { OFF, BLOB, VOLUMES, PROJECTED, MAPS };
-			extern Shadows shadows; // "off", "blob", "volumes", "projected", "maps"
-			extern float shadowScale;
-		}
 
 		// resources.cpp
 		uf::renderer::TextureId createTexture( const uf::Image&, const uf::renderer::TextureDesc& );

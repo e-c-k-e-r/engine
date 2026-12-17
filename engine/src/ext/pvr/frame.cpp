@@ -1095,6 +1095,8 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 		hue = { 0.4f + 0.6f * std::max( water.color.x, 0.01f ) / most, 0.4f + 0.6f * std::max( water.color.y, 0.01f ) / most, 0.4f + 0.6f * std::max( water.color.z, 0.01f ) / most, 1.0f };
 	}
 	const float fogScale = frame.fog.scale();
+	const auto lightingMode = view.lightingMode();
+	const auto shadowsMode = view.shadowsMode();
 	// shadow volumes: what moves (not lightmapped, not too big) casts its bounds away from the light that gives it the most, and what is in them (but the
 	// casters themselves, which their own would darken) is drawn darker
 	using S = ext::pvr::settings::Shadows;
@@ -1104,7 +1106,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	const pod::Light* lights = (const pod::Light*) lightBytes.data();
 	const size_t lightCount = lightBytes.size() / sizeof( pod::Light );
 	const bool lighted = lightCount > 1;
-	const bool shadowing = ( ext::pvr::settings::shadows == S::VOLUMES || ext::pvr::settings::shadows == S::MAPS ) && lighted; // (maps: volumes on what is not lit by its vertices)
+	const bool shadowing = ( shadowsMode == S::VOLUMES || shadowsMode == S::MAPS ) && lighted; // (maps: volumes on what is not lit by its vertices)
 	frame.shadows = shadowing;
 	frame.shadowScale = (uint8_t) std::min( 255.0f, ext::pvr::settings::shadowScale * 256.0f );
 	// render-to-texture shadows: one map a frame, along the light that gives the eye's place the most, MAP_SIZE metres square round the eye (snapped to its
@@ -1116,7 +1118,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	auto& shadowMap = s.shadowMap;
 	shadowMap.drawn = false;
 	shadowMap.frame.clear();
-	bool projecting = ext::pvr::settings::shadows == S::PROJECTED && lighted && ::shadowMapTexture( s, MAP_SIDE );
+	bool projecting = shadowsMode == S::PROJECTED && lighted && ::shadowMapTexture( s, MAP_SIDE );
 	if ( projecting ) {
 		projecting = ::projectionOf( projection, lights, lightCount, view.camera.position, MAP_SIZE, MAP_SIDE ) >= 0;
 		if ( projecting ) {
@@ -1128,7 +1130,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	}
 	// shadow maps: this frame's casters drawn into one (a texel MAP_SIZE / DEPTH_SIDE across), the one before read by the vertices its light lights, less what is
 	// in front of them by two texels (the silhouettes are simplified)
-	const bool mapping = ext::pvr::settings::shadows == S::MAPS && lighted;
+	const bool mapping = shadowsMode == S::MAPS && lighted;
 	DepthMap& making = depthMaps[depthMade];
 	const DepthMap& reading = depthMaps[depthMade ^ 1];
 	depthMade ^= 1;
@@ -1139,7 +1141,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	constexpr float BLOB_BELOW = 2.0f;
 	static uf::stl::vector<Blob> blobs; // (the renderer's thread's)
 	blobs.clear();
-	const bool blobbing = ext::pvr::settings::shadows == S::BLOB && ::blobTexture( s, frame.shadowScale );
+	const bool blobbing = shadowsMode == S::BLOB && ::blobTexture( s, frame.shadowScale );
 	if ( blobbing || projecting ) s.drawables.each( [&]( uint32_t, Drawable& d ) {
 		if ( !d.visible || d.scene != view.scene || d.state.sky || d.state.cull == uf::renderer::Cull::BOTH ) return;
 		auto* held = s.meshes.get( d.mesh );
@@ -1202,7 +1204,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 		}
 		const auto& jointBytes = scene->arrays[(size_t) A::JOINTS];
 		const bool skinnable = skinPosition && skinJoints && skinWeights && !jointBytes.empty();
-		const bool lightable = lighted && !d.state.sky && ext::pvr::settings::lighting != ext::pvr::settings::Lighting::FLAT; // (the sky's geometry is as it is painted)
+		const bool lightable = lighted && !d.state.sky && lightingMode != ext::pvr::settings::Lighting::FLAT; // (the sky's geometry is as it is painted)
 		// lit with no normals (a minified mesh: they are left out): its geometry's, made once
 		uf::Mesh::Attribute geometryNormal;
 		if ( lightable && !skinNormal && mesh.vertex.count > 0 ) {
@@ -1310,7 +1312,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 						else lighting.ambient( view.settings.ambient );
 					}
 					using L = ext::pvr::settings::Lighting;
-					const auto mode = ext::pvr::settings::lighting;
+					const auto mode = lightingMode;
 					lighting.simplify( mode == L::AMBIENT ? uf::mesh::Lighting::Mode::AMBIENT : mode == L::DIRECTIONAL ? uf::mesh::Lighting::Mode::DIRECTIONAL : uf::mesh::Lighting::Mode::VERTEX );
 					if ( shadowRead ) lighting.shadow( reading.light );
 					lit = lightmap == NULL;

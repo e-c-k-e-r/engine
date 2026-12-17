@@ -575,6 +575,28 @@ TEST(PVRBackend_StripsDrawWhatListsDraw, {
 	}
 })
 
+// a scene's own lighting and shadows (its metadata's `pvr`) are its view's; a scene without them follows the settings, and a name that is none is not taken
+TEST(PVRBackend_AScenesOwnModesAreItsViews, {
+	using L = ext::pvr::settings::Lighting;
+	using S = ext::pvr::settings::Shadows;
+	ext::json::Value own;
+	own["pvr"]["lighting"] = "flat";
+	own["pvr"]["shadows"] = "blob";
+	ext::json::Value none;
+	ext::json::Value wrong;
+	wrong["pvr"]["shadows"] = "fuzzy";
+	const auto a = ext::pvr::createView( uf::renderer::ViewDesc{ .metadata = &own } );
+	const auto b = ext::pvr::createView( uf::renderer::ViewDesc{ .metadata = &none } );
+	const auto c = ext::pvr::createView( uf::renderer::ViewDesc{ .metadata = &wrong } );
+	const auto* va = ext::pvr::state().views.get( a );
+	const auto* vb = ext::pvr::state().views.get( b );
+	const auto* vc = ext::pvr::state().views.get( c );
+	EXPECT_TRUE( va && va->lightingMode() == L::FLAT && va->shadowsMode() == S::BLOB );
+	EXPECT_TRUE( vb && vb->lightingMode() == ext::pvr::settings::lighting && vb->shadowsMode() == ext::pvr::settings::shadows );
+	EXPECT_TRUE( vc && vc->shadowsMode() == ext::pvr::settings::shadows );
+	for ( auto id : { a, b, c } ) ext::pvr::destroyView( id );
+})
+
 // a triangle across the near plane is drawn as what is in front of it: the same pixels as that part sent whole; one with a corner on the plane is a triangle,
 // not a quad of no area
 TEST(PVRBackend_ANearPlaneCutDrawsWhatIsInFront, {

@@ -19,6 +19,19 @@ uint32_t ext::pvr::settings::vertexBuffer = 640 * 1024;
 bool ext::pvr::settings::tileCut = false;
 ext::pvr::settings::Lighting ext::pvr::settings::lighting = ext::pvr::settings::Lighting::DIRECTIONAL;
 ext::pvr::settings::Shadows ext::pvr::settings::shadows = ext::pvr::settings::Shadows::VOLUMES;
+
+bool ext::pvr::settings::lightingOf( const uf::stl::string& name, Lighting& out ) {
+	static const struct { const char* name; Lighting mode; } names[] = { { "flat", Lighting::FLAT }, { "ambient", Lighting::AMBIENT }, { "directional", Lighting::DIRECTIONAL }, { "vertex", Lighting::VERTEX } };
+	for ( const auto& n : names ) if ( name == n.name ) { out = n.mode; return true; }
+	if ( !name.empty() ) UF_MSG_WARNING( "pvr: lighting \"{}\" is none of flat, ambient, directional, vertex", name );
+	return false;
+}
+bool ext::pvr::settings::shadowsOf( const uf::stl::string& name, Shadows& out ) {
+	static const struct { const char* name; Shadows mode; } names[] = { { "off", Shadows::OFF }, { "blob", Shadows::BLOB }, { "volumes", Shadows::VOLUMES }, { "projected", Shadows::PROJECTED }, { "maps", Shadows::MAPS } };
+	for ( const auto& n : names ) if ( name == n.name ) { out = n.mode; return true; }
+	if ( !name.empty() ) UF_MSG_WARNING( "pvr: shadows \"{}\" is none of off, blob, volumes, projected, maps", name );
+	return false;
+}
 float ext::pvr::settings::shadowScale = 0.5f;
 
 namespace {
@@ -277,21 +290,8 @@ namespace {
 			ext::pvr::settings::dma = json["dma"].as<bool>( ext::pvr::settings::dma );
 			ext::pvr::settings::vertexBuffer = std::max<uint32_t>( 64, json["vertexBuffer"].as<uint32_t>( ext::pvr::settings::vertexBuffer / 1024 ) ) * 1024; // (KB)
 			ext::pvr::settings::tileCut = json["tileCut"].as<bool>( ext::pvr::settings::tileCut );
-			using L = ext::pvr::settings::Lighting;
-			const uf::stl::string lighting = json["lighting"].as<uf::stl::string>( "" );
-			if ( lighting == "flat" ) ext::pvr::settings::lighting = L::FLAT;
-			else if ( lighting == "ambient" ) ext::pvr::settings::lighting = L::AMBIENT;
-			else if ( lighting == "directional" ) ext::pvr::settings::lighting = L::DIRECTIONAL;
-			else if ( lighting == "vertex" ) ext::pvr::settings::lighting = L::VERTEX;
-			else if ( lighting != "" ) UF_MSG_WARNING( "pvr: lighting \"{}\" is none of flat, ambient, directional, vertex", lighting );
-			using S = ext::pvr::settings::Shadows;
-			const uf::stl::string shadows = json["shadows"].as<uf::stl::string>( "" );
-			if ( shadows == "off" ) ext::pvr::settings::shadows = S::OFF;
-			else if ( shadows == "blob" ) ext::pvr::settings::shadows = S::BLOB;
-			else if ( shadows == "volumes" ) ext::pvr::settings::shadows = S::VOLUMES;
-			else if ( shadows == "projected" ) ext::pvr::settings::shadows = S::PROJECTED;
-			else if ( shadows == "maps" ) ext::pvr::settings::shadows = S::MAPS;
-			else if ( shadows != "" ) UF_MSG_WARNING( "pvr: shadows \"{}\" is none of off, blob, volumes, projected, maps", shadows );
+			ext::pvr::settings::lightingOf( json["lighting"].as<uf::stl::string>( "" ), ext::pvr::settings::lighting );
+			ext::pvr::settings::shadowsOf( json["shadows"].as<uf::stl::string>( "" ), ext::pvr::settings::shadows );
 			ext::pvr::settings::shadowScale = std::clamp( json["shadowScale"].as<float>( ext::pvr::settings::shadowScale ), 0.0f, 1.0f );
 		},
 		.initialize = initialize,
