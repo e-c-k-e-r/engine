@@ -6,23 +6,31 @@
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/math/vector.h>
 #include <uf/utils/math/shapes.h>
+#include <uf/engine/property/property.h>
 
 #include <atomic>
 
 namespace ext {
 	namespace LightBehavior {
 		extern std::atomic<size_t> revision;
+		// what a change of a property makes again (uf::property)
+		enum Changes : uint32_t { MAP = 1, REACH = 2 }; // its shadow map, its reach
 		UF_BEHAVIOR_DEFINE_TYPE();
 		EXT_BEHAVIOR_DEFINE_TRAITS();
 		EXT_BEHAVIOR_DEFINE_FUNCTIONS();
 		UF_BEHAVIOR_DEFINE_METADATA(
 			pod::Vector3f color = {1,1,1};
-			pod::Vector2f radius = { 0.001f, 32.0f }; // its reach is the larger (see deserialize: `range`, or bounded `radius`)
+			pod::Vector2f radius = { 0.001f, 32.0f }; // its reach, the larger: `range`, else its planes when both are bounded (made by reached())
+			pod::Vector2f planes = { 0.001f, 32.0f }; // its shadow camera's (`light.radius`, as the projection takes them: a far of 0 is at infinity)
+			float range = 0.0f; // how far it reaches (0: as its planes say)
 			float power = 0.0f;
 			float bias = 0.0f;
 			bool shadows = false;
-			int32_t type = 1;
+			int32_t type = 1; // 1 point, 2 spot, 4 directional
+			bool dynamic = false; // it moves: not baked, after the ones that stay (the scene's lights give it a negative type)
 			bool global = false;
+			float fov = 90.0f; // a spot's shadow map's, and its cone's unless that is said
+			pod::Vector2ui resolution = {}; // its shadow map's (none: the renderer's)
 			// spot cone in degrees from its axis: none past outer, whole within inner, `exponent` between
 			float coneOuter = 45.0f;
 			float coneInner = 33.75f;
@@ -49,8 +57,12 @@ namespace ext {
 				bool enabled = false;
 				uint32_t views = 1;
 				pod::Vector2ui size = {};
-				float constant = 0.0f, slope = 0.0f, clamp = 0.0f;
+				float constant = 0.00005f, slope = 0.0f, clamp = 0.0f; // the rasterizer's depth bias (light.bias.*)
 			} map;
+			bool loaded = false; // (its first load tells nothing of a change)
+
+			static const uf::property::Table& properties();
+			void reached() { radius = range > 0.0f ? pod::Vector2f{ 0.001f, range } : ( planes.x > 0.0f && planes.y > 0.0f ) ? planes : pod::Vector2f{ 0.001f, 32.0f }; }
 		);
 		// draw never-drawn maps first, then changed ones starved `starve` frames, then the rest nearest first, up to `budget`
 		struct ShadowCandidate {

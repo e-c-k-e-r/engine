@@ -138,51 +138,11 @@ namespace {
 		} settings;
 	};
 
-	// the path tracer's: the scene's `rt`, what it does not have the config's `engine.scenes.rt`
-	struct RtSettings {
-		float maxDistance = 256.0;
-		float lightClearance = 0.75;
-		float tail = 0.0;
-		float extrapolate = 1.0;
-		float field = 0.0;
-		float lagFrom = 14.0;
-		float lagOver = 28.0;
-		float lagKeeps = 3.0;
-		float lightShare = 0.1;
-		float tailGrid = 1.0;
-		uint32_t calibrate = 4;
-		uint32_t split = 1;
-		uint32_t sparse = 2;
-		uint32_t checker = 1;
-		float fireflies = 16.0;
-		float skyLight = 0.0;
-		uint32_t samples = 1; // paths a pixel a frame
-		uint32_t paths = 1; // places a path meets
-		uint32_t temporal = 0;
-		bool bakedGI = true;
-		bool accumulate = false;
-		uint32_t accumulateLimit = 0;
-		bool rebuild = false; // (once: the scene's is set back)
-	};
-	void readRt( RtSettings& settings, ext::json::Value& json ) {
-		auto& rt = json["rt"];
-		const auto& global = uf::config["engine"]["scenes"]["rt"];
-		const auto read = [&]( const char* key, auto& value ) {
-			if ( rt.contains( key ) && !ext::json::isNull( rt[key] ) ) value = rt[key].as( value );
-			else if ( global.contains( key ) ) value = global[key].as( value );
-		};
-		read( "maxDistance", settings.maxDistance ); read( "skyLight", settings.skyLight ); read( "lightClearance", settings.lightClearance ); read( "fireflies", settings.fireflies );
-		read( "checker", settings.checker ); read( "sparse", settings.sparse ); read( "tail", settings.tail ); read( "field", settings.field );
-		read( "extrapolate", settings.extrapolate ); read( "split", settings.split ); read( "lightShare", settings.lightShare ); read( "calibrate", settings.calibrate );
-		read( "tailGrid", settings.tailGrid ); read( "lagFrom", settings.lagFrom ); read( "lagOver", settings.lagOver ); read( "lagKeeps", settings.lagKeeps );
-		read( "samples", settings.samples ); read( "paths", settings.paths ); read( "temporal", settings.temporal ); read( "bakedGI", settings.bakedGI );
-		read( "accumulate", settings.accumulate ); read( "accumulateLimit", settings.accumulateLimit ); read( "rebuild", settings.rebuild );
-	}
+	using RtSettings = uf::renderer::RtSettings;
 
 	struct View {
 		uf::renderer::ViewId id = 0;
 		ext::vulkan::DeferredRenderMode* mode = NULL;
-		ext::json::Value* metadata = NULL; // the scene's: its bloom and DOF
 		uf::renderer::ViewSettings settings;
 		uf::renderer::Camera camera;
 		UniformDescriptor previous = {}; // what was uploaded when the view last changed (its model matrices are the frame before's)
@@ -237,9 +197,7 @@ namespace {
 	}
 
 	// the fog's noise: perlin noise over a volume, as the scene's `noise` has it (amplitude, size, coefficients)
-	void makeNoise( ext::vulkan::Texture3D& texture, const ext::json::Value* metadata ) {
-		ext::json::Value json; // (a copy: what is not there is not written into the scene's)
-		if ( metadata && metadata->contains( "noise" ) ) json = (*metadata)["noise"];
+	void makeNoise( ext::vulkan::Texture3D& texture, const decltype( uf::renderer::ViewDesc::noise )& settings ) {
 		texture.sampler.descriptor.addressMode = {
 			ext::vulkan::enums::AddressMode::MIRRORED_REPEAT,
 			ext::vulkan::enums::AddressMode::MIRRORED_REPEAT,
@@ -248,13 +206,13 @@ namespace {
 
 		static const unsigned seed = (unsigned) rand(); // one a process: a view made again (a restart) has the same fog
 		uf::PerlinNoise noiseGenerator;
-		noiseGenerator.seed( json["seed"].as<unsigned>( seed ) );
+		noiseGenerator.seed( settings.seed >= 0 ? (unsigned) settings.seed : seed );
 
 		float high = std::numeric_limits<float>::min();
 		float low = std::numeric_limits<float>::max();
-		float amplitude = json["amplitude"].is<float>() ? json["amplitude"].as<float>() : 1.5;
-		pod::Vector3ui size = uf::vector::decode(json["size"], pod::Vector3ui{64, 64, 64});
-		pod::Vector3d coefficients = uf::vector::decode(json["coefficients"], pod::Vector3d{3.0, 3.0, 3.0});
+		float amplitude = settings.amplitude;
+		pod::Vector3ui size = settings.size;
+		pod::Vector3d coefficients = { settings.coefficients.x, settings.coefficients.y, settings.coefficients.z };
 
 		uf::stl::vector<uint8_t> pixels(size.x * size.y * size.z);
 		uf::stl::vector<float> perlins(size.x * size.y * size.z);
@@ -309,19 +267,17 @@ namespace {
 	// the deferred pass's uniforms, its bloom's and DOF's, and its textures (the noise; the 2D images and cube maps are the texture table's)
 	void bindBuffers( View& view, ext::vulkan::Graphic& graphic, const uf::stl::string& shaderType, const uf::stl::string& shaderPipeline ) {
 		UF_PROFILE_ZONE("scene: bind buffers"); // (a descriptor rewrite in here is what makes the render mode re-record, see `profile counters`)
-		if ( !graphic.initialized || !view.metadata ) return;
-		auto& json = *view.metadata;
-		if ( ext::vulkan::canTrace() ) ::readRt( view.rt.settings, json ); // (a bake traces with them too)
+		if ( !graphic.initialized ) return;
 		const auto& rt = view.rt.settings;
 		const auto& settings = view.settings;
 		const auto& camera = view.camera;
 		const uint32_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<uint32_t>( 4096 );
 
-		const float bloomThreshold = json["light"]["bloom"]["threshold"].as( 1.0f );
+		const float bloomThreshold = view.settings.bloom.threshold;
 		// (when it changed: its weights)
 		if ( ext::vulkan::settings::pipelines::bloom && graphic.material.hasShader("compute", "bloom-down") ) {
-			const float smoothness = json["light"]["bloom"]["smoothness"].as( 1.0f );
-			const uint32_t size = json["light"]["bloom"]["size"].as<uint32_t>( 1 );
+			const float smoothness = view.settings.bloom.smoothness;
+			const uint32_t size = view.settings.bloom.size;
 			if ( view.bloom.threshold != bloomThreshold || view.bloom.smoothness != smoothness || view.bloom.size != size ) {
 				auto& shader = graphic.material.getShader("compute", "bloom-down");
 				struct UniformDescriptor {
@@ -389,13 +345,13 @@ namespace {
 				const float dt = view.dof.last ? std::clamp( float( double( now - view.dof.last ) * 1.0e-9 ), 0.0f, 0.25f ) : 0.0f;
 				view.dof.last = now;
 				UniformDescriptor uniforms = {
-					.distance = json["light"]["dof"]["distance"].as( 7.5f ),
-					.range = json["light"]["dof"]["range"].as( 40.0f ),
-					.maxCoc = json["light"]["dof"]["maxCoc"].as( 0.6f ),
+					.distance = settings.dof.distance,
+					.range = settings.dof.range,
+					.maxCoc = settings.dof.maxCoc,
 					.nearPlane = nearPlane,
-					.speed = json["light"]["dof"]["speed"].as( 4.0f ),
+					.speed = settings.dof.speed,
 					.dt = dt,
-					.autofocus = json["light"]["dof"]["autofocus"].as( true ) ? 1u : 0u,
+					.autofocus = settings.dof.autofocus ? 1u : 0u,
 					.skyScale = settings.skyScale,
 				};
 				if ( shader.hasUniform("UBO") ) shader.updateBuffer( (const void*) &uniforms, sizeof(uniforms), shader.getUniformBuffer("UBO") );
@@ -683,7 +639,7 @@ namespace {
 
 uf::renderer::ViewId ext::vulkan::createView( const uf::renderer::ViewDesc& desc ) {
 	ext::vulkan::Texture3D noise;
-	::makeNoise( noise, desc.metadata );
+	::makeNoise( noise, desc.noise );
 	auto* mode = new ext::vulkan::DeferredRenderMode(); // (value-initialized, as the component it was)
 	auto& renderMode = *mode;
 	renderMode.blitter.material.addTexture( "samplerNoise" ).aliasTexture( noise ); // (its passes' sets are written with it from the first)
@@ -692,7 +648,7 @@ uf::renderer::ViewId ext::vulkan::createView( const uf::renderer::ViewDesc& desc
 	renderMode.scale = ::scaled( desc.scale );
 	renderMode.metadata.eyes = desc.eyes;
 	// the scene's post passes (with the renderer's: see DeferredRenderMode::Post)
-	if ( desc.metadata && desc.metadata->contains( "post" ) ) renderMode.metadata.json["post"] = (*desc.metadata)["post"];
+	if ( !desc.post.is_null() ) renderMode.metadata.json["post"] = desc.post;
 	UF_MSG_DEBUG_IN(Render, "Geometry render scale: {:.3f}", renderMode.scale);
 #if UF_USE_OPENVR
 	if ( ext::openvr::enabled ) renderMode.metadata.eyes = 2;
@@ -716,7 +672,6 @@ uf::renderer::ViewId ext::vulkan::createView( const uf::renderer::ViewDesc& desc
 	::views[id] = View{};
 	::views[id].id = id;
 	::views[id].mode = mode;
-	::views[id].metadata = desc.metadata;
 	::views[id].noise = noise;
 	return id;
 }
@@ -786,7 +741,12 @@ void ext::vulkan::setScale( uf::renderer::ViewId id, float scale ) {
 }
 void ext::vulkan::setSettings( uf::renderer::ViewId id, const uf::renderer::ViewSettings& settings ) {
 	std::lock_guard<std::mutex> lock( ::viewsMutex );
-	if ( auto* view = ::viewOf( id ) ) view->settings = settings;
+	if ( auto* view = ::viewOf( id ) ) {
+		view->settings = settings;
+		const bool rebuild = view->rt.settings.rebuild || settings.rt.rebuild; // (once: until its acceleration structure is made again)
+		view->rt.settings = settings.rt;
+		view->rt.settings.rebuild = rebuild;
+	}
 }
 // once a frame, after its settings: what the view's passes read is written then
 void ext::vulkan::setCamera( uf::renderer::ViewId id, const uf::renderer::Camera& camera ) {
@@ -832,7 +792,6 @@ void ext::vulkan::tickRayTracing() {
 		if ( rt.settings.rebuild ) {
 			rt.dirty = true;
 			rt.settings.rebuild = false;
-			if ( view.metadata ) (*view.metadata)["rt"]["rebuild"] = false;
 		}
 		if ( rt.built && !rt.dirty && !differs( graphics, rt.graphics ) && !differs( blases, rt.blases ) ) continue;
 		view.mode->getBlitter().updateTopAccelerationStructure( graphics, rt.instances, rt.models, rt.notOpaque );

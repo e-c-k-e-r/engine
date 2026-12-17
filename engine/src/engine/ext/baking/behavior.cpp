@@ -88,7 +88,7 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 		for ( auto* entity : uf::scene::getCurrentScene().getGraph() ) {
 			if ( !entity->hasComponent<ext::LightBehavior::Metadata>() ) continue;
 			auto& light = entity->getComponent<ext::LightBehavior::Metadata>();
-			if ( light.type <= 0 || light.power <= 0 ) continue; // (dynamic or dark: not baked)
+			if ( light.dynamic || light.type <= 0 || light.power <= 0 ) continue; // (dynamic or dark: not baked)
 			++lights;
 			if ( light.shadows && light.map.enabled && light.drawn.frame == 0 ) drawn = false; // (asked for at least once: drawn that frame or the next, before the bake's pass, which is made a frame before it draws)
 		}

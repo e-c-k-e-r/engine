@@ -12,6 +12,8 @@
 #include <uf/spec/controller/controller.h>
 #include <uf/utils/image/image.h>
 #include <uf/utils/io/inputs.h>
+#include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/property/entity.h>
 
 #include <sstream>
 
@@ -82,10 +84,20 @@ void ext::RegionChunkBehavior::initialize( uf::Object& self ) {
 void ext::RegionChunkBehavior::tick( uf::Object& self ) {}
 void ext::RegionChunkBehavior::render( uf::Object& self ){}
 void ext::RegionChunkBehavior::destroy( uf::Object& self ){}
+#undef this
+const uf::property::Table& ext::RegionChunkBehavior::Metadata::properties() {
+	using Self = ext::RegionChunkBehavior::Metadata;
+	static const auto table = uf::property::table<Self>( "region chunk", {
+		UF_PROPERTY( index, "region.index", "its cell of its region's grid" ),
+	} );
+	return table;
+}
+namespace {
+	static uf::StaticInitialization regionChunkProperties( []{ uf::property::bind<ext::RegionChunkBehavior::Metadata>(); } );
+}
 void ext::RegionChunkBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	serializer["region"]["index"] = uf::vector::encode( /*this->*/index );
+	uf::property::save( properties(), this, serializer, true );
 }
 void ext::RegionChunkBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	/*this->*/index = uf::vector::decode( serializer["region"]["index"], /*this->*/index );
+	uf::property::load( properties(), this, serializer );
 }
-#undef this

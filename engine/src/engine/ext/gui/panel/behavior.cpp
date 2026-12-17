@@ -5,6 +5,8 @@
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/io/file.h>
 #include <uf/engine/asset/asset.h>
+#include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/property/entity.h>
 
 UF_OBJECT_REGISTER_BEGIN(ext::Panel)
 	UF_OBJECT_REGISTER_BEHAVIOR(uf::ObjectBehavior)
@@ -66,17 +68,33 @@ void ext::PanelBehavior::destroy( uf::Object& self ) {
 	root.panel = NULL;
 	root.hook = {};
 }
+#undef this
+const uf::property::Table& ext::PanelBehavior::Metadata::properties() {
+	using Self = ext::PanelBehavior::Metadata;
+	static const auto table = uf::property::table<Self>( "panel", {
+		UF_PROPERTY( layer, "layer", "it is drawn over the Guis of a lower one" ),
+		UF_PROPERTY( modal, "modal", "it takes Up, Down, Enter and Escape (and a pad's) while it is shown" ),
+	} );
+	return table;
+}
+namespace {
+	// what its Gui is given of it
+	void given( uf::Entity& self ) {
+		if ( !self.hasComponent<uf::gui::Root>() ) return;
+		const auto& metadata = self.getComponent<ext::PanelBehavior::Metadata>();
+		auto& root = self.getComponent<uf::gui::Root>();
+		root.layer = metadata.layer;
+		root.modal = metadata.modal;
+	}
+	// what a change of one of its properties makes again: its Gui's
+	void changed( uf::Entity& self, const uf::property::Property& ) { ::given( self ); }
+	static uf::StaticInitialization panelProperties( []{ uf::property::bind<ext::PanelBehavior::Metadata>( ::changed ); } );
+}
+// written out as its table says (all of it), read in from what is said, and given to its Gui
 void ext::PanelBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	serializer["layer"] = /*this->*/layer;
-	serializer["modal"] = /*this->*/modal;
+	uf::property::save( properties(), this, serializer, true );
 }
 void ext::PanelBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	/*this->*/layer = serializer["layer"].as( /*this->*/layer );
-	/*this->*/modal = serializer["modal"].as( /*this->*/modal );
-	if ( self.hasComponent<uf::gui::Root>() ) {
-		auto& root = self.getComponent<uf::gui::Root>();
-		root.layer = layer;
-		root.modal = modal;
-	}
+	uf::property::load( properties(), this, serializer );
+	::given( self );
 }
-#undef this

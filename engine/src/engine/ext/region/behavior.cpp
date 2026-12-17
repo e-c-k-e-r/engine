@@ -9,6 +9,8 @@
 #include <uf/ext/openvr/openvr.h>
 #include <uf/spec/controller/controller.h>
 #include <uf/utils/io/inputs.h>
+#include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/property/entity.h>
 
 #include <sstream>
 
@@ -42,10 +44,9 @@ namespace {
 			const pod::Vector3i index = grid.cell( metadata.map.at( id ).key );
 
 			auto& child = this->loadChild("/region-chunk.json", false);
-			auto& serializer = child.getComponent<uf::Serializer>();
 			auto& chunkTransform = child.getComponent<pod::Transform<>>();
 
-			serializer["region"]["index"] = uf::vector::encode( index );
+			child.getComponent<ext::RegionChunkBehavior::Metadata>().index = index;
 			chunkTransform.position = index * metadata.settings.chunkSize;
 			child.initialize();
 			metadata.chunks[id] = child.getUid();
@@ -92,6 +93,14 @@ namespace {
 		metadata.last.controllerCell = grid.cellOf( viewpoint.position );
 		metadata.last.checkTime = uf::time::current + ( plan.more ? 0.0f : metadata.settings.cooldown );
 	}
+	// every chunk let go
+	void unloadAll( uf::Object& self, ext::RegionBehavior::Metadata& metadata ) {
+		ChunkProvider provider( self, metadata );
+		uf::stl::vector<uf::region::Id> ids; // unload erases from the map
+		for ( auto& pair : metadata.chunks ) ids.emplace_back( pair.first );
+		for ( auto id : ids ) provider.unload( id );
+		metadata.chunks.clear();
+	}
 }
 
 void ext::RegionBehavior::initialize( uf::Object& self ) {
@@ -128,25 +137,40 @@ void ext::RegionBehavior::tick( uf::Object& self ) {
 }
 void ext::RegionBehavior::render( uf::Object& self ){}
 void ext::RegionBehavior::destroy( uf::Object& self ){
-	auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
-	ChunkProvider provider( self, metadata );
-	uf::stl::vector<uf::region::Id> ids; // unload erases from the map
-	for ( auto& pair : metadata.chunks ) ids.emplace_back( pair.first );
-	for ( auto id : ids ) provider.unload( id );
-	metadata.chunks.clear();
+	::unloadAll( self, this->getComponent<ext::RegionBehavior::Metadata>() );
 }
-void ext::RegionBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	serializer["region"]["range"] = uf::vector::encode( /*this->*/settings.chunkRange );
-	serializer["region"]["size"] = uf::vector::encode( /*this->*/settings.chunkSize );
-	serializer["region"]["cooldown"] = /*this->*/settings.cooldown;
-	serializer["region"]["keep"] = /*this->*/settings.keep;
-	serializer["region"]["budget"] = /*this->*/settings.budget;
+const uf::property::Table& ext::RegionBehavior::Metadata::properties() {
+	using Self = ext::RegionBehavior::Metadata;
+	static const auto table = uf::property::table<Self>( "region", {
+		UF_PROPERTY( settings.chunkRange, "region.range", "chunks made about the controller, each way" ),
+		UF_PROPERTY( settings.chunkSize, "region.size", "a chunk's size, metres" ).effects( GRID ),
+		UF_PROPERTY( settings.cooldown, "region.cooldown", "seconds between its looks" ).min( 0 ),
+		UF_PROPERTY( settings.keep, "region.keep", "how much farther than they are made its chunks are kept" ),
+		UF_PROPERTY( settings.budget, "region.budget", "chunks made a look (0: all of them)" ),
+	} );
+	return table;
 }
-void ext::RegionBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	/*this->*/settings.chunkRange = uf::vector::decode( serializer["region"]["range"], /*this->*/settings.chunkRange );
-	/*this->*/settings.chunkSize = uf::vector::decode( serializer["region"]["size"], /*this->*/settings.chunkSize );
-	/*this->*/settings.cooldown = serializer["region"]["cooldown"].as( /*this->*/settings.cooldown );
-	/*this->*/settings.keep = serializer["region"]["keep"].as( /*this->*/settings.keep );
-	/*this->*/settings.budget = serializer["region"]["budget"].as( /*this->*/settings.budget );
+namespace {
+	// what a change of one of its properties makes again: its chunks on another grid, and a look
+	void changed( uf::Entity& self, const uf::property::Property& property ) {
+		auto& metadata = self.getComponent<ext::RegionBehavior::Metadata>();
+		if ( property.changes & ext::RegionBehavior::GRID ) {
+			::unloadAll( self, metadata );
+			metadata.map = uf::region::Map();
+			metadata.streamer = uf::region::Streamer();
+		}
+		metadata.last.pending = true;
+		metadata.last.checkTime = 0.0f;
+	}
+	static uf::StaticInitialization regionProperties( []{ uf::property::bind<ext::RegionBehavior::Metadata>( ::changed ); } );
 }
 #undef this
+// written out as its table says (all of it), read in from what is said; after its first load, what changed makes again what it is made into
+void ext::RegionBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
+	uf::property::save( properties(), this, serializer, true );
+}
+void ext::RegionBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
+	if ( !loaded ) uf::property::load( properties(), this, serializer );
+	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
+	loaded = true;
+}

@@ -6,9 +6,13 @@
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/math/vector.h>
 #include <uf/utils/graphic/graphic.h>
+#include <uf/utils/renderer/backend.h>
+#include <uf/engine/property/property.h>
 
 namespace ext {
 	namespace ExtSceneBehavior {
+		// what a change of a property makes again (uf::property): the view's scale, its sky box; the view's own (its noise, post passes, the PVR's modes) are taken when it is made again
+		enum Changes : uint32_t { SCALE = 1, SKY = 2, VIEW = 4 };
 		UF_BEHAVIOR_DEFINE_TYPE();
 		EXT_BEHAVIOR_DEFINE_TRAITS();
 		EXT_BEHAVIOR_DEFINE_FUNCTIONS();
@@ -57,10 +61,10 @@ namespace ext {
 				struct { bool covers = false; pod::Vector3f min = {}, max = {}; } world;
 			} shadow;
 			struct {
-				uint32_t mode;
-				uint32_t scalar;
+				uint32_t mode = 0;
+				uint32_t scalar = 0;
 				pod::Vector4f parameters = {0,0,0,0};
-				int8_t time = 3;
+				int8_t time = 3; // which of its parameters is the time (-1: none)
 				
 				bool invalidated = true;
 
@@ -94,6 +98,14 @@ namespace ext {
 			struct {
 				float scale = 1.0f;
 			} framebuffer;
+			uf::renderer::RtSettings rt; // the path tracer's (over the config's engine.scenes.rt)
+			decltype( uf::renderer::ViewDesc::noise ) noise; // what its view is made with
+			ext::json::Value post;
+			decltype( uf::renderer::ViewDesc::pvr ) pvr;
+			uf::stl::vector<pod::Vector4f> clearValues; // a render target's attachments', in order (none: black)
+			bool loaded = false; // (its first load tells nothing of a change)
+
+			static const uf::property::Table& properties();
 		);
 
 	}

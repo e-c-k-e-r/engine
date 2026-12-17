@@ -9,9 +9,14 @@
 #include <uf/utils/math/transform.h>
 #include <uf/utils/memory/unordered_map.h>
 #include <uf/utils/memory/unordered_set.h>
+#include <uf/engine/property/property.h>
 
 namespace ext {
 	namespace WorldRegionBehavior {
+		// `regions.stream` as it is said: true, false, or "auto" (where the renderer streams, uf::renderer::caps().streams: the Dreamcast, GL)
+		enum class Streaming : uint8_t { OFF, ON, AUTO };
+		// what a change of a property makes again (uf::property)
+		enum Changes : uint32_t { STREAM = 1 }; // whether its world's draws are streamed
 		UF_BEHAVIOR_DEFINE_TYPE();
 		EXT_BEHAVIOR_DEFINE_TRAITS();
 		EXT_BEHAVIOR_DEFINE_FUNCTIONS();
@@ -48,8 +53,8 @@ namespace ext {
 					uint32_t nodes = 6;
 					float ms = 0.0f;
 				} entities;
-				bool stream = false;
-				bool streamAuto = false; // (`"stream": "auto"`: where the renderer streams, uf::renderer::caps().streams: the Dreamcast, GL)
+				Streaming streaming = Streaming::OFF;
+				bool stream = false; // (what its streaming is, of this renderer)
 				struct {
 					uf::stl::string policy = "";
 					float load = -1.0f;
@@ -107,6 +112,26 @@ namespace ext {
 				size_t loads = 0;
 				size_t unloads = 0;
 			} stats;
+			bool loaded = false; // (its first load tells nothing of a change)
+
+			static const uf::property::Table& properties();
 		);
+	}
+}
+namespace uf {
+	namespace property {
+		// true, false, or "auto"
+		template<> struct CodecOf<ext::WorldRegionBehavior::Streaming> {
+			using T = ext::WorldRegionBehavior::Streaming;
+			static Codec make() { return { Kind::OTHER, "bool or auto",
+				[]( void* f, const ext::json::Value& j ) {
+					if ( j.is_string() ) { if ( j.get<uf::stl::string>() != "auto" ) return false; *(T*) f = T::AUTO; return true; }
+					if ( !j.is_boolean() && !j.is_number() ) return false;
+					*(T*) f = ( j.is_boolean() ? j.get<bool>() : j.get<double>() != 0 ) ? T::ON : T::OFF;
+					return true;
+				},
+				[]( const void* f, ext::json::Value& j ) { const T v = *(const T*) f; if ( v == T::AUTO ) j = "auto"; else j = v == T::ON; },
+				[]( const void* a, const void* b ) { return *(const T*) a == *(const T*) b; } }; }
+		};
 	}
 }

@@ -4,6 +4,7 @@
 #include <uf/ext/ext.h>
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
+#include <uf/engine/property/property.h>
 
 namespace ext {
 	struct Panel : public uf::Object {};
@@ -16,6 +17,8 @@ namespace ext {
 		UF_BEHAVIOR_DEFINE_METADATA(
 			int layer = 0; // over the Guis of a lower one
 			bool modal = false; // takes Up, Down, Enter, Escape (and a pad's) while it is shown
+
+			static const uf::property::Table& properties();
 		);
 	}
 }

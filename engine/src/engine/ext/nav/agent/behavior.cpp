@@ -14,6 +14,8 @@
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/time/time.h>
 #include <uf/utils/math/physics.h>
+#include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/property/entity.h>
 
 #include <algorithm>
 #include <cmath>
@@ -373,7 +375,7 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 		pod::Vector3f start;
 		const uint32_t seed = uint32_t( self.getUid() * 2654435761u );
 		const float pick[3] = { ( seed & 0xFF ) / 255.0f, ( ( seed >> 8 ) & 0xFF ) / 255.0f, ( ( seed >> 16 ) & 0xFF ) / 255.0f };
-		if ( metadata.settings.startHome && !metadata.settings.home.empty() && ext::NavBehavior::randomPoint( metadata.settings.home, pick, start ) ) transform.position = transform.position + ( start - at );
+		if ( metadata.settings.start == "home" && !metadata.settings.home.empty() && ext::NavBehavior::randomPoint( metadata.settings.home, pick, start ) ) transform.position = transform.position + ( start - at );
 		else if ( ext::NavBehavior::floorAt( at, 2.0f, 4.0f, y ) ) transform.position.y += y - at.y;
 		metadata.grounded = true;
 		play( self, metadata, metadata.settings.idle, 1.0f );
@@ -396,7 +398,7 @@ void ext::NavAgentBehavior::tick( uf::Object& self ) {
 			if ( ext::NavBehavior::floorAt( to, 0.6f, 1.0f, y ) ) { transform.position = transform.position + pod::Vector3f{ to.x - at.x, y - at.y, to.z - at.z }; at = worldOf( self ); }
 		}
 		if ( !metadata.settings.wander.enabled ) { if ( push.x != 0.0f || push.z != 0.0f ) this->stayAwake( uf::scene::SLEEP_NAV ); else this->sleepAt( uf::scene::SLEEP_NAV, token ); return; }
-		if ( metadata.waiting < 0.0f ) metadata.waiting = metadata.settings.wander.pauseMin + random( metadata ) * std::max( metadata.settings.wander.pauseMax - metadata.settings.wander.pauseMin, 0.0f );
+		if ( metadata.waiting < 0.0f ) metadata.waiting = metadata.settings.wander.pause.x + random( metadata ) * std::max( metadata.settings.wander.pause.y - metadata.settings.wander.pause.x, 0.0f );
 		metadata.waiting -= dt;
 		if ( !metadata.settings.wander.routine.empty() && metadata.stop > 0 && !active( metadata.settings.wander.routine[( metadata.stop - 1 ) % metadata.settings.wander.routine.size()], ext::NavAgentBehavior::hour() ) ) metadata.waiting = std::min( metadata.waiting, 0.0f );
 		if ( metadata.waiting <= 0.0f && metadata.settings.brain.enabled ) {
@@ -520,82 +522,70 @@ void ext::NavAgentBehavior::destroy( uf::Object& self ){
 	auto& list = instances();
 	list.erase( std::remove( list.begin(), list.end(), &self ), list.end() );
 }
-void ext::NavAgentBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	serializer["agent"]["speed"] = /*this->*/settings.speed;
-	serializer["agent"]["turn"] = /*this->*/settings.turn;
-	serializer["agent"]["arrive"] = /*this->*/settings.arrive;
-	serializer["agent"]["stride"] = /*this->*/settings.stride;
-	serializer["agent"]["idle"] = /*this->*/settings.idle;
-	serializer["agent"]["walk"] = /*this->*/settings.walk;
-	serializer["agent"]["rest"] = /*this->*/settings.rest;
-	serializer["agent"]["bed"] = /*this->*/settings.bed;
-	serializer["agent"]["chair"] = /*this->*/settings.chair;
-	for ( size_t i = 0; i < settings.idles.size(); ++i ) serializer["agent"]["idles"][i] = settings.idles[i];
-	serializer["agent"]["gesture"] = /*this->*/settings.gesture;
-	serializer["agent"]["home"] = /*this->*/settings.home;
-	if ( settings.startHome ) serializer["agent"]["start"] = "home";
-	serializer["agent"]["voice"] = /*this->*/settings.voice;
-	for ( size_t i = 0; i < settings.wander.routine.size(); ++i ) {
-		const auto& stop = settings.wander.routine[i];
-		if ( !stop.timed ) { serializer["agent"]["wander"]["routine"][i] = stop.place; continue; }
-		serializer["agent"]["wander"]["routine"][i]["place"] = stop.place; serializer["agent"]["wander"]["routine"][i]["from"] = stop.from; serializer["agent"]["wander"]["routine"][i]["to"] = stop.to;
+#undef this
+const uf::property::Table& ext::NavAgentBehavior::Metadata::properties() {
+	using Self = ext::NavAgentBehavior::Metadata;
+	static const auto table = uf::property::table<Self>( "agent", {
+		UF_PROPERTY( settings.speed, "agent.speed", "how fast it walks, metres a second" ).min( 0 ),
+		UF_PROPERTY( settings.turn, "agent.turn", "how fast it turns, radians a second" ).min( 0 ),
+		UF_PROPERTY( settings.arrive, "agent.arrive", "a step is reached within this, metres" ).min( 0 ),
+		UF_PROPERTY( settings.stride, "agent.stride", "metres a cycle of its walk goes (its walk is played as fast as it goes over this)" ).min( 0.01 ),
+		UF_PROPERTY( settings.idle, "agent.idle", "the animation it stands in" ),
+		UF_PROPERTY( settings.walk, "agent.walk", "the animation it walks in" ),
+		UF_PROPERTY( settings.rest, "agent.rest", "the animation it rests in" ),
+		UF_PROPERTY( settings.bed, "agent.bed", "the animation it lies on its bed in" ),
+		UF_PROPERTY( settings.chair, "agent.chair", "the animation it sits on its chair in" ),
+		UF_PROPERTY( settings.idles, "agent.idles", "the idles it stands in, one picked at a time" ),
+		UF_PROPERTY( settings.gesture, "agent.gesture", "the animation it says something in" ),
+		UF_PROPERTY( settings.home, "agent.home", "the place it lives in" ),
+		UF_PROPERTY( settings.start, "agent.start", "where it starts: home (in its house, once the mesh is there), or where it is put" ).among( { "", "home" } ),
+		UF_PROPERTY( settings.voice, "agent.voice", "it says its lines aloud" ),
+		UF_PROPERTY( settings.wander.enabled, "agent.wander.enabled", "it goes to places of its own when it has nowhere to go" ).effects( WANDER ),
+		UF_PROPERTY( settings.wander.pause, "agent.wander.pause", "seconds it waits at one, least and most" ).effects( WANDER ),
+		UF_PROPERTY( settings.wander.places, "agent.wander.places", "the places it goes to (none: any)" ),
+		UF_PROPERTY( settings.wander.routine, "agent.wander.routine", "the places it goes to in turn: a name (@home: its home), or { place, from, to } (the hours it goes there between)" ),
+		UF_PROPERTY( settings.personality, "agent.personality", "what it is like: random, or { sociable, hardy, errands, curious, diligent, persona }" ).effects( TRAITS ),
+		UF_PROPERTY( settings.brain.enabled, "agent.brain.enabled", "it chooses what it does by what it needs" ),
+		UF_PROPERTY( settings.brain.model, "agent.brain.model", "a model chooses for it" ),
+		UF_PROPERTY( settings.brain.timeout, "agent.brain.timeout", "seconds the model is waited for" ).min( 0 ),
+		UF_PROPERTY( settings.avoid.radius, "agent.avoid.radius", "how far it keeps from the others, metres (0: it does not)" ).min( 0 ),
+		UF_PROPERTY( settings.doors.range, "agent.doors.range", "how near a door it opens it, metres (0: it does not)" ).min( 0 ),
+		UF_PROPERTY( settings.doors.cooldown, "agent.doors.cooldown", "seconds before it opens the same door again" ).min( 0 ),
+	} );
+	return table;
+}
+namespace {
+	// what its personality says it is like: "random" (of its name, when it first thinks), or the weights it says (the rest 1)
+	void personalized( ext::NavAgentBehavior::Metadata& metadata ) {
+		const auto& personality = metadata.settings.personality;
+		auto& brain = metadata.settings.brain;
+		brain.randomTraits = personality.is_string() && personality.as<uf::stl::string>( "" ) == "random";
+		brain.traits = brain.randomTraits || personality.is_object();
+		brain.character = uf::agent::Traits();
+		if ( !personality.is_object() ) return;
+		auto& character = brain.character;
+		const auto weigh = [&]( const char* key, float& weight ) { if ( personality.contains( key ) ) weight = personality[key].as( weight ); };
+		weigh( "sociable", character.sociable ); weigh( "hardy", character.hardy ); weigh( "errands", character.errands ); weigh( "curious", character.curious ); weigh( "diligent", character.diligent );
+		if ( personality.contains( "persona" ) ) character.persona = personality["persona"].as( character.persona );
 	}
-	serializer["agent"]["wander"]["enabled"] = /*this->*/settings.wander.enabled;
-	serializer["agent"]["wander"]["pause"][0] = /*this->*/settings.wander.pauseMin;
-	serializer["agent"]["wander"]["pause"][1] = /*this->*/settings.wander.pauseMax;
-	serializer["agent"]["brain"]["enabled"] = /*this->*/settings.brain.enabled;
-	serializer["agent"]["brain"]["model"] = /*this->*/settings.brain.model;
-	serializer["agent"]["brain"]["timeout"] = /*this->*/settings.brain.timeout;
-	serializer["agent"]["avoid"]["radius"] = /*this->*/settings.avoid.radius;
-	serializer["agent"]["doors"]["range"] = /*this->*/settings.doors.range;
-	serializer["agent"]["doors"]["cooldown"] = /*this->*/settings.doors.cooldown;
+	// what a change of one of its properties makes again: what it is like (given to its brain as it next thinks), its next wait; and a look (it sleeps while it has nothing to do)
+	void changed( uf::Entity& self, const uf::property::Property& property ) {
+		auto& metadata = self.getComponent<ext::NavAgentBehavior::Metadata>();
+		if ( property.changes & ext::NavAgentBehavior::TRAITS ) { ::personalized( metadata ); metadata.characterSet = false; }
+		if ( property.changes & ext::NavAgentBehavior::WANDER ) metadata.waiting = -1.0f;
+		self.wake();
+	}
+	static uf::StaticInitialization navAgentProperties( []{ uf::property::bind<ext::NavAgentBehavior::Metadata>( ::changed ); } );
+}
+// written out as its table says (all of it), read in from what is said; after its first load, what changed makes again what it is made into
+void ext::NavAgentBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
+	uf::property::save( properties(), this, serializer, true );
 }
 void ext::NavAgentBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	/*this->*/settings.speed = serializer["agent"]["speed"].as( /*this->*/settings.speed );
-	/*this->*/settings.turn = serializer["agent"]["turn"].as( /*this->*/settings.turn );
-	/*this->*/settings.arrive = serializer["agent"]["arrive"].as( /*this->*/settings.arrive );
-	/*this->*/settings.stride = serializer["agent"]["stride"].as( /*this->*/settings.stride );
-	/*this->*/settings.idle = serializer["agent"]["idle"].as( /*this->*/settings.idle );
-	/*this->*/settings.walk = serializer["agent"]["walk"].as( /*this->*/settings.walk );
-	/*this->*/settings.rest = serializer["agent"]["rest"].as( /*this->*/settings.rest );
-	/*this->*/settings.bed = serializer["agent"]["bed"].as( /*this->*/settings.bed );
-	/*this->*/settings.chair = serializer["agent"]["chair"].as( /*this->*/settings.chair );
-	/*this->*/settings.idles.clear();
-	ext::json::forEach( serializer["agent"]["idles"], [&]( ext::json::Value& value ){ /*this->*/settings.idles.emplace_back( value.as<uf::stl::string>() ); } );
-	/*this->*/settings.gesture = serializer["agent"]["gesture"].as( /*this->*/settings.gesture );
-	/*this->*/settings.wander.enabled = serializer["agent"]["wander"]["enabled"].as( /*this->*/settings.wander.enabled );
-	/*this->*/settings.wander.pauseMin = serializer["agent"]["wander"]["pause"][0].as( /*this->*/settings.wander.pauseMin );
-	/*this->*/settings.wander.pauseMax = serializer["agent"]["wander"]["pause"][1].as( /*this->*/settings.wander.pauseMax );
-	/*this->*/settings.home = serializer["agent"]["home"].as( /*this->*/settings.home );
-	/*this->*/settings.startHome = serializer["agent"]["start"].as<uf::stl::string>( settings.startHome ? "home" : "" ) == "home";
-	/*this->*/settings.voice = serializer["agent"]["voice"].as( /*this->*/settings.voice );
-	/*this->*/settings.wander.routine.clear();
-	ext::json::forEach( serializer["agent"]["wander"]["routine"], [&]( ext::json::Value& value ){
-		ext::NavAgentBehavior::Stop stop;
-		if ( ext::json::isObject( value ) ) { stop.place = value["place"].as<uf::stl::string>( "" ); stop.timed = !ext::json::isNull( value["from"] ) || !ext::json::isNull( value["to"] ); stop.from = value["from"].as<float>( 0.0f ); stop.to = value["to"].as<float>( 24.0f ); }
-		else stop.place = value.as<uf::stl::string>( "" );
-		/*this->*/settings.wander.routine.emplace_back( stop );
-	} );
-	/*this->*/settings.wander.places.clear();
-	ext::json::forEach( serializer["agent"]["wander"]["places"], [&]( ext::json::Value& value ){ /*this->*/settings.wander.places.emplace_back( value.as<uf::stl::string>() ); } );
-	/*this->*/settings.brain.enabled = serializer["agent"]["brain"]["enabled"].as( /*this->*/settings.brain.enabled );
-	/*this->*/settings.brain.model = serializer["agent"]["brain"]["model"].as( /*this->*/settings.brain.model );
-	/*this->*/settings.brain.timeout = serializer["agent"]["brain"]["timeout"].as( /*this->*/settings.brain.timeout );
-	{
-		auto& personality = serializer["agent"]["personality"];
-		auto& character = /*this->*/settings.brain.character;
-		/*this->*/settings.brain.randomTraits = personality.is<uf::stl::string>() && personality.as<uf::stl::string>() == "random";
-		/*this->*/settings.brain.traits = settings.brain.randomTraits || ext::json::isObject( personality );
-		if ( ext::json::isObject( personality ) ) {
-			character.sociable = personality["sociable"].as( character.sociable ); character.hardy = personality["hardy"].as( character.hardy ); character.errands = personality["errands"].as( character.errands );
-			character.curious = personality["curious"].as( character.curious ); character.diligent = personality["diligent"].as( character.diligent ); character.persona = personality["persona"].as( character.persona );
-		}
-	}
-	/*this->*/settings.avoid.radius = serializer["agent"]["avoid"]["radius"].as( /*this->*/settings.avoid.radius );
-	/*this->*/settings.doors.range = serializer["agent"]["doors"]["range"].as( /*this->*/settings.doors.range );
-	/*this->*/settings.doors.cooldown = serializer["agent"]["doors"]["cooldown"].as( /*this->*/settings.doors.cooldown );
+	if ( !loaded ) { uf::property::load( properties(), this, serializer ); ::personalized( *this ); }
+	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
+	loaded = true;
 }
-#undef this
 
 bool ext::NavAgentBehavior::goTo( uf::Object& agent, const pod::Vector3f& at ) {
 	auto& metadata = agent.getComponent<ext::NavAgentBehavior::Metadata>();

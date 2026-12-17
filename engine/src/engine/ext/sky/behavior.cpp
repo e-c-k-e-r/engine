@@ -6,6 +6,8 @@
 #include <uf/utils/math/quaternion.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/io/console.h>
+#include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/property/entity.h>
 #include "../nav/agent/behavior.h"
 #include "../light/behavior.h"
 #include "../scene/behavior.h"
@@ -93,17 +95,29 @@ void ext::DaySkyBehavior::tick( uf::Object& self ) {
 }
 void ext::DaySkyBehavior::render( uf::Object& self ){}
 void ext::DaySkyBehavior::destroy( uf::Object& self ){}
+#undef this
+const uf::property::Table& ext::DaySkyBehavior::Metadata::properties() {
+	using Self = ext::DaySkyBehavior::Metadata;
+	static const auto table = uf::property::table<Self>( "day", {
+		UF_PROPERTY( settings.sun, "day.sun", "the name of the light that is its sun" ),
+		UF_PROPERTY( settings.step, "day.step", "hours between the skies it makes" ).min( 0.001 ),
+		UF_PROPERTY( settings.fineStep, "day.fineStep", "hours between them when it is fine" ).min( 0.001 ),
+		UF_PROPERTY( settings.fine, "day.fine", "its skies are made at the fine step" ),
+		UF_PROPERTY( settings.ambient, "day.ambient", "the scene's ambient light is the sky's" ),
+	} );
+	return table;
+}
+namespace {
+	// what a change of one of its properties makes again: its sky, now
+	void changed( uf::Entity& self, const uf::property::Property& ) { self.getComponent<ext::DaySkyBehavior::Metadata>().stepped = -1; }
+	static uf::StaticInitialization daySkyProperties( []{ uf::property::bind<ext::DaySkyBehavior::Metadata>( ::changed ); } );
+}
+// written out as its table says (all of it), read in from what is said; after its first load, what changed makes again what it is made into
 void ext::DaySkyBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	serializer["day"]["sun"] = /*this->*/settings.sun;
-	serializer["day"]["step"] = /*this->*/settings.step;
-	serializer["day"]["fineStep"] = /*this->*/settings.fineStep;
-	serializer["day"]["fine"] = /*this->*/settings.fine;
-	serializer["day"]["ambient"] = /*this->*/settings.ambient;
+	uf::property::save( properties(), this, serializer, true );
 }
 void ext::DaySkyBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	/*this->*/settings.sun = serializer["day"]["sun"].as( /*this->*/settings.sun );
-	/*this->*/settings.step = serializer["day"]["step"].as( /*this->*/settings.step );
-	/*this->*/settings.fineStep = serializer["day"]["fineStep"].as( /*this->*/settings.fineStep );
-	/*this->*/settings.fine = serializer["day"]["fine"].as( /*this->*/settings.fine );
-	/*this->*/settings.ambient = serializer["day"]["ambient"].as( /*this->*/settings.ambient );
+	if ( !loaded ) uf::property::load( properties(), this, serializer );
+	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
+	loaded = true;
 }

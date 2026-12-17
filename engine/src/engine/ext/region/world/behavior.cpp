@@ -22,6 +22,8 @@
 #include <uf/utils/math/physics/narrowphase/ray.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/time/time.h>
+#include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/property/entity.h>
 
 #include <algorithm>
 #include <chrono>
@@ -517,7 +519,7 @@ namespace {
 			if ( metadata.drawCount == 0 && !metadata.warnedStream && metadata.built ) {
 				metadata.warnedStream = true;
 				const char* why = graph->settings.stream.world < 0 ? "it has no world mesh (a worldspawn's) whose draws it gives up" : "its world mesh has no cache to be read from again (it was imported from its source), so none of its draws can be given up";
-				if ( metadata.settings.streamAuto ) { UF_MSG_DEBUG_IN( Scene, "Regions: `stream` has no effect on {}: {}", graph->name, why ); } // (every scene's, where the renderer streams)
+				if ( metadata.settings.streaming == ext::WorldRegionBehavior::Streaming::AUTO ) { UF_MSG_DEBUG_IN( Scene, "Regions: `stream` has no effect on {}: {}", graph->name, why ); } // (every scene's, where the renderer streams)
 				else { UF_MSG_WARNING( "Regions: `stream` has no effect on {}: {}", graph->name, why ); }
 			}
 			if ( metadata.drawCount > 0 ) {
@@ -752,6 +754,7 @@ namespace {
 		if ( !arguments.empty() && arguments[0] == "stream" ) {
 			// `regions stream on|off`: draws are in memory as the ring says, or all of them
 			metadata.settings.stream = arguments.size() > 1 ? arguments[1] == "on" : !metadata.settings.stream;
+			metadata.settings.streaming = metadata.settings.stream ? ext::WorldRegionBehavior::Streaming::ON : ext::WorldRegionBehavior::Streaming::OFF;
 			size_t resident = 0;
 			if ( !metadata.settings.stream ) if ( auto* graph = graphOf( metadata ) ) {
 				const size_t count = uf::graph::worldDrawCount( *graph );
@@ -1133,71 +1136,65 @@ void ext::WorldRegionBehavior::destroy( uf::Object& self ){
 	auto& list = instances();
 	list.erase( std::remove( list.begin(), list.end(), &self ), list.end() );
 }
-void ext::WorldRegionBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	serializer["regions"]["policy"] = /*this->*/settings.policy;
-	serializer["regions"]["load"] = /*this->*/settings.load;
-	serializer["regions"]["keep"] = /*this->*/settings.keep;
-	serializer["regions"]["slack"] = /*this->*/settings.slack;
-	serializer["regions"]["view"] = /*this->*/settings.view;
-	serializer["regions"]["cooldown"] = /*this->*/settings.cooldown;
-	serializer["regions"]["budget"] = /*this->*/settings.budget;
-	serializer["regions"]["hide"] = /*this->*/settings.hide;
-	serializer["regions"]["freeze"] = /*this->*/settings.freeze;
-	serializer["regions"]["evict"] = /*this->*/settings.evict;
-	serializer["regions"]["despawn"] = /*this->*/settings.despawn;
-	serializer["regions"]["entities"]["policy"] = /*this->*/settings.entities.policy;
-	serializer["regions"]["entities"]["load"] = /*this->*/settings.entities.load;
-	serializer["regions"]["entities"]["keep"] = /*this->*/settings.entities.keep;
-	serializer["regions"]["entities"]["budget"] = /*this->*/settings.entities.budget;
-	serializer["regions"]["entities"]["nodes"] = /*this->*/settings.entities.nodes;
-	serializer["regions"]["entities"]["ms"] = /*this->*/settings.entities.ms;
-	if ( settings.streamAuto ) serializer["regions"]["stream"] = "auto"; else serializer["regions"]["stream"] = /*this->*/settings.stream;
-	serializer["regions"]["world"]["policy"] = /*this->*/settings.world.policy;
-	serializer["regions"]["world"]["load"] = /*this->*/settings.world.load;
-	serializer["regions"]["world"]["keep"] = /*this->*/settings.world.keep;
-	serializer["regions"]["world"]["lod"] = /*this->*/settings.world.lod;
-	serializer["regions"]["world"]["arrival"] = /*this->*/settings.world.arrival;
-	serializer["regions"]["geometry"]["policy"] = /*this->*/settings.geometry.policy;
-	serializer["regions"]["geometry"]["load"] = /*this->*/settings.geometry.load;
-	serializer["regions"]["geometry"]["keep"] = /*this->*/settings.geometry.keep;
-	serializer["regions"]["activity"]["policy"] = /*this->*/settings.activity.policy;
-	serializer["regions"]["activity"]["load"] = /*this->*/settings.activity.load;
-	serializer["regions"]["activity"]["keep"] = /*this->*/settings.activity.keep;
-	serializer["regions"]["debug"]["draw"] = /*this->*/settings.debug.draw;
-	serializer["regions"]["debug"]["log"] = /*this->*/settings.debug.log;
+const uf::property::Table& ext::WorldRegionBehavior::Metadata::properties() {
+	using Self = ext::WorldRegionBehavior::Metadata;
+	static const auto table = uf::property::table<Self>( "regions", {
+		UF_PROPERTY( settings.policy, "regions.policy", "what keeps a region: distance, hops, path, view or pvs, joined by + (path+view), or auto (what its world has)" ),
+		UF_PROPERTY( settings.load, "regions.load", "how far regions are brought in, metres or portals (-1: the policy's own)" ),
+		UF_PROPERTY( settings.keep, "regions.keep", "how far they are kept (-1: the policy's own)" ),
+		UF_PROPERTY( settings.slack, "regions.slack", "metres a point may be out of a region and still be in it" ).min( 0 ),
+		UF_PROPERTY( settings.view, "regions.view", "what is seen counts as this far, metres (path+view)" ).min( 0 ),
+		UF_PROPERTY( settings.cooldown, "regions.cooldown", "seconds between its looks" ).min( 0 ),
+		UF_PROPERTY( settings.budget, "regions.budget", "regions brought in a look (0: all of them)" ),
+		UF_PROPERTY( settings.hide, "regions.hide", "what a region that is not kept has is hidden" ),
+		UF_PROPERTY( settings.freeze, "regions.freeze", "what a region that is not alive has is frozen" ),
+		UF_PROPERTY( settings.evict, "regions.evict", "the meshes of far regions are given up" ),
+		UF_PROPERTY( settings.despawn, "regions.despawn", "the entities of far regions are taken out, and brought back as they were" ),
+		UF_PROPERTY( settings.streaming, "regions.stream", "its world's draws are in memory as its ring says (auto: where the renderer streams)" ).effects( STREAM ),
+		UF_PROPERTY( settings.entities.policy, "regions.entities.policy", "the ring its entities are kept in (none: its policy)" ),
+		UF_PROPERTY( settings.entities.load, "regions.entities.load", "how far its entities are brought in (-1: as the ring says)" ),
+		UF_PROPERTY( settings.entities.keep, "regions.entities.keep", "how far they are kept (-1: as the ring says)" ),
+		UF_PROPERTY( settings.entities.budget, "regions.entities.budget", "regions whose entities are brought in a look" ),
+		UF_PROPERTY( settings.entities.nodes, "regions.entities.nodes", "entities made again a look, at least one" ),
+		UF_PROPERTY( settings.entities.ms, "regions.entities.ms", "milliseconds they may take a look (0: no limit)" ).min( 0 ),
+		UF_PROPERTY( settings.world.policy, "regions.world.policy", "the ring its world's draws are in memory in (none: its policy)" ),
+		UF_PROPERTY( settings.world.load, "regions.world.load", "how far its world's draws are brought in (-1: as the ring says)" ),
+		UF_PROPERTY( settings.world.keep, "regions.world.keep", "how far they are kept (-1: as the ring says)" ),
+		UF_PROPERTY( settings.world.lod, "regions.world.lod", "far draws are of a coarser level" ),
+		UF_PROPERTY( settings.world.arrival, "regions.world.arrival", "metres about the viewer: it is held until what is wanted within them has come (0: it is not held)" ).min( 0 ),
+		UF_PROPERTY( settings.geometry.policy, "regions.geometry.policy", "the ring its meshes are in memory in (none: its policy)" ),
+		UF_PROPERTY( settings.geometry.load, "regions.geometry.load", "how far its meshes are brought in (-1: as the ring says)" ),
+		UF_PROPERTY( settings.geometry.keep, "regions.geometry.keep", "how far they are kept (-1: as the ring says)" ),
+		UF_PROPERTY( settings.activity.policy, "regions.activity.policy", "the ring its entities are alive in (none: its policy)" ),
+		UF_PROPERTY( settings.activity.load, "regions.activity.load", "how far its entities are alive (-1: as the ring says)" ),
+		UF_PROPERTY( settings.activity.keep, "regions.activity.keep", "how far they are kept alive (-1: as the ring says)" ),
+		UF_PROPERTY( settings.debug.draw, "regions.debug.draw", "its regions are drawn" ),
+		UF_PROPERTY( settings.debug.log, "regions.debug.log", "what it does is logged" ),
+	} );
+	return table;
 }
-void ext::WorldRegionBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	/*this->*/settings.policy = serializer["regions"]["policy"].as( /*this->*/settings.policy );
-	/*this->*/settings.load = serializer["regions"]["load"].as( /*this->*/settings.load );
-	/*this->*/settings.keep = serializer["regions"]["keep"].as( /*this->*/settings.keep );
-	/*this->*/settings.slack = serializer["regions"]["slack"].as( /*this->*/settings.slack );
-	/*this->*/settings.view = serializer["regions"]["view"].as( /*this->*/settings.view );
-	/*this->*/settings.cooldown = serializer["regions"]["cooldown"].as( /*this->*/settings.cooldown );
-	/*this->*/settings.budget = serializer["regions"]["budget"].as( /*this->*/settings.budget );
-	/*this->*/settings.hide = serializer["regions"]["hide"].as( /*this->*/settings.hide );
-	/*this->*/settings.freeze = serializer["regions"]["freeze"].as( /*this->*/settings.freeze );
-	/*this->*/settings.evict = serializer["regions"]["evict"].as( /*this->*/settings.evict );
-	/*this->*/settings.despawn = serializer["regions"]["despawn"].as( /*this->*/settings.despawn );
-	/*this->*/settings.entities.policy = serializer["regions"]["entities"]["policy"].as( /*this->*/settings.entities.policy );
-	/*this->*/settings.entities.load = serializer["regions"]["entities"]["load"].as( /*this->*/settings.entities.load );
-	/*this->*/settings.entities.keep = serializer["regions"]["entities"]["keep"].as( /*this->*/settings.entities.keep );
-	/*this->*/settings.entities.budget = serializer["regions"]["entities"]["budget"].as( /*this->*/settings.entities.budget );
-	/*this->*/settings.entities.nodes = serializer["regions"]["entities"]["nodes"].as( /*this->*/settings.entities.nodes );
-	/*this->*/settings.entities.ms = serializer["regions"]["entities"]["ms"].as( /*this->*/settings.entities.ms );
-	/*this->*/settings.streamAuto = serializer["regions"]["stream"].is<uf::stl::string>() && serializer["regions"]["stream"].as<uf::stl::string>() == "auto";
-	/*this->*/settings.stream = settings.streamAuto ? uf::renderer::caps().streams : serializer["regions"]["stream"].as( /*this->*/settings.stream );
-	/*this->*/settings.world.policy = serializer["regions"]["world"]["policy"].as( /*this->*/settings.world.policy );
-	/*this->*/settings.world.load = serializer["regions"]["world"]["load"].as( /*this->*/settings.world.load );
-	/*this->*/settings.world.keep = serializer["regions"]["world"]["keep"].as( /*this->*/settings.world.keep );
-	/*this->*/settings.world.lod = serializer["regions"]["world"]["lod"].as( /*this->*/settings.world.lod );
-	/*this->*/settings.world.arrival = serializer["regions"]["world"]["arrival"].as( /*this->*/settings.world.arrival );
-	/*this->*/settings.geometry.policy = serializer["regions"]["geometry"]["policy"].as( /*this->*/settings.geometry.policy );
-	/*this->*/settings.geometry.load = serializer["regions"]["geometry"]["load"].as( /*this->*/settings.geometry.load );
-	/*this->*/settings.geometry.keep = serializer["regions"]["geometry"]["keep"].as( /*this->*/settings.geometry.keep );
-	/*this->*/settings.activity.policy = serializer["regions"]["activity"]["policy"].as( /*this->*/settings.activity.policy );
-	/*this->*/settings.activity.load = serializer["regions"]["activity"]["load"].as( /*this->*/settings.activity.load );
-	/*this->*/settings.activity.keep = serializer["regions"]["activity"]["keep"].as( /*this->*/settings.activity.keep );
-	/*this->*/settings.debug.draw = serializer["regions"]["debug"]["draw"].as( /*this->*/settings.debug.draw );
-	/*this->*/settings.debug.log = serializer["regions"]["debug"]["log"].as( /*this->*/settings.debug.log );
+namespace {
+	// whether its world's draws are streamed, of this renderer
+	void streamed( ext::WorldRegionBehavior::Metadata& metadata ) {
+		using Streaming = ext::WorldRegionBehavior::Streaming;
+		metadata.settings.stream = metadata.settings.streaming == Streaming::AUTO ? uf::renderer::caps().streams : metadata.settings.streaming == Streaming::ON;
+	}
+	// what a change of one of its properties makes again: whether it streams, and a look
+	void changed( uf::Entity& self, const uf::property::Property& property ) {
+		auto& metadata = self.getComponent<ext::WorldRegionBehavior::Metadata>();
+		if ( property.changes & ext::WorldRegionBehavior::STREAM ) ::streamed( metadata );
+		metadata.checkTime = 0.0;
+	}
+	static uf::StaticInitialization worldRegionProperties( []{ uf::property::bind<ext::WorldRegionBehavior::Metadata>( ::changed ); } );
 }
 #undef this
+// written out as its table says (all of it), read in from what is said ("auto" streams as the renderer does); after its first load, what changed makes again what it is made into
+void ext::WorldRegionBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
+	uf::property::save( properties(), this, serializer, true );
+}
+void ext::WorldRegionBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
+	if ( !loaded ) uf::property::load( properties(), this, serializer );
+	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
+	loaded = true;
+	::streamed( *this );
+}

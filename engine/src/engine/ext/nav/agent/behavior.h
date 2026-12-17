@@ -8,6 +8,7 @@
 #include <uf/engine/agent/agent.h>
 #include <uf/utils/math/vector.h>
 #include <uf/utils/memory/unordered_map.h>
+#include <uf/engine/property/property.h>
 
 namespace ext {
 	namespace NavAgentBehavior {
@@ -17,6 +18,8 @@ namespace ext {
 		// a character that walks where the nav mesh (ext::NavBehavior) lets it: finds the way to a point or place, follows it, plays walk and idle
 		// it is moved, not simulated: no body, so what the mesh doesn't know of is not in the way
 		struct Stop { uf::stl::string place; float from = 0.0f, to = 24.0f; bool timed = false; };
+		// what a change of a property makes again (uf::property)
+		enum Changes : uint32_t { TRAITS = 1, WANDER = 2 }; // what it is like, its next wait
 		UF_BEHAVIOR_DEFINE_METADATA(
 			struct {
 				float speed = 1.4f;
@@ -28,15 +31,16 @@ namespace ext {
 				uf::stl::string bed, chair;
 				uf::stl::vector<uf::stl::string> idles;
 				uf::stl::string rest, gesture;
-				struct { bool enabled = false; float pauseMin = 2.0f, pauseMax = 8.0f; uf::stl::vector<uf::stl::string> places; uf::stl::vector<Stop> routine; } wander;
+				struct { bool enabled = false; pod::Vector2f pause = { 2.0f, 8.0f }; uf::stl::vector<uf::stl::string> places; uf::stl::vector<Stop> routine; } wander; // (pause: seconds, least and most)
 				uf::stl::string home;
-				bool startHome = false; // `agent.start: "home"`: placed in its house once the mesh is there
+				uf::stl::string start; // "home": placed in its house once the mesh is there
 				bool voice = false; // says its lines aloud through llm:VALL-E.synthesize
+				ext::json::Value personality; // "random", or { sociable, hardy, errands, curious, diligent, persona }: made into its brain's character
 				struct {
 					bool enabled = false;
 					bool model = false;
 					float timeout = 30.0f;
-					bool traits = false, randomTraits = false;
+					bool traits = false, randomTraits = false; // (of its personality)
 					uf::agent::Traits character;
 				} brain;
 				struct { float radius = 0.7f; } avoid;
@@ -68,6 +72,9 @@ namespace ext {
 			float yaw = 0.0f;
 			uf::stl::string status = "idle"; // idle | walking | arrived | no way
 			uf::stl::string playing = "";
+			bool loaded = false; // (its first load tells nothing of a change)
+
+			static const uf::property::Table& properties();
 		);
 
 		// To a point of the world; false when there is no way (no mesh, or an end that is not on it)
@@ -79,5 +86,33 @@ namespace ext {
 		void UF_API wander( uf::Object& agent, bool on );
 		float UF_API hour();
 		double UF_API time();
+	}
+}
+namespace uf {
+	namespace property {
+		// a stop of a routine: its place's name, or { place, from, to } (the hours it is gone to between)
+		template<> struct CodecOf<ext::NavAgentBehavior::Stop> {
+			using T = ext::NavAgentBehavior::Stop;
+			static Codec make() { return { Kind::OTHER, "stop",
+				[]( void* f, const ext::json::Value& j ) {
+					T stop;
+					if ( j.is_object() ) {
+						const bool from = j.contains( "from" ) && !j["from"].is_null(), to = j.contains( "to" ) && !j["to"].is_null();
+						if ( j.contains( "place" ) ) stop.place = j["place"].as<uf::stl::string>( "" );
+						if ( from ) stop.from = j["from"].as<float>( 0.0f );
+						if ( to ) stop.to = j["to"].as<float>( 24.0f );
+						stop.timed = from || to;
+					} else stop.place = j.as<uf::stl::string>( "" );
+					*(T*) f = stop;
+					return true;
+				},
+				[]( const void* f, ext::json::Value& j ) {
+					const T& stop = *(const T*) f;
+					if ( !stop.timed ) { j = stop.place; return; }
+					j = ext::json::Value();
+					j["place"] = stop.place; j["from"] = stop.from; j["to"] = stop.to;
+				},
+				[]( const void* a, const void* b ) { const T& x = *(const T*) a; const T& y = *(const T*) b; return x.place == y.place && x.timed == y.timed && x.from == y.from && x.to == y.to; } }; }
+		};
 	}
 }

@@ -1,4 +1,5 @@
 #include <uf/engine/editor/editor.h>
+#include <uf/engine/property/property.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/camera/camera.h>
 #include <uf/utils/math/physics.h>
@@ -121,6 +122,8 @@ namespace {
 	void handle( const pod::Vector2i& at, bool panel, bool snapping );
 	struct State;
 	void step( bool back );
+	// a path under an entity's metadata as a property's name (uf::property): its keys between dots
+	uf::stl::string dotted( const uf::stl::vector<uf::stl::string>& path ) { uf::stl::string out; for ( const auto& k : path ) out += ( out.empty() ? "" : "." ) + k; return out; }
 	ext::json::Value get( uf::Object& entity, const uf::stl::vector<uf::stl::string>& path );
 	struct Change;
 	void restructure( Change& change, bool back );
@@ -580,9 +583,8 @@ namespace {
 			values["count"] = (uint64_t) objects.size();
 			values["scale"] = uf::gui::scale();
 			// (it is drawn before the tonemap and the gamma: its colour is undone through them)
-			auto& light = scene.getComponent<uf::Serializer>()["light"];
-			values["exposure"] = light["exposure"].as<float>( 1.0f );
-			values["gamma"] = light["gamma"].as<float>( 1.0f );
+			values["exposure"] = uf::property::get( scene, "light.exposure" ).as<float>( 1.0f );
+			values["gamma"] = uf::property::get( scene, "light.gamma" ).as<float>( 1.0f );
 		}
 		// (a renderer whose view has no such pass draws no line: the shape is drawn instead)
 		if ( !uf::renderer::setPost( scene.getComponent<pod::SceneView>().id, "outline", !objects.empty(), values ) ) return 0;
@@ -709,7 +711,7 @@ namespace {
 	State stateOf( uf::Object& entity ) {
 		State state;
 		if ( entity.hasComponent<pod::Transform<>>() ) state.transform = entity.getComponent<pod::Transform<>>();
-		if ( entity.hasComponent<uf::Serializer>() ) state.metadata = entity.getComponent<uf::Serializer>();
+		if ( entity.hasComponent<uf::Serializer>() ) { entity.callHook( "object:Serialize.%UID%" ); state.metadata = entity.getComponent<uf::Serializer>(); } // (what its behaviors hold, written out)
 		const auto* node = uf::graph::nodeOf( entity );
 		state.held = node && node->holding;
 		return state;
@@ -1046,6 +1048,11 @@ namespace {
 			if ( path[1] == "orientation" ) return uf::vector::encode( transform.orientation );
 			if ( path[1] == "rotation" ) return uf::vector::encode( uf::editor::eulerOf( transform.orientation ) * ( 180.0f / PI ) );
 		}
+		if ( path.size() > 1 && path[0] == "metadata" ) {
+			const auto name = ::dotted( { path.begin() + 1, path.end() } );
+			if ( uf::property::find( entity, name ).binding ) return uf::property::get( entity, name );
+		}
+		entity.callHook( "object:Serialize.%UID%" ); // (what its behaviors hold, written out)
 		auto* at = ::metadataAt( entity, path, false );
 		return at ? *at : ext::json::null();
 	}
@@ -1072,6 +1079,18 @@ namespace {
 			made.moved = true;
 			return true;
 		}
+		// a property of one of its behaviors (uf::property): set on what holds it, which makes again what it is made into
+		if ( path.size() > 1 && path[0] == "metadata" && uf::property::find( entity, ::dotted( { path.begin() + 1, path.end() } ) ).binding ) {
+			const bool first = !::edits.count( entity.getUid() );
+			const ext::json::Value was = first ? ::stateOf( entity ).metadata : ext::json::Value();
+			if ( !uf::property::set( entity, ::dotted( { path.begin() + 1, path.end() } ), value ).empty() ) return false;
+			auto& made = ::edited( entity );
+			if ( first ) made.metadata = was;
+			const uf::stl::vector<uf::stl::string> where( path.begin() + 1, path.end() );
+			if ( std::find( made.paths.begin(), made.paths.end(), where ) == made.paths.end() ) made.paths.emplace_back( where );
+			return true;
+		}
+		entity.callHook( "object:Serialize.%UID%" ); // (what its behaviors hold now, so what is read back in is not an older one)
 		if ( !::metadataAt( entity, path, false ) && !::metadataAt( entity, { path.begin(), path.end() - 1 }, false ) && path.size() > 2 ) return false;
 		const bool first = !::edits.count( entity.getUid() );
 		const ext::json::Value was = first && entity.hasComponent<uf::Serializer>() ? (ext::json::Value) entity.getComponent<uf::Serializer>() : ext::json::Value();
@@ -1513,6 +1532,24 @@ namespace {
 	}
 	// what was written to its metadata at a path: as it was before, for the edit (the old value put back where it changed)
 	void rewritten( uf::Object& entity, const uf::stl::vector<uf::stl::string>& where, const ext::json::Value& value ) {
+		// a property of one of its behaviors: set on what holds it (as it was, for the edit)
+		if ( const auto name = ::dotted( where ); uf::property::find( entity, name ).binding ) {
+			const ext::json::Value old = uf::property::get( entity, name );
+			const bool first = !::edits.count( entity.getUid() );
+			const bool starting = !::open || ::pending.uid != entity.getUid();
+			if ( !uf::property::set( entity, name, value ).empty() ) return;
+			if ( first || starting ) {
+				auto was = ::stateOf( entity );
+				if ( auto* back = ::memberAt( was.metadata, where ) ) *back = old;
+				if ( starting ) ::begin( entity, &was );
+				if ( first ) ::edited( entity ).metadata = was.metadata;
+			}
+			::touched( false, &where );
+			auto& made = ::edited( entity );
+			if ( std::find( made.paths.begin(), made.paths.end(), where ) == made.paths.end() ) made.paths.emplace_back( where );
+			return;
+		}
+		entity.callHook( "object:Serialize.%UID%" ); // (what its behaviors hold now, so what is read back in is not an older one)
 		auto& metadata = (ext::json::Value&) entity.getComponent<uf::Serializer>();
 		auto* at = ::memberAt( metadata, where );
 		if ( !at ) return;
@@ -1665,7 +1702,10 @@ namespace {
 			auto& metadata = (ext::json::Value&) entity.getComponent<uf::Serializer>();
 			for ( const auto& b : ::bound ) {
 				auto* p = uf::gui::find( b.id );
-				const auto* at = ::memberAt( metadata, b.path );
+				ext::json::Value held; // (a property's: what its struct holds now)
+				const auto name = ::dotted( b.path );
+				if ( uf::property::find( entity, name ).binding ) held = uf::property::get( entity, name );
+				const auto* at = held.is_null() ? ::memberAt( metadata, b.path ) : &held;
 				if ( !p || !at || ::editing( p ) ) continue;
 				if ( p->kind == "checkbox" ) ( (uf::gui::Checkbox*) p )->checked = at->as<bool>( false );
 				else if ( p->kind == "entry" ) ( (uf::gui::Entry*) p )->text = at->as<uf::stl::string>( "" );
@@ -2083,15 +2123,14 @@ namespace {
 	ext::json::Value streamSettings() {
 		ext::json::Value settings = ::parsed( R"({ "stream": "auto", "policy": "auto", "load": -1, "despawn": false })" );
 		auto& scene = uf::scene::getCurrentScene();
-		if ( !scene.hasComponent<uf::Serializer>() ) return settings;
-		const ext::json::Value& metadata = scene.getComponent<uf::Serializer>();
-		if ( metadata.contains( "regions" ) && ext::json::isObject( metadata["regions"] ) ) ext::json::forEach( metadata["regions"], [&]( const uf::stl::string& key, const ext::json::Value& value ) { if ( !ext::json::isNull( value ) ) settings[key] = value; } );
+		for ( const char* key : { "stream", "policy", "load", "despawn" } ) { // (its properties: a scene without them, these)
+			const auto value = uf::property::get( scene, uf::stl::string( "regions." ) + key );
+			if ( !ext::json::isNull( value ) ) settings[key] = value;
+		}
 		return settings;
 	}
 	void setStream( const uf::stl::string& key, const ext::json::Value& value ) {
-		auto settings = ::streamSettings();
-		settings[key] = value;
-		::set( uf::scene::getCurrentScene(), { "metadata", "regions" }, settings );
+		::set( uf::scene::getCurrentScene(), { "metadata", "regions", key }, value );
 	}
 	// (`stream` as the scene says it: "auto", or on and off)
 	ext::json::Value streamValue( const uf::stl::string& said ) { ext::json::Value v; if ( said == "auto" ) v = "auto"; else v = said == "on"; return v; }

@@ -3,6 +3,7 @@
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/math/quaternion.h>
 #include <uf/utils/tests/tests.h>
+#include <uf/engine/property/property.h>
 
 namespace {
 	using Candidate = ext::LightBehavior::ShadowCandidate;
@@ -113,4 +114,51 @@ TEST(Shadows_ALightReachesAsItsRangeOrItsBoundedPlanesSay, {
 	EXPECT_NEAR( reach( R"({ "light": { "radius": [ 12, 0.001 ] } })" ), 12.0f, 1.0e-4f ); // (an importer's: its range, its near)
 	EXPECT_NEAR( reach( R"({ "light": { "radius": [ 0.5, 0 ], "range": 7 } })" ), 7.0f, 1.0e-4f );
 	EXPECT_NEAR( reach( R"({ "light": {} })" ), 32.0f, 1.0e-4f );
+})
+
+// a light's properties read an older file as the table does (a sun by its other name, a cone from its fov, a map's size as one number, an importer's bias
+// number said nothing of the map's), and a save writes only what differs, which reads back the same (`test Shadows`)
+TEST(Shadows_ALightsPropertiesReadAnOlderFileAndSaveWhatDiffers, {
+	uf::Object self;
+	ext::LightBehavior::Metadata metadata;
+	uf::Serializer json;
+	json.deserialize( uf::stl::string( R"({ "light": { "type": "sun", "fov": 60, "dynamic": true, "bias": 0.5, "resolution": 512, "color": [ 1, 0, 0 ], "power": 3 },
+		"system": { "renderer": { "mode": "once" } } })" ) );
+	metadata.deserialize( self, json );
+	EXPECT_EQ( metadata.type, 4 ); EXPECT_TRUE( metadata.dynamic );
+	EXPECT_NEAR( metadata.coneOuter, 30.0f, 1.0e-4f ); EXPECT_NEAR( metadata.coneInner, 22.5f, 1.0e-4f );
+	EXPECT_EQ( metadata.resolution.x, 512u ); EXPECT_EQ( metadata.resolution.y, 512u );
+	EXPECT_NEAR( metadata.map.constant, 0.00005f, 1.0e-7f ); EXPECT_NEAR( metadata.bias, 0.0f, 1.0e-7f );
+	EXPECT_EQ( metadata.renderer.mode, uf::stl::string( "once" ) );
+
+	ext::json::Value saved;
+	uf::property::save( metadata, saved );
+	EXPECT_EQ( saved["light"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "directional" ) );
+	EXPECT_FALSE( saved["light"].contains( "global" ) ); // (its default)
+	EXPECT_FALSE( saved["light"].contains( "attenuation" ) );
+	ext::LightBehavior::Metadata again;
+	uf::Serializer back; (ext::json::Value&) back = saved;
+	again.deserialize( self, back );
+	for ( const auto& property : ext::LightBehavior::Metadata::properties().properties ) EXPECT_TRUE( property.codec->equal( property.in( &metadata ), property.in( &again ) ) );
+
+	// its shadow camera's planes are as written (a far of 0: at infinity, the template's), whatever its reach is
+	ext::LightBehavior::Metadata planes;
+	uf::Serializer infinite; infinite.deserialize( uf::stl::string( R"({ "light": { "radius": [ 0.5, 0 ] } })" ) );
+	planes.deserialize( self, infinite );
+	EXPECT_NEAR( planes.planes.x, 0.5f, 1.0e-6f ); EXPECT_NEAR( planes.planes.y, 0.0f, 1.0e-6f );
+	EXPECT_NEAR( std::max( planes.radius.x, planes.radius.y ), 32.0f, 1.0e-4f );
+})
+
+// an entity's light is set by its property's name, through what it is bound to; what it does not have is said (`test Shadows`)
+TEST(Shadows_AnEntitysLightIsSetByItsPropertysName, {
+	uf::Object self;
+	auto& metadata = self.getComponent<ext::LightBehavior::Metadata>();
+	EXPECT_EQ( uf::property::set( self, "light.power", ext::json::Value( 7.5 ) ), uf::stl::string( "" ) );
+	EXPECT_NEAR( metadata.power, 7.5f, 1.0e-4f );
+	EXPECT_EQ( uf::property::get( self, "light.type" ).as<uf::stl::string>( "" ), uf::stl::string( "point" ) );
+	EXPECT_FALSE( uf::property::set( self, "light.power", ext::json::Value( -1.0 ) ).empty() );
+	EXPECT_FALSE( uf::property::set( self, "light.wattage", ext::json::Value( 1.0 ) ).empty() );
+	bool listed = false;
+	for ( const auto& bound : uf::property::of( self ) ) listed = listed || bound.binding->table == &ext::LightBehavior::Metadata::properties();
+	EXPECT_TRUE( listed );
 })

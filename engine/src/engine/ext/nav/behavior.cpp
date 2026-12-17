@@ -12,6 +12,8 @@
 #include <uf/utils/math/physics/narrowphase/ray.h>
 #include <uf/engine/nav/nav.h>
 #include <uf/utils/string/base64.h>
+#include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/property/entity.h>
 #include "agent/behavior.h"
 #if UF_USE_VALVE
 #include <uf/ext/valve/nav.h>
@@ -73,8 +75,8 @@ namespace {
 	}
 	bool load( ext::NavBehavior::Metadata& metadata ) {
 		metadata.loaded.clear(); metadata.error.clear(); metadata.mesh = uf::nav::Mesh();
-		if ( metadata.settings.file.empty() ) return false;
-		if ( metadata.settings.file == GRAPH ) {
+		if ( metadata.source.empty() ) return false;
+		if ( metadata.source == GRAPH ) {
 			const auto bytes = uf::base64::decode( packedOf( metadata ) );
 			if ( !uf::nav::unpack( bytes.data(), bytes.size(), metadata.mesh, metadata.error ) ) return false;
 			metadata.loaded = GRAPH;
@@ -83,9 +85,9 @@ namespace {
 		}
 #if UF_USE_VALVE
 		uf::stl::vector<uint8_t> bytes;
-		if ( !uf::io::readAsBuffer( bytes, metadata.settings.file ) ) { metadata.error = "the file cannot be read"; return false; }
+		if ( !uf::io::readAsBuffer( bytes, metadata.source ) ) { metadata.error = "the file cannot be read"; return false; }
 		if ( !ext::valve::loadNav( bytes, metadata.mesh, metadata.error ) ) return false;
-		metadata.loaded = metadata.settings.file;
+		metadata.loaded = metadata.source;
 		UF_MSG_INFO( "Nav: {}: {} areas, {} links, {} places", metadata.loaded, metadata.mesh.areas.size(), metadata.mesh.links(), metadata.mesh.places.size() );
 		return true;
 #else
@@ -225,7 +227,7 @@ namespace {
 		if ( sub == "use" ) {
 			const bool generated = arguments.size() > 1 && arguments[1] == "generated";
 			if ( generated && metadata.generated.areas.empty() ) return "nothing generated yet";
-			if ( generated != ( metadata.loaded == "generated" ) ) { std::swap( metadata.mesh, metadata.generated ); metadata.loaded = generated ? "generated" : metadata.settings.file; metadata.shown = {}; }
+			if ( generated != ( metadata.loaded == "generated" ) ) { std::swap( metadata.mesh, metadata.generated ); metadata.loaded = generated ? "generated" : metadata.source; metadata.shown = {}; }
 			return metadata.loaded + ": " + std::to_string( metadata.mesh.areas.size() ) + " areas";
 		}
 		if ( sub == "bake" ) {
@@ -300,14 +302,15 @@ void ext::NavBehavior::tick( uf::Object& self ) {
 	findHost( self, metadata );
 	auto* host = uf::Entity::find( metadata.host );
 	const bool graphed = host && host->hasComponent<pod::Graph>() && !host->getComponent<pod::Graph>().nodes.empty();
-	if ( metadata.settings.file.empty() && metadata.error.empty() && metadata.loaded.empty() && graphed ) {
+	if ( metadata.source.empty() && !metadata.settings.file.empty() ) metadata.source = metadata.settings.file;
+	if ( metadata.source.empty() && metadata.error.empty() && metadata.loaded.empty() && graphed ) {
 		auto& graphMetadata = host->getComponent<pod::Graph>().metadata;
-		if ( !graphMetadata["nav"]["mesh"].as<uf::stl::string>( "" ).empty() ) metadata.settings.file = GRAPH;
-		else metadata.settings.file = graphMetadata["nav"]["file"].as<uf::stl::string>( "" );
+		if ( !graphMetadata["nav"]["mesh"].as<uf::stl::string>( "" ).empty() ) metadata.source = GRAPH;
+		else metadata.source = graphMetadata["nav"]["file"].as<uf::stl::string>( "" );
 	}
-	if ( metadata.loaded != metadata.settings.file && metadata.error.empty() && !metadata.settings.file.empty() ) load( metadata );
+	if ( metadata.loaded != metadata.source && metadata.error.empty() && !metadata.source.empty() ) load( metadata );
 	// a made world has no game nav file, build the mesh from the physics world (`nav.build` is cell size in metres)
-	if ( graphed && !metadata.builder && !metadata.autoBuilt && metadata.mesh.areas.empty() && metadata.settings.file.empty() && ++metadata.waited >= 90 ) {
+	if ( graphed && !metadata.builder && !metadata.autoBuilt && metadata.mesh.areas.empty() && metadata.source.empty() && ++metadata.waited >= 90 ) {
 		const float cell = host->getComponent<pod::Graph>().metadata["nav"]["build"].as<float>( 0.0f );
 		pod::Vector3f lo, hi;
 		if ( cell > 0.0f && worldBox( metadata, lo, hi ) ) { metadata.autoBuilt = true; startBuild( metadata, std::max( cell, 0.1f ), lo, hi ); }
@@ -339,7 +342,7 @@ void ext::NavBehavior::tick( uf::Object& self ) {
 		return;
 	}
 	if ( metadata.settings.debug.draw && !metadata.mesh.areas.empty() ) { drawMesh( metadata ); this->stayAwake( uf::scene::SLEEP_NAV ); return; }
-	if ( !metadata.mesh.areas.empty() || !metadata.error.empty() || ( graphed && metadata.settings.file.empty() && metadata.autoBuilt ) ) this->sleepAt( uf::scene::SLEEP_NAV, token ); else this->stayAwake( uf::scene::SLEEP_NAV );
+	if ( !metadata.mesh.areas.empty() || !metadata.error.empty() || ( graphed && metadata.source.empty() && metadata.autoBuilt ) ) this->sleepAt( uf::scene::SLEEP_NAV, token ); else this->stayAwake( uf::scene::SLEEP_NAV );
 }
 static uf::StaticInitialization NavBehaviorSleeper( []{ uf::scene::registerSleeper( &ext::NavBehavior::tick, uf::scene::SLEEP_NAV ); } );
 void ext::NavBehavior::render( uf::Object& self ){}
@@ -347,19 +350,38 @@ void ext::NavBehavior::destroy( uf::Object& self ){
 	auto& list = instances();
 	list.erase( std::remove( list.begin(), list.end(), &self ), list.end() );
 }
+#undef this
+const uf::property::Table& ext::NavBehavior::Metadata::properties() {
+	using Self = ext::NavBehavior::Metadata;
+	static const auto table = uf::property::table<Self>( "nav", {
+		UF_PROPERTY( settings.file, "nav.file", "the file its mesh is read from (none: what its graph says)" ).effects( MESH ),
+		UF_PROPERTY( settings.radius, "nav.radius", "how far from a corner a way keeps, metres" ).min( 0 ),
+		UF_PROPERTY( settings.debug.draw, "nav.debug.draw", "its mesh is drawn" ),
+		UF_PROPERTY( settings.debug.range, "nav.debug.range", "how far about the controller its mesh is drawn, metres" ).min( 0 ),
+	} );
+	return table;
+}
+namespace {
+	// what a change of one of its properties makes again: its mesh, read again of another file; and a look (it sleeps once it has one)
+	void changed( uf::Entity& self, const uf::property::Property& property ) {
+		auto& metadata = self.getComponent<ext::NavBehavior::Metadata>();
+		if ( property.changes & ext::NavBehavior::MESH ) {
+			metadata.source.clear(); metadata.loaded.clear(); metadata.error.clear();
+			metadata.mesh = uf::nav::Mesh(); metadata.shown = {};
+		}
+		self.wake();
+	}
+	static uf::StaticInitialization navProperties( []{ uf::property::bind<ext::NavBehavior::Metadata>( ::changed ); } );
+}
+// written out as its table says (all of it), read in from what is said; after its first load, what changed makes again what it is made into
 void ext::NavBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	serializer["nav"]["file"] = /*this->*/settings.file;
-	serializer["nav"]["radius"] = /*this->*/settings.radius;
-	serializer["nav"]["debug"]["draw"] = /*this->*/settings.debug.draw;
-	serializer["nav"]["debug"]["range"] = /*this->*/settings.debug.range;
+	uf::property::save( properties(), this, serializer, true );
 }
 void ext::NavBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	/*this->*/settings.file = serializer["nav"]["file"].as( /*this->*/settings.file );
-	/*this->*/settings.radius = serializer["nav"]["radius"].as( /*this->*/settings.radius );
-	/*this->*/settings.debug.draw = serializer["nav"]["debug"]["draw"].as( /*this->*/settings.debug.draw );
-	/*this->*/settings.debug.range = serializer["nav"]["debug"]["range"].as( /*this->*/settings.debug.range );
+	if ( !deserialized ) uf::property::load( properties(), this, serializer );
+	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
+	deserialized = true;
 }
-#undef this
 
 bool ext::NavBehavior::available() {
 	auto* metadata = first();

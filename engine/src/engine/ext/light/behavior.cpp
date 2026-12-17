@@ -9,6 +9,7 @@
 #include <uf/utils/math/transform.h>
 #include <uf/utils/camera/camera.h>
 #include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/property/entity.h>
 
 namespace {
 	struct {
@@ -182,10 +183,9 @@ namespace {
 	// shadows): decided at its start and again with another renderer (a swap, a restart with another setting)
 	void shadowMap( uf::Object& self ) {
 		auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
-		auto& metadataJson = this->getComponent<uf::Serializer>();
 		auto& transform = this->getComponent<pod::Transform<>>();
 		auto& camera = this->getComponent<uf::Camera>();
-		if ( !metadataJson["light"]["shadows"].as<bool>() || !uf::renderer::caps().shadows || uf::renderer::traces() ) {
+		if ( !metadata.shadows || !uf::renderer::caps().shadows || uf::renderer::traces() ) {
 			metadata.map.enabled = false;
 			::roundRobin.lights.erase( std::remove( ::roundRobin.lights.begin(), ::roundRobin.lights.end(), this ), ::roundRobin.lights.end() );
 			::roundRobin.current = 0;
@@ -198,46 +198,36 @@ namespace {
 		
 		if ( std::find( ::roundRobin.lights.begin(), ::roundRobin.lights.end(), this ) == ::roundRobin.lights.end() ) ::roundRobin.lights.emplace_back(this);
 
-		// its shadow map is the backend's (uf::renderer::Shadow, which the scene gives it each frame), drawn from the light's camera
-		const bool directional = metadataJson["light"]["type"].as<uf::stl::string>() == "directional";
+		// its shadow map is the backend's (uf::renderer::Shadow, which the scene gives it each frame), drawn from the light's camera: a point's six faces of 90 degrees,
+		// a sun's map for each cascade (their cameras made as the eye moves: updateCascades), a spot's one of its fov
+		const bool directional = metadata.type == 4, point = metadata.type == 1;
 		size_t views = 1;
-		if ( metadataJson["light"]["type"].as<uf::stl::string>() == "point" ) {
-			metadataJson["light"]["fov"] = 90.0f;
-			views = 6;
-		} else if ( directional ) {
-			// a shadow map for each cascade, their cameras are made as the eye moves (updateCascades)
-			size_t cascades = 4;
-			if ( ext::json::isArray( metadataJson["light"]["cascades"] ) ) cascades = metadataJson["light"]["cascades"].size();
-			views = std::clamp<size_t>( cascades, 1, uf::camera::maxViews );
-		}
+		if ( point ) views = 6;
+		else if ( directional ) views = std::clamp<size_t>( metadata.cascades.size(), 1, uf::camera::maxViews );
 
-		float fov = metadataJson["light"]["fov"].as<float>(90) * (3.14159265358f / 180.0f);
-		pod::Vector2f radius = uf::vector::decode(  metadataJson["light"]["radius"], pod::Vector2f{0.001, 32} );
-		pod::Vector2ui size{};
-		if ( ext::json::isArray( metadataJson["light"]["resolution"] ) ) {
-			size = uf::vector::decode( metadataJson["light"]["resolution"], pod::Vector2ui{ uf::renderer::settings::width, uf::renderer::settings::height } );
-		} else if ( metadataJson["light"]["resolution"].is<float>() ) {
-			size_t r = metadataJson["light"]["resolution"].as<size_t>();
-			size.x = r;
-			size.y = r;
-		} else {
-			size = pod::Vector2ui{ uf::renderer::settings::width, uf::renderer::settings::height };
-		}
+		const float fov = ( point ? 90.0f : metadata.fov ) * (3.14159265358f / 180.0f);
+		const pod::Vector2ui size = metadata.resolution.x && metadata.resolution.y ? metadata.resolution : pod::Vector2ui{ uf::renderer::settings::width, uf::renderer::settings::height };
 		if ( directional ) {
 			camera.data().views = views;
 			for ( size_t i = 0; i < views; ++i ) camera.setProjection( ::orthographicBox( 10.0f, 100.0f ), i );
 		} else {
-			camera.setProjection( uf::matrix::perspective( fov, (float) size.x / (float) size.y, radius.x, radius.y ) );
+			camera.setProjection( uf::matrix::perspective( fov, (float) size.x / (float) size.y, metadata.planes.x, metadata.planes.y ) );
 			camera.update();
 		}
 
-		auto bias = metadataJson["light"]["bias"]; // (a copy: what it does not say is not written into it)
 		metadata.map.enabled = true;
 		metadata.map.views = views;
 		metadata.map.size = size;
-		metadata.map.constant = bias["constant"].as<float>();
-		metadata.map.slope = bias["slope"].as<float>();
-		metadata.map.clamp = bias["clamp"].as<float>();
+	}
+	// what a change of one of its properties makes again
+	void changed( uf::Entity& self, const uf::property::Property& property ) {
+		auto& metadata = self.getComponent<ext::LightBehavior::Metadata>();
+		if ( property.changes & ext::LightBehavior::REACH ) { metadata.reached(); ++ext::LightBehavior::revision; }
+		if ( !( property.changes & ext::LightBehavior::MAP ) ) return;
+		metadata.map.enabled = false;
+		::shadowMap( self );
+		metadata.drawn.dirty = true;
+		++ext::LightBehavior::revision;
 	}
 }
 void ext::LightBehavior::initialize( uf::Object& self ) {
@@ -251,48 +241,18 @@ void ext::LightBehavior::initialize( uf::Object& self ) {
 	// a restart: its map went with the renderer's casters, drawn again by the next
 	this->addHook( "renderer:Lost", [&](){ metadata.drawn = {}; metadata.renderer.rendered = false; });
 	this->addHook( "renderer:Gained", [&](){ ::shadowMap( self ); }); // (another one may draw shadows where the last did not, or not)
-	auto& controller = scene.getController();
-	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
-
-	if ( !sceneMetadataJson["system"]["lights"]["round robin hook bound"].as<bool>() ) {
-		sceneMetadataJson["system"]["lights"]["round robin hook bound"] = true;
+	// one turn of the round robin a frame, bound once for the scene
+	static size_t roundRobinScene = 0;
+	if ( roundRobinScene != scene.getUid() ) {
+		roundRobinScene = scene.getUid();
 		scene.addHook("game:Frame.Start", [&]( ext::json::Value& payload ){
 			if ( ++::roundRobin.current >= ::roundRobin.lights.size() ) ::roundRobin.current = 0;
 		});
 	}
 
-/*
-	if ( !metadataJson["light"]["bias"]["shader"].is<float>() ) metadataJson["light"]["bias"]["shader"] = 0.000000005f;
-*/
-	if ( !metadataJson["light"]["bias"]["constant"].is<float>() ) metadataJson["light"]["bias"]["constant"] = 0.00005f;
-	if ( !metadataJson["light"]["type"].is<uf::stl::string>() ) metadataJson["light"]["type"] = "point";
-	if ( !ext::json::isArray( metadataJson["light"]["color"] ) ) {
-		metadataJson["light"]["color"][0] = 1; //metadataJson["light"]["color"]["random"].as<bool>() ? (rand() % 100) / 100.0 : 1;
-		metadataJson["light"]["color"][1] = 1; //metadataJson["light"]["color"]["random"].as<bool>() ? (rand() % 100) / 100.0 : 1;
-		metadataJson["light"]["color"][2] = 1; //metadataJson["light"]["color"]["random"].as<bool>() ? (rand() % 100) / 100.0 : 1;
-	}
-	if ( metadataJson["light"]["type"].as<uf::stl::string>() == "point" ) {
-		transform.orientation = uf::quaternion::identity();
-	}
-	if ( !sceneMetadataJson["light"]["shadows"]["enabled"].as<bool>(true) ) {
-		metadataJson["light"]["shadows"] = false;
-	}
-	::shadowMap( self );
-	// its shadow map made again when what it is made from is changed (the editor's property section)
-	this->addHook( "object:MetadataChanged.%UID%", [&]( ext::json::Value& payload ){
-		auto& path = payload["path"];
-		const auto first = path.size() > 0 ? path[0].as<uf::stl::string>( "" ) : uf::stl::string( "" );
-		const auto second = path.size() > 1 ? path[1].as<uf::stl::string>( "" ) : uf::stl::string( "" );
-		if ( !first.empty() && first != "light" ) return;
-		static const char* made[] = { "shadows", "type", "fov", "radius", "resolution", "cascades", "bias" };
-		if ( !second.empty() && std::find_if( std::begin( made ), std::end( made ), [&]( const char* key ) { return second == key; } ) == std::end( made ) ) return;
-		metadata.map.enabled = false;
-		::shadowMap( self );
-		metadata.drawn.dirty = true;
-		++ext::LightBehavior::revision;
-	});
-
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	if ( metadata.type == 1 ) transform.orientation = uf::quaternion::identity(); // (a point light looks every way)
+	::shadowMap( self );
 }
 void ext::LightBehavior::tick( uf::Object& self ) {
 	// nothing a frame: its shadow map is drawn when the scene says (ext::LightBehavior::scheduled, and the scene's choice of the ones in range), asleep until woken
@@ -306,69 +266,73 @@ void ext::LightBehavior::destroy( uf::Object& self ){
 	::roundRobin.current = 0;
 	++ext::LightBehavior::revision;
 }
-void ext::LightBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	serializer["light"]["color"] = uf::vector::encode( /*this->*/color );
-	serializer["light"]["power"] = /*this->*/power;
-	serializer["light"]["bias"]["shader"] = /*this->*/bias;
-	serializer["light"]["cone"]["outer"] = /*this->*/coneOuter;
-	serializer["light"]["cone"]["inner"] = /*this->*/coneInner;
-	serializer["light"]["cone"]["exponent"] = /*this->*/coneExponent;
-	serializer["light"]["spread"] = /*this->*/spread;
-	for ( size_t i = 0; i < 3; ++i ) serializer["light"]["attenuation"][i] = /*this->*/attenuation[i];
-	serializer["light"]["shadows"] = /*this->*/shadows;
-	serializer["light"]["global"] = /*this->*/global;
-	serializer["system"]["renderer"]["mode"] = /*this->*/renderer.mode;
-	serializer["light"]["external update"] = /*this->*/renderer.external;
-	switch ( abs(/*this->*/type) ) {
-		case 0: serializer["light"]["type"] = "point"; break;
-		case 1: serializer["light"]["type"] = "point"; break;
-		case 2: serializer["light"]["type"] = "spot"; break;
-		case 4: serializer["light"]["type"] = "directional"; break;
-	}
-	if ( type < 0 ) {
-		serializer["light"]["dynamic"] = true;
-	}
+const uf::property::Table& ext::LightBehavior::Metadata::properties() {
+	using Self = ext::LightBehavior::Metadata;
+	static const auto table = uf::property::table<Self>( "light", {
+		UF_PROPERTY( type, "light.type", "what it is" ).named( { { "point", 1 }, { "spot", 2 }, { "directional", 4 }, { "sun", 4 } } ).effects( MAP ),
+		UF_PROPERTY( color, "light.color", "its colour" ),
+		UF_PROPERTY( power, "light.power", "how bright" ).min( 0 ),
+		UF_PROPERTY( range, "light.range", "how far it reaches (0: as its planes say, when both are bounded)" ).min( 0 ).effects( REACH ),
+		UF_PROPERTY( planes, "light.radius", "its shadow camera's planes (a far of 0: at infinity)" ).effects( MAP | REACH ),
+		UF_PROPERTY( attenuation, "light.attenuation", "its falloff, constant, linear, quadratic (all 0: the engine's own)" ),
+		UF_PROPERTY( fov, "light.fov", "a spot's shadow map's field of view, degrees" ).range( 1, 179 ).effects( MAP ),
+		UF_PROPERTY( coneOuter, "light.cone.outer", "a spot's cone: none past this, degrees from its axis" ).range( 0, 180 ),
+		UF_PROPERTY( coneInner, "light.cone.inner", "a spot's cone: all within this" ).range( 0, 180 ),
+		UF_PROPERTY( coneExponent, "light.cone.exponent", "a spot's cone: how it falls between" ).min( 0 ),
+		UF_PROPERTY( spread, "light.spread", "how wide a sun looks, degrees: softens its shadows" ).range( 0, 45 ),
+		UF_PROPERTY( shadows, "light.shadows", "it casts shadows" ).effects( MAP ),
+		UF_PROPERTY( cascades, "light.cascades", "a sun's shadow cascades, metres from the eye" ).effects( MAP ),
+		UF_PROPERTY( resolution, "light.resolution", "its shadow map's size (0: the renderer's)" ).effects( MAP ),
+		UF_PROPERTY( bias, "light.bias.shader", "its shadows' bias in the shader" ),
+		UF_PROPERTY( map.constant, "light.bias.constant", "its shadow map's depth bias" ).effects( MAP ),
+		UF_PROPERTY( map.slope, "light.bias.slope", "its shadow map's depth bias by slope" ).effects( MAP ),
+		UF_PROPERTY( map.clamp, "light.bias.clamp", "its shadow map's depth bias at most" ).effects( MAP ),
+		UF_PROPERTY( dynamic, "light.dynamic", "it moves: not baked" ),
+		UF_PROPERTY( global, "light.global", "it lights everything, wherever it is" ),
+		UF_PROPERTY( renderer.mode, "system.renderer.mode", "when its shadow map is drawn" ).among( { "in-range", "round robin", "once", "occlusion" } ).effects( MAP ),
+		UF_PROPERTY( renderer.external, "light.external update", "its shadow cameras are moved by something else" ),
+	} );
+	return table;
 }
-void ext::LightBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){	
-	/*this->*/color = uf::vector::decode( serializer["light"]["color"], /*this->*/color );
-	/*this->*/power = serializer["light"]["power"].as(/*this->*/power);
-	/*this->*/bias = serializer["light"]["bias"]["shader"].as(/*this->*/bias);
-	// a spot's cone is its `fov` unless it says otherwise, whole within three quarters of it
-	/*this->*/coneOuter = serializer["light"]["cone"]["outer"].as( serializer["light"]["fov"].as<float>(90.0f) * 0.5f );
-	/*this->*/coneInner = serializer["light"]["cone"]["inner"].as( /*this->*/coneOuter * 0.75f );
-	/*this->*/coneExponent = serializer["light"]["cone"]["exponent"].as(/*this->*/coneExponent);
-	/*this->*/spread = serializer["light"]["spread"].as(/*this->*/spread);
-	// how far it reaches (the scene's range of it): `range` when it says, else its shadow camera's planes (`radius`, as the projection takes them:
-	// [ its range, near ] as an importer writes it) when they are bounded; [ near, 0 ] is a far plane at infinity, which says nothing of its reach
-	if ( serializer["light"]["range"].is<float>() ) {
-		/*this->*/radius = { 0.001f, serializer["light"]["range"].as<float>() };
-	} else if ( ext::json::isArray( serializer["light"]["radius"] ) ) {
-		const auto planes = uf::vector::decode( serializer["light"]["radius"], pod::Vector2f{ 0.0f, 0.0f } );
-		if ( planes.x > 0.0f && planes.y > 0.0f ) /*this->*/radius = planes;
+namespace {
+	// what an older file says, as the table reads it: a number for a square map; a cone that is not said is its fov's (its half, and three quarters of that within)
+	ext::json::Value upgraded( const ext::json::Value& json ) {
+		ext::json::Value out = json;
+		if ( !out.is_object() || !out.contains( "light" ) || !out["light"].is_object() ) return out;
+		auto& light = out["light"];
+		if ( light.contains( "resolution" ) && light["resolution"].is_number() ) {
+			const auto r = light["resolution"].as<uint32_t>();
+			light["resolution"] = ext::json::Value();
+			light["resolution"].emplace_back( r );
+			light["resolution"].emplace_back( r );
+		}
+		if ( light.contains( "bias" ) && !light["bias"].is_object() ) ( (ext::json::base_value&) light ).erase( "bias" ); // (an importer's number: said nothing of these)
+		const float fov = light.contains( "fov" ) ? light["fov"].as<float>( 90.0f ) : 90.0f;
+		const bool hasCone = light.contains( "cone" ) && light["cone"].is_object();
+		if ( !hasCone || !light["cone"].contains( "outer" ) ) light["cone"]["outer"] = fov * 0.5f;
+		if ( !light["cone"].contains( "inner" ) ) light["cone"]["inner"] = light["cone"]["outer"].as<float>() * 0.75f;
+		return out;
 	}
-	if ( ext::json::isArray( serializer["light"]["attenuation"] ) ) for ( size_t i = 0; i < 3; ++i ) /*this->*/attenuation[i] = serializer["light"]["attenuation"][i].as<float>( 0.0f );
-	if ( ext::json::isArray( serializer["light"]["cascades"] ) ) {
-		/*this->*/cascades.clear();
-		ext::json::forEach( serializer["light"]["cascades"], [&]( ext::json::Value& value ){ /*this->*/cascades.emplace_back( value.as<float>() ); } );
-		if ( /*this->*/cascades.size() > uf::camera::maxViews ) /*this->*/cascades.resize( uf::camera::maxViews );
-	}
-	/*this->*/shadows = serializer["light"]["shadows"].as(/*this->*/shadows);
-	/*this->*/global = serializer["light"]["global"].as(/*this->*/global);
-	/*this->*/renderer.mode = serializer["system"]["renderer"]["mode"].as(/*this->*/renderer.mode);
-//	/*this->*/renderer.rendered = false;
-	/*this->*/renderer.external = serializer["light"]["external update"].as(/*this->*/renderer.external);
-
-	if ( serializer["light"]["type"].is<int32_t>() ) {
-		/*this->*/type = serializer["light"]["type"].as(/*this->*/type);
-	} else if ( serializer["light"]["type"].is<uf::stl::string>() ) {
-		uf::stl::string lightType = serializer["light"]["type"].as<uf::stl::string>();
-		if ( lightType == "point" ) /*this->*/type = 1;
-		else if ( lightType == "spot" ) /*this->*/type = 2;
-		else if ( lightType == "directional" || lightType == "sun" ) /*this->*/type = 4;
-	}
-	if ( serializer["light"]["dynamic"].as<bool>() ) /*this->*/type = -/*this->*/type;
+	static uf::StaticInitialization lightProperties( []{ uf::property::bind<ext::LightBehavior::Metadata>( ::changed ); } );
 }
 #undef this
+// written out as its table says (all of it: what asks for its JSON reads it whole), read in from what is said (an older file's keys made as the table reads them); after its
+// first load, a property that is not what it was makes again what it is made into
+void ext::LightBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
+	uf::property::save( properties(), this, serializer, true );
+}
+void ext::LightBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
+	const auto json = ::upgraded( serializer );
+	if ( !loaded ) uf::property::load( properties(), this, json );
+	else uf::property::load( properties(), this, json, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
+	loaded = true;
+	reached();
+	// none where the scene casts none
+	if ( !uf::scene::scenes.empty() ) {
+		auto& scene = uf::scene::getCurrentScene();
+		if ( scene.hasComponent<ext::ExtSceneBehavior::Metadata>() && !scene.getComponent<ext::ExtSceneBehavior::Metadata>().shadow.enabled ) shadows = false;
+	}
+}
 
 // yikes
 #include <uf/ext/lua/component.h>
@@ -389,6 +353,10 @@ namespace {
 				.field<&ext::LightBehavior::Metadata::coneInner>( "coneInner" )
 				.field<&ext::LightBehavior::Metadata::coneExponent>( "coneExponent" )
 				.field<&ext::LightBehavior::Metadata::global>( "global" )
+				.field<&ext::LightBehavior::Metadata::dynamic>( "dynamic" )
+				.field<&ext::LightBehavior::Metadata::fov>( "fov" )
+				.field<&ext::LightBehavior::Metadata::spread>( "spread" )
+				.field<&ext::LightBehavior::Metadata::radius>( "radius" )
 				.done();
 		} );
 	} );

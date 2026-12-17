@@ -138,7 +138,36 @@ namespace uf {
 		struct UF_API ViewDesc {
 			float scale = 1.0f; // of the window's size (an upscaler's)
 			uint8_t eyes = 1; // 2: stereo
-			ext::json::Value* metadata = NULL; // the scene's: what a backend reads of its own from it (post passes, ray tracing, GI)
+			// what its fog's density is read from (Vulkan: a volume of perlin noise): its seed (-1: the process's), amplitude, size and coefficients
+			struct { int64_t seed = -1; float amplitude = 1.5f; pod::Vector3ui size = { 64, 64, 64 }; pod::Vector3f coefficients = { 3, 3, 3 }; } noise;
+			ext::json::Value post; // its post passes (Vulkan: as engine.ext.vulkan.post says them), null: the renderer's
+			struct { uf::stl::string lighting, shadows; } pvr; // the PVR's modes, over its settings ("": its settings')
+		};
+		// the path tracer's (a scene's `rt`, over the config's `engine.scenes.rt`)
+		struct UF_API RtSettings {
+			float maxDistance = 256.0;
+			float lightClearance = 0.75;
+			float tail = 0.0;
+			float extrapolate = 1.0;
+			float field = 0.0;
+			float lagFrom = 14.0;
+			float lagOver = 28.0;
+			float lagKeeps = 3.0;
+			float lightShare = 0.1;
+			float tailGrid = 1.0;
+			uint32_t calibrate = 4;
+			uint32_t split = 1;
+			uint32_t sparse = 2;
+			uint32_t checker = 1;
+			float fireflies = 16.0;
+			float skyLight = 0.0;
+			uint32_t samples = 1; // paths a pixel a frame
+			uint32_t paths = 1; // places a path meets
+			uint32_t temporal = 0;
+			bool bakedGI = true;
+			bool accumulate = false;
+			uint32_t accumulateLimit = 0;
+			bool rebuild = false; // (once: its acceleration structure made again)
 		};
 		// what an eye sees, in the engine's clip space
 		struct UF_API Eye {
@@ -185,6 +214,9 @@ namespace uf {
 			pod::Vector4f parameters = {};
 			uint32_t frame = 0; // frames accumulated since the view last changed (all ones: every pass, as a GI warm-up wants)
 			float skyScale = 0.0f; // a map's 3D skybox's scale (its camera's: what the depth of field makes of its depths), 0: none
+			struct { float threshold = 1.0f, smoothness = 1.0f; uint32_t size = 1; } bloom;
+			struct { float distance = 7.5f, range = 40.0f, maxCoc = 0.6f, speed = 4.0f; bool autofocus = true; } dof;
+			RtSettings rt;
 		};
 		// what the GI makes of a frame for a view's passes (uf::gi, each frame before setCamera): what moves as shapes, and whether the field and what moves are still
 		struct UF_API ViewGI {

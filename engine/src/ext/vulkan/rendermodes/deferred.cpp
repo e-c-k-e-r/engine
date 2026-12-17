@@ -1,5 +1,6 @@
 #if UF_USE_VULKAN
 
+#include <uf/engine/property/property.h>
 #include <thread>
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/async.h>
@@ -1196,8 +1197,9 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 		break;
 	}
 	uf::stl::vector<VkClearValue> clearValues;
+	const auto clears = uf::property::get( scene, "system.renderer.clear values" ); // (the scene's, in order: what it does not say, black)
 	for ( auto& attachment : renderTarget.attachments ) {
-		pod::Vector4f clearColor = uf::vector::decode( sceneMetadataJson["system"]["renderer"]["clear values"][(int) clearValues.size()], pod::Vector4f{0, 0, 0, 0} );
+		pod::Vector4f clearColor = clears.is_array() && clearValues.size() < clears.size() ? uf::vector::decode( clears[clearValues.size()], pod::Vector4f{0, 0, 0, 0} ) : pod::Vector4f{0, 0, 0, 0};
 		auto& clearValue = clearValues.emplace_back();
 		if ( attachment.descriptor.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT ) {
 			clearValue.color.float32[0] = clearColor[0];

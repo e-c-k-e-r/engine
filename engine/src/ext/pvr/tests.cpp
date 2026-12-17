@@ -579,15 +579,12 @@ TEST(PVRBackend_StripsDrawWhatListsDraw, {
 TEST(PVRBackend_AScenesOwnModesAreItsViews, {
 	using L = ext::pvr::settings::Lighting;
 	using S = ext::pvr::settings::Shadows;
-	ext::json::Value own;
-	own["pvr"]["lighting"] = "flat";
-	own["pvr"]["shadows"] = "blob";
-	ext::json::Value none;
-	ext::json::Value wrong;
-	wrong["pvr"]["shadows"] = "fuzzy";
-	const auto a = ext::pvr::createView( uf::renderer::ViewDesc{ .metadata = &own } );
-	const auto b = ext::pvr::createView( uf::renderer::ViewDesc{ .metadata = &none } );
-	const auto c = ext::pvr::createView( uf::renderer::ViewDesc{ .metadata = &wrong } );
+	uf::renderer::ViewDesc own, none, wrong;
+	own.pvr = { "flat", "blob" };
+	wrong.pvr.shadows = "fuzzy";
+	const auto a = ext::pvr::createView( own );
+	const auto b = ext::pvr::createView( none );
+	const auto c = ext::pvr::createView( wrong );
 	const auto* va = ext::pvr::state().views.get( a );
 	const auto* vb = ext::pvr::state().views.get( b );
 	const auto* vc = ext::pvr::state().views.get( c );
@@ -660,10 +657,9 @@ namespace {
 		uf::renderer::DrawState state;
 		state.cull = uf::renderer::Cull::NONE;
 		for ( const auto& mesh : meshes ) ext::pvr::addDrawable( scene, ext::pvr::registerMesh( mesh ), state, NULL );
-		ext::json::Value metadata;
-		metadata["pvr"]["shadows"] = shadows;
-		metadata["pvr"]["lighting"] = "directional";
-		const auto viewId = ext::pvr::createView( uf::renderer::ViewDesc{ .metadata = &metadata } );
+		uf::renderer::ViewDesc desc;
+		desc.pvr = { "directional", shadows };
+		const auto viewId = ext::pvr::createView( desc );
 		uf::renderer::Camera camera;
 		camera.eyes[0].view = lookAt( eye, at );
 		camera.eyes[0].projection = uf::matrix::perspective( 1.5707963f, 1.0f, 0.1f, 0.0f );

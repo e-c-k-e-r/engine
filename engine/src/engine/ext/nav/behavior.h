@@ -6,9 +6,12 @@
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/nav/nav.h>
 #include <uf/utils/math/vector.h>
+#include <uf/engine/property/property.h>
 
 namespace ext {
 	namespace NavBehavior {
+		// what a change of a property makes again (uf::property)
+		enum Changes : uint32_t { MESH = 1 }; // its mesh, read again
 		UF_BEHAVIOR_DEFINE_TYPE();
 		EXT_BEHAVIOR_DEFINE_TRAITS();
 		EXT_BEHAVIOR_DEFINE_FUNCTIONS();
@@ -34,10 +37,14 @@ namespace ext {
 				float top = 0.0f, bottom = 0.0f;
 				double started = 0.0;
 			} build;
+			uf::stl::string source = ""; // what its mesh is read from: its file, else what its graph says (its packed mesh, else its file)
 			uf::stl::string loaded = "";
 			uf::stl::string error = "";
 			size_t host = 0;
 			uf::nav::Path shown;
+			bool deserialized = false; // (its first load tells nothing of a change)
+
+			static const uf::property::Table& properties();
 		);
 
 		// Where the mesh of the scene is, if it has one (the first that was made)

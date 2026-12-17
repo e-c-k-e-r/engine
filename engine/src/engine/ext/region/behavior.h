@@ -6,9 +6,12 @@
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/math/vector.h>
 #include <uf/engine/region/region.h>
+#include <uf/engine/property/property.h>
 
 namespace ext {
 	namespace RegionBehavior {
+		// what a change of a property makes again (uf::property)
+		enum Changes : uint32_t { GRID = 1 }; // its chunks, on another grid
 		UF_BEHAVIOR_DEFINE_TYPE();
 		EXT_BEHAVIOR_DEFINE_TRAITS();
 		EXT_BEHAVIOR_DEFINE_FUNCTIONS();
@@ -33,6 +36,9 @@ namespace ext {
 			uf::region::Map map; // the cells that have been reached
 			uf::region::Streamer streamer;
 			uf::stl::unordered_map<uf::region::Id, size_t> chunks;
+			bool loaded = false; // (its first load tells nothing of a change)
+
+			static const uf::property::Table& properties();
 		);
 	}
 }

@@ -1,3 +1,4 @@
+#include <uf/engine/property/entity.h>
 #include <uf/engine/scene/view.h>
 #include "behavior.h"
 #include <optional>
@@ -140,8 +141,9 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 		metadata.shader.mode = json["mode"].as<uint32_t>();
 		metadata.shader.scalar = json["scalar"].as<uint32_t>();
 		metadata.shader.parameters = uf::vector::decode( json["parameters"], metadata.shader.parameters );
-		ext::json::forEach( metadataJson["system"]["renderer"]["shader"]["parameters"], [&]( uint32_t i, const ext::json::Value& value ){
-			if ( value.as<uf::stl::string>() == "time" ) metadata.shader.time = i;
+		// (the one that says "time" is the time's)
+		if ( ext::json::isArray( json["parameters"] ) ) ext::json::forEach( json["parameters"], [&]( uint32_t i, const ext::json::Value& value ){
+			if ( value.is<uf::stl::string>() && value.as<uf::stl::string>() == "time" ) metadata.shader.time = i;
 		});
 		if ( 0 <= metadata.shader.time && metadata.shader.time < 4 ) {
 			metadata.shader.parameters[metadata.shader.time] = uf::physics::time::current;
@@ -184,7 +186,11 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 	this->addHook( "engine:Init3D.%UID%", [&](){
 		// the renderer's view of the scene (its render mode, an upscaler's scale, VR's eyes and the scene's post passes are the backend's)
 		auto& view = this->getComponent<pod::SceneView>();
-		if ( !view.id ) view.id = uf::renderer::createView( uf::renderer::ViewDesc{ .scale = 1.0f, .eyes = 1, .metadata = &metadataJson } );
+		if ( !view.id ) {
+			uf::renderer::ViewDesc desc;
+			desc.noise = metadata.noise; desc.post = metadata.post; desc.pvr = metadata.pvr;
+			view.id = uf::renderer::createView( desc );
+		}
 		uf::renderer::states::rebuild = true;
 	});
 
@@ -398,7 +404,7 @@ namespace {
 				.intensity = metadata.power,
 				.distance = uf::vector::magnitude( uf::vector::subtract( flatten.position, controllerTransform.position ) ),
 				.bias = metadata.bias,
-				.type = metadata.type,
+				.type = metadata.dynamic ? -metadata.type : metadata.type, // (one that moves: negative)
 				.shadows = metadata.shadows && metadata.map.enabled && metadata.power > 0,
 				.global = metadata.global,
 				.map = metadata.map.enabled,
@@ -704,6 +710,10 @@ namespace {
 		settings.scalar = metadata.shader.scalar;
 		settings.parameters = metadata.shader.parameters;
 		settings.frame = metadata.shader.frameAccumulate;
+		settings.bloom = { metadata.bloom.threshold, metadata.bloom.smoothness, metadata.bloom.size };
+		settings.dof = { metadata.dof.distance, metadata.dof.range, metadata.dof.maxCoc, metadata.dof.speed, metadata.dof.autofocus };
+		settings.rt = metadata.rt;
+		metadata.rt.rebuild = false; // (once: the view keeps it until it is done)
 	#if !UF_ENV_DREAMCAST
 		// (all ones for a while after the grid of the static world is made, see uf::gi::warmFrames)
 		if ( uf::gi::warmFrames > 0 ) { --uf::gi::warmFrames; settings.frame = 0xFFFFFFFFu; }
@@ -778,151 +788,153 @@ void ext::ExtSceneBehavior::destroy( uf::Object& self ) {
 		view.id = 0; view.sky = 0;
 	}
 }
+#undef this
+
+const uf::property::Table& ext::ExtSceneBehavior::Metadata::properties() {
+	using Self = ext::ExtSceneBehavior::Metadata;
+	static const auto table = uf::property::table<Self>( "scene", {
+		UF_PROPERTY( light.enabled, "light.enabled", "its lights light it" ),
+		UF_PROPERTY( light.max, "light.max", "lights at most (a tile of the frame lists 256)" ).range( 0, 256 ),
+		UF_PROPERTY( light.ambient, "light.ambient", "the light that is everywhere" ),
+		UF_PROPERTY( light.exposure, "light.exposure", "how bright the frame is made" ).min( 0 ),
+		UF_PROPERTY( light.gamma, "light.gamma", "its gamma" ).min( 0 ),
+		UF_PROPERTY( light.useLightmaps, "light.lightmaps", "its graphs' lightmaps are drawn" ),
+		UF_PROPERTY( bloom.threshold, "light.bloom.threshold", "what is brighter blooms" ),
+		UF_PROPERTY( bloom.smoothness, "light.bloom.smoothness", "how its bloom falls off" ).min( 0 ),
+		UF_PROPERTY( bloom.size, "light.bloom.size", "how wide its bloom is, texels" ).range( 1, 32 ),
+		UF_PROPERTY( dof.distance, "light.dof.distance", "where it is in focus, metres" ).min( 0 ),
+		UF_PROPERTY( dof.range, "light.dof.range", "how far the focus reaches, metres" ).min( 0 ),
+		UF_PROPERTY( dof.maxCoc, "light.dof.maxCoc", "the most a thing out of focus is blurred" ).min( 0 ),
+		UF_PROPERTY( dof.autofocus, "light.dof.autofocus", "it focuses on what is looked at" ),
+		UF_PROPERTY( dof.speed, "light.dof.speed", "how fast its focus follows" ).min( 0 ),
+		UF_PROPERTY( shadow.enabled, "light.shadows.enabled", "its lights cast shadows" ),
+		UF_PROPERTY( shadow.samples, "light.shadows.samples", "a shadow's taps" ).min( 0 ),
+		UF_PROPERTY( shadow.max, "light.shadows.max", "shadow maps at most" ).min( 0 ),
+		UF_PROPERTY( shadow.update, "light.shadows.update", "shadow maps drawn a frame, of the ones that changed" ),
+		UF_PROPERTY( shadow.refresh, "light.shadows.refresh", "frames after which a map is drawn again anyway (0: never)" ),
+		UF_PROPERTY( shadow.cache, "light.shadows.cache", "a map nothing changed in is not drawn again" ),
+		UF_PROPERTY( shadow.typeMap, "light.shadows.map type", "how its shadow maps are made" ),
+		UF_PROPERTY( fog.color, "light.fog.color", "its volume fog's colour" ),
+		UF_PROPERTY( fog.stepScale, "light.fog.step scale", "its volume fog's step" ),
+		UF_PROPERTY( fog.absorbtion, "light.fog.absorbtion", "how much its volume fog takes in" ),
+		UF_PROPERTY( fog.range, "light.fog.range", "where its volume fog is, near and far" ),
+		UF_PROPERTY( fog.density.offset, "light.fog.density.offset", "its volume fog's noise, moved by the time" ),
+		UF_PROPERTY( fog.density.timescale, "light.fog.density.timescale", "how fast its noise moves" ),
+		UF_PROPERTY( fog.density.threshold, "light.fog.density.threshold", "the noise under which there is none" ),
+		UF_PROPERTY( fog.density.multiplier, "light.fog.density.multiplier", "how thick its volume fog is" ),
+		UF_PROPERTY( fog.density.scale, "light.fog.density.scale", "the size of its noise" ),
+		UF_PROPERTY( fog.distance.x, "light.fog.distance.from", "its fog by distance: from, metres" ),
+		UF_PROPERTY( fog.distance.y, "light.fog.distance.to", "its fog by distance: to, metres" ),
+		UF_PROPERTY( fog.distance.z, "light.fog.distance.most", "its fog by distance: the most of it (0: none, its graph's)" ).range( 0, 1 ),
+		UF_PROPERTY( fog.distanceColor, "light.fog.distance.color", "its fog by distance's colour" ),
+		UF_PROPERTY( sky.box.filename, "sky.box.filename", "its sky box's faces (%d: front, back, up, down, right, left)" ).effects( SKY ),
+		UF_PROPERTY( shader.mode, "system.renderer.shader.mode", "a shading mode to look at" ),
+		UF_PROPERTY( shader.scalar, "system.renderer.shader.scalar", "the shading mode's scalar" ),
+		UF_PROPERTY( shader.parameters, "system.renderer.shader.parameters", "the shading mode's parameters" ),
+		UF_PROPERTY( shader.time, "system.renderer.shader.time", "which of its parameters is the time (-1: none)" ).range( -1, 3 ),
+		UF_PROPERTY( shader.frameAccumulateLimit, "system.renderer.shader.frame accumulate limit", "frames accumulated at most (0: no limit)" ),
+		UF_PROPERTY( shader.init3D, "system.renderer.shader.init 3D", "its 3D view is made" ),
+		UF_PROPERTY( framebuffer.scale, "system.renderer.scale", "what its view is drawn at, of the window" ).range( 0.1, 4 ).effects( SCALE ),
+		UF_PROPERTY( clearValues, "system.renderer.clear values", "what its render targets' attachments are cleared to" ),
+		UF_PROPERTY( rt.maxDistance, "rt.maxDistance", "how far a ray goes" ),
+		UF_PROPERTY( rt.lightClearance, "rt.lightClearance", "how far from a light a ray starts" ),
+		UF_PROPERTY( rt.tail, "rt.tail", "the path tracer's tail" ),
+		UF_PROPERTY( rt.extrapolate, "rt.extrapolate", "the path tracer's extrapolation" ),
+		UF_PROPERTY( rt.field, "rt.field", "the path tracer's field" ),
+		UF_PROPERTY( rt.lagFrom, "rt.lagFrom", "the history's lag from" ),
+		UF_PROPERTY( rt.lagOver, "rt.lagOver", "the history's lag over" ),
+		UF_PROPERTY( rt.lagKeeps, "rt.lagKeeps", "the history's lag kept" ),
+		UF_PROPERTY( rt.lightShare, "rt.lightShare", "the lights' share of the samples" ),
+		UF_PROPERTY( rt.tailGrid, "rt.tailGrid", "the tail's grid" ),
+		UF_PROPERTY( rt.calibrate, "rt.calibrate", "frames to calibrate" ),
+		UF_PROPERTY( rt.split, "rt.split", "the path tracer's split" ),
+		UF_PROPERTY( rt.sparse, "rt.sparse", "the path tracer's sparseness" ),
+		UF_PROPERTY( rt.checker, "rt.checker", "the path tracer's checkerboard" ),
+		UF_PROPERTY( rt.fireflies, "rt.fireflies", "what is brighter is a firefly" ),
+		UF_PROPERTY( rt.skyLight, "rt.skyLight", "how much the sky lights" ),
+		UF_PROPERTY( rt.samples, "rt.samples", "paths a pixel a frame" ),
+		UF_PROPERTY( rt.paths, "rt.paths", "places a path meets" ),
+		UF_PROPERTY( rt.temporal, "rt.temporal", "the path tracer's temporal filter" ),
+		UF_PROPERTY( rt.bakedGI, "rt.bakedGI", "the baked GI lights the paths" ),
+		UF_PROPERTY( rt.accumulate, "rt.accumulate", "frames are accumulated (a reference)" ),
+		UF_PROPERTY( rt.accumulateLimit, "rt.accumulateLimit", "frames accumulated at most" ),
+		UF_PROPERTY( rt.rebuild, "rt.rebuild", "its acceleration structure is made again (once)" ),
+		UF_PROPERTY( noise.seed, "noise.seed", "its fog's noise's seed (-1: the process's)" ).effects( VIEW ),
+		UF_PROPERTY( noise.amplitude, "noise.amplitude", "its fog's noise's amplitude" ).effects( VIEW ),
+		UF_PROPERTY( noise.size, "noise.size", "its fog's noise's size" ).effects( VIEW ),
+		UF_PROPERTY( noise.coefficients, "noise.coefficients", "its fog's noise's coefficients" ).effects( VIEW ),
+		UF_PROPERTY( post, "post", "its post passes (Vulkan)" ).effects( VIEW ),
+		UF_PROPERTY( pvr.lighting, "pvr.lighting", "the PVR's lighting, over its settings" ).effects( VIEW ),
+		UF_PROPERTY( pvr.shadows, "pvr.shadows", "the PVR's shadows, over its settings" ).effects( VIEW ),
+	} );
+	return table;
+}
+namespace {
+	// what a change of one makes again: its view's scale, its sky box (what its view is made with is taken when it is made again)
+	void changed( uf::Entity& self, const uf::property::Property& property ) {
+		auto& metadata = self.getComponent<ext::ExtSceneBehavior::Metadata>();
+		if ( ( property.changes & ext::ExtSceneBehavior::SCALE ) && self.hasComponent<pod::SceneView>() && self.getComponent<pod::SceneView>().id ) uf::renderer::setScale( self.getComponent<pod::SceneView>().id, metadata.framebuffer.scale );
+		if ( property.changes & ext::ExtSceneBehavior::SKY ) ::skyBox( self, metadata );
+	}
+	// an older file's, as the table reads it: the parameter that says "time" is the time's, a fog by distance that does not say its most is all of it
+	ext::json::Value upgraded( const ext::json::Value& json ) {
+		ext::json::Value out = json;
+		if ( !out.is_object() ) return out;
+		if ( out.contains( "system" ) && out["system"].contains( "renderer" ) && out["system"]["renderer"].contains( "shader" ) && out["system"]["renderer"]["shader"].contains( "parameters" ) ) {
+			auto& shader = out["system"]["renderer"]["shader"];
+			auto& parameters = shader["parameters"];
+			if ( parameters.is_array() ) for ( size_t i = 0; i < parameters.size() && i < 4; ++i ) if ( parameters[i].is_string() ) {
+				if ( parameters[i].as<uf::stl::string>( "" ) == "time" ) shader["time"] = (int) i;
+				parameters[i] = 0.0f;
+			}
+		}
+		if ( out.contains( "light" ) && out["light"].is_object() && out["light"].contains( "fog" ) && out["light"]["fog"].is_object() && out["light"]["fog"].contains( "distance" ) ) {
+			auto& distance = out["light"]["fog"]["distance"];
+			if ( distance.is_object() && !distance.contains( "most" ) ) distance["most"] = 1.0f;
+		}
+		return out;
+	}
+	static uf::StaticInitialization sceneProperties( []{ uf::property::bind<ext::ExtSceneBehavior::Metadata>( ::changed ); } );
+}
+// written out as its table says (all of it), read in over the config's (engine.scenes.lights and .rt: what it does not say); after its first load, what changed makes again what it is made into
 void ext::ExtSceneBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	serializer["light"]["enabled"] = /*this->*/light.enabled;
-	serializer["light"]["ambient"] = uf::vector::encode( /*this->*/light.ambient );
-	serializer["light"]["exposure"] = /*this->*/light.exposure;
-	serializer["light"]["gamma"] = /*this->*/light.gamma;
-	serializer["light"]["lightmaps"] = /*this->*/light.useLightmaps;
-
-	serializer["light"]["fog"]["color"] = uf::vector::encode( /*this->*/fog.color );
-	serializer["light"]["fog"]["step scale"] = /*this->*/fog.stepScale;
-	serializer["light"]["fog"]["absorbtion"] = /*this->*/fog.absorbtion;
-	serializer["light"]["fog"]["range"] = uf::vector::encode( /*this->*/fog.range );
-	serializer["light"]["fog"]["density"]["offset"] = uf::vector::encode( /*this->*/fog.density.offset );
-	serializer["light"]["fog"]["density"]["timescale"] = /*this->*/fog.density.timescale;
-	serializer["light"]["fog"]["density"]["threshold"] = /*this->*/fog.density.threshold;
-	serializer["light"]["fog"]["density"]["multiplier"] = /*this->*/fog.density.multiplier;
-	serializer["light"]["fog"]["density"]["scale"] = /*this->*/fog.density.scale;
-	serializer["sky"]["box"]["filename"] = /*this->*/sky.box.filename;
-
-	serializer["system"]["renderer"]["shader"]["mode"] = /*this->*/shader.mode;
-	serializer["system"]["renderer"]["shader"]["scalar"] = /*this->*/shader.scalar;
-	serializer["system"]["renderer"]["shader"]["parameters"] = uf::vector::encode( /*this->*/shader.parameters );
-	serializer["system"]["renderer"]["shader"]["init 3D"] = /*this->*/shader.init3D;
+	uf::property::save( properties(), this, serializer, true );
 }
 void ext::ExtSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	// merge light settings with global settings
-	{
-		const auto& globalSettings = uf::config["engine"]["scenes"]["lights"];
-		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
-			if ( !ext::json::isNull( serializer["light"][key] ) ) return;
-			serializer["light"][key] = value;
-		} );
+	ext::json::Value defaults;
+	defaults["light"] = uf::config["engine"]["scenes"]["lights"];
+	defaults["rt"] = uf::config["engine"]["scenes"]["rt"];
+	const auto json = ::upgraded( serializer );
+	if ( !loaded ) { uf::property::load( properties(), this, defaults ); uf::property::load( properties(), this, json ); }
+	else {
+		const auto told = [&]( const uf::property::Property& property ){ ::changed( self, property ); };
+		uf::property::load( properties(), this, defaults, told );
+		uf::property::load( properties(), this, json, told );
 	}
-	// merge bloom settings with global settings
-	{
-		const auto& globalSettings = uf::config["engine"]["scenes"]["lights"]["bloom"];
-		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
-			if ( !ext::json::isNull( serializer["light"]["bloom"][key] ) ) return;
-			serializer["light"]["bloom"][key] = value;
-		} );
-	}
-	// merge dof settings with global settings
-	{
-		const auto& globalSettings = uf::config["engine"]["scenes"]["lights"]["dof"];
-		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
-			if ( !ext::json::isNull( serializer["light"]["dof"][key] ) ) return;
-			serializer["light"]["dof"][key] = value;
-		} );
-	}
-	// merge shadows settings with global settings
-	{
-		const auto& globalSettings = uf::config["engine"]["scenes"]["lights"]["shadows"];
-		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
-			if ( !ext::json::isNull( serializer["light"]["shadows"][key] ) ) return;
-			serializer["light"]["shadows"][key] = value;
-		} );
-	}
-	// merge fog settings with global settings
-	{
-		const auto& globalSettings = uf::config["engine"]["scenes"]["lights"]["fog"];
-		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
-			if ( !ext::json::isNull( serializer["light"]["fog"][key] ) ) return;
-			serializer["light"]["fog"][key] = value;
-		} );
-	}
+	loaded = true;
+	light.max = std::min<uint32_t>( light.max, 256u ); // (what the deferred shading lists for a tile of the frame: TILE_LIGHTS_MAX of common/lighttiles.slangh; the lights after it would not be lit)
 
-	/*this->*/max.textures2D   = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as(/*this->*/max.textures2D);
-	/*this->*/max.texturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as(/*this->*/max.texturesCube);
-	/*this->*/max.textures3D   = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as(/*this->*/max.textures3D);
+	max.textures2D   = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as(max.textures2D);
+	max.texturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as(max.texturesCube);
+	max.textures3D   = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as(max.textures3D);
 
-	/*this->*/shadow.enabled = serializer["light"]["shadows"]["enabled"].as(/*this->*/shadow.enabled);
-	/*this->*/shadow.samples = serializer["light"]["shadows"]["samples"].as(/*this->*/shadow.samples);
-	/*this->*/shadow.max = serializer["light"]["shadows"]["max"].as(/*this->*/shadow.max);
-	/*this->*/shadow.update = serializer["light"]["shadows"]["update"].as(/*this->*/shadow.update);
-	/*this->*/shadow.refresh = serializer["light"]["shadows"]["refresh"].as(/*this->*/shadow.refresh);
-	/*this->*/shadow.cache = serializer["light"]["shadows"]["cache"].as(/*this->*/shadow.cache);
-	/*this->*/shadow.typeMap = serializer["light"]["shadows"]["map type"].as(/*this->*/shadow.typeMap);
-
-	/*this->*/light.enabled = serializer["light"]["enabled"].as(/*this->*/light.enabled) && serializer["light"]["enabled"].as(/*this->*/light.enabled);
-	/*this->*/light.max = serializer["light"]["max"].as(/*this->*/light.max);
-	/*this->*/light.max = std::min<uint32_t>( /*this->*/light.max, 256u ); // (what the deferred shading lists for a tile of the frame: TILE_LIGHTS_MAX of common/lighttiles.slangh; the lights after it would not be lit)
-	/*this->*/light.ambient = uf::vector::decode( serializer["light"]["ambient"], /*this->*/light.ambient);
-
-//	if ( uf::renderer::settings::pipelines::fsr ) serializer["light"]["exposure"] = 1;
-	/*this->*/light.exposure = serializer["light"]["exposure"].as(/*this->*/light.exposure);
-	/*this->*/light.gamma = serializer["light"]["gamma"].as(/*this->*/light.gamma);
-	/*this->*/light.useLightmaps = serializer["light"]["lightmaps"].as(/*this->*/light.useLightmaps);
-
-	/*this->*/bloom.threshold = serializer["light"]["bloom"]["threshold"].as(/*this->*/bloom.threshold);
-	/*this->*/bloom.size = serializer["light"]["bloom"]["size"].as(/*this->*/bloom.size);
-	/*this->*/bloom.smoothness = serializer["light"]["bloom"]["smoothness"].as(/*this->*/bloom.smoothness);
-
-	/*this->*/dof.distance = serializer["light"]["dof"]["distance"].as(/*this->*/dof.distance);
-	/*this->*/dof.range = serializer["light"]["dof"]["range"].as(/*this->*/dof.range);
-	/*this->*/dof.maxCoc = serializer["light"]["dof"]["maxCoc"].as(/*this->*/dof.maxCoc);
-	/*this->*/dof.autofocus = serializer["light"]["dof"]["autofocus"].as(/*this->*/dof.autofocus);
-	/*this->*/dof.speed = serializer["light"]["dof"]["speed"].as(/*this->*/dof.speed);
-
-	/*this->*/fog.color = uf::vector::decode( serializer["light"]["fog"]["color"], /*this->*/fog.color );
-	/*this->*/fog.stepScale = serializer["light"]["fog"]["step scale"].as( /*this->*/fog.stepScale );
-	/*this->*/fog.absorbtion = serializer["light"]["fog"]["absorbtion"].as( /*this->*/fog.absorbtion );
-	/*this->*/fog.range = uf::vector::decode( serializer["light"]["fog"]["range"], /*this->*/fog.range );
-	/*this->*/fog.density.offset = uf::vector::decode( serializer["light"]["fog"]["density"]["offset"], /*this->*/fog.density.offset );
-	/*this->*/fog.density.timescale = serializer["light"]["fog"]["density"]["timescale"].as(/*this->*/fog.density.timescale);
-	/*this->*/fog.density.threshold = serializer["light"]["fog"]["density"]["threshold"].as(/*this->*/fog.density.threshold);
-	/*this->*/fog.density.multiplier = serializer["light"]["fog"]["density"]["multiplier"].as(/*this->*/fog.density.multiplier);
-	/*this->*/fog.density.scale = serializer["light"]["fog"]["density"]["scale"].as(/*this->*/fog.density.scale);
-	if ( ext::json::isObject( serializer["light"]["fog"]["distance"] ) ) {
-		const auto& distance = serializer["light"]["fog"]["distance"];
-		/*this->*/fog.distance = { distance["from"].as( 0.0f ), distance["to"].as( 0.0f ), distance["most"].as( 1.0f ) };
-		/*this->*/fog.distanceColor = uf::vector::decode( distance["color"], /*this->*/fog.distanceColor );
-	}
-	
-	/*this->*/sky.box.filename = serializer["sky"]["box"]["filename"].as(/*this->*/sky.box.filename);
-
-	/*this->*/shader.mode = serializer["system"]["renderer"]["shader"]["mode"].as(/*this->*/shader.mode);
-	/*this->*/shader.scalar = serializer["system"]["renderer"]["shader"]["scalar"].as(/*this->*/shader.scalar);
-	/*this->*/shader.parameters = uf::vector::decode( serializer["system"]["renderer"]["shader"]["parameters"], /*this->*/shader.parameters );
-	/*this->*/shader.frameAccumulateLimit = serializer["system"]["renderer"]["shader"]["frame accumulate limit"].as(/*this->*/shader.frameAccumulateLimit);
-	/*this->*/shader.init3D = serializer["system"]["renderer"]["shader"]["init 3D"].as(/*this->*/shader.init3D);
-	
+	// its volumes are the audio's (a volume the user set is theirs: a scene's does not change it)
+	const auto& volumes = json.contains( "volumes" ) ? json["volumes"] : ext::json::Value();
 #if UF_AUDIO_MAPPED_VOLUMES
-	// (a volume the user set is theirs: a scene's does not change it)
-	ext::json::forEach( serializer["volumes"], []( const uf::stl::string& key, ext::json::Value& value ){
+	if ( volumes.is_object() ) ext::json::forEach( volumes, []( const uf::stl::string& key, const ext::json::Value& value ){
 		if ( uf::settings::changed( "engine.audio.volumes." + key ) ) return;
 		float volume; volume = value.as(volume);
 		uf::audio::volumes[key] = volume;
 	});
 #else
-	if ( ext::json::isObject( serializer["volumes"] ) ) {
-		if ( !uf::settings::changed( "engine.audio.volumes.bgm" ) ) uf::audio::volumes::bgm = serializer["volumes"]["bgm"].as(uf::audio::volumes::bgm);
-		if ( !uf::settings::changed( "engine.audio.volumes.sfx" ) ) uf::audio::volumes::sfx = serializer["volumes"]["sfx"].as(uf::audio::volumes::sfx);
-		if ( !uf::settings::changed( "engine.audio.volumes.voice" ) ) uf::audio::volumes::voice = serializer["volumes"]["voice"].as(uf::audio::volumes::voice);
+	if ( volumes.is_object() ) {
+		if ( !uf::settings::changed( "engine.audio.volumes.bgm" ) && volumes.contains( "bgm" ) ) uf::audio::volumes::bgm = volumes["bgm"].as(uf::audio::volumes::bgm);
+		if ( !uf::settings::changed( "engine.audio.volumes.sfx" ) && volumes.contains( "sfx" ) ) uf::audio::volumes::sfx = volumes["sfx"].as(uf::audio::volumes::sfx);
+		if ( !uf::settings::changed( "engine.audio.volumes.voice" ) && volumes.contains( "voice" ) ) uf::audio::volumes::voice = volumes["voice"].as(uf::audio::volumes::voice);
 	}
 #endif
 
-	ext::json::forEach( serializer["system"]["renderer"]["shader"]["parameters"], [&]( uint32_t i, const ext::json::Value& value ){
-		if ( value.as<uf::stl::string>() == "time" ) /*this->*/shader.time = i;
-	});
-
-	if ( 0 <= /*this->*/shader.time && /*this->*/shader.time < 4 ) {
-		/*this->*/shader.parameters[/*this->*/shader.time] = uf::physics::time::current;
-	}
+	if ( 0 <= shader.time && shader.time < 4 ) shader.parameters[shader.time] = uf::physics::time::current;
 	// what the view is drawn at (an upscaler's preset over it is the backend's)
-	/*this->*/framebuffer.scale = serializer["system"]["renderer"]["scale"].as(/*this->*/framebuffer.scale);
-	if ( self.hasComponent<pod::SceneView>() && self.getComponent<pod::SceneView>().id ) uf::renderer::setScale( self.getComponent<pod::SceneView>().id, /*this->*/framebuffer.scale );
+	if ( self.hasComponent<pod::SceneView>() && self.getComponent<pod::SceneView>().id ) uf::renderer::setScale( self.getComponent<pod::SceneView>().id, framebuffer.scale );
 }
-
-#undef this

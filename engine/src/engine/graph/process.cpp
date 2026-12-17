@@ -1,3 +1,4 @@
+#include <uf/engine/property/property.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/gi/static.h>
@@ -156,38 +157,21 @@ void uf::graph::process( pod::Graph& graph ) {
 	std::lock_guard<std::mutex> lock(*storage.mutex);
 	uf::graph::initialize( storage );
 
-	// merge light settings with global settings
-	{
-		const auto& globalSettings = graphMetadataJson["light"];
-		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
-			if ( !ext::json::isNull( sceneMetadataJson["light"][key] ) ) return;
-			sceneMetadataJson["light"][key] = value;
-		} );
+	// a map's light settings (its graph's `light`) are the scene's, under what the scene's own file says of them
+	if ( graphMetadataJson.contains( "light" ) && graphMetadataJson["light"].is_object() ) {
+		ext::json::Value said; said["light"] = graphMetadataJson["light"];
+		std::function<void(ext::json::Value&, const ext::json::Value&)> without = [&]( ext::json::Value& from, const ext::json::Value& own ) {
+			if ( !from.is_object() || !own.is_object() ) return;
+			for ( const auto& key : ext::json::keys( from ) ) {
+				if ( !own.contains( key ) || own[key].is_null() ) continue;
+				if ( from[key].is_object() && own[key].is_object() ) without( from[key], own[key] );
+				else ( (ext::json::base_value&) from ).erase( key );
+			}
+		};
+		if ( sceneMetadataJson.contains( "light" ) ) without( said["light"], sceneMetadataJson["light"] );
+		if ( const auto bound = uf::property::find( scene, "light.exposure" ); bound.binding ) uf::property::load( *bound.binding->table, bound.object, said );
 	}
-	// merge bloom settings with global settings
-	{
-		const auto& globalSettings = graphMetadataJson["light"]["bloom"];
-		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
-			if ( !ext::json::isNull( sceneMetadataJson["light"]["bloom"][key] ) ) return;
-			sceneMetadataJson["light"]["bloom"][key] = value;
-		} );
-	}
-	// merge shadows settings with global settings
-	{
-		const auto& globalSettings = graphMetadataJson["light"]["shadows"];
-		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
-			if ( !ext::json::isNull( sceneMetadataJson["light"]["shadows"][key] ) ) return;
-			sceneMetadataJson["light"]["shadows"][key] = value;
-		} );
-	}
-	// merge fog settings with global settings
-	{
-		const auto& globalSettings = graphMetadataJson["light"]["fog"];
-		ext::json::forEach( globalSettings, [&]( const uf::stl::string& key, const ext::json::Value& value ){
-			if ( !ext::json::isNull( sceneMetadataJson["light"]["fog"][key] ) ) return;
-			sceneMetadataJson["light"]["fog"][key] = value;
-		} );
-	}
+	const bool sceneLightmaps = uf::property::get( scene, "light.lightmaps" ).as<bool>( true ); // (its graphs' lightmaps are drawn)
 
 	// stores temporary metadata for textures (that can be deduced at runtime)
 	uf::stl::unordered_map<uf::stl::string, TextureDescriptor> textureDescriptors;
@@ -201,7 +185,7 @@ void uf::graph::process( pod::Graph& graph ) {
 	#if !UF_ENV_DREAMCAST
 		textureDescriptors["lightmap_atlas"].rgbe = true; // (a backend that does not decode it as it draws converts its copy; the Dreamcast's were made its own when exported)
 	#endif
-		if ( !sceneMetadataJson["light"]["lightmaps"].as<bool>(true) ) {
+		if ( !sceneLightmaps ) {
 			for ( auto& name : graph.primitives ) {
 				auto& primitives = storage.primitives[name];
 				for ( auto& primitive : primitives ) {
@@ -213,7 +197,7 @@ void uf::graph::process( pod::Graph& graph ) {
 	// cringer hack for per-cell lightmaps
 	} else if ( graphMetadataJson["lightmaps"].isObject() ) {
 		graphMetadataJson["baking"]["enabled"] = false;
-		if ( sceneMetadataJson["light"]["lightmaps"].as<bool>(true) ) {
+		if ( sceneLightmaps ) {
 			ext::json::forEach( graphMetadataJson["lightmaps"], [&]( const uf::stl::string& key, const ext::json::Value& value ) {
 				textureDescriptors[key].srgb = false;
 			#if !UF_ENV_DREAMCAST
@@ -247,7 +231,7 @@ void uf::graph::process( pod::Graph& graph ) {
 		if ( graphMetadataJson["lights"]["lightmap"].is<bool>() && !graphMetadataJson["lights"]["lightmap"].as<bool>() ) {
 			graphMetadataJson["baking"]["enabled"] = false;
 		}
-		if ( !sceneMetadataJson["light"]["lightmaps"].as<bool>(true) ) {
+		if ( !sceneLightmaps ) {
 			graphMetadataJson["lights"]["lightmap"] = false;
 			graphMetadataJson["baking"]["enabled"] = false;
 		}

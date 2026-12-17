@@ -164,11 +164,8 @@ void ext::pvr::releaseAll() {
 uf::renderer::ViewId ext::pvr::createView( const uf::renderer::ViewDesc& desc ) {
 	View view;
 	// (the scene's own modes, over the settings')
-	if ( desc.metadata && desc.metadata->contains( "pvr" ) ) {
-		const auto& own = (*desc.metadata)["pvr"];
-		view.ownLighting = own.contains( "lighting" ) && settings::lightingOf( own["lighting"].as<uf::stl::string>( "" ), view.lighting );
-		view.ownShadows = own.contains( "shadows" ) && settings::shadowsOf( own["shadows"].as<uf::stl::string>( "" ), view.shadows );
-	}
+	view.ownLighting = !desc.pvr.lighting.empty() && settings::lightingOf( desc.pvr.lighting, view.lighting );
+	view.ownShadows = !desc.pvr.shadows.empty() && settings::shadowsOf( desc.pvr.shadows, view.shadows );
 	auto& s = state();
 	std::lock_guard<std::mutex> lock( s.mutex );
 	return s.views.add( view );
