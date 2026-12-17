@@ -102,3 +102,23 @@ TEST(Mesh_MinifiedNormalsAreOctahedralToACoupleOfDegrees, {
 		EXPECT_GT( uf::vector::dot( n, m ), std::cos( 2.0f * 3.14159265f / 180.0f ) );
 	}
 })
+
+// a draw command or index given by its address is what is there, not the address's own bytes (the value templates take no pointers)
+TEST(Mesh_AnInsertGivenAnAddressTakesWhatIsThere, {
+	uf::Mesh mesh;
+	mesh.bindIndirect<pod::DrawCommand>();
+	mesh.bind<pod::Vertex_3F, uint32_t>();
+	pod::DrawCommand command = {};
+	command.indices = 6; command.instances = 1; command.vertices = 4;
+	mesh.insertIndirect( &command );
+	const uint32_t index = 3;
+	mesh.insertIndex( &index );
+	mesh.updateDescriptor();
+	EXPECT_EQ( mesh.indirect.count, size_t(1) );
+	EXPECT_EQ( mesh.index.count, size_t(1) );
+	const auto& stored = ( (const pod::DrawCommand*) mesh.indirect.attributes.front().pointer )[0];
+	EXPECT_EQ( stored.indices, 6u );
+	EXPECT_EQ( stored.instances, 1u );
+	EXPECT_EQ( stored.vertices, 4u );
+	EXPECT_EQ( ( (const uint32_t*) mesh.index.attributes.front().pointer )[0], 3u );
+})

@@ -5,6 +5,7 @@
 #include <uf/utils/math/quant.h>
 #include <uf/utils/math/shapes.h>
 #include <uf/utils/mesh/bvh.h>
+#include <type_traits>
 #include <uf/utils/string/hash.h>
 
 #include <functional>
@@ -359,7 +360,7 @@ namespace uf {
 
 		template<typename T> inline bool hasVertex() const { return _hasV( vertex, T::descriptor ); }
 		template<typename T> inline void bindVertex() { return _bindV( vertex, T::descriptor ); }
-		template<typename T> inline void insertVertex( const T& v ) { return _insertV( vertex, (const void*) &v ); }
+		template<typename T> requires ( !std::is_pointer_v<T> ) inline void insertVertex( const T& v ) { return _insertV( vertex, (const void*) &v ); }
 		template<typename T> inline void insertVertices( const uf::stl::vector<T>& vertices ) { return _insertVs( vertex, (const void*) vertices.data(), vertices.size() ); }
 
 		inline void bindIndex( size_t size, uf::renderer::enums::Type::type_t type, size_t count = 1 ) { return _bindI( index, size, type, count ); }
@@ -372,7 +373,7 @@ namespace uf {
 		inline uf::Mesh::Attribute remapIndexAttribute( const uf::Mesh::Attribute& attribute, size_t i = 0 ) const { return _remapAttribute( index, attribute, i ); }
 
 		template<typename U> inline void bindIndex( size_t count = 1 ) { return _bindI( index, sizeof(U), uf::renderer::typeToEnum<U>(), count ); }
-		template<typename U> inline void insertIndex( U I, size_t i = 0 ) { return _insertI( index, (const void*) &I, i ); }
+		template<typename U> requires ( !std::is_pointer_v<U> ) inline void insertIndex( U I, size_t i = 0 ) { return _insertI( index, (const void*) &I, i ); }
 		template<typename U> inline void insertIndices( const uf::stl::vector<U>& indices, size_t i = 0 ) { return _insertIs( index, (const void*) indices.data(), indices.size(), i ); }
 
 		inline bool hasInstance( const uf::stl::vector<uf::renderer::AttributeDescriptor>& descriptors ) const { return _hasV( instance, descriptors ); }
@@ -387,7 +388,7 @@ namespace uf {
 
 		template<typename T> inline bool hasInstance() const { return _hasV( instance, T::descriptor ); }
 		template<typename T> inline void bindInstance() { return _bindV( instance, T::descriptor ); }
-		template<typename T> inline void insertInstance( const T& v ) { return _insertV( instance, (const void*) &v ); }
+		template<typename T> requires ( !std::is_pointer_v<T> ) inline void insertInstance( const T& v ) { return _insertV( instance, (const void*) &v ); }
 		template<typename T> inline void insertInstances( const uf::stl::vector<T>& instances ) { return _insertVs( instance, (const void*) instances.data(), instances.size() ); }
 
 		inline void bindIndirect( size_t size, uf::renderer::enums::Type::type_t type, size_t count = 1 ) { return _bindI( indirect, size, type, count ); }
@@ -399,7 +400,7 @@ namespace uf {
 		inline void updateIndirectDescriptor() { return _updateDescriptor( indirect ); }
 
 		template<typename U> inline void bindIndirect( size_t i = 1 ) { return _bindI( indirect, sizeof(U), uf::renderer::typeToEnum<U>(), i ); }
-		template<typename U> inline void insertIndirect( U v, size_t i = 0 ) { return _insertI( indirect, (const void*) &v, i ); }
+		template<typename U> requires ( !std::is_pointer_v<U> ) inline void insertIndirect( U v, size_t i = 0 ) { return _insertI( indirect, (const void*) &v, i ); }
 		template<typename U> inline void insertIndirects( const uf::stl::vector<U>& indirects, size_t i = 0 ) { return _insertIs( indirect, (const void*) indirects.data(), indirects.size(), i ); }
 
 		template<typename T, typename U = uf::renderer::index_t>
