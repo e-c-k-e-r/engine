@@ -38,6 +38,18 @@ ifneq (,$(findstring simd,$(REQ_DEPS)))
 	FLAGS 			+= -DUF_ENV_DREAMCAST_SIMD
 endif
 
+# lucid (its own project, ../dc-lucid by default): the console driven over its serial cable (a program's console, its files, shots, GDB)
+# while it runs, when lucid's console side is built there and the program is started by its stub. LUCID=0 leaves it out
+LUCID_DIR 			?= ../dc-lucid
+ifneq ($(LUCID),0)
+ifneq (,$(wildcard $(LUCID_DIR)/build_dc/liblucid.a))
+	INCS 			+= -I$(LUCID_DIR)/include
+	LIBS 			+= -L$(LUCID_DIR)/build_dc
+	DEPS 			+= -llucid
+	FLAGS 			+= -DUF_USE_LUCID
+endif
+endif
+
 DEPS 				+= -lkallisti -lc -lm -lgcc -lstdc++
 
 SRCS_DLL 			= $(shell find $(ENGINE_SRC_DIR) -name "*.cpp") $(shell find $(DEP_SRC_DIR) -name "*.cpp")
@@ -93,6 +105,10 @@ dc-stage:
 
 ./bin/dreamcast/$(TARGET_NAME).$(ISO_TYPE): $(TARGET) dc-stage
 	$(KOS_BASE)/utils/gd-rom/bin/gd-rom --elf $(TARGET) --output ./bin/dreamcast/$(TARGET_NAME).$(ISO_TYPE) $(ISO_IGNORE) -g "$(TARGET_NAME)" $(DC_STAGE)/
+
+# a disc of lucid's loader and the stage: booted once, the program then comes over the cable (lucid push)
+lucid-cdi: dc-stage
+	$(KOS_BASE)/utils/gd-rom/bin/gd-rom --elf $(LUCID_DIR)/build_dc/lucid-loader.elf --output ./bin/dreamcast/lucid.cdi $(ISO_IGNORE) -g "lucid" $(DC_STAGE)/
 
 cdi: dc-stage
 	$(KOS_BASE)/utils/gd-rom/bin/gd-rom --elf $(TARGET) --output ./bin/dreamcast/$(TARGET_NAME).cdi $(ISO_IGNORE) -g "$(TARGET_NAME)" $(DC_STAGE)/

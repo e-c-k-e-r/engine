@@ -47,6 +47,7 @@
 #include <uf/ext/freetype/freetype.h>
 #include <uf/ext/discord/discord.h>
 #include <uf/ext/openvr/openvr.h>
+#include <uf/ext/lucid/lucid.h>
 #include <uf/ext/lua/lua.h>
 #include <uf/ext/ultralight/ultralight.h>
 #include <uf/ext/ffx/fsr.h>
@@ -617,6 +618,11 @@ void UF_API uf::initialize() {
 		uf::allocator::override( configMemoryPoolJson["override"].as<bool>() );
 	}
 
+#if UF_USE_LUCID
+	/* lucid's link (a Dreamcast started by its stub): a channel for the commands' lines */ {
+		ext::lucid::initialize( "engine" );
+	}
+#endif
 	/* Setup commands */ {
 		uf::console::initialize();
 	}
@@ -936,6 +942,11 @@ void UF_API uf::tick() {
 #if UF_USE_DISCORD
 	/* Discord */ if ( ::config.engine.ext.discord.enabled ) {
 		ext::discord::tick();
+	}
+#endif
+#if UF_USE_LUCID
+	/* lucid: what the PC asked of the program (its stop is a quit) */ if ( ext::lucid::linked ) {
+		ext::lucid::tick();
 	}
 #endif
 	{ UF_PROFILE_ZONE("editor tick"); uf::editor::tick(); }

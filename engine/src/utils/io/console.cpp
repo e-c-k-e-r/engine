@@ -25,6 +25,7 @@
 #include <uf/utils/renderer/renderer.h>
 #include <uf/utils/image/image.h>
 #include <uf/ext/json/json.h>
+#include <uf/ext/lucid/lucid.h>
 #if UF_USE_LUA
 #include <uf/ext/lua/lua.h>
 #endif
@@ -51,9 +52,10 @@ uf::stl::vector<uf::stl::string> uf::console::history;
 
 namespace {
 	struct QueuedLine {
-		size_t transport;
+		size_t transport; // (0: stdin, then the socket's clients, and lucid's link)
 		uf::stl::string line;
 	};
+	constexpr size_t LUCID_TRANSPORT = SIZE_MAX;
 	struct Session {
 		std::atomic<bool> running = false;
 		bool eof = false;
@@ -271,6 +273,7 @@ namespace {
 		uf::stl::string json = buildEventPush( name, payload );
 		UF_MSG_INFO( "@ {}", json );
 		uf::io::socket::broadcast( FMT_FORMAT( "@ {}\n", json ) );
+		ext::lucid::write( FMT_FORMAT( "@ {}\n", json ) );
 		pushingEvents = false;
 	}
 
@@ -286,6 +289,7 @@ namespace {
 		if ( entry.transport == 0 ) {
 			UF_MSG_INFO("#{} {}", id, ext::json::encode( reply ) );
 		}
+		else if ( entry.transport == LUCID_TRANSPORT ) ext::lucid::write( FMT_FORMAT( "#{} {}\n", id, ext::json::encode( reply ) ) );
 		else uf::io::socket::send( entry.transport - 1, FMT_FORMAT( "#{} {}\n", id, ext::json::encode( reply ) ) );
 	}
 
@@ -1054,13 +1058,17 @@ void uf::console::initialize() {
 	});
 
 
-	// agentic I/O is independent of the render mode: --io-socket works on a headful game too
-	if ( uf::headless || uf::socketRequested ) initializeAgenticCommands();
+	// agentic I/O is independent of the render mode: --io-socket works on a headful game too, lucid's link on a Dreamcast
+	if ( uf::headless || uf::socketRequested || ext::lucid::linked ) initializeAgenticCommands();
 }
 
 void uf::console::pump() {
 	if ( !session ) return;
 	uf::io::socket::poll(); // no-op when no socket was requested; queues socket lines into the session
+	for ( uf::stl::string line; ext::lucid::read( line ); ) {
+		std::lock_guard<std::mutex> lock( session->mutex );
+		session->queue.emplace_back( QueuedLine{ LUCID_TRANSPORT, line } );
+	}
 
 	uf::stl::vector<QueuedLine> lines;
 	bool announceEOF = false;
