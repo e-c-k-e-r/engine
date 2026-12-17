@@ -682,6 +682,18 @@ namespace {
 		ext::pvr::vram::destroy();
 		return image;
 	}
+	// of the pixels of a red box in `a`, how many, and how many are clearly darker in `b`
+	struct Reds { size_t count = 0, darker = 0; };
+	Reds redsOf( const uf::raster::Buffer<uint32_t>& a, const uf::raster::Buffer<uint32_t>& b ) {
+		Reds r;
+		for ( size_t i = 0; i < a.data.size() && i < b.data.size(); ++i ) {
+			const uint32_t x = a.data[i], y = b.data[i];
+			if ( !( ( ( x >> 16 ) & 255 ) > 100 && ( ( x >> 8 ) & 255 ) < 40 ) ) continue;
+			++r.count;
+			if ( ( ( y >> 16 ) & 255 ) + 30 < ( ( x >> 16 ) & 255 ) ) ++r.darker;
+		}
+		return r;
+	}
 	// the floor and the box 1 m above it, seen from above and to the side
 	uf::raster::Buffer<uint32_t> shadowed( const char* shadows, bool blended = false ) {
 		return drawnScene( shadows, { { { -6, 0, -6 }, { 6, 0, 6 } }, { { -0.5f, 1, -0.5f }, { 0.5f, 1.5f, 0.5f }, { 1, 0, 0, 1 }, blended } }, { 0, 3, -3 }, { 0, 0.5f, 0 } );
@@ -725,18 +737,20 @@ TEST(PVRBackend_BlobAndProjectedShadowsDarkenTheFloorUnderTheCaster, {
 // shadow maps: what does not move (a roof too big to be a caster) is in the map as well, kept from frame to frame: a box under it is not lit by the sun
 TEST(PVRBackend_AMapsStaticOccluderShadowsWhatIsUnderIt, {
 	const Box floor = { { -6, 0, -6 }, { 6, 0, 6 } }, caster = { { -1, 0, -1 }, { 1, 0.5f, 1 }, { 1, 0, 0, 1 } }, roof = { { -10, 3, -1.5f }, { 10, 3, 10 } };
-	const auto open = drawnScene( "maps", { floor, caster }, { 0, 2, -4 }, { 0, 0.25f, 0 }, 3 );
-	const auto under = drawnScene( "maps", { floor, caster, roof }, { 0, 2, -4 }, { 0, 0.25f, 0 }, 3 );
 	// (the box's red: as bright in the open as it is lit, darker under the roof)
-	size_t reds = 0, darker = 0;
-	for ( size_t i = 0; i < open.data.size() && i < under.data.size(); ++i ) {
-		const uint32_t a = open.data[i], b = under.data[i];
-		if ( !( ( ( a >> 16 ) & 255 ) > 100 && ( ( a >> 8 ) & 255 ) < 40 ) ) continue;
-		++reds;
-		if ( ( ( b >> 16 ) & 255 ) + 30 < ( ( a >> 16 ) & 255 ) ) ++darker;
-	}
-	EXPECT_GT( reds, (size_t) 50 );
-	EXPECT_GT( darker, reds / 2 );
+	const auto r = redsOf( drawnScene( "maps", { floor, caster }, { 0, 2, -4 }, { 0, 0.25f, 0 }, 3 ), drawnScene( "maps", { floor, caster, roof }, { 0, 2, -4 }, { 0, 0.25f, 0 }, 3 ) );
+	EXPECT_GT( r.count, (size_t) 50 );
+	EXPECT_GT( r.darker, r.count / 2 );
+})
+
+// shadow volumes: a caster is darkened in another's (a box under a higher one), not in its own
+TEST(PVRBackend_ACasterIsInAnothersShadowVolumeNotItsOwn, {
+	const Box floor = { { -6, 0, -6 }, { 6, 0, 6 } }, caster = { { -1, 0, -1 }, { 1, 0.5f, 1 }, { 1, 0, 0, 1 } }, above = { { -1.5f, 3, -1.5f }, { 1.5f, 3.5f, 1.5f }, { 0, 0, 1, 1 } };
+	const auto alone = redsOf( drawnScene( "off", { floor, caster }, { 0, 2, -4 }, { 0, 0.25f, 0 } ), drawnScene( "volumes", { floor, caster }, { 0, 2, -4 }, { 0, 0.25f, 0 } ) );
+	EXPECT_GT( alone.count, (size_t) 50 );
+	EXPECT_EQ( alone.darker, (size_t) 0 );
+	const auto under = redsOf( drawnScene( "off", { floor, caster, above }, { 0, 2, -4 }, { 0, 0.25f, 0 } ), drawnScene( "volumes", { floor, caster, above }, { 0, 2, -4 }, { 0, 0.25f, 0 } ) );
+	EXPECT_GT( under.darker, under.count / 2 );
 })
 
 // a triangle across the near plane is drawn as what is in front of it: the same pixels as that part sent whole; one with a corner on the plane is a triangle,

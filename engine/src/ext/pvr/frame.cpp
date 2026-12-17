@@ -618,9 +618,10 @@ namespace {
 		return shape;
 	}
 
-	// a caster's shadow volume, in the opaque modifier list: its shape pushed `length` away from its light, closed: the faces that look at the light where
-	// they are, the others where they were pushed to, and between them a quad on each edge where one kind meets the other. Pushed no further than the near
-	// plane; not sent when the eye is in it, which would turn it inside out (the PVR counts what is in front of a pixel), nor when it is off the screen
+	// a caster's shadow volume, in the opaque modifier list: the faces of its shape that do not look at its light, a hair past where they are and pushed
+	// `length` away from it, and between them a quad on each edge where one kind of face meets the other: what is behind the caster and not the caster (so it
+	// is darkened by another's, not its own). Pushed no further than the near plane; not sent when the eye is in it, which would turn it inside out (the PVR
+	// counts what is in front of a pixel; tested against the caster with its shadow, a convex whole), nor when it is off the screen
 	size_t volume( Frame& frame, const pod::Matrix4f& viewProjection, const pod::Matrix4f& model, const Shape& shape, const pod::Light& light, const pod::Vector3f& eye, float length, const Screen& screen ) {
 		const bool directional = std::abs( light.type ) == 4;
 		const uint8_t n = shape.count;
@@ -644,23 +645,31 @@ namespace {
 			if ( toward < 0.0f ) length = std::min( length, 0.95f * room / -toward );
 		}
 		if ( length < 0.05f ) return 0;
-		for ( uint8_t i = 0; i < n; ++i ) at[i + n] = at[i] + away[i] * length;
+		constexpr float PAST = 0.02f; // (metres: what is on the shape's faces is not in it)
+		for ( uint8_t i = 0; i < n; ++i ) { at[i + n] = at[i] + away[i] * length; at[i] = at[i] + away[i] * PAST; }
 		bool lit[Shape::FACES];
 		for ( uint8_t f = 0; f < shape.faceCount; ++f ) {
 			pod::Vector3f centre = {};
 			for ( uint8_t k = 0; k < shape.sizes[f]; ++k ) centre += at[shape.faces[f][k]] * ( 1.0f / shape.sizes[f] );
-			const pod::Vector3f toward = directional ? light.direction * -1.0f : light.position - centre;
-			lit[f] = uf::vector::dot( centre - middle, toward ) > 0.0f;
+			const pod::Vector3f toward = directional ? light.direction * -1.0f : light.position - centre, out = centre - middle;
+			// (one edge on, a wall under a sun overhead, counts as looking at it: it adds nothing, and its sweep would lie on the sides, which the PVR counts twice)
+			const float lengths = uf::vector::dot( out, out ) * uf::vector::dot( toward, toward );
+			const float facing = uf::vector::dot( out, toward );
+			lit[f] = facing >= 0.0f || facing * facing < 1.0e-6f * lengths;
 		}
+		// (the faces of one kind, `o` along: 0 where they are, n pushed)
 		uint8_t triangles[96][3];
 		size_t count = 0;
-		for ( uint8_t f = 0; f < shape.faceCount; ++f ) {
-			const uint8_t o = lit[f] ? 0 : n;
-			for ( uint8_t k = 1; k + 1 < shape.sizes[f]; ++k ) {
-				triangles[count][0] = shape.faces[f][0] + o; triangles[count][1] = shape.faces[f][k] + o; triangles[count][2] = shape.faces[f][k + 1] + o;
-				++count;
+		const auto faces = [&]( bool looking, uint8_t o ) {
+			for ( uint8_t f = 0; f < shape.faceCount; ++f ) {
+				if ( lit[f] != looking ) continue;
+				for ( uint8_t k = 1; k + 1 < shape.sizes[f] && count < 96; ++k ) {
+					triangles[count][0] = shape.faces[f][0] + o; triangles[count][1] = shape.faces[f][k] + o; triangles[count][2] = shape.faces[f][k + 1] + o;
+					++count;
+				}
 			}
-		}
+		};
+		faces( false, n );
 		// each edge (of one face, met again in another): a quad where one looks at the light and the other does not
 		for ( uint8_t f = 0; f < shape.faceCount; ++f ) for ( uint8_t k = 0; k < shape.sizes[f]; ++k ) {
 			const uint8_t a = shape.faces[f][k], b = shape.faces[f][( k + 1 ) % shape.sizes[f]];
@@ -671,7 +680,9 @@ namespace {
 				triangles[count][0] = a; triangles[count][1] = b + n; triangles[count][2] = a + n; ++count;
 			}
 		}
-		// the eye inside: on the same side as its middle of every face it has
+		// the eye inside (the caster with it, its faces that look at the light closing it): on the same side as its middle of every face it has
+		const size_t pushed = count; // (the far faces and the sides)
+		faces( true, 0 );
 		pod::Vector3f centroid = {};
 		for ( uint8_t i = 0; i < 2 * n; ++i ) centroid += at[i] * ( 0.5f / n );
 		bool inside = true;
@@ -682,6 +693,8 @@ namespace {
 			if ( side != 0.0f && side * uf::vector::dot( normal, eye - a ) < 0.0f ) inside = false;
 		}
 		if ( inside ) return 0;
+		count = pushed;
+		faces( false, 0 );
 		// on the screen (not all past one edge)
 		float screenAt[2 * Shape::CORNERS][3];
 		uint8_t all = OUTSIDE;
@@ -1502,7 +1515,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					desc.cull = cull;
 					desc.alpha = list != List::OP;
 					desc.fog = fogged ? Fog::TABLE : Fog::NONE;
-					desc.modifier = shadowing && !caster && !d.state.sky && list != List::TR && !( mapping && lit ); // (in a shadow volume: darker)
+					desc.modifier = shadowing && !d.state.sky && list != List::TR && !( mapping && lit ); // (in a shadow volume: darker; a caster too, in another's)
 					if ( list != List::OP ) { desc.source = Blend::SOURCE_ALPHA; desc.destination = Blend::INVERSE_SOURCE_ALPHA; }
 					if ( list == List::TR ) desc.depthWrite = false; // (what is seen through it is drawn after it, in the PVR's order; a punch-through is solid where drawn, and writes)
 					bool st = false;
