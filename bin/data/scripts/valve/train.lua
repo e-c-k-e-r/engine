@@ -292,7 +292,7 @@ ent:bind( "tick", function(self)
 		local all = entities.all()
 		for i = 1, #all do
 			local e = all[i]
-			if e:uid() ~= ent:uid() then
+			if e:uid() ~= ent:uid() and e:hasComponent("PhysicsBody") then -- (getComponent would give each a body)
 				local body = e:getComponent("PhysicsBody")
 				local category = body:initialized() and body:getCollider().category or 0
 				if has( category, PLAYER ) or has( category, NPC ) then

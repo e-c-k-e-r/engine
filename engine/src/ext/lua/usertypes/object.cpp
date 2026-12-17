@@ -8,8 +8,15 @@
 #include <uf/engine/graph/visibility.h>
 
 uf::stl::unordered_map<uf::stl::string, ext::lua::GetComponent> ext::lua::componentGetters;
+uf::stl::unordered_map<uf::stl::string, ext::lua::HasComponent> ext::lua::componentCheckers;
 
 namespace binds {
+	// whether it has a component of the name, without making one (as getComponent does where there is none: a body on what has none is then a body)
+	bool hasComponent( uf::Object& self, const uf::stl::string& name ) {
+		if ( name == "Metadata" ) return self.hasComponent<uf::Serializer>();
+		const auto it = ext::lua::componentCheckers.find( name );
+		return it != ext::lua::componentCheckers.end() && it->second( self );
+	}
 	uf::hashed_string formatHookName(uf::Object& self, const uf::stl::string n ){
 		return self.formatHookName(n);
 	}
@@ -251,6 +258,7 @@ namespace {
 				.method<&binds::getName>( "name" )
 				.method<&binds::formatHookName>( "formatHookName" )
 				.closure( "getComponent", &getComponent, ( lua_newtable( ext::lua::state.lua_state() ), 1 ) ) // (its one upvalue: a new table, the cache)
+				.method<&binds::hasComponent>( "hasComponent" )
 				.method<&binds::panel>( "panel" )
 				.method<&binds::bind>( "bind" )
 				.method<&binds::wake>( "wake" )
