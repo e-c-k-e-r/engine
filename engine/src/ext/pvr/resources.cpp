@@ -245,7 +245,7 @@ uf::renderer::MeshId ext::pvr::registerMesh( const uf::Mesh& mesh ) {
 bool ext::pvr::updateMesh( uf::renderer::MeshId id, const uf::Mesh& mesh ) {
 	auto& s = state();
 	std::lock_guard<std::mutex> lock( s.mutex );
-	if ( auto* m = s.meshes.get( id ) ) { m->mesh = &mesh; m->reached.clear(); m->normals.clear(); m->strips.clear(); m->silhouettes.clear(); }
+	if ( auto* m = s.meshes.get( id ) ) { m->mesh = &mesh; m->reached.clear(); m->normals.clear(); m->strips.clear(); m->silhouettes.clear(); ++s.drawn; }
 	return false; // (each frame reads it as it is: nothing recorded)
 }
 void ext::pvr::destroyMesh( uf::renderer::MeshId id ) {
@@ -259,17 +259,19 @@ uf::renderer::DrawableId ext::pvr::addDrawable( uf::renderer::SceneId scene, uf:
 	if ( !s.meshes.get( mesh ) ) return 0;
 	Drawable d;
 	d.scene = scene; d.mesh = mesh; d.state = drawState;
+	++s.drawn;
 	return s.drawables.add( d );
 }
 void ext::pvr::removeDrawable( uf::renderer::DrawableId id ) {
 	auto& s = state();
 	std::lock_guard<std::mutex> lock( s.mutex );
-	s.drawables.remove( id );
+	if ( s.drawables.remove( id ) ) ++s.drawn;
 }
 void ext::pvr::setVisible( uf::renderer::DrawableId id, bool visible ) {
 	auto& s = state();
 	std::lock_guard<std::mutex> lock( s.mutex );
-	if ( auto* d = s.drawables.get( id ) ) d->visible = visible;
+	auto* d = s.drawables.get( id );
+	if ( d && d->visible != visible ) { d->visible = visible; ++s.drawn; }
 }
 
 #endif

@@ -629,54 +629,62 @@ namespace {
 		mesh.updateDescriptor();
 		return mesh;
 	}
-	uf::raster::Buffer<uint32_t> shadowed( const char* shadows, bool blended = false ) {
+	// boxes (each its own instance, object and material; one flat in y is its top face only) drawn `frames` times with the shadows given (the last returned)
+	struct Box { pod::Vector3f lo, hi; pod::Vector4f color = { 1, 1, 1, 1 }; bool blended = false; };
+	uf::raster::Buffer<uint32_t> drawnScene( const char* shadows, const uf::stl::vector<Box>& boxes, const pod::Vector3f& eye, const pod::Vector3f& at, int frames = 1 ) {
 		ext::pvr::vram::initialize();
 		auto& s = ext::pvr::state();
 		const auto scene = ext::pvr::createScene();
-		const uf::Mesh floor = box( { -6, 0, -6 }, { 6, 0, 6 }, 0 ), caster = box( { -0.5f, 1, -0.5f }, { 0.5f, 1.5f, 0.5f }, 1 );
-		pod::Instance instances[2] = {};
-		for ( int i = 0; i < 2; ++i ) {
-			instances[i].objectID = i; instances[i].materialID = i;
-			const pod::Vector3f lo = i ? pod::Vector3f{ -0.5f, 1, -0.5f } : pod::Vector3f{ -6, 0, -6 }, hi = i ? pod::Vector3f{ 0.5f, 1.5f, 0.5f } : pod::Vector3f{ 6, 0, 6 };
-			instances[i].bounds.min = lo; instances[i].bounds.max = hi; instances[i].bounds.center = ( lo + hi ) * 0.5f; instances[i].bounds.extent = ( hi - lo ) * 0.5f;
+		const size_t n = boxes.size();
+		uf::stl::vector<uf::Mesh> meshes;
+		meshes.reserve( n ); // (registered by address)
+		uf::stl::vector<pod::Instance> instances( n );
+		uf::stl::vector<pod::Instance::Object> objects( n );
+		uf::stl::vector<pod::Material> materials( n );
+		for ( size_t i = 0; i < n; ++i ) {
+			const auto& b = boxes[i];
+			meshes.emplace_back( box( b.lo, b.hi, (uint32_t) i ) );
+			instances[i].objectID = (int32_t) i; instances[i].materialID = (int32_t) i;
+			instances[i].bounds.min = b.lo; instances[i].bounds.max = b.hi; instances[i].bounds.center = ( b.lo + b.hi ) * 0.5f; instances[i].bounds.extent = ( b.hi - b.lo ) * 0.5f;
+			objects[i].model = uf::matrix::identity(); objects[i].previous = objects[i].model; objects[i].color = { 1, 1, 1, 1 };
+			materials[i].colorBase = b.color;
+			if ( b.blended ) materials[i].modeAlpha = pod::Material::AlphaMode::BLEND;
 		}
-		pod::Instance::Object objects[2] = {};
-		for ( auto& o : objects ) { o.model = uf::matrix::identity(); o.previous = o.model; o.color = { 1, 1, 1, 1 }; }
-		pod::Material materials[2] = {};
-		materials[0].colorBase = { 1, 1, 1, 1 };
-		materials[1].colorBase = { 1, 0, 0, 1 };
-		if ( blended ) materials[1].modeAlpha = pod::Material::AlphaMode::BLEND;
 		pod::Light lights[2] = {};
 		lights[0].type = 4; lights[0].direction = { 0, -1, 0 }; lights[0].color = { 1, 1, 1 }; lights[0].intensity = 1; lights[0].indexMap = pod::Light::CASTS;
-		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::INSTANCES, instances, sizeof( instances ), {} );
-		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::OBJECTS, objects, sizeof( objects ), {} );
-		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::MATERIALS, materials, sizeof( materials ), {} );
+		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::INSTANCES, instances.data(), n * sizeof( pod::Instance ), {} );
+		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::OBJECTS, objects.data(), n * sizeof( pod::Instance::Object ), {} );
+		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::MATERIALS, materials.data(), n * sizeof( pod::Material ), {} );
 		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::LIGHTS, lights, sizeof( lights ), {} );
 		uf::renderer::DrawState state;
 		state.cull = uf::renderer::Cull::NONE;
-		const auto floorMesh = ext::pvr::registerMesh( floor ), casterMesh = ext::pvr::registerMesh( caster );
-		ext::pvr::addDrawable( scene, floorMesh, state, NULL );
-		ext::pvr::addDrawable( scene, casterMesh, state, NULL );
+		for ( const auto& mesh : meshes ) ext::pvr::addDrawable( scene, ext::pvr::registerMesh( mesh ), state, NULL );
 		ext::json::Value metadata;
 		metadata["pvr"]["shadows"] = shadows;
 		metadata["pvr"]["lighting"] = "directional";
 		const auto viewId = ext::pvr::createView( uf::renderer::ViewDesc{ .metadata = &metadata } );
 		uf::renderer::Camera camera;
-		camera.eyes[0].view = lookAt( { 0, 3, -3 }, { 0, 0.5f, 0 } );
+		camera.eyes[0].view = lookAt( eye, at );
 		camera.eyes[0].projection = uf::matrix::perspective( 1.5707963f, 1.0f, 0.1f, 0.0f );
 		camera.sky[0] = camera.eyes[0].view;
-		camera.position = { 0, 3, -3 };
+		camera.position = eye;
 		ext::pvr::setCamera( viewId, camera );
 		ext::pvr::setScene( viewId, scene );
 		ext::pvr::Frame frame;
-		ext::pvr::begin( s, frame );
-		frame.width = frame.height = 96;
-		ext::pvr::encode( s, *s.views.get( viewId ), frame );
+		for ( int f = 0; f < frames; ++f ) {
+			ext::pvr::begin( s, frame );
+			frame.width = frame.height = 96;
+			ext::pvr::encode( s, *s.views.get( viewId ), frame );
+		}
 		uf::raster::Buffer<uint32_t> image;
 		ext::pvr::drawReference( s, frame, image );
 		ext::pvr::releaseAll();
 		ext::pvr::vram::destroy();
 		return image;
+	}
+	// the floor and the box 1 m above it, seen from above and to the side
+	uf::raster::Buffer<uint32_t> shadowed( const char* shadows, bool blended = false ) {
+		return drawnScene( shadows, { { { -6, 0, -6 }, { 6, 0, 6 } }, { { -0.5f, 1, -0.5f }, { 0.5f, 1.5f, 0.5f }, { 1, 0, 0, 1 }, blended } }, { 0, 3, -3 }, { 0, 0.5f, 0 } );
 	}
 	// what a mode's receiver pass did: pixels darker than with no shadows (and none lighter), and what they were
 	struct Darkened { size_t count = 0, lighter = 0, red = 0; };
@@ -712,6 +720,23 @@ TEST(PVRBackend_BlobAndProjectedShadowsDarkenTheFloorUnderTheCaster, {
 		// (a blended caster casts none, as Vulkan's take only its solid texels)
 		EXPECT_EQ( against( shadowed( "off", true ), shadowed( mode, true ) ).count, (size_t) 0 );
 	}
+})
+
+// shadow maps: what does not move (a roof too big to be a caster) is in the map as well, kept from frame to frame: a box under it is not lit by the sun
+TEST(PVRBackend_AMapsStaticOccluderShadowsWhatIsUnderIt, {
+	const Box floor = { { -6, 0, -6 }, { 6, 0, 6 } }, caster = { { -1, 0, -1 }, { 1, 0.5f, 1 }, { 1, 0, 0, 1 } }, roof = { { -10, 3, -1.5f }, { 10, 3, 10 } };
+	const auto open = drawnScene( "maps", { floor, caster }, { 0, 2, -4 }, { 0, 0.25f, 0 }, 3 );
+	const auto under = drawnScene( "maps", { floor, caster, roof }, { 0, 2, -4 }, { 0, 0.25f, 0 }, 3 );
+	// (the box's red: as bright in the open as it is lit, darker under the roof)
+	size_t reds = 0, darker = 0;
+	for ( size_t i = 0; i < open.data.size() && i < under.data.size(); ++i ) {
+		const uint32_t a = open.data[i], b = under.data[i];
+		if ( !( ( ( a >> 16 ) & 255 ) > 100 && ( ( a >> 8 ) & 255 ) < 40 ) ) continue;
+		++reds;
+		if ( ( ( b >> 16 ) & 255 ) + 30 < ( ( a >> 16 ) & 255 ) ) ++darker;
+	}
+	EXPECT_GT( reds, (size_t) 50 );
+	EXPECT_GT( darker, reds / 2 );
 })
 
 // a triangle across the near plane is drawn as what is in front of it: the same pixels as that part sent whole; one with a corner on the plane is a triangle,

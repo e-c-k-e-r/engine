@@ -965,10 +965,115 @@ namespace {
 		}
 		return true;
 	}
+	// shadow maps' static occluders (the inventory's KEEP_CAST): what is opaque and does not move (the world) drawn into a map of its own that stays where it
+	// was made, and each frame's map begun as a copy of it, its casters drawn over. Made again, KEPT_BUDGET triangles a frame (the one before used until
+	// then), when the maps' middle has gone a quarter of their side from its middle or along the light, the light is another, or the drawables changed;
+	// what moves among them later (a mover too big to be a caster) is where it was then
+	constexpr float CASTER_RADIUS = 8.0f;
+	constexpr size_t KEPT_BUDGET = 512;
+	struct Kept {
+		DepthMap map, next; // (the one used, the one being made)
+		bool building = false;
+		uf::renderer::SceneId scene = 0;
+		uint32_t drawn = 0; // (State::drawn when the one being made was begun)
+		uint32_t slot = 1, command = 0, instance = 0; // (where the making is: a drawable's slot, its draw, its instance, its triangle)
+		size_t triangle = 0;
+	};
+	Kept kept;
+	// whether an instance is a static occluder: not blended, not skinned, and no caster (what has a lightmap, or is bigger than CASTER_RADIUS metres round)
+	bool occludes( State& s, const Scene& scene, const pod::Instance& instance, const pod::Instance::Object& object, const pod::Material& material, bool sts ) {
+		if ( material.modeAlpha == pod::Material::AlphaMode::BLEND || instance.jointID >= 0 ) return false;
+		if ( sts && ::textureOf( s, scene, instance.lightmapID ) ) return true;
+		const auto& b = instance.bounds;
+		if ( !( b.min.x <= b.max.x ) ) return true;
+		const float scale2 = object.model[0] * object.model[0] + object.model[1] * object.model[1] + object.model[2] * object.model[2];
+		return uf::vector::dot( b.extent, b.extent ) * scale2 > CASTER_RADIUS * CASTER_RADIUS;
+	}
+	// up to `budget` more of the static occluders' triangles into the map being made, from where the making was; true when it is made
+	bool keep( State& s, const Scene& scene, size_t budget ) {
+		auto& k = kept;
+		auto& slots = s.drawables.slots;
+		for ( ; k.slot < slots.size(); ++k.slot, k.command = 0, k.instance = 0, k.triangle = 0 ) {
+			const auto& slot = slots[k.slot];
+			if ( !slot.live ) continue;
+			const Drawable& d = slot.value;
+			if ( !d.visible || d.scene != k.scene || d.state.sky || d.state.cull == uf::renderer::Cull::BOTH ) continue;
+			const auto* held = s.meshes.get( d.mesh );
+			if ( !held || !held->mesh || held->mesh->indirect.count == 0 ) continue;
+			const uf::Mesh& mesh = *held->mesh;
+			const auto* commands = (const pod::DrawCommand*) mesh.getBuffer( mesh.indirect ).data();
+			for ( ; k.command < mesh.indirect.count && k.command < mesh.buffer_views.size(); ++k.command, k.instance = 0, k.triangle = 0 ) {
+				const auto& command = commands[k.command];
+				const auto& mv = mesh.buffer_views[k.command];
+				const Attribute positions = ::attributeOf( mv, "position", mv.vertex.first );
+				const Attribute indices = ::attributeOf( mv, "index", mv.index.first );
+				if ( !positions.data || !indices.data || command.indices < 3 ) continue;
+				const bool sts = ::attributeOf( mv, "st", mv.vertex.first ).data != NULL;
+				const bool strips = mv.topology == uf::mesh::Topology::STRIP;
+				for ( ; k.instance < command.instances; ++k.instance, k.triangle = 0 ) {
+					const auto* instance = element<pod::Instance>( scene, A::INSTANCES, command.instanceID + k.instance );
+					const auto* object = instance ? element<pod::Instance::Object>( scene, A::OBJECTS, instance->objectID ) : NULL;
+					const auto* material = instance ? element<pod::Material>( scene, A::MATERIALS, instance->materialID ) : NULL;
+					if ( !object || !material || !::occludes( s, scene, *instance, *object, *material, sts ) ) continue;
+					// (its bounds off the map: none of it)
+					const auto& b = instance->bounds;
+					if ( k.triangle == 0 && b.min.x <= b.max.x ) {
+						pod::Vector4f square = { 1e30f, 1e30f, -1e30f, -1e30f };
+						for ( int c = 0; c < 8; ++c ) {
+							const pod::Vector4f w = ::clipOf( object->model, { c & 1 ? b.max.x : b.min.x, c & 2 ? b.max.y : b.min.y, c & 4 ? b.max.z : b.min.z } );
+							const pod::Vector2f m = ::onMap( k.next.projection, { w.x, w.y, w.z } );
+							square = { std::min( square.x, m.x ), std::min( square.y, m.y ), std::max( square.z, m.x ), std::max( square.w, m.y ) };
+						}
+						if ( square.z < 0.0f || square.x > 1.0f || square.w < 0.0f || square.y > 1.0f ) continue;
+					}
+					uint32_t i[3];
+					while ( ::nextTriangle( indices, command.indices, strips, k.triangle, i ) ) {
+						pod::Vector3f w[3];
+						for ( int c = 0; c < 3; ++c ) {
+							float p[3] = { 0, 0, 0 };
+							::fetch( positions, i[c], p, 3 );
+							const pod::Vector4f at = ::clipOf( object->model, { p[0], p[1], p[2] } );
+							w[c] = { at.x, at.y, at.z };
+						}
+						::rasterize( k.next, w[0], w[1], w[2] );
+						if ( --budget == 0 ) return false;
+					}
+				}
+			}
+		}
+		return true;
+	}
+	// a frame's map begun: the kept one's copy when there is one along its light, made again (a part a frame) when it is behind; else round `ahead`
+	void beginMap( State& s, const Scene& scene, uf::renderer::SceneId id, DepthMap& making, const pod::Light* lights, size_t count, const pod::Vector3f& ahead ) {
+		auto& k = kept;
+		Projection wanted;
+		const int32_t light = ::projectionOf( wanted, lights, count, ahead, MAP_SIZE, DEPTH_SIDE );
+		if ( light < 0 ) { making.valid = false; return; }
+		const auto away = [&]( const DepthMap& map ) {
+			if ( !map.valid || map.light != light || uf::vector::dot( map.projection.light, wanted.light ) < 0.9999f ) return true;
+			const float du = uf::vector::dot( ahead, map.projection.u ) - map.projection.u0, dv = uf::vector::dot( ahead, map.projection.v ) - map.projection.v0;
+			const float along = uf::vector::dot( ahead, map.projection.light ) - ( map.near + DepthMap::RANGE );
+			return std::fabs( du ) > MAP_SIZE * 0.25f || std::fabs( dv ) > MAP_SIZE * 0.25f || std::fabs( along ) > DepthMap::RANGE * 0.5f;
+		};
+		// (another scene, or its drawables changed: what was kept, or is being made, is not what is there)
+		if ( k.scene != id || k.drawn != s.drawn ) { k.map.valid = false; k.building = false; }
+		if ( !k.building && ( !k.map.valid || away( k.map ) ) ) {
+			k.building = true; k.scene = id; k.drawn = s.drawn;
+			k.slot = 1; k.command = k.instance = 0; k.triangle = 0;
+			::startMap( k.next, lights, count, ahead );
+		}
+		if ( k.building && ( k.next.light != light || away( k.next ) ) ) { k.building = false; k.map.valid = false; } // (the light changed while it was made)
+		if ( k.building && ::keep( s, scene, KEPT_BUDGET ) ) { std::swap( k.map, k.next ); k.building = false; }
+		if ( !k.map.valid || k.map.light != light ) { ::startMap( making, lights, count, ahead ); return; }
+		making.projection = k.map.projection; making.near = k.map.near; making.scale = k.map.scale; making.bias = k.map.bias; making.light = k.map.light;
+		making.depth = k.map.depth;
+		making.valid = true;
+	}
 }
 
 void ext::pvr::forgetMaps() {
 	for ( auto& map : depthMaps ) map.valid = false;
+	kept.map.valid = kept.next.valid = kept.building = false;
 }
 void ext::pvr::begin( State& s, Frame& frame ) {
 	frame.clear();
@@ -1155,7 +1260,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	// shadow volumes: what moves (not lightmapped, not too big) casts its bounds away from the light casting shadows that gives it the most, and what is in
 	// them (but the casters themselves, which their own would darken) is drawn darker; every mode's light is one that casts them (pod::Light::CASTS)
 	using S = ext::pvr::settings::Shadows;
-	constexpr float CASTER_RADIUS = 8.0f, VOLUME_LENGTH = 20.0f;
+	constexpr float VOLUME_LENGTH = 20.0f;
 	// the scene's lights (its last entry empty: none past it) and the light everything has
 	const auto& lightBytes = scene->arrays[(size_t) A::LIGHTS];
 	const pod::Light* lights = (const pod::Light*) lightBytes.data();
@@ -1192,7 +1297,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	const DepthMap& reading = depthMaps[depthMade ^ 1];
 	depthMade ^= 1;
 	making.valid = false;
-	if ( mapping ) ::startMap( making, lights, lightCount, ahead );
+	if ( mapping ) ::beginMap( s, *scene, view.scene, making, lights, lightCount, ahead );
 	const bool shadowRead = mapping && reading.valid;
 	// blobs: where each caster stands, gathered first so that what is under it is drawn again as it comes (no light needed); a map's casters' squares likewise
 	constexpr float BLOB_BELOW = 2.0f;

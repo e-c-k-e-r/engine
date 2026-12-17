@@ -125,6 +125,7 @@ namespace ext {
 			Pool<Scene> scenes;
 			Pool<Mesh> meshes;
 			Pool<Drawable> drawables;
+			uint32_t drawn = 0; // one more each time a drawable is added, let go or shown or hidden, or its mesh changed (what is kept of them is made again)
 			Pool<View> views;
 			struct Retired { uint32_t memory = vram::NONE; uint8_t ticks = 2; }; // video memory a frame the PVR still draws may read
 			uf::stl::vector<Retired> retired;
