@@ -48,7 +48,7 @@ namespace {
 	void resetBuffers( ext::vulkan::Shader& shader ) { shader.metadata.aliases.buffers.clear(); }
 	size_t maxTextures( const char* kind, size_t fallback ) { return uf::config["engine"]["scenes"]["textures"]["max"][kind].as<size_t>( fallback ); }
 
-	// the skinning pass's bindings in its shader's order: the joints can be made again bigger, and what it skins with them follows
+	// the skinning pass's buffers, by its shader's names: the joints can be made again bigger, and what it skins with them follows
 	void bindSkinning( Held& d, const uf::Mesh& mesh ) {
 		auto& graphic = d.graphic;
 		if ( !graphic.material.hasShader("compute", "skinning") || graphic.metadata.buffers.count("vertexSkinned") == 0 ) return;
@@ -60,12 +60,12 @@ namespace {
 			.vertexCount = (uint32_t) mesh.vertex.count,
 		};
 		::resetBuffers( shader );
-		shader.aliasBuffer( "joint", ::arrayOf( d, A::JOINTS ) );
-		shader.aliasBuffer( "vertexPositionBuffer", graphic.buffers.at( graphic.metadata.buffers.at("vertex[position]") ) );
-		shader.aliasBuffer( "vertexJointsBuffer", graphic.buffers.at( graphic.metadata.buffers.at("vertex[joints]") ) );
-		shader.aliasBuffer( "vertexWeightsBuffer", graphic.buffers.at( graphic.metadata.buffers.at("vertex[weights]") ) );
-		shader.aliasBuffer( "vertexOutPosition", graphic.buffers.at( graphic.metadata.buffers.at("vertexSkinned") ) );
-		shader.aliasBuffer( "instance", ::arrayOf( d, A::INSTANCES ) );
+		shader.aliasBuffer( "joints", ::arrayOf( d, A::JOINTS ) );
+		shader.aliasBuffer( "verticesInPos", graphic.buffers.at( graphic.metadata.buffers.at("vertex[position]") ) );
+		shader.aliasBuffer( "verticesInJoints", graphic.buffers.at( graphic.metadata.buffers.at("vertex[joints]") ) );
+		shader.aliasBuffer( "verticesInWeights", graphic.buffers.at( graphic.metadata.buffers.at("vertex[weights]") ) );
+		shader.aliasBuffer( "verticesOutPos", graphic.buffers.at( graphic.metadata.buffers.at("vertexSkinned") ) );
+		shader.aliasBuffer( "instances", ::arrayOf( d, A::INSTANCES ) );
 	}
 
 	// its shaders: the engine's (resolved), the ones the backend has of its own (its shadow maps', culling, baking, ray tracing's skinning)
@@ -128,21 +128,21 @@ namespace {
 			auto& shader = graphic.material.getShader("vertex");
 			::resetBuffers( shader );
 			shader.aliasBuffer( "camera", ::arrayOf( d, A::CAMERA ) );
-			if ( indirect ) shader.aliasBuffer( "indirect", *indirect );
-			shader.aliasBuffer( "instance", ::arrayOf( d, A::INSTANCES ) );
-			shader.aliasBuffer( "object", ::arrayOf( d, A::OBJECTS ) );
-			shader.aliasBuffer( "joint", ::arrayOf( d, A::JOINTS ) );
+			if ( indirect ) shader.aliasBuffer( "drawCommands", *indirect );
+			shader.aliasBuffer( "instances", ::arrayOf( d, A::INSTANCES ) );
+			shader.aliasBuffer( "objects", ::arrayOf( d, A::OBJECTS ) );
+			shader.aliasBuffer( "joints", ::arrayOf( d, A::JOINTS ) );
 		}
 		{
 			auto& shader = graphic.material.getShader("fragment");
 			::resetBuffers( shader );
 			shader.aliasBuffer( "drawCommands", ::arrayOf( d, A::DRAW_COMMANDS ) );
-			shader.aliasBuffer( "instance", ::arrayOf( d, A::INSTANCES ) );
+			shader.aliasBuffer( "instances", ::arrayOf( d, A::INSTANCES ) );
 			shader.aliasBuffer( "addresses", ::arrayOf( d, A::ADDRESSES ) );
-			shader.aliasBuffer( "material", ::arrayOf( d, A::MATERIALS ) );
-			shader.aliasBuffer( "texture", ::arrayOf( d, A::TEXTURES ) );
-			shader.aliasBuffer( "light", ::arrayOf( d, A::LIGHTS ) );
-			shader.aliasBuffer( "object", ::arrayOf( d, A::OBJECTS ) );
+			shader.aliasBuffer( "materials", ::arrayOf( d, A::MATERIALS ) );
+			shader.aliasBuffer( "textures", ::arrayOf( d, A::TEXTURES ) );
+			shader.aliasBuffer( "lights", ::arrayOf( d, A::LIGHTS ) );
+			shader.aliasBuffer( "objects", ::arrayOf( d, A::OBJECTS ) );
 			shader.aliasBuffer( "camera", ::arrayOf( d, A::CAMERA ) );
 			if ( shader.hasUniform( "SceneTime" ) ) shader.aliasBuffer( "sceneTime", ::arrayOf( d, A::TIME ) );
 		}
@@ -150,39 +150,39 @@ namespace {
 			auto& shader = graphic.material.getShader("fragment", "depth");
 			::resetBuffers( shader );
 			shader.aliasBuffer( "drawCommands", ::arrayOf( d, A::DRAW_COMMANDS ) );
-			shader.aliasBuffer( "instance", ::arrayOf( d, A::INSTANCES ) );
+			shader.aliasBuffer( "instances", ::arrayOf( d, A::INSTANCES ) );
 			shader.aliasBuffer( "addresses", ::arrayOf( d, A::ADDRESSES ) );
-			shader.aliasBuffer( "material", ::arrayOf( d, A::MATERIALS ) );
-			shader.aliasBuffer( "texture", ::arrayOf( d, A::TEXTURES ) );
-			shader.aliasBuffer( "light", ::arrayOf( d, A::LIGHTS ) );
+			shader.aliasBuffer( "materials", ::arrayOf( d, A::MATERIALS ) );
+			shader.aliasBuffer( "textures", ::arrayOf( d, A::TEXTURES ) );
+			shader.aliasBuffer( "lights", ::arrayOf( d, A::LIGHTS ) );
 		}
 		if ( ext::vulkan::settings::pipelines::culling && indirect && graphic.descriptor.inputs.indirect.count >= ::MIN_CULLED_DRAWS ) {
 			auto& shader = graphic.material.getShader("compute", ext::vulkan::settings::pipelines::names::culling);
 			::resetBuffers( shader );
 			shader.aliasBuffer( "camera", ::arrayOf( d, A::CAMERA ) );
-			shader.aliasBuffer( "indirect", *indirect );
-			shader.aliasBuffer( "instance", ::arrayOf( d, A::INSTANCES ) );
-			shader.aliasBuffer( "object", ::arrayOf( d, A::OBJECTS ) );
+			shader.aliasBuffer( "drawCommands", *indirect );
+			shader.aliasBuffer( "instances", ::arrayOf( d, A::INSTANCES ) );
+			shader.aliasBuffer( "objects", ::arrayOf( d, A::OBJECTS ) );
 			shader.textures.clear();
 			// (the depth of the frame before, the view's: the one there is, until a drawable is drawn by more than one)
-			if ( ext::vulkan::settings::pipelines::occlusion && ext::vulkan::hasRenderMode( "", true ) ) shader.textures.emplace_back().aliasTexture( ( (ext::vulkan::DeferredRenderMode&) ext::vulkan::getRenderMode( "", true ) ).depthPyramid );
+			if ( ext::vulkan::settings::pipelines::occlusion && ext::vulkan::hasRenderMode( "", true ) ) shader.addTexture( "samplerDepth" ).aliasTexture( ( (ext::vulkan::DeferredRenderMode&) ext::vulkan::getRenderMode( "", true ) ).depthPyramid );
 		}
 		if ( graphic.material.hasShader("vertex", "baking") ) {
 			{
 				auto& shader = graphic.material.getShader("vertex", "baking");
 				::resetBuffers( shader );
 				shader.aliasBuffer( "camera", ::arrayOf( d, A::CAMERA ) );
-				if ( indirect ) shader.aliasBuffer( "indirect", *indirect );
-				shader.aliasBuffer( "instance", ::arrayOf( d, A::INSTANCES ) );
-				shader.aliasBuffer( "object", ::arrayOf( d, A::OBJECTS ) );
-				shader.aliasBuffer( "joint", ::arrayOf( d, A::JOINTS ) );
+				if ( indirect ) shader.aliasBuffer( "drawCommands", *indirect );
+				shader.aliasBuffer( "instances", ::arrayOf( d, A::INSTANCES ) );
+				shader.aliasBuffer( "objects", ::arrayOf( d, A::OBJECTS ) );
+				shader.aliasBuffer( "joints", ::arrayOf( d, A::JOINTS ) );
 			}
 			{
 				// (the instances, for their pages; what it writes is the bake's set, BAKE_SET)
 				auto& shader = graphic.material.getShader("fragment", "baking");
 				::resetBuffers( shader );
 				shader.textures.clear();
-				shader.aliasBuffer( "instance", ::arrayOf( d, A::INSTANCES ) );
+				shader.aliasBuffer( "instances", ::arrayOf( d, A::INSTANCES ) );
 			}
 		}
 		::bindSkinning( d, mesh );

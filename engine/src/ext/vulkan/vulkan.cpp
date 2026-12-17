@@ -487,6 +487,11 @@ void ext::vulkan::initialize( bool soft ) {
 		TextureCube::empty.sampler.descriptor.filter.mag = VK_FILTER_NEAREST;
 		TextureCube::empty.fromBuffers( (void*) &pixels[0], pixels.size(), ext::vulkan::enums::Format::R8G8B8A8_UNORM, 2, 2, 1, 6, ext::vulkan::device, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_LAYOUT_GENERAL );
 	}
+	{
+		// (a uniform is made a copy a frame: 16 KB each, room for a block up to that at a dynamic binding's offsets)
+		const uf::stl::vector<uint8_t> zeros( 16 * 1024, 0 );
+		Buffer::empty.initialize( (const void*) zeros.data(), zeros.size(), ext::vulkan::enums::Buffer::UNIFORM | ext::vulkan::enums::Buffer::STORAGE );
+	}
 
 	// the scene's textures, as a set of their own (the pipelines that the render modes make have its layout): the missing textures that its arrays are filled with are made
 	ext::vulkan::textureTable().initialize( device );
@@ -843,6 +848,7 @@ void ext::vulkan::destroy( bool soft ) {
 	Texture2D::empty.destroy();
 	Texture3D::empty.destroy();
 	TextureCube::empty.destroy();
+	Buffer::empty.destroy( false );
 	for ( auto& s : ext::vulkan::Sampler::samplers ) s.destroy();
 	ext::vulkan::Sampler::samplers.clear(); // (a restart makes its own)
 

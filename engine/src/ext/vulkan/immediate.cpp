@@ -83,7 +83,7 @@ namespace {
 		graphic.material.textures.clear();
 		::bound.clear();
 		for ( auto id : ids ) {
-			graphic.material.textures.emplace_back().aliasTexture( ::valid( id ) ? ::textures[id].texture : ext::vulkan::Texture2D::empty );
+			graphic.material.addTexture( "samplerTextures" ).aliasTexture( ::valid( id ) ? ::textures[id].texture : ext::vulkan::Texture2D::empty );
 			::bound.emplace_back( id, ::textures[id < ::textures.size() ? id : 0].version );
 		}
 	}
@@ -335,7 +335,7 @@ void ext::vulkan::worldText( const uf::renderer::WorldText& frame ) {
 				shader.aliasBuffer( "camera", ext::vulkan::sceneArray( uf::graph::getStorage( scene ).scene, uf::renderer::SceneArray::CAMERA ) );
 				shader.setSpecializationConstants({ { "PASSES", (uint32_t) 6 }, { "SCREEN", (uint32_t) ( screenSize ? 1 : 0 ) } });
 			}
-			graphic.material.textures.emplace_back().aliasTexture( texture );
+			graphic.material.addTexture( "samplerTexture" ).aliasTexture( texture );
 			graphic.initialize();
 			graphic.initializeMesh( batch.mesh );
 			batch.bound = atlas;
@@ -343,7 +343,7 @@ void ext::vulkan::worldText( const uf::renderer::WorldText& frame ) {
 		} else {
 			if ( batch.bound != atlas ) {
 				graphic.material.textures.clear();
-				graphic.material.textures.emplace_back().aliasTexture( texture );
+				graphic.material.addTexture( "samplerTexture" ).aliasTexture( texture );
 				graphic.updateAllDescriptorSets(); // the sets hold the old image's view, not the texture
 				batch.bound = atlas;
 			}
@@ -435,14 +435,14 @@ void ext::vulkan::debug( const uf::renderer::Debug& frame ) {
 				shader.aliasBuffer( "camera", ext::vulkan::sceneArray( uf::graph::getStorage( scene ).scene, uf::renderer::SceneArray::CAMERA ) );
 				shader.setSpecializationConstants({ { "PASSES", (uint32_t) 6 } });
 			}
-			graphic.material.textures.emplace_back().aliasTexture( texture );
+			graphic.material.addTexture( "samplerTexture" ).aliasTexture( texture );
 			graphic.initialize();
 			graphic.initializeMesh( ::debugLabels );
 			::debugBound = atlas;
 		} else {
 			if ( ::debugBound != atlas ) {
 				graphic.material.textures.clear();
-				graphic.material.textures.emplace_back().aliasTexture( texture );
+				graphic.material.addTexture( "samplerTexture" ).aliasTexture( texture );
 				graphic.updateAllDescriptorSets(); // the sets hold the old image's view, not the texture
 				::debugBound = atlas;
 			}

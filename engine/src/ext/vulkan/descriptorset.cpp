@@ -3,6 +3,8 @@
 #include "graphic_internal.h"
 #include <uf/ext/vulkan/sharedsets.h>
 #include "backend.h"
+#include <uf/utils/memory/unordered_set.h>
+#include <mutex>
 
 VkDescriptorSetLayout ext::vulkan::sharedSetLayout( uint32_t set ) {
 	if ( set == ext::vulkan::TEXTURE_SET ) return ext::vulkan::textureTable().layout;
@@ -15,6 +17,88 @@ VkDescriptorSet ext::vulkan::sharedSetOf( VkDescriptorSetLayout layout ) {
 	if ( layout == ext::vulkan::bakeSetLayout() ) return ext::vulkan::bakeSet();
 	return VK_NULL_HANDLE;
 }
+namespace {
+	// (a shader's binding: whether what is wrong with it is said yet)
+	bool firstSaid( const ext::vulkan::Shader& shader, uint32_t set, uint32_t binding ) {
+		static std::mutex mutex;
+		static uf::stl::unordered_set<uf::stl::string> said;
+		std::lock_guard<std::mutex> lock( mutex );
+		return said.emplace( FMT_FORMAT( "{}:{}:{}", shader.filename, set, binding ) ).second;
+	}
+	// the definition of a shader's binding (its variable's name, what it is given by)
+	const ext::vulkan::Shader::Metadata::Definition* definitionAt( const uf::stl::unordered_map<uf::stl::string, ext::vulkan::Shader::Metadata::Definition>& definitions, uint32_t set, uint32_t binding ) {
+		for ( const auto& [ _, definition ] : definitions ) if ( definition.set == set && definition.binding == binding ) return &definition;
+		return NULL;
+	}
+	// what a binding's image is in kind (a 2D array's view is told as 2D: the two are one here)
+	VkImageViewType kindOf( VkImageViewType type ) { return type == VK_IMAGE_VIEW_TYPE_2D_ARRAY ? VK_IMAGE_VIEW_TYPE_2D : type; }
+	bool knownKind( VkImageViewType type ) { type = ::kindOf( type ); return type == VK_IMAGE_VIEW_TYPE_2D || type == VK_IMAGE_VIEW_TYPE_3D || type == VK_IMAGE_VIEW_TYPE_CUBE; }
+	const VkDescriptorImageInfo& emptyOf( VkImageViewType type ) {
+		type = ::kindOf( type );
+		return type == VK_IMAGE_VIEW_TYPE_3D ? ext::vulkan::Texture3D::empty.descriptor : type == VK_IMAGE_VIEW_TYPE_CUBE ? ext::vulkan::TextureCube::empty.descriptor : ext::vulkan::Texture2D::empty.descriptor;
+	}
+	// an image as it is to be written, and its kind
+	struct Image { VkDescriptorImageInfo info; VkImageViewType type; };
+	// whether an attachment it aliases is for a variable: one aliased for it, else one it is named after (see ext::vulkan::attachmentOf; `name[layer]`: its layer's)
+	bool aliasedFor( const ext::vulkan::Shader::Metadata::AttachmentDescriptor& alias, const uf::stl::string& variable ) {
+		if ( !alias.variable.empty() ) return alias.variable == variable;
+		const size_t bracket = alias.name.find( '[' );
+		return ( bracket == uf::stl::string::npos ? alias.name : alias.name.substr( 0, bracket ) ) == ext::vulkan::attachmentOf( variable );
+	}
+	// the images a shader's image binding is given, by the name of its variable, into `out` (where they begin is returned): the attachments aliased for it, its own
+	// images for it, its material's for it (an array's elements in that order), the rest (and one not made yet) the empty image of its kind; none for it, or one of
+	// another kind: said once
+	size_t imagesOf( const ext::vulkan::Shader& shader, const ext::vulkan::Graphic& graphic, const uf::stl::vector<::Image>& attached, uint32_t set, const VkDescriptorSetLayoutBinding& layout, uf::stl::vector<VkDescriptorImageInfo>& out ) {
+		const auto* definition = ::definitionAt( shader.metadata.definitions.textures, set, layout.binding );
+		const uf::stl::string variable = definition ? definition->variable : "";
+		const VkImageViewType wanted = definition ? (VkImageViewType) definition->type : VK_IMAGE_VIEW_TYPE_2D;
+		const bool sampler = layout.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER;
+		const size_t first = out.size();
+		size_t named = 0, otherKind = 0;
+		const auto take = [&]( const VkDescriptorImageInfo& info, VkImageViewType type ) {
+			++named;
+			if ( !sampler && ::knownKind( wanted ) && ::kindOf( type ) != ::kindOf( wanted ) ) { ++otherKind; return; }
+			// (one not made yet: the empty one of its kind)
+			if ( out.size() - first < layout.descriptorCount ) out.emplace_back( info.imageView || sampler ? info : ::emptyOf( wanted ) );
+		};
+		if ( definition ) {
+			const auto& aliases = shader.metadata.aliases.attachments;
+			for ( size_t i = 0; i < aliases.size() && i < attached.size(); ++i ) if ( ::aliasedFor( aliases[i], variable ) ) take( attached[i].info, attached[i].type );
+			for ( const auto& own : shader.textures ) if ( own.variable == variable ) take( own.texture.descriptor, own.texture.viewType );
+			for ( const auto& material : graphic.material.textures ) if ( material.variable == variable ) take( material.texture.descriptor, material.texture.viewType );
+		}
+		if ( ( named == 0 || otherKind > 0 ) && ::firstSaid( shader, set, layout.binding ) ) {
+			if ( named == 0 ) { UF_MSG_ERROR( "{}: binding {} of set {} ({}) is given no image: none is aliased for it or named after it", shader.filename, layout.binding, set, variable.empty() ? "no variable" : variable ); }
+			else { UF_MSG_ERROR( "{}: binding {} of set {} ({}) is given an image of another kind", shader.filename, layout.binding, set, variable ); }
+		}
+		while ( out.size() - first < layout.descriptorCount ) out.emplace_back( ::emptyOf( wanted ) );
+		return first;
+	}
+	// the buffer a shader's binding is given, by the name of its variable: the one aliased by that name (its render mode's buffer of that name if it has one, else the
+	// one given), else the shader's own uniform of it, else the graphic's buffer of that name; none: NULL, said once
+	const ext::vulkan::Buffer* bufferOf( const ext::vulkan::Shader& shader, const ext::vulkan::RenderMode& renderMode, const ext::vulkan::Graphic& graphic, uint32_t set, uint32_t binding ) {
+		const auto* definition = ::definitionAt( shader.metadata.definitions.uniforms, set, binding );
+		const bool uniform = definition != NULL;
+		if ( !definition ) definition = ::definitionAt( shader.metadata.definitions.storage, set, binding );
+		const uf::stl::string name = definition ? definition->variable : "";
+		if ( definition ) {
+			for ( const auto& alias : shader.metadata.aliases.buffers ) {
+				if ( alias.name != name ) continue;
+				const ext::vulkan::RenderMode& mode = alias.renderMode ? *alias.renderMode : renderMode;
+				return mode.hasBuffer( name ) ? &mode.getBuffer( name ) : &alias.fallback;
+			}
+			// (its own are made in the order of the uniforms' indices)
+			if ( uniform ) for ( size_t i = 0, uniforms = 0; i < shader.buffers.size(); ++i ) {
+				if ( !( shader.buffers[i].usage & ext::vulkan::enums::Buffer::UNIFORM ) ) continue;
+				if ( uniforms++ == definition->index ) return &shader.buffers[i];
+			}
+			if ( auto it = graphic.metadata.buffers.find( name ); it != graphic.metadata.buffers.end() && it->second < graphic.buffers.size() ) return &graphic.buffers[it->second];
+		}
+		if ( ::firstSaid( shader, set, binding ) ) UF_MSG_ERROR( "{}: binding {} of set {} ({}) is given no buffer: none is aliased by its name", shader.filename, binding, set, name.empty() ? "no variable" : name );
+		return NULL;
+	}
+}
+
 void ext::vulkan::DescriptorSets::initialize( const Graphic& graphic ) {
 	initialize( graphic, graphic.descriptor );
 }
@@ -100,34 +184,19 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 	STATIC_THREAD_LOCAL(uf::stl::vector<VkWriteDescriptorSet>, writeDescriptorSets);
 
 	struct Infos {
-		uf::stl::vector<VkDescriptorBufferInfo> uniform;
-		uf::stl::vector<VkDescriptorBufferInfo> storage;
+		uf::stl::vector<VkDescriptorBufferInfo> buffers; // (each binding's, by its name)
+		uf::stl::vector<VkDescriptorImageInfo> images; // (each binding's, by its name)
+		uf::stl::vector<::Image> attached; // (the attachments it aliases, in that order)
 		uf::stl::vector<VkDescriptorBufferInfo> accelerationStructure;
 		uf::stl::vector<VkWriteDescriptorSetAccelerationStructureKHR> accelerationStructureInfos;
-
-		uf::stl::vector<VkDescriptorImageInfo> image;
-		uf::stl::vector<VkDescriptorImageInfo> image2D;
-		uf::stl::vector<VkDescriptorImageInfo> image2DA;
-		uf::stl::vector<VkDescriptorImageInfo> imageCube;
-		uf::stl::vector<VkDescriptorImageInfo> image3D;
-		uf::stl::vector<VkDescriptorImageInfo> imageUnknown;
-
-		uf::stl::vector<VkDescriptorImageInfo> sampler;
-		uf::stl::vector<VkDescriptorImageInfo> input;
-		
+		uf::stl::vector<VkDescriptorImageInfo> input; // (the subpass's inputs, by their index)
 		uf::stl::vector<ext::vulkan::AccelerationStructure> tlases;
-		uf::stl::vector<ext::vulkan::enums::Image::viewType_t> texture_types;
 	};
 	STATIC_THREAD_LOCAL(uf::stl::vector<Infos>, INFOS);
 	INFOS.reserve( shaders.size() );
 
 	for ( auto* shader : shaders ) {
 		auto& infos = INFOS.emplace_back();
-
-		this->collectBuffers( *shader, renderMode, graphic, [&]( const Buffer& buffer ){
-			if ( buffer.usage & ext::vulkan::enums::Buffer::UNIFORM ) infos.uniform.emplace_back(buffer.descriptor);
-			if ( buffer.usage & ext::vulkan::enums::Buffer::STORAGE ) infos.storage.emplace_back(buffer.descriptor);
-		} );
 
 		if ( descriptor.subpass < renderTarget.passes.size() ) {
 			auto& subpass = renderTarget.passes[descriptor.subpass];
@@ -139,17 +208,7 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 			}
 		}
 
-		#define INSERT_IMAGE(texture) {\
-			infos.image.emplace_back(texture.descriptor);\
-			switch ( texture.viewType ) {\
-				case VK_IMAGE_VIEW_TYPE_2D: infos.image2D.emplace_back(texture.descriptor); break;\
-				case VK_IMAGE_VIEW_TYPE_2D_ARRAY: infos.image2DA.emplace_back(texture.descriptor); break;\
-				case VK_IMAGE_VIEW_TYPE_CUBE: infos.imageCube.emplace_back(texture.descriptor); break;\
-				case VK_IMAGE_VIEW_TYPE_3D: infos.image3D.emplace_back(texture.descriptor); break;\
-				default: infos.imageUnknown.emplace_back(texture.descriptor); break;\
-			}\
-		}
-
+		// the attachments it aliases, as the images they are now
 		for ( auto& descriptor : shader->metadata.aliases.attachments ) {
 			auto texture = Texture2D::empty.alias();
 			texture.sampler.descriptor.filter.min = descriptor.filter;
@@ -190,68 +249,13 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 
 			}
 			
-			INSERT_IMAGE(texture);
+			infos.attached.emplace_back( ::Image{ texture.descriptor, texture.viewType } );
 		}
 
-		for ( auto& texture : shader->textures ) {
-			INSERT_IMAGE(texture);
-		}
-		for ( auto& texture : graphic.material.textures ) {
-			INSERT_IMAGE(texture);
-		}
-
-		for ( auto& sampler : graphic.material.samplers ) {
-			infos.sampler.emplace_back(sampler.descriptor.info);
-		}
-
-		// check if we can even consume that many infos
-		size_t consumes = 0;
-		for ( const auto& [setIndex, bindings] : shader->descriptorSetLayoutBindings ) {
-			if ( ext::vulkan::isSharedSet( setIndex ) ) continue;
-			for ( auto& layout : bindings ) {
-				switch ( layout.descriptorType ) {
-					// consume an texture image info
-					case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
-					case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
-					case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
-						consumes += layout.descriptorCount;		
-						for ( auto& [ _, def ] : shader->metadata.definitions.textures ) {
-							if ( def.set != setIndex || def.binding != layout.binding ) continue;
-							infos.texture_types.reserve(consumes);
-							for ( size_t i = 0; i < layout.descriptorCount; ++i ) infos.texture_types.emplace_back(def.type);
-							break;
-						}
-					} break;
-				}
-			}
-		}
-		
-		size_t maxTextures2D = 0;
-		size_t maxTextures2DA = 0;
-		size_t maxTextures3D = 0;
-		size_t maxTexturesCube = 0;
-		size_t maxTexturesUnknown = 0;
-		for ( auto& type : infos.texture_types ) {
-			if ( type == ext::vulkan::enums::Image::VIEW_TYPE_3D ) ++maxTextures3D;
-			else if ( type == ext::vulkan::enums::Image::VIEW_TYPE_CUBE ) ++maxTexturesCube;
-			else if ( type == ext::vulkan::enums::Image::VIEW_TYPE_2D ) ++maxTextures2D;
-			else if ( type == ext::vulkan::enums::Image::VIEW_TYPE_2D_ARRAY ) ++maxTextures2DA;
-			else ++maxTexturesUnknown;
-		}
-
-		while ( infos.image2D.size() < maxTextures2D ) infos.image2D.emplace_back(Texture2D::empty.descriptor);
-		while ( infos.image2DA.size() < maxTextures2DA ) infos.image2DA.emplace_back(Texture2D::empty.descriptor);
-		while ( infos.imageCube.size() < maxTexturesCube ) infos.imageCube.emplace_back(TextureCube::empty.descriptor);
-		while ( infos.image3D.size() < maxTextures3D ) infos.image3D.emplace_back(Texture3D::empty.descriptor);
-		while ( infos.imageUnknown.size() < maxTexturesUnknown ) infos.imageUnknown.emplace_back(Texture2D::empty.descriptor);
-
-		for ( size_t i = infos.image.size(); i < consumes; ++i ) {
-			ext::vulkan::enums::Image::viewType_t type = i < infos.texture_types.size() ? infos.texture_types[i] : ext::vulkan::enums::Image::viewType_t{};
-			if ( type == ext::vulkan::enums::Image::VIEW_TYPE_3D ) infos.image.emplace_back(Texture3D::empty.descriptor);
-			else if ( type == ext::vulkan::enums::Image::VIEW_TYPE_CUBE ) infos.image.emplace_back(TextureCube::empty.descriptor);
-			else if ( type == ext::vulkan::enums::Image::VIEW_TYPE_2D ) infos.image.emplace_back(Texture2D::empty.descriptor);
-			else infos.image.emplace_back(Texture2D::empty.descriptor);
-		}
+		// (as many as its image bindings take: what is written points into it)
+		size_t images = 0;
+		for ( const auto& [setIndex, bindings] : shader->descriptorSetLayoutBindings ) if ( !ext::vulkan::isSharedSet( setIndex ) ) for ( auto& layout : bindings ) images += layout.descriptorCount;
+		infos.images.reserve( images );
 
 		if ( !graphic.accelerationStructures.tops.empty() )  {
 			auto tlas = graphic.accelerationStructures.tops.front();
@@ -274,20 +278,13 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 			descriptorAccelerationStructureInfo.pAccelerationStructures = &tlas.handle;
 		}
 		
-		auto uniformBufferInfo = infos.uniform.begin();
-		auto storageBufferInfo = infos.storage.begin();
+		// (as many as its buffer bindings take: what is written points into it)
+		size_t buffers = 0;
+		for ( const auto& [setIndex, bindings] : shader->descriptorSetLayoutBindings ) if ( !ext::vulkan::isSharedSet( setIndex ) ) for ( auto& layout : bindings ) buffers += layout.descriptorCount;
+		infos.buffers.reserve( buffers );
 		auto accelerationStructureInfo = infos.accelerationStructure.begin();
 		auto accelerationStructureInfos = infos.accelerationStructureInfos.begin();
 		
-		auto imageInfo = infos.image.begin();
-		auto image2DInfo = infos.image2D.begin();
-		auto image2DAInfo = infos.image2DA.begin();
-		auto imageCubeInfo = infos.imageCube.begin();
-		auto image3DInfo = infos.image3D.begin();
-		auto imageUnknownInfo = infos.imageUnknown.begin();
-
-		auto samplerInfo = infos.sampler.begin();
-		auto inputInfo = infos.input.begin();
 
 		for ( const auto& [setIndex, bindings] : shader->descriptorSetLayoutBindings ) {
 			if ( ext::vulkan::isSharedSet( setIndex ) ) continue; // (its owner's)
@@ -302,114 +299,56 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 				});
 
 				switch ( layout.descriptorType ) {
-					// consume an texture image info
+					// the images its variable names (an array's, then the empty image of its kind); a sampler: theirs
 					case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
 					case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
-					case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
-						ext::vulkan::enums::Image::viewType_t imageType = {};
-						for ( auto& [ _, def ] : shader->metadata.definitions.textures ) {
-							if ( def.set != setIndex || def.binding != layout.binding ) continue;
-							imageType = def.type;
+					case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+					case VK_DESCRIPTOR_TYPE_SAMPLER: {
+						const size_t first = ::imagesOf( *shader, graphic, infos.attached, setIndex, layout, infos.images );
+						if ( shouldWrite ) writeDescriptorSets.emplace_back(ext::vulkan::initializers::writeDescriptorSet(
+							descriptorSet,
+							layout.descriptorType,
+							layout.binding,
+							&infos.images[first],
+							layout.descriptorCount
+						));
+					} break;
+					// the subpass's input of its index
+					case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: {
+						const auto* definition = ::definitionAt( shader->metadata.definitions.textures, setIndex, layout.binding );
+						if ( !definition || definition->index + layout.descriptorCount > infos.input.size() ) {
+							if ( ::firstSaid( *shader, setIndex, layout.binding ) ) UF_MSG_ERROR( "{}: binding {} of set {} reads an input the subpass does not have", shader->filename, layout.binding, setIndex );
 							break;
 						}
-
-						if ( imageType == ext::vulkan::enums::Image::VIEW_TYPE_2D ) {
-							UF_ASSERT_BREAK_MSG( image2DInfo != infos.image2D.end(), "Filename: {}\tCount: {}", shader->filename, layout.descriptorCount )
-							if ( shouldWrite ) writeDescriptorSets.emplace_back(ext::vulkan::initializers::writeDescriptorSet(
-								descriptorSet,
-								layout.descriptorType,
-								layout.binding,
-								&(*image2DInfo),
-								layout.descriptorCount
-							));
-							image2DInfo += layout.descriptorCount;
-						} else if ( imageType == ext::vulkan::enums::Image::VIEW_TYPE_2D_ARRAY ) {
-							UF_ASSERT_BREAK_MSG( image2DAInfo != infos.image2DA.end(), "Filename: {}\tCount: {}", shader->filename, layout.descriptorCount )
-							if ( shouldWrite ) writeDescriptorSets.emplace_back(ext::vulkan::initializers::writeDescriptorSet(
-								descriptorSet,
-								layout.descriptorType,
-								layout.binding,
-								&(*image2DAInfo),
-								layout.descriptorCount
-							));
-							image2DAInfo += layout.descriptorCount;
-						} else if ( imageType == ext::vulkan::enums::Image::VIEW_TYPE_CUBE ) {
-							UF_ASSERT_BREAK_MSG( imageCubeInfo != infos.imageCube.end(), "Filename: {}\tCount: {}", shader->filename, layout.descriptorCount )
-							if ( shouldWrite ) writeDescriptorSets.emplace_back(ext::vulkan::initializers::writeDescriptorSet(
-								descriptorSet,
-								layout.descriptorType,
-								layout.binding,
-								&(*imageCubeInfo),
-								layout.descriptorCount
-							));
-							imageCubeInfo += layout.descriptorCount;
-						} else if ( imageType == ext::vulkan::enums::Image::VIEW_TYPE_3D ) {
-							UF_ASSERT_BREAK_MSG( image3DInfo != infos.image3D.end(), "Filename: {}\tCount: {}", shader->filename, layout.descriptorCount )
-							if ( shouldWrite ) writeDescriptorSets.emplace_back(ext::vulkan::initializers::writeDescriptorSet(
-								descriptorSet,
-								layout.descriptorType,
-								layout.binding,
-								&(*image3DInfo),
-								layout.descriptorCount
-							));
-							image3DInfo += layout.descriptorCount;
-						} else {
-							UF_ASSERT_BREAK_MSG( imageUnknownInfo != infos.imageUnknown.end(), "Filename: {}\tCount: {}", shader->filename, layout.descriptorCount )
-							if ( shouldWrite ) writeDescriptorSets.emplace_back(ext::vulkan::initializers::writeDescriptorSet(
-								descriptorSet,
-								layout.descriptorType,
-								layout.binding,
-								&(*imageUnknownInfo),
-								layout.descriptorCount
-							));
-							imageUnknownInfo += layout.descriptorCount;
-						}
-					} break;
-					case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: {
-						UF_ASSERT_BREAK_MSG( inputInfo != infos.input.end(), "Filename: {}\tCount: {}", shader->filename, layout.descriptorCount )
 						if ( shouldWrite ) writeDescriptorSets.emplace_back(ext::vulkan::initializers::writeDescriptorSet(
 							descriptorSet,
 							layout.descriptorType,
 							layout.binding,
-							&(*inputInfo),
+							&infos.input[definition->index],
 							layout.descriptorCount
 						));
-						inputInfo += layout.descriptorCount;
 					} break;
-					case VK_DESCRIPTOR_TYPE_SAMPLER: {
-						UF_ASSERT_BREAK_MSG( samplerInfo != infos.sampler.end(), "Filename: {}\tCount: {}", shader->filename, layout.descriptorCount )
-						if ( shouldWrite ) writeDescriptorSets.emplace_back(ext::vulkan::initializers::writeDescriptorSet(
-							descriptorSet,
-							layout.descriptorType,
-							layout.binding,
-							&(*samplerInfo),
-							layout.descriptorCount
-						));
-						samplerInfo += layout.descriptorCount;
-					} break;
+					// the buffer its variable names (one not made yet, a scene's before it is there: zeros)
 					case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-					case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC: {
-						UF_ASSERT_BREAK_MSG( uniformBufferInfo != infos.uniform.end(), "Filename: {}\tCount: {}", shader->filename, layout.descriptorCount )
-						if ( shouldWrite ) writeDescriptorSets.emplace_back(ext::vulkan::initializers::writeDescriptorSet(
-							descriptorSet,
-							layout.descriptorType,
-							layout.binding,
-							&(*uniformBufferInfo),
-							layout.descriptorCount
-						));
-						uniformBufferInfo += layout.descriptorCount;
-					} break;
+					case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
 					case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
 					case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: {
-						UF_ASSERT_BREAK_MSG( storageBufferInfo != infos.storage.end(), "Filename: {}\tCount: {}", shader->filename, layout.descriptorCount )
+						const bool uniform = layout.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || layout.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+						const Buffer* buffer = ::bufferOf( *shader, renderMode, graphic, setIndex, layout.binding );
+						if ( buffer && buffer->buffer && !( buffer->usage & ( uniform ? ext::vulkan::enums::Buffer::UNIFORM : ext::vulkan::enums::Buffer::STORAGE ) ) ) {
+							if ( ::firstSaid( *shader, setIndex, layout.binding ) ) UF_MSG_ERROR( "{}: binding {} of set {} is a {} buffer, and what is aliased by its name is not", shader->filename, layout.binding, setIndex, uniform ? "uniform" : "storage" );
+							buffer = NULL;
+						}
+						if ( !buffer || !buffer->buffer ) buffer = &Buffer::empty;
+						const size_t first = infos.buffers.size();
+						for ( size_t i = 0; i < layout.descriptorCount; ++i ) infos.buffers.emplace_back( buffer->descriptor );
 						if ( shouldWrite ) writeDescriptorSets.emplace_back(ext::vulkan::initializers::writeDescriptorSet(
 							descriptorSet,
 							layout.descriptorType,
 							layout.binding,
-							&(*storageBufferInfo),
+							&infos.buffers[first],
 							layout.descriptorCount
 						));
-						storageBufferInfo += layout.descriptorCount;
 					} break;
 					case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR: {
 						UF_ASSERT_BREAK_MSG( accelerationStructureInfo != infos.accelerationStructure.end(), "Filename: {}\tCount: {}", shader->filename, layout.descriptorCount )
@@ -448,7 +387,7 @@ void ext::vulkan::DescriptorSets::update( const Graphic& graphic, const GraphicD
 						descriptor.descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT
 				 ) {
 					if ( descriptor.pImageInfo[i].imageView == VK_NULL_HANDLE || descriptor.pImageInfo[i].imageLayout == VK_IMAGE_LAYOUT_UNDEFINED ) {
-						VK_DEBUG_VALIDATION_MESSAGE("Null image view or layout is undefined, replacing with fallback texture...");
+						VK_DEBUG_VALIDATION_MESSAGE("Null image view or layout is undefined (an image not made yet is the empty one: see imagesOf)");
 					}
 				}
 				if ( descriptor.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER || descriptor.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ) {
@@ -475,38 +414,6 @@ PIPELINE_UPDATE_INVALID:
 	});
 	return;
 }
-void ext::vulkan::DescriptorSets::collectBuffers( const Shader& shader, const RenderMode& renderMode, const Graphic& graphic, const std::function<void(const Buffer&)>& lambda ) const {
-	// add aliased-by-name buffers
-	for ( auto& descriptor : shader.metadata.aliases.buffers ) {
-		uf::stl::string name = descriptor.name;
-		int view = -1;
-		size_t bOpen = name.find_last_of('[');
-		size_t bClose = name.find_last_of(']');
-
-		if ( bOpen != uf::stl::string::npos && bClose != uf::stl::string::npos && bClose > bOpen ) {
-			view = std::stoi(name.substr(bOpen + 1, bClose - bOpen - 1));
-			name = name.substr(0, bOpen);
-		}
-		const ext::vulkan::Buffer* buffer = &descriptor.fallback;
-		if ( descriptor.renderMode ) {
-			if ( descriptor.renderMode->hasBuffer(name) ) 
-				buffer = &descriptor.renderMode->getBuffer(name);
-		} else if ( renderMode.hasBuffer(name) ) {
-			buffer = &renderMode.getBuffer(name);
-		}
-
-		if ( !buffer ) continue;
-
-		lambda( *buffer );
-	}
-	// add per-shader buffers
-	for ( auto& buffer : shader.buffers ) lambda( buffer );
-	// add per-pipeline buffers
-	for ( auto& buffer : this->buffers ) lambda( buffer );
-	// add per-graphics buffers
-	for ( auto& buffer : graphic.buffers ) lambda( buffer );
-}
-
 void ext::vulkan::DescriptorSets::destroy() {
 	// no-op
 }

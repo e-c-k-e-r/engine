@@ -657,9 +657,9 @@ void ext::fsr::initialize() {
 		blitter.material.attachShader(uf::io::resolveURI(uf::io::root+"/shaders/display/compositor/comp.spv"), ext::vulkan::enums::Shader::COMPUTE);
 
 		blitter.material.textures.clear();
-		blitter.material.textures.emplace_back().aliasTexture(::resources.output);
-		blitter.material.textures.emplace_back().aliasTexture(ext::vulkan::Texture2D::empty);
-		blitter.material.textures.emplace_back().aliasTexture(::resources.outputComposited);
+		blitter.material.addTexture( "samplerA" ).aliasTexture(::resources.output);
+		blitter.material.addTexture( "samplerB" ).aliasTexture(ext::vulkan::Texture2D::empty);
+		blitter.material.addTexture( "imageOutput" ).aliasTexture(::resources.outputComposited);
 
 		blitter.descriptor.bind.width = uf::renderer::settings::width;
 		blitter.descriptor.bind.height = uf::renderer::settings::height;
@@ -748,15 +748,15 @@ void ext::fsr::tick() {
 		{
 			auto& blitter = ::compositor;
 			blitter.material.textures.clear();
-			blitter.material.textures.emplace_back().aliasTexture(::resources.output);
+			blitter.material.addTexture( "samplerA" ).aliasTexture(::resources.output);
 			if ( ext::vulkan::hasRenderMode("Gui", true) ) {
 				auto& renderMode = ext::vulkan::getRenderMode("Gui", true);
 				auto& attachment = renderMode.getAttachment("color");
-				blitter.material.textures.emplace_back().aliasAttachment( attachment );
+				blitter.material.addTexture( "samplerB" ).aliasAttachment( attachment );
 			} else {
-				blitter.material.textures.emplace_back().aliasTexture( ext::vulkan::Texture2D::empty );
+				blitter.material.addTexture( "samplerB" ).aliasTexture( ext::vulkan::Texture2D::empty );
 			}
-			blitter.material.textures.emplace_back().aliasTexture(::resources.outputComposited);
+			blitter.material.addTexture( "imageOutput" ).aliasTexture(::resources.outputComposited);
 
 			blitter.descriptor.bind.width = displaySize.x;
 			blitter.descriptor.bind.height = displaySize.y;

@@ -94,7 +94,7 @@ namespace {
 			VK_CHECK_RESULT(vkCreateImageView(device.logicalDevice, &viewCreateInfo, nullptr, &view));
 			VK_REGISTER_HANDLE(view);
 
-			auto& texture = shader.textures.emplace_back();
+			auto& texture = shader.addTexture( "outImage" );
 			texture.aliasTexture( source );
 			texture.view = view;
 			texture.layout = VK_IMAGE_LAYOUT_GENERAL;
@@ -106,64 +106,44 @@ namespace {
 #include "./transition.inl"
 
 namespace {
-	// a post pass's variable's attachment: imageColor, samplerDepthResolved, id: `color`, `depth_resolved`, `id`
-	uf::stl::string attachmentOf( const uf::stl::string& variable ) {
-		uf::stl::string name = variable;
-		for ( const uf::stl::string prefix : { "image", "sampler" } ) if ( name.size() > prefix.size() && name.starts_with( prefix ) && std::isupper( (unsigned char) name[prefix.size()] ) ) { name = name.substr( prefix.size() ); break; }
-		uf::stl::string out;
-		for ( size_t i = 0; i < name.size(); ++i ) {
-			const unsigned char c = name[i];
-			if ( std::isupper( c ) ) { if ( i > 0 ) out += '_'; out += (char) std::tolower( c ); } else out += (char) c;
-		}
-		return out;
-	}
-	// the graph's buffer a post pass's variable names (a storage buffer by its name, a uniform by its type's)
+	// the graph's buffer a post pass's variable names
 	ext::vulkan::Buffer* graphBufferOf( uf::renderer::SceneId scene, const uf::stl::string& name ) {
 		using A = uf::renderer::SceneArray;
 		static const struct { const char* name; A array; } known[] = {
-			{ "Camera", A::CAMERA }, { "SceneTime", A::TIME },
+			{ "camera", A::CAMERA }, { "sceneTime", A::TIME },
 			{ "drawCommands", A::DRAW_COMMANDS }, { "instances", A::INSTANCES }, { "addresses", A::ADDRESSES }, { "objects", A::OBJECTS },
 			{ "materials", A::MATERIALS }, { "textures", A::TEXTURES }, { "lights", A::LIGHTS }, { "joints", A::JOINTS }, { "jointsPrevious", A::JOINTS_PREVIOUS },
 		};
 		for ( const auto& k : known ) if ( name == k.name ) return &ext::vulkan::sceneArray( scene, k.array );
 		return NULL;
 	}
-	// what its passes' shaders read of the frame's scene and of its own (a shader that has the variable is given it): its scene's arrays, the GI's and the path tracer's, its own
-	// frame-sized ones
+	// what its passes' shaders read of the frame's scene and of its own, by the names they read them by: its scene's arrays, the GI's and the path tracer's, its
+	// own frame-sized ones (a shader is given what it declares of them)
 	void aliasArrays( ext::vulkan::Shader& shader, ext::vulkan::DeferredRenderMode& mode ) {
 		using A = uf::renderer::SceneArray;
-		struct Plain { A array; const char* name; };
-		static const Plain plain[] = {
-			{ A::DRAW_COMMANDS, "drawCommands" }, { A::INSTANCES, "instance" }, { A::ADDRESSES, "addresses" }, { A::OBJECTS, "object" },
-			{ A::MATERIALS, "material" }, { A::TEXTURES, "texture" }, { A::LIGHTS, "light" },
-		};
-		// (in this order: a shader's storage buffers are bound in the order they are aliased, the scene's and the view's among each other)
-		struct Bound { A array; ext::vulkan::Buffer* own; const char* name; const char* variable; };
-		const Bound bound[] = {
-			{ A::JOINTS, NULL, "joint", "joints" }, { A::JOINTS_PREVIOUS, NULL, "jointPrevious", "jointsPrevious" },
-			{ A::GI_PAGES, NULL, "giPages", "giPages" }, { A::GI_VOXELS, NULL, "giVoxels", "giVoxels" }, { A::GI_RADIANCE, NULL, "giRadiance", "giRadiance" }, { A::GI_LATTICE, NULL, "giLattice", "giLattice" }, { A::GI_SURFACE, NULL, "giSurface", "giSurface" },
-			{ A::GI_CASCADES, NULL, "giCascades", "giCascades" }, { A::GI_DYN_DRAWS, NULL, "giDynDraws", "giDynDraws" }, { A::GI_DYNAMIC, NULL, "giDynamic", "giDynamic" }, { A::GI_DYN_RADIANCE, NULL, "giDynRadiance", "giDynRadiance" },
-			{ A::COUNT, &mode.gi.screen, "giScreen", "giScreen" },
-			{ A::GI_LIGHT_MASK, NULL, "giLightMask", "giLightMask" },
-			{ A::COUNT, &mode.pt.history, "ptHistory", "ptHistory" }, { A::COUNT, &mode.pt.temporal, "ptTemporal", "ptTemporal" }, { A::COUNT, &mode.pt.aux, "ptAux", "ptAux" },
-			{ A::PT_EMITTERS, NULL, "ptEmitters", "ptEmitters" },
-			{ A::COUNT, &mode.pt.sparse, "ptSparse", "ptSparse" }, { A::COUNT, &mode.pt.specular, "ptSpecular", "ptSpecular" },
+		struct Array { const char* name; A array; ext::vulkan::Buffer* own; };
+		const Array arrays[] = {
+			{ "camera", A::CAMERA, NULL }, { "drawCommands", A::DRAW_COMMANDS, NULL }, { "instances", A::INSTANCES, NULL }, { "addresses", A::ADDRESSES, NULL }, { "objects", A::OBJECTS, NULL },
+			{ "materials", A::MATERIALS, NULL }, { "textures", A::TEXTURES, NULL }, { "lights", A::LIGHTS, NULL }, { "joints", A::JOINTS, NULL }, { "jointsPrevious", A::JOINTS_PREVIOUS, NULL },
+			{ "giPages", A::GI_PAGES, NULL }, { "giVoxels", A::GI_VOXELS, NULL }, { "giRadiance", A::GI_RADIANCE, NULL }, { "giLattice", A::GI_LATTICE, NULL }, { "giSurface", A::GI_SURFACE, NULL },
+			{ "giCascades", A::GI_CASCADES, NULL }, { "giDynDraws", A::GI_DYN_DRAWS, NULL }, { "giDynamic", A::GI_DYNAMIC, NULL }, { "giDynRadiance", A::GI_DYN_RADIANCE, NULL },
+			{ "giScreen", A::COUNT, &mode.gi.screen }, { "giLightMask", A::GI_LIGHT_MASK, NULL },
+			{ "ptHistory", A::COUNT, &mode.pt.history }, { "ptTemporal", A::COUNT, &mode.pt.temporal }, { "ptAux", A::COUNT, &mode.pt.aux }, { "ptEmitters", A::PT_EMITTERS, NULL },
+			{ "ptSparse", A::COUNT, &mode.pt.sparse }, { "ptSpecular", A::COUNT, &mode.pt.specular },
 		};
 		shader.metadata.aliases.buffers.clear();
-		shader.aliasBuffer( "camera", ext::vulkan::sceneArray( mode.scene, A::CAMERA ) );
-		for ( const auto& a : plain ) shader.aliasBuffer( a.name, ext::vulkan::sceneArray( mode.scene, a.array ) );
-		for ( const auto& a : bound ) if ( shader.hasStorage( a.variable ) ) shader.aliasBuffer( a.name, a.own ? *a.own : ext::vulkan::sceneArray( mode.scene, a.array ) );
+		for ( const auto& a : arrays ) shader.aliasBuffer( a.name, a.own ? *a.own : ext::vulkan::sceneArray( mode.scene, a.array ) );
 	}
-	// a shader's bindings of the first set as its sets are written (in this order, each kind from its own list), with the names of their variables
-	struct Binding { VkDescriptorType type; uf::stl::string name; };
+	// a shader's bindings of the first set, with the names of their variables (and a uniform's block's, what its own buffer is known by)
+	struct Binding { VkDescriptorType type; uf::stl::string name; uf::stl::string block; };
 	uf::stl::vector<Binding> bindingsOf( const ext::vulkan::Shader& shader ) {
 		uf::stl::vector<Binding> bindings;
 		auto it = shader.descriptorSetLayoutBindings.find( 0 );
 		if ( it == shader.descriptorSetLayoutBindings.end() ) return bindings;
 		for ( const auto& layout : it->second ) {
-			auto& binding = bindings.emplace_back( Binding{ layout.descriptorType, "" } );
+			auto& binding = bindings.emplace_back( Binding{ layout.descriptorType, "", "" } );
 			for ( const auto* definitions : { &shader.metadata.definitions.textures, &shader.metadata.definitions.uniforms, &shader.metadata.definitions.storage } ) {
-				for ( const auto& [ name, definition ] : *definitions ) if ( definition.set == 0 && definition.binding == layout.binding ) { binding.name = name; break; }
+				for ( const auto& [ name, definition ] : *definitions ) if ( definition.set == 0 && definition.binding == layout.binding ) { binding.name = definition.variable; binding.block = name; break; }
 				if ( !binding.name.empty() ) break;
 			}
 		}
@@ -214,7 +194,7 @@ namespace {
 	#endif
 		shader.aliasAttachment("depth", &mode, VK_IMAGE_LAYOUT_GENERAL);
 		shader.aliasAttachment("color", &mode, VK_IMAGE_LAYOUT_GENERAL);
-		shader.aliasAttachment("scratch", &mode, VK_IMAGE_LAYOUT_GENERAL);
+		shader.aliasAttachment("scratch", &mode, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_NEAREST, "imageBright");
 		shader.aliasAttachment("motion", &mode, VK_IMAGE_LAYOUT_GENERAL);
 		if ( msaa > 1 ) shader.aliasAttachment("depth_resolved", &mode, VK_IMAGE_LAYOUT_GENERAL);
 	}
@@ -442,7 +422,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			if ( !settings::pipelines::fsr || !ext::fsr::frameUpscale )
 		#endif
 			{
-				shader.aliasAttachment("output", this);
+				shader.aliasAttachment("output", this, VK_IMAGE_LAYOUT_UNDEFINED, VK_FILTER_NEAREST, "samplerColor");
 			}
 		}
 
@@ -534,7 +514,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			auto& shader = blitter.material.getShader("compute", "bloom-down");
 
 			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
+			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_NEAREST, "imageBright");
 
 		}
 
@@ -547,7 +527,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			auto& shader = blitter.material.getShader("compute", "bloom-up");
 
 			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_LINEAR);
+			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_LINEAR, "samplerBloom");
 
 			{
 				auto& shaderDown = blitter.material.getShader("compute", "bloom-down");
@@ -564,8 +544,8 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			auto& shader = blitter.material.getShader("compute", "dof-down");
 
 			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL);
+			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_NEAREST, "samplerDepth");
+			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_NEAREST, "imageBright");
 
 			// focus distance: a float made by the pass before the downsample, read by the downsample and upsample
 			{
@@ -584,8 +564,8 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			auto& shader = blitter.material.getShader("compute", "dof-up");
 
 			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
-			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_LINEAR);
+			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_NEAREST, "samplerDepth");
+			shader.aliasAttachment("scratch", this, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_LINEAR, "samplerDof");
 
 			{
 				auto& shaderDown = blitter.material.getShader("compute", "dof-down");
@@ -604,7 +584,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 
 			auto& shader = blitter.material.getShader("compute", "dof-focus");
 
-			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_NEAREST, "samplerDepth");
 
 			{
 				auto& shaderDown = blitter.material.getShader("compute", "dof-down");
@@ -621,11 +601,11 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 
 			auto& shader = blitter.material.getShader("compute", "depth-pyramid");
 
-			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL);
+			shader.aliasAttachment("depth_resolved", this, VK_IMAGE_LAYOUT_GENERAL, VK_FILTER_NEAREST, "samplerDepth");
 
 			// atomic counter buffer
 			this->postprocesses.depthPyramid.atomicCounter.initialize( (const void*) nullptr, sizeof(::AtomicCounter) * 1, ext::vulkan::enums::Buffer::STORAGE | VK_BUFFER_USAGE_TRANSFER_DST_BIT  );
-			shader.aliasBuffer("atomicCounterDepth", this->postprocesses.depthPyramid.atomicCounter);
+			shader.aliasBuffer("spdCounter", this->postprocesses.depthPyramid.atomicCounter);
 		}
 
 		// the post passes: the renderer's, then the scene's
@@ -653,11 +633,11 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 				case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
 				case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
 				case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
-					const auto attachment = ::attachmentOf( binding.name );
+					const auto attachment = ext::vulkan::attachmentOf( binding.name );
 					if ( !this->hasAttachment( attachment ) ) { UF_MSG_ERROR( "post {}: {} is no attachment ({})", post.name, binding.name, attachment ); post.usable = false; break; }
 					// (the geometry's are multisampled with MSAA, a pass reads them as one sample each)
 					if ( this->getAttachment( attachment ).descriptor.samples > 1 ) { UF_MSG_ERROR( "post {}: {} is multisampled", post.name, attachment ); post.usable = false; break; }
-					shader.aliasAttachment( attachment, this, binding.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED );
+					shader.aliasAttachment( attachment, this, binding.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED, VK_FILTER_NEAREST, binding.name );
 				} break;
 				case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
 				case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
@@ -674,7 +654,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			blitter.material.attachShader(fragmentShaderFilename, ext::vulkan::enums::Shader::FRAGMENT, "vr");
 
 			auto& shader = blitter.material.getShader("fragment", "vr");
-			shader.aliasAttachment("output", this);
+			shader.aliasAttachment("output", this, VK_IMAGE_LAYOUT_UNDEFINED, VK_FILTER_NEAREST, "samplerColor");
 		}
 	#endif
 	}
@@ -725,7 +705,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		if ( settings::pipelines::fsr && ext::fsr::frameUpscale ) {
 			auto& shader = blitter.material.getShader("fragment");
 			shader.textures.clear();
-			shader.textures.emplace_back().aliasTexture( ext::fsr::getRenderTarget() );
+			shader.addTexture( "samplerColor" ).aliasTexture( ext::fsr::getRenderTarget() );
 		}
 	#endif
 
@@ -820,7 +800,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 		::aliasArrays( shader, *this );
 	}
 
-	// a post pass's buffers: the graph's it names, its own uniforms (each in its place, the sets take them in order)
+	// a post pass's buffers: the graph's it names (its own uniforms are its shader's)
 	for ( auto& post : posts ) {
 		if ( !post.usable ) continue;
 		auto& shader = blitter.material.getShader( "compute", "post-" + post.name );
@@ -829,7 +809,7 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 			const bool uniform = binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 			if ( !uniform && binding.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && binding.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC ) continue;
 			if ( auto* buffer = ::graphBufferOf( this->scene, binding.name ) ) shader.aliasBuffer( binding.name, *buffer );
-			else if ( uniform && shader.hasUniform( binding.name ) ) shader.aliasBuffer( binding.name, shader.getUniformBuffer( binding.name ) );
+			else if ( uniform && shader.hasUniform( binding.block ) ) continue;
 			else { UF_MSG_ERROR( "post {}: {} is no buffer it can be given", post.name, binding.name ); post.usable = false; break; }
 		}
 		post.writes = ext::vulkan::swapchain.buffers;
@@ -1072,7 +1052,7 @@ void ext::vulkan::DeferredRenderMode::tick() {
 		if ( !post.usable || !post.enabled || post.writes == 0 ) continue;
 		auto& shader = blitter.material.getShader( "compute", "post-" + post.name );
 		for ( const auto& [ name, definition ] : shader.metadata.definitions.uniforms ) {
-			if ( ::graphBufferOf( this->scene, name ) ) continue;
+			if ( ::graphBufferOf( this->scene, definition.variable ) ) continue;
 			uf::stl::vector<uint8_t> bytes( definition.size, 0 );
 			::pack( definition, post.params, bytes );
 			shader.updateBuffer( (const void*) bytes.data(), bytes.size(), shader.getUniformBuffer( name ) );

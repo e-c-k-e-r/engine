@@ -54,16 +54,13 @@ namespace ext {
 			void record( const Graphic& graphic, VkCommandBuffer, size_t = 0, size_t = 0, size_t = 0 ) const;
 			void record( const Graphic& graphic, const GraphicDescriptor& descriptor, VkCommandBuffer, size_t = 0, size_t = 0, size_t = 0 ) const;
 			void destroy();
-			
-			void collectBuffers( const Shader& shader, const RenderMode& renderMode, const Graphic& graphic, const std::function<void(const Buffer&)>& lambda ) const;
 		};
 
 		struct UF_API Material {
 			bool aliased = false;
 			Device* device = NULL;
 
-			uf::stl::vector<Sampler> samplers;
-			uf::stl::vector<Texture2D> textures;
+			uf::stl::vector<NamedTexture> textures; // (its shaders' bindings of those variables')
 			uf::stl::vector<Shader> shaders;
 
 			struct Metadata {
@@ -78,6 +75,8 @@ namespace ext {
 			void destroy();
 
 			void attachShader( const uf::stl::string&, VkShaderStageFlagBits, const uf::stl::string& pipeline = "" );
+			// an image for its shaders' bindings of the variable (another: its array's next)
+			Texture2D& addTexture( const uf::stl::string& variable );
 			void initializeShaders( const uf::stl::vector<std::pair<uf::stl::string, VkShaderStageFlagBits>>&, const uf::stl::string& pipeline = "" );
 
 			bool hasShader( const uf::stl::string& type, const uf::stl::string& pipeline = "" ) const;

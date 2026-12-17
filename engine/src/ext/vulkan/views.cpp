@@ -312,7 +312,6 @@ namespace {
 		const auto& settings = view.settings;
 		const auto& camera = view.camera;
 		const uint32_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<uint32_t>( 4096 );
-		const uint32_t maxTextures3D = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as<uint32_t>( 128 );
 
 		const float bloomThreshold = json["light"]["bloom"]["threshold"].as( 1.0f );
 		// (when it changed: its weights)
@@ -400,22 +399,24 @@ namespace {
 		}
 
 
-		// What is bound is the noise, a 3D texture, padded to its maximum with the empty one, in the graphic's own list: a slot is only written when what it should alias is not what it aliases already (view, sampler and layout),
+		// What is bound is the noise (samplerNoise), in the graphic's own list: an image is only written when what it should alias is not what it aliases already (view, sampler and layout),
 		// which is also how it is known whether the descriptor sets have to be rewritten (below)
 		auto& bound = graphic.material.textures;
 		size_t slot = 0;
 		bool changed = false;
-		auto put = [&]( const ext::vulkan::Texture& source ) {
-			if ( slot < bound.size() ) {
+		auto put = [&]( const uf::stl::string& variable, const ext::vulkan::Texture& source ) {
+			if ( slot < bound.size() && bound[slot].variable == variable ) {
 				// (aliasTexture() builds the alias's descriptor from the source's view, sampler and layout, not from the source's own descriptor, which can be stale: that is what is compared)
-				auto& current = bound[slot].descriptor;
+				auto& current = bound[slot].texture.descriptor;
 				// (the image too: a view that was destroyed and made again for another image can have the handle that it had, and a set that has a copy of what the old one was is not what the new one is)
-				if ( current.imageView != source.view || bound[slot].image != source.image || current.sampler != source.sampler.sampler || current.imageLayout != source.layout ) {
-					bound[slot].aliasTexture( source );
+				if ( current.imageView != source.view || bound[slot].texture.image != source.image || current.sampler != source.sampler.sampler || current.imageLayout != source.layout ) {
+					bound[slot].texture.aliasTexture( source );
 					changed = true;
 				}
 			} else {
-				bound.emplace_back().aliasTexture( source );
+				if ( slot < bound.size() ) bound[slot] = ext::vulkan::NamedTexture{ variable };
+				else bound.emplace_back( ext::vulkan::NamedTexture{ variable } );
+				bound[slot].texture.aliasTexture( source );
 				changed = true;
 			}
 			++slot;
@@ -424,8 +425,7 @@ namespace {
 		// the 2D images and the cube maps are the table that every pass reads (ext::vulkan::TextureTable), made of the same wherever it is asked: what is left for the graphic's own list is the noise
 		size_t indexSkybox = 0;
 		const bool tableChanged = ::updateTable( view, indexSkybox );
-		if ( shaderPipeline == "deferred" ) put( view.noise );
-		while ( slot < maxTextures3D ) put( ext::vulkan::Texture3D::empty );
+		if ( shaderPipeline == "deferred" ) put( "samplerNoise", view.noise );
 		if ( bound.size() > slot ) { bound.erase( bound.begin() + slot, bound.end() ); changed = true; } // (fewer than before)
 
 		auto& previousUniforms = view.previous;
@@ -670,8 +670,11 @@ namespace {
 }
 
 uf::renderer::ViewId ext::vulkan::createView( const uf::renderer::ViewDesc& desc ) {
+	ext::vulkan::Texture3D noise;
+	::makeNoise( noise, desc.metadata );
 	auto* mode = new ext::vulkan::DeferredRenderMode(); // (value-initialized, as the component it was)
 	auto& renderMode = *mode;
+	renderMode.blitter.material.addTexture( "samplerNoise" ).aliasTexture( noise ); // (its passes' sets are written with it from the first)
 	renderMode.blitter.descriptor.renderMode = "Swapchain";
 	renderMode.blitter.descriptor.subpass = 0;
 	renderMode.scale = ::scaled( desc.scale );
@@ -693,8 +696,6 @@ uf::renderer::ViewId ext::vulkan::createView( const uf::renderer::ViewDesc& desc
 		renderMode.tick();
 	}
 	ext::vulkan::states::rebuild = true;
-	ext::vulkan::Texture3D noise;
-	::makeNoise( noise, desc.metadata );
 
 	std::lock_guard<std::mutex> lock( ::viewsMutex );
 	uf::renderer::ViewId id;

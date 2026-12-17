@@ -29,13 +29,14 @@ void ext::vulkan::Material::initialize( Device& device ) {
 void ext::vulkan::Material::destroy() {
 	if ( aliased ) return;
 
-	for ( auto& texture : textures ) texture.destroy();
+	for ( auto& named : textures ) named.texture.destroy();
 	for ( auto& shader : shaders ) shader.destroy();
-	for ( auto& sampler : samplers ) sampler.destroy();
 
 	shaders.clear();
 	textures.clear();
-	samplers.clear();
+}
+ext::vulkan::Texture2D& ext::vulkan::Material::addTexture( const uf::stl::string& variable ) {
+	return textures.emplace_back( NamedTexture{ variable } ).texture;
 }
 void ext::vulkan::Material::attachShader( const uf::stl::string& filename, VkShaderStageFlagBits stage, const uf::stl::string& pipeline ) {
 	auto& shader = shaders.emplace_back();

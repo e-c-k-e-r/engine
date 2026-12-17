@@ -27,6 +27,8 @@ void ext::vulkan::Buffer::swap( ext::vulkan::Buffer& buffer ) {
 	std::swap(this->written, buffer.written);
 	std::swap(this->staged, buffer.staged);
 }
+ext::vulkan::Buffer ext::vulkan::Buffer::empty;
+
 ext::vulkan::Buffer ext::vulkan::Buffer::alias() const {
 	ext::vulkan::Buffer buffer;
 	buffer.aliasBuffer(*this);

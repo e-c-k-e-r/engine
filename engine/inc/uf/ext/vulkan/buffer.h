@@ -43,6 +43,9 @@ namespace ext {
 			VkDeviceSize getLength() const; // returns the aligned length for the entire buffer
 			VkDeviceSize getOffset( size_t = 0 ) const; // returns the offset / stride / length of one object within the buffer
 
+			// what a buffer binding is given while what it names is not made (a scene's arrays before the scene is there): zeros, a uniform's or a storage buffer's
+			static Buffer empty;
+
 			~Buffer();
 			void initialize( ext::vulkan::Device& device, size_t = {}, bool = VK_DEFAULT_STAGE_BUFFERS );
 			void initialize( const void*, VkDeviceSize, VkBufferUsageFlags, VkMemoryPropertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT );

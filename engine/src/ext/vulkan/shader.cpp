@@ -8,6 +8,7 @@
 #include <uf/ext/openvr/openvr.h>
 #include <uf/utils/memory/memcpy.h>
 #include <uf/engine/ext.h>
+#include <cctype>
 
 #include <spirv_cross/spirv_cross.hpp>
 #include <spirv_cross/spirv_glsl.hpp>
@@ -471,6 +472,7 @@ void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl
 
 			uf::stl::string name = normalizeResourceName( resource.name );
 			if ( descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && !comp.get_name( resource.id ).empty() ) name = comp.get_name( resource.id );
+			const uf::stl::string variable = comp.get_name( resource.id ).empty() ? name : comp.get_name( resource.id );
 			size_t arraySize = 1;
 			if ( !type.array.empty() ) {
 				arraySize = type.array[0];
@@ -517,6 +519,19 @@ void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl
 						.binding = binding,
 						.size = arraySize,
 						.type = etype,
+						.variable = variable,
+					};
+				} break;
+				// (a sampler is given the sampler of the image of its name; an input reads the subpass's input of its index)
+				case VK_DESCRIPTOR_TYPE_SAMPLER:
+				case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: {
+					metadata.definitions.textures[name] = Shader::Metadata::Definition{
+						.name = name,
+						.index = descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT ? comp.get_decoration( resource.id, spv::DecorationInputAttachmentIndex ) : (uint32_t) index,
+						.set = set,
+						.binding = binding,
+						.size = arraySize,
+						.variable = variable,
 					};
 				} break;
 				case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
@@ -553,6 +568,7 @@ void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl
 						.set = set,
 						.binding = binding,
 						.size = bufferSize,
+						.variable = variable,
 					};
 					auto& members = metadata.definitions.uniforms[name].members;
 					for ( uint32_t i = 0; i < base_type.member_types.size(); ++i ) {
@@ -603,7 +619,8 @@ void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl
 						.name = name,
 						.index = index,
 						.set = set,
-						.binding = binding
+						.binding = binding,
+						.variable = variable,
 					};
 				} break;
 				case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR: {
@@ -621,7 +638,8 @@ void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl
 						.name = name,
 						.index = index,
 						.set = set,
-						.binding = binding
+						.binding = binding,
+						.variable = variable,
 					};
 				} break;
 			}
@@ -945,8 +963,21 @@ bool ext::vulkan::Shader::hasAttachment( const uf::stl::string& name ) {
 void ext::vulkan::Shader::aliasAttachment( const ext::vulkan::Shader::Metadata::AttachmentDescriptor& descriptor ) {
 	metadata.aliases.attachments.emplace_back(descriptor);
 }
-void ext::vulkan::Shader::aliasAttachment( const uf::stl::string& name, const ext::vulkan::RenderMode* renderMode, VkImageLayout layout, VkFilter filter ) {
-	return aliasAttachment({ name, renderMode, layout, filter });
+void ext::vulkan::Shader::aliasAttachment( const uf::stl::string& name, const ext::vulkan::RenderMode* renderMode, VkImageLayout layout, VkFilter filter, const uf::stl::string& variable ) {
+	return aliasAttachment({ name, renderMode, layout, filter, variable });
+}
+ext::vulkan::Texture2D& ext::vulkan::Shader::addTexture( const uf::stl::string& variable ) {
+	return textures.emplace_back( NamedTexture{ variable } ).texture;
+}
+uf::stl::string ext::vulkan::attachmentOf( const uf::stl::string& variable ) {
+	uf::stl::string name = variable;
+	for ( const uf::stl::string prefix : { "image", "sampler" } ) if ( name.size() > prefix.size() && name.starts_with( prefix ) && std::isupper( (unsigned char) name[prefix.size()] ) ) { name = name.substr( prefix.size() ); break; }
+	uf::stl::string out;
+	for ( size_t i = 0; i < name.size(); ++i ) {
+		const unsigned char c = name[i];
+		if ( std::isupper( c ) ) { if ( i > 0 ) out += '_'; out += (char) std::tolower( c ); } else out += (char) c;
+	}
+	return out;
 }
 
 bool ext::vulkan::Shader::hasBuffer( const uf::stl::string& name ) {

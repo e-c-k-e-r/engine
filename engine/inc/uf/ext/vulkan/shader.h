@@ -24,6 +24,14 @@ namespace ext {
 
 		struct RenderMode;
 
+		// an image a shader's binding is given, by the name of the variable it is for (another for the same variable: its array's next)
+		struct NamedTexture {
+			uf::stl::string variable = "";
+			Texture2D texture;
+		};
+		// the attachment a variable is named after, when nothing says which: imageColor, samplerColor: `color`; samplerDepthResolved: `depth_resolved`
+		uf::stl::string UF_API attachmentOf( const uf::stl::string& variable );
+
 		struct UF_API Shader : public Buffers {
 			bool aliased = false;
 
@@ -62,6 +70,8 @@ namespace ext {
 						char kind = 0; // 'f', 'i', 'u' (a struct's: 0, not written)
 					};
 					uf::stl::vector<Member> members;
+					// the shader's variable (a uniform's name above is its block's): what a buffer binding is given by, the alias of that name
+					uf::stl::string variable = "";
 				};
 				struct Definitions {
 					// unused?
@@ -102,6 +112,7 @@ namespace ext {
 					const ext::vulkan::RenderMode* renderMode{};
 					VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
 					VkFilter filter = VK_FILTER_NEAREST;
+					uf::stl::string variable{}; // the shader's variable it is given to (none: the one named after it, see attachmentOf)
 				};
 				struct BufferDescriptor {
 					uf::stl::string name{};
@@ -121,8 +132,8 @@ namespace ext {
 			uf::stl::vector<ext::vulkan::userdata_t> pushConstants;
 			uf::stl::vector<ext::vulkan::userdata_t> uniforms;
 
-			// for per-shader texture allotment, needed for our bloom pipeline
-			uf::stl::vector<Texture2D> textures;
+			// its own images (a bloom pass's mips), each for a variable
+			uf::stl::vector<NamedTexture> textures;
 
 		//	~Shader();
 			void initialize( Device& device, const uf::stl::string&, VkShaderStageFlagBits );
@@ -131,7 +142,9 @@ namespace ext {
 
 			bool hasAttachment( const uf::stl::string& name );
 			void aliasAttachment( const Metadata::AttachmentDescriptor& descriptor );
-			void aliasAttachment( const uf::stl::string& name, const ext::vulkan::RenderMode* renderMode = NULL, VkImageLayout = VK_IMAGE_LAYOUT_UNDEFINED, VkFilter filter = VK_FILTER_NEAREST );
+			void aliasAttachment( const uf::stl::string& name, const ext::vulkan::RenderMode* renderMode = NULL, VkImageLayout = VK_IMAGE_LAYOUT_UNDEFINED, VkFilter filter = VK_FILTER_NEAREST, const uf::stl::string& variable = "" );
+			// an image of its own for the variable's binding (another: its array's next)
+			Texture2D& addTexture( const uf::stl::string& variable );
 
 			bool hasBuffer( const uf::stl::string& name );
 			void aliasBuffer( const Metadata::BufferDescriptor& descriptor );
