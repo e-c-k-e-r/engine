@@ -629,7 +629,7 @@ namespace {
 		mesh.updateDescriptor();
 		return mesh;
 	}
-	uf::raster::Buffer<uint32_t> shadowed( const char* shadows ) {
+	uf::raster::Buffer<uint32_t> shadowed( const char* shadows, bool blended = false ) {
 		ext::pvr::vram::initialize();
 		auto& s = ext::pvr::state();
 		const auto scene = ext::pvr::createScene();
@@ -645,8 +645,9 @@ namespace {
 		pod::Material materials[2] = {};
 		materials[0].colorBase = { 1, 1, 1, 1 };
 		materials[1].colorBase = { 1, 0, 0, 1 };
+		if ( blended ) materials[1].modeAlpha = pod::Material::AlphaMode::BLEND;
 		pod::Light lights[2] = {};
-		lights[0].type = 4; lights[0].direction = { 0, -1, 0 }; lights[0].color = { 1, 1, 1 }; lights[0].intensity = 1;
+		lights[0].type = 4; lights[0].direction = { 0, -1, 0 }; lights[0].color = { 1, 1, 1 }; lights[0].intensity = 1; lights[0].indexMap = pod::Light::CASTS;
 		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::INSTANCES, instances, sizeof( instances ), {} );
 		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::OBJECTS, objects, sizeof( objects ), {} );
 		ext::pvr::uploadArray( scene, uf::renderer::SceneArray::MATERIALS, materials, sizeof( materials ), {} );
@@ -708,6 +709,8 @@ TEST(PVRBackend_BlobAndProjectedShadowsDarkenTheFloorUnderTheCaster, {
 		EXPECT_GT( d.count, (size_t) 20 );
 		EXPECT_EQ( d.lighter, (size_t) 0 );
 		EXPECT_EQ( d.red, (size_t) 0 );
+		// (a blended caster casts none, as Vulkan's take only its solid texels)
+		EXPECT_EQ( against( shadowed( "off", true ), shadowed( mode, true ) ).count, (size_t) 0 );
 	}
 })
 
@@ -759,7 +762,7 @@ TEST(PVRBackend_AShadowVolumeDarkensWhatIsBehindTheCaster, {
 // a shadow map: what is under a caster, along the light, is not lit by it; what is beside it, or between it and the light, is
 TEST(PVRBackend_ADepthMapShadowsWhatIsUnderItsCasters, {
 	pod::Light sun = {};
-	sun.type = 4; sun.direction = { 0, -1, 0 }; sun.color = { 1, 1, 1 }; sun.intensity = 1;
+	sun.type = 4; sun.direction = { 0, -1, 0 }; sun.color = { 1, 1, 1 }; sun.intensity = 1; sun.indexMap = pod::Light::CASTS;
 	// (a 2 m square 2 m up, its two triangles)
 	const pod::Vector3f casters[6] = { { -1, 2, -1 }, { 1, 2, -1 }, { 1, 2, 1 }, { -1, 2, -1 }, { 1, 2, 1 }, { -1, 2, 1 } };
 	const pod::Vector3f at[4] = { { 0, 0, 0 }, { 0.5f, 0, -0.5f }, { 5, 0, 0 }, { 0, 3, 0 } };
@@ -769,9 +772,11 @@ TEST(PVRBackend_ADepthMapShadowsWhatIsUnderItsCasters, {
 	EXPECT_NEAR( seen[1], 0.0f, 1.0e-4f );
 	EXPECT_NEAR( seen[2], 1.0f, 1.0e-4f );
 	EXPECT_NEAR( seen[3], 1.0f, 1.0e-4f );
-	// (no light: no map)
+	// (no light, or one that casts no shadows: no map)
 	pod::Light none = {};
 	EXPECT_FALSE( ext::pvr::visibilityForTests( &none, 1, { 0, 1, 0 }, casters, 6, at, seen, 4 ) );
+	sun.indexMap = -1;
+	EXPECT_FALSE( ext::pvr::visibilityForTests( &sun, 1, { 0, 1, 0 }, casters, 6, at, seen, 4 ) );
 })
 #endif
 

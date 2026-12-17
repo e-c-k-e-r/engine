@@ -214,10 +214,10 @@ namespace {
 	// a map's square in the world along a light (its axes across the light, where its middle is along them, its side): render-to-texture shadows' and shadow maps'
 	struct Projection { pod::Vector3f u = {}, v = {}, light = {}; float u0 = 0, v0 = 0, size = 16; };
 	FORCE_INLINE pod::Vector2f onMap( const Projection& p, const pod::Vector3f& w ) { return { ( uf::vector::dot( w, p.u ) - p.u0 ) / p.size + 0.5f, ( uf::vector::dot( w, p.v ) - p.v0 ) / p.size + 0.5f }; }
-	// along the light that gives `eye` the most (a sun's way, or from the light to the eye), `size` metres round the eye, snapped to its texels so what it shows
-	// does not crawl as the eye moves; the light's place in LIGHTS, -1: none
+	// along the light casting shadows that gives `eye` the most (a sun's way, or from the light to the eye), `size` metres round the eye, snapped to its texels
+	// so what it shows does not crawl as the eye moves; the light's place in LIGHTS, -1: none
 	int32_t projectionOf( Projection& p, const pod::Light* lights, size_t count, const pod::Vector3f& eye, float size, uint32_t side ) {
-		const int strongest = uf::mesh::Lighting::strongest( lights, count, eye, 0.0f );
+		const int strongest = uf::mesh::Lighting::strongest( lights, count, eye, 0.0f, true );
 		if ( strongest < 0 ) return -1;
 		pod::Vector3f light = std::abs( lights[strongest].type ) == 4 ? lights[strongest].direction : eye - lights[strongest].position;
 		const float l = uf::vector::dot( light, light );
@@ -368,49 +368,56 @@ namespace {
 		for ( int k = 0; k < 4; ++k ) { c.color[k] = ( v.argb >> ( 8 * k ) ) & 255; c.offset[k] = ( v.oargb >> ( 8 * k ) ) & 255; }
 		return c;
 	}
+	// a convex polygon cut by a plane: what is on its side (`d`, each corner's distance from it, >= 0), into `out` (a corner more at most); how many corners
+	uint32_t clipBy( const Cut* in, uint32_t n, const float* d, Cut* out ) {
+		uint32_t m = 0;
+		for ( uint32_t e = 0; e < n; ++e ) {
+			const uint32_t f = ( e + 1 ) % n;
+			if ( d[e] >= 0 ) out[m++] = in[e];
+			if ( ( d[e] >= 0 ) == ( d[f] >= 0 ) ) continue;
+			const float t = d[e] / ( d[e] - d[f] );
+			out[m++] = { uf::vector::mix( in[e].clip, in[f].clip, t ), uf::vector::mix( in[e].uv, in[f].uv, t ), uf::vector::mix( in[e].st, in[f].st, t ), uf::vector::mix( in[e].color, in[f].color, t ), uf::vector::mix( in[e].offset, in[f].offset, t ) };
+		}
+		return m;
+	}
+	// a convex polygon in front of the near plane (8 corners at most), sent as one strip: 0 1 n-1 2 n-2 ... (its every other triangle turned back, so all
+	// wind as it does)
+	constexpr uint32_t POLYGON = 8;
+	size_t polygon( ParameterList& list, const Pass& pass, const Cut* corners, uint32_t n, const Screen& screen ) {
+		Vertex left[POLYGON];
+		for ( uint32_t i = 0; i < n; ++i ) {
+			if ( !( corners[i].clip.w > 1.0e-6f ) ) return 0;
+			Vertex& v = left[i];
+			v.flags = pcw::VERTEX;
+			::project( v, corners[i].clip.x, corners[i].clip.y, corners[i].clip.w, screen );
+			v.u = pass.st ? corners[i].st.x : corners[i].uv.x; v.v = pass.st ? corners[i].st.y : corners[i].uv.y;
+			v.argb = v.oargb = 0;
+			for ( int k = 0; k < 4; ++k ) {
+				v.argb |= (uint32_t) ( std::clamp( corners[i].color[k], 0.0f, 255.0f ) + 0.5f ) << ( 8 * k );
+				v.oargb |= (uint32_t) ( std::clamp( corners[i].offset[k], 0.0f, 255.0f ) + 0.5f ) << ( 8 * k );
+			}
+			if ( pass.fog ) v.oargb = ( v.oargb & 0x00FFFFFFu ) | (uint32_t) pass.fog->at( v.z, pass.fogScale ) << 24; // (its fog at its own depth)
+		}
+		// (a corner on the line between its neighbours, as where a plane cuts at a corner: the strip would have a triangle of no area)
+		for ( uint32_t i = 0; n > 3 && i < n; ) {
+			if ( std::fabs( ::areaOf( left[( i + n - 1 ) % n], left[i], left[( i + 1 ) % n] ) ) < DEGENERATE ) { for ( uint32_t k = i; k + 1 < n; ++k ) left[k] = left[k + 1]; --n; }
+			else ++i;
+		}
+		if ( n < 3 || !::facing( left[0], left[1], left[2], pass.cull ) ) return 0;
+		Parameter* to = list.grow( n );
+		for ( uint32_t i = 0, lo = 1, hi = n - 1; i < n; ++i ) {
+			to[i] = Parameter( left[i == 0 ? 0 : ( i & 1 ? lo++ : hi-- )] );
+			if ( i + 1 == n ) to[i].words[0] |= pcw::END_OF_STRIP;
+		}
+		return n;
+	}
 	size_t cut( ParameterList& list, const Pass& pass, const Made* made, const Extra* extra, uint32_t ia, uint32_t ib, uint32_t ic, const Screen& screen ) {
 		const Cut in[3] = { cutOf( made[ia], extra[ia] ), cutOf( made[ib], extra[ib] ), cutOf( made[ic], extra[ic] ) };
 		float d[3];
 		for ( int i = 0; i < 3; ++i ) d[i] = ::inside( in[i].clip.z, in[i].clip.w );
 		Cut out[4];
-		uint32_t n = 0;
-		for ( int e = 0; e < 3; ++e ) {
-			const int f = ( e + 1 ) % 3;
-			if ( d[e] >= 0 ) out[n++] = in[e];
-			if ( ( d[e] >= 0 ) == ( d[f] >= 0 ) ) continue;
-			const float t = d[e] / ( d[e] - d[f] );
-			out[n++] = { uf::vector::mix( in[e].clip, in[f].clip, t ), uf::vector::mix( in[e].uv, in[f].uv, t ), uf::vector::mix( in[e].st, in[f].st, t ), uf::vector::mix( in[e].color, in[f].color, t ), uf::vector::mix( in[e].offset, in[f].offset, t ) };
-		}
-		if ( n < 3 ) return 0;
-		Vertex left[4];
-		for ( uint32_t i = 0; i < n; ++i ) {
-			if ( !( out[i].clip.w > 1.0e-6f ) ) return 0;
-			Vertex& v = left[i];
-			v.flags = pcw::VERTEX;
-			::project( v, out[i].clip.x, out[i].clip.y, out[i].clip.w, screen );
-			v.u = pass.st ? out[i].st.x : out[i].uv.x; v.v = pass.st ? out[i].st.y : out[i].uv.y;
-			v.argb = v.oargb = 0;
-			for ( int k = 0; k < 4; ++k ) {
-				v.argb |= (uint32_t) ( std::clamp( out[i].color[k], 0.0f, 255.0f ) + 0.5f ) << ( 8 * k );
-				v.oargb |= (uint32_t) ( std::clamp( out[i].offset[k], 0.0f, 255.0f ) + 0.5f ) << ( 8 * k );
-			}
-			if ( pass.fog ) v.oargb = ( v.oargb & 0x00FFFFFFu ) | (uint32_t) pass.fog->at( v.z, pass.fogScale ) << 24; // (its fog at its own depth)
-		}
-		// (a corner on the line between its neighbours, as where the plane cuts at a corner: the strip would have a triangle of no area)
-		for ( uint32_t i = 0; n > 3 && i < n; ) {
-			if ( std::fabs( ::areaOf( left[( i + n - 1 ) % n], left[i], left[( i + 1 ) % n] ) ) < DEGENERATE ) { for ( uint32_t k = i; k + 1 < n; ++k ) left[k] = left[k + 1]; --n; }
-			else ++i;
-		}
-		if ( !::facing( left[0], left[1], left[2], pass.cull ) ) return 0;
-		// a quad as a strip: 0 1 3 2 (its every other triangle turned back, so both wind as it does)
-		static const uint8_t order3[3] = { 0, 1, 2 }, order4[4] = { 0, 1, 3, 2 };
-		const uint8_t* order = n == 4 ? order4 : order3;
-		Parameter* to = list.grow( n );
-		for ( uint32_t i = 0; i < n; ++i ) {
-			to[i] = Parameter( left[order[i]] );
-			if ( i + 1 == n ) to[i].words[0] |= pcw::END_OF_STRIP;
-		}
-		return n;
+		const uint32_t n = ::clipBy( in, 3, d, out );
+		return n < 3 ? 0 : ::polygon( list, pass, out, n, screen );
 	}
 	// a triangle of made vertices: not sent behind the eye, off the screen or facing away, cut at the near plane; how many vertices it sent
 	FORCE_INLINE size_t triangle( ParameterList& out, const Pass& pass, const Made* made, const Extra* extra, uint32_t ia, uint32_t ib, uint32_t ic, const Screen& screen ) {
@@ -741,7 +748,8 @@ namespace {
 	}
 	// a receiver pass's triangle: its draw's made vertices `i` with their own texture coordinates and colours, a hair nearer (tested GEQUAL: its triangles
 	// are not the receiver's strips, so their depths differ in the last bits); how it is shown (Shown::CUT: across the near plane, cut there as the draw's
-	// own are); the header before its first
+	// own are); one reaching far past `square` (the texture coordinates it changes, from and to: past them a blob's edge or the map's white, drawn over for
+	// nothing) cut to it; the header before its first
 	enum class Shown : uint8_t { NO, YES, CUT };
 	Shown shownOf( const Made* made, const uint32_t* i, Cull cull ) {
 		const uint8_t all = codesOf( made[i[0]] ) & codesOf( made[i[1]] ) & codesOf( made[i[2]] ), any = codesOf( made[i[0]] ) | codesOf( made[i[1]] ) | codesOf( made[i[2]] );
@@ -751,22 +759,38 @@ namespace {
 	}
 	struct Over { float u = 0, v = 0; uint32_t argb = 0, oargb = 0; };
 	constexpr float NEARER = 1.0005f;
-	size_t over( ParameterList& out, const Header& header, bool& headed, const Made* made, const Extra* extra, const uint32_t* i, const Over* corners, Shown shown, Cull cull, const Screen& screen ) {
+	size_t over( ParameterList& out, const Header& header, bool& headed, const Made* made, const Extra* extra, const uint32_t* i, const Over* corners, Shown shown, Cull cull, const Screen& screen, const pod::Vector4f& square ) {
+		// (past it by more than half its side: within that, the pixels it would save are not worth the cut)
+		const float u0 = std::min( { corners[0].u, corners[1].u, corners[2].u } ), u1 = std::max( { corners[0].u, corners[1].u, corners[2].u } );
+		const float v0 = std::min( { corners[0].v, corners[1].v, corners[2].v } ), v1 = std::max( { corners[0].v, corners[1].v, corners[2].v } );
+		const float hu = ( square.z - square.x ) * 0.5f, hv = ( square.w - square.y ) * 0.5f;
+		const bool wide = u0 < square.x - hu || u1 > square.z + hu || v0 < square.y - hv || v1 > square.w + hv;
 		const size_t before = out.size();
 		if ( !headed ) *out.grow( 1 ) = Parameter( header );
-		if ( shown == Shown::CUT ) {
-			Made m[3];
-			Extra e[3];
+		if ( shown == Shown::CUT || wide ) {
+			Cut a[POLYGON], b[POLYGON];
 			for ( int k = 0; k < 3; ++k ) {
-				Vertex v = vertexOf( made[i[k]] );
-				v.u = corners[k].u; v.v = corners[k].v; v.argb = corners[k].argb; v.oargb = corners[k].oargb;
-				m[k] = Parameter( v ); e[k] = extra[i[k]];
+				const Extra& e = extra[i[k]];
+				a[k].clip = { e.cx, e.cy, e.cz, e.cw }; a[k].uv = { corners[k].u, corners[k].v }; a[k].st = {};
+				for ( int c = 0; c < 4; ++c ) { a[k].color[c] = ( corners[k].argb >> ( 8 * c ) ) & 255; a[k].offset[c] = ( corners[k].oargb >> ( 8 * c ) ) & 255; }
+			}
+			uint32_t n = 3;
+			float d[POLYGON];
+			const auto by = [&]( auto distance ) {
+				for ( uint32_t k = 0; k < n; ++k ) d[k] = distance( a[k] );
+				n = ::clipBy( a, n, d, b );
+				for ( uint32_t k = 0; k < n; ++k ) a[k] = b[k];
+			};
+			if ( shown == Shown::CUT ) by( []( const Cut& c ) { return ::inside( c.clip.z, c.clip.w ); } );
+			if ( wide ) {
+				by( [&]( const Cut& c ) { return c.uv.x - square.x; } ); by( [&]( const Cut& c ) { return square.z - c.uv.x; } );
+				by( [&]( const Cut& c ) { return c.uv.y - square.y; } ); by( [&]( const Cut& c ) { return square.w - c.uv.y; } );
 			}
 			Pass pass;
 			pass.cull = cull;
 			Screen nearer = screen;
 			nearer.depth *= NEARER;
-			const size_t sent = ::cut( out, pass, m, e, 0, 1, 2, nearer );
+			const size_t sent = n < 3 ? 0 : ::polygon( out, pass, a, n, nearer );
 			if ( !sent ) { out.shrink( before ); return 0; }
 			headed = true;
 			return sent;
@@ -813,7 +837,7 @@ namespace {
 					corners[k].argb = 0xFF000000u | ( c << 16 ) | ( c << 8 ) | c; // (texel x strength + (1 - strength): as much of the blob as it is near)
 					corners[k].oargb = ( ( 255 - c ) << 16 ) | ( ( 255 - c ) << 8 ) | ( 255 - c );
 				}
-				sent += ::over( out, header, headed, made, extra, i, corners, shown, cull, screen );
+				sent += ::over( out, header, headed, made, extra, i, corners, shown, cull, screen, { 0, 0, 1, 1 } );
 			}
 		}
 		return sent;
@@ -856,14 +880,18 @@ namespace {
 			const pod::Vector2f& b = onMaps[i[1]];
 			const pod::Vector2f& c = onMaps[i[2]];
 			const float s0 = std::min( { a.x, b.x, c.x } ), s1 = std::max( { a.x, b.x, c.x } ), t0 = std::min( { a.y, b.y, c.y } ), t1 = std::max( { a.y, b.y, c.y } );
-			bool under = false;
-			for ( size_t k = 0; k < count && !under; ++k ) under = !( s1 < casters[k].x || s0 > casters[k].z || t1 < casters[k].y || t0 > casters[k].w );
-			if ( !under ) continue;
+			// (the casters' squares it is under, as one)
+			pod::Vector4f square = { 1e30f, 1e30f, -1e30f, -1e30f };
+			for ( size_t k = 0; k < count; ++k ) {
+				if ( s1 < casters[k].x || s0 > casters[k].z || t1 < casters[k].y || t0 > casters[k].w ) continue;
+				square = { std::min( square.x, casters[k].x ), std::min( square.y, casters[k].y ), std::max( square.z, casters[k].z ), std::max( square.w, casters[k].w ) };
+			}
+			if ( !( square.x <= square.z ) ) continue;
 			const Shown shown = ::shownOf( made, i, cull );
 			if ( shown == Shown::NO ) continue;
 			Over corners[3];
 			for ( int k = 0; k < 3; ++k ) { corners[k].u = onMaps[i[k]].x; corners[k].v = onMaps[i[k]].y; corners[k].argb = 0xFFFFFFFF; }
-			sent += ::over( out, header, headed, made, extra, i, corners, shown, cull, screen );
+			sent += ::over( out, header, headed, made, extra, i, corners, shown, cull, screen, square );
 		}
 		return sent;
 	}
@@ -1124,8 +1152,8 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	const float fogScale = frame.fog.scale();
 	const auto lightingMode = view.lightingMode();
 	const auto shadowsMode = view.shadowsMode();
-	// shadow volumes: what moves (not lightmapped, not too big) casts its bounds away from the light that gives it the most, and what is in them (but the
-	// casters themselves, which their own would darken) is drawn darker
+	// shadow volumes: what moves (not lightmapped, not too big) casts its bounds away from the light casting shadows that gives it the most, and what is in
+	// them (but the casters themselves, which their own would darken) is drawn darker; every mode's light is one that casts them (pod::Light::CASTS)
 	using S = ext::pvr::settings::Shadows;
 	constexpr float CASTER_RADIUS = 8.0f, VOLUME_LENGTH = 20.0f;
 	// the scene's lights (its last entry empty: none past it) and the light everything has
@@ -1136,9 +1164,11 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	const bool shadowing = ( shadowsMode == S::VOLUMES || shadowsMode == S::MAPS ) && lighted; // (maps: volumes on what is not lit by its vertices)
 	frame.shadows = shadowing;
 	frame.shadowScale = (uint8_t) std::min( 255.0f, ext::pvr::settings::shadowScale * 256.0f );
-	// render-to-texture shadows: one map a frame, along the light that gives the eye's place the most, MAP_SIZE metres square round the eye (snapped to its
-	// texels, so shadows do not crawl as it moves): white, the casters drawn flat into it, a white edge (past the square is lit); what is under a caster in
-	// it and looks at the light drawn again multiplied by it
+	// the maps' middle: ahead of the eye by 3/8 of their side, so what it looks at is in them more than what is behind it
+	const pod::Vector3f ahead = view.camera.position + uf::vector::normalize( pod::Vector3f{ view.camera.eyes[0].view[2], view.camera.eyes[0].view[6], view.camera.eyes[0].view[10] } ) * ( MAP_SIZE * 0.375f );
+	// render-to-texture shadows: one map a frame, along the light that gives that place the most, MAP_SIZE metres square round it (snapped to its texels, so
+	// shadows do not crawl as the eye moves): white, the casters drawn flat into it, a white edge (past the square is lit); what is under a caster in it and
+	// looks at the light drawn again multiplied by it
 	Projection projection;
 	static uf::stl::vector<pod::Vector4f> shadowed; // (each caster's square in the map: s, t from, s, t to)
 	shadowed.clear();
@@ -1147,7 +1177,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	shadowMap.frame.clear();
 	bool projecting = shadowsMode == S::PROJECTED && lighted && ::shadowMapTexture( s, MAP_SIDE );
 	if ( projecting ) {
-		projecting = ::projectionOf( projection, lights, lightCount, view.camera.position, MAP_SIZE, MAP_SIDE ) >= 0;
+		projecting = ::projectionOf( projection, lights, lightCount, ahead, MAP_SIZE, MAP_SIDE ) >= 0;
 		if ( projecting ) {
 			auto& f = shadowMap.frame;
 			f.width = f.height = MAP_SIDE;
@@ -1162,7 +1192,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	const DepthMap& reading = depthMaps[depthMade ^ 1];
 	depthMade ^= 1;
 	making.valid = false;
-	if ( mapping ) ::startMap( making, lights, lightCount, view.camera.position );
+	if ( mapping ) ::startMap( making, lights, lightCount, ahead );
 	const bool shadowRead = mapping && reading.valid;
 	// blobs: where each caster stands, gathered first so that what is under it is drawn again as it comes (no light needed); a map's casters' squares likewise
 	constexpr float BLOB_BELOW = 2.0f;
@@ -1180,7 +1210,8 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 			for ( uint32_t k = 0; k < commands[i].instances; ++k ) {
 				const auto* instance = element<pod::Instance>( *scene, A::INSTANCES, commands[i].instanceID + k );
 				const auto* object = instance ? element<pod::Instance::Object>( *scene, A::OBJECTS, instance->objectID ) : NULL;
-				if ( !object || ( sts && ::textureOf( s, *scene, instance->lightmapID ) ) ) continue;
+				const auto* material = instance ? element<pod::Material>( *scene, A::MATERIALS, instance->materialID ) : NULL;
+				if ( !object || !material || material->modeAlpha == pod::Material::AlphaMode::BLEND || ( sts && ::textureOf( s, *scene, instance->lightmapID ) ) ) continue;
 				const auto& bounds = instance->bounds;
 				if ( !( bounds.min.x <= bounds.max.x ) ) continue;
 				pod::Vector3f lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
@@ -1328,7 +1359,8 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				const pod::Vector3f center = { middle.x, middle.y, middle.z };
 				const float scale = std::sqrt( object->model[0] * object->model[0] + object->model[1] * object->model[1] + object->model[2] * object->model[2] );
 				const float radius = bounded ? std::sqrt( bounds.extent.x * bounds.extent.x + bounds.extent.y * bounds.extent.y + bounds.extent.z * bounds.extent.z ) * scale : 0.0f;
-				const bool caster = ( shadowing || blobbing || projecting || mapping ) && !lightmap && !d.state.sky && bounded && radius <= CASTER_RADIUS;
+				// (a blended one casts none: Vulkan's shadows take only its solid texels, few; a masked one casts as a solid one)
+				const bool caster = ( shadowing || blobbing || projecting || mapping ) && !lightmap && !d.state.sky && bounded && radius <= CASTER_RADIUS && material->modeAlpha != pod::Material::AlphaMode::BLEND;
 				bool lit = false, offsetLit = false;
 				if ( lightable && normals.data ) {
 					lighting.choose( lights, lightCount, object->model, center, radius, lightmap != NULL, uf::renderer::caps().lights );
@@ -1558,7 +1590,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				}
 				// its shadow
 				if ( caster && shadowing ) {
-					const int strongest = uf::mesh::Lighting::strongest( lights, lightCount, center, radius );
+					const int strongest = uf::mesh::Lighting::strongest( lights, lightCount, center, radius, true );
 					if ( strongest >= 0 ) s.counts.vertices += ::volume( frame, viewProjection, object->model, ::shapeOf( bounds.min, bounds.max, instance->jointID >= 0 ), lights[strongest], view.camera.position, VOLUME_LENGTH, placed );
 				}
 				++s.counts.items;

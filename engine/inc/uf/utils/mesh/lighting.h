@@ -62,8 +62,8 @@ namespace uf {
 			// the lights of a scene's LIGHTS that reach a draw whose bounds are a sphere in the world, at most `most` of them, those that give it the most;
 			// `moving`: only the ones that move (a lightmap has the rest). A sun's later cascades are the same light, and an empty entry ends the array
 			void choose( const pod::Light* all, size_t count, const pod::Matrix4f& model, const pod::Vector3f& center, float radius, bool moving, size_t most );
-			// the one of them that gives such a draw the most (as choose weighs them), -1: none
-			static int strongest( const pod::Light* all, size_t count, const pod::Vector3f& center, float radius );
+			// the one of them that gives such a draw the most (as choose weighs them), -1: none; `casting`: of the ones that cast shadows (a map, or pod::Light::CASTS)
+			static int strongest( const pod::Light* all, size_t count, const pod::Vector3f& center, float radius, bool casting = false );
 			// then the light all around it: a cube of the world's axes (probes') read along its object's axes, or one colour every way
 			void ambient( const pod::Vector3f world[6], const pod::Matrix4f& model );
 			void ambient( const pod::Vector3f& color );

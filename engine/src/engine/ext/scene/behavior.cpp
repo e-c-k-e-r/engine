@@ -353,6 +353,7 @@ namespace {
 		float spread = 0.0f; // (a sun's, radians)
 		float attenuation[3] = { 0.0f, 0.0f, 0.0f }; // (Source's falloff of a point or a spot, or none)
 		bool map = false; // it has a shadow map (shadows: it is read this frame)
+		bool casts = false; // it casts shadows a renderer with no maps draws its own way (pod::Light::CASTS)
 		bool due = false; // its map is drawn this frame
 	};
 	struct SceneLights {
@@ -401,6 +402,7 @@ namespace {
 				.shadows = metadata.shadows && metadata.map.enabled && metadata.power > 0,
 				.global = metadata.global,
 				.map = metadata.map.enabled,
+				.casts = metadata.shadows && metadata.power > 0 && !uf::renderer::caps().shadows,
 			});
 			// a spot lights a cone about its axis, which is its own forward (the way its shadow map looks); the rest light all around
 			if ( std::abs(metadata.type) == 2 ) {
@@ -574,7 +576,7 @@ namespace {
 							.intensity = info.intensity,
 							.type = info.type,
 							.typeMap = 0,
-							.indexMap = -1,
+							.indexMap = info.casts ? pod::Light::CASTS : -1,
 							.depthBias = info.bias,
 							.direction = info.direction,
 							.cosOuter = info.cosOuter,

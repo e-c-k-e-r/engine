@@ -35,11 +35,12 @@ namespace {
 	}
 }
 
-int uf::mesh::Lighting::strongest( const pod::Light* all, size_t count, const pod::Vector3f& center, float radius ) {
+int uf::mesh::Lighting::strongest( const pod::Light* all, size_t count, const pod::Vector3f& center, float radius, bool casting ) {
 	int best = -1;
 	float most = 0.0f;
 	for ( size_t i = 0; i < count; ++i ) {
 		if ( std::abs( all[i].type ) == 4 && all[i].cascadeNear > 0.0f ) continue;
+		if ( casting && all[i].indexMap < 0 && all[i].indexMap != pod::Light::CASTS ) continue;
 		const float weight = ::weightOf( all[i], center, radius );
 		if ( weight > most ) { most = weight; best = (int) i; }
 	}

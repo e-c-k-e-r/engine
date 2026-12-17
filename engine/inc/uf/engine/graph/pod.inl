@@ -64,7 +64,8 @@ namespace pod {
 
 		int32_t type = 0;
 		int32_t typeMap = 0;
-		int32_t indexMap = -1;
+		int32_t indexMap = -1; // its shadow map's first place in the texture table, -1: none to read; CASTS: it casts shadows a renderer with no maps draws its own way
+		static constexpr int32_t CASTS = -2;
 		float depthBias = 0;
 
 		// spot: direction (world space) and cosines of the cone's half angles, light between them raised to `exponent`
