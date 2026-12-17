@@ -1945,6 +1945,7 @@ namespace impl {
 						metadata["model"] = dict[type];
 						metadata["origin"] = FMT_FORMAT("{} {} {}", origin.x, origin.y, origin.z);
 						metadata["angles"] = FMT_FORMAT("{} {} {}", angles.x, angles.y, angles.z);
+						if ( const int32_t skin = *(const int32_t*)(propData + 32); skin != 0 ) metadata["skin"] = skin; // (m_Skin, in every version since 4)
 						impl::attachAmbient( context, node.metadata, origin );
 						
 						if ( impl::inSkyArea( context, origin ) ) metadata["skyboxed"] = true;
@@ -2057,10 +2058,12 @@ namespace impl {
 				}
 				if ( classname == "func_ladder" && 0 <= modelID && modelID < (int) context.models.size() ) impl::attachLadder( graph, context, modelID, node.metadata );
 			} else if ( model.length() > 4 && model.ends_with(".mdl") ) {
-				auto it = std::find(graph.meshes.begin(), graph.meshes.end(), model);
+				// (of its body and skin: a static prop's from the lump, an entity's keys)
+				const int32_t body = metadata["body"].as<int32_t>( metadata["SetBodyGroup"].as<int32_t>( 0 ) ), skin = metadata["skin"].as<int32_t>( 0 );
+				auto it = std::find(graph.meshes.begin(), graph.meshes.end(), ext::valve::mdlVariant( model, body, skin ));
 				if ( it == graph.meshes.end() ) {
 					auto meshID = graph.meshes.size();
-					if ( ext::valve::loadMdl(graph, model) ) {
+					if ( ext::valve::loadMdl(graph, model, body, skin) ) {
 						node.mesh = meshID;
 					} else {
 						uf::stl::string model = "models/error.mdl";

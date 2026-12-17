@@ -276,7 +276,9 @@ namespace impl {
 	};
 
 	// reads the mesh into `graph`, bones too if given; prefix starts the mesh's name
-	bool readMdl( pod::Graph& graph, const uf::stl::string& filename, float scale, const uf::stl::string& prefix, uf::stl::vector<impl::MdlBone>* bones, uf::stl::vector<impl::MdlChain>* chains = NULL ) {
+	// a model's meshes: of each of its body parts the one `body` chooses (Source's: (body / the part's base) % its models), its materials those of skin
+	// family `skin`; named its file's (`prefix` before it), and `variant` after it when it is not the first body and skin
+	bool readMdl( pod::Graph& graph, const uf::stl::string& filename, float scale, const uf::stl::string& prefix, uf::stl::vector<impl::MdlBone>* bones, uf::stl::vector<impl::MdlChain>* chains = NULL, int32_t body = 0, int32_t skin = 0 ) {
 	auto& storage = uf::graph::getStorage( graph );
 	uf::stl::vector<impl::Meshlet> meshlets;
 
@@ -439,6 +441,8 @@ namespace impl {
 		for ( int m = 0; m < bodyParts[bp].numModels; ++m ) {
 			const impl::vtxModelLOD_t* lods = (const impl::vtxModelLOD_t*)((uint8_t*)&models[m] + models[m].lodOffset);
 			const impl::vtxModelLOD_t& lod0 = lods[std::min( lod, std::max( 0, models[m].numLODs - 1 ) )];
+			// (the body's choice of this part; another's vertices are still stepped over)
+			const int32_t chosen = mdlBodyParts[bp].nummodels > 0 && mdlBodyParts[bp].base > 0 ? ( std::max( 0, body ) / mdlBodyParts[bp].base ) % mdlBodyParts[bp].nummodels : 0;
 
 			const impl::vtxMesh_t* meshes = (const impl::vtxMesh_t*)((uint8_t*)&lod0 + lod0.meshOffset);
 			const impl::mstudiomesh_t* mdlMeshes = (const impl::mstudiomesh_t*)((uint8_t*)&mdlModels[m] + mdlModels[m].meshindex);
@@ -448,6 +452,7 @@ namespace impl {
 				const impl::mstudiomesh_t& mdlMesh = mdlMeshes[meshID];
 				const int32_t vertexBase = lod > 0 && vvdHdr->numFixups > 0 ? lodVertexStart : mdlMesh.vertexoffset;
 				lodVertexStart += mdlMesh.vertexdata_lod[lod];
+				if ( m != chosen ) continue;
 
 				auto& meshlet = meshlets.emplace_back();
 				uf::stl::unordered_map<uint16_t, uint32_t> vertRemap;
@@ -512,7 +517,10 @@ namespace impl {
 
 				size_t materialID = 0;
 				uf::stl::string matName = "missing_texture";
-				if ( mdlMesh.material < materials.size() ) matName = materials[mdlMesh.material];
+				// (by the skin family's table of textures: family 0's are the meshes' own)
+				int32_t texture = mdlMesh.material;
+				if ( skin > 0 && skin < mdlHdr->numskinfamilies && 0 <= texture && texture < mdlHdr->numskinref ) texture = ( (const int16_t*) ( mdlBuffer.data() + mdlHdr->skinindex ) )[skin * mdlHdr->numskinref + texture];
+				if ( 0 <= texture && texture < (int32_t) materials.size() ) matName = materials[texture];
 				if ( auto it = std::find(graph.materials.begin(), graph.materials.end(), matName); it != graph.materials.end() ) {
 					materialID = (int32_t)(std::distance(graph.materials.begin(), it));
 				} else {
@@ -543,7 +551,7 @@ namespace impl {
 		return false;
 	}
 
-	auto meshName = prefix + filename;
+	auto meshName = prefix + ext::valve::mdlVariant( filename, body, skin );
 	graph.meshes.emplace_back(meshName);
 	graph.primitives.emplace_back(meshName);
 
@@ -1152,9 +1160,14 @@ namespace impl {
 	}
 }
 
-bool ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename ) {
-	if ( !impl::readMdl( graph, filename, impl::sourceToMeters, "", NULL ) ) return false;
-	impl::readCollider( graph, filename, filename, impl::sourceToMeters );
+uf::stl::string ext::valve::mdlVariant( const uf::stl::string& filename, int32_t body, int32_t skin ) {
+	return body == 0 && skin == 0 ? filename : FMT_FORMAT( "{}#body{}skin{}", filename, body, skin );
+}
+bool ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, int32_t body, int32_t skin ) {
+	if ( !impl::readMdl( graph, filename, impl::sourceToMeters, "", NULL, NULL, body, skin ) ) return false;
+	const auto name = ext::valve::mdlVariant( filename, body, skin );
+	impl::readCollider( graph, filename, name, impl::sourceToMeters );
+	if ( name != filename ) graph.metadata["valve"]["models"][name] = graph.metadata["valve"]["models"][filename]; // (a body and skin of it: its mass, surface and collider)
 	return true;
 }
 
@@ -1169,7 +1182,7 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 	uf::stl::vector<impl::MdlBone> bones;
 	uf::stl::vector<impl::MdlChain> chains;
 	int32_t meshID = (int32_t) graph.meshes.size();
-	if ( !impl::readMdl( graph, filename, scale, key, &bones, &chains ) ) return;
+	if ( !impl::readMdl( graph, filename, scale, key, &bones, &chains, graph.metadata["valve"]["body"].as<int32_t>( 0 ), graph.metadata["valve"]["skin"].as<int32_t>( 0 ) ) ) return;
 	impl::readCollider( graph, filename, key + filename, scale );
 
 	// the nodes: bones each at its own index (the vertices' joints refer to it), then the model
