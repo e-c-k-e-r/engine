@@ -267,14 +267,19 @@ namespace {
 			each( *object, uf::transform::flatten( object->getComponent<pod::Transform<>>() ).position );
 		}
 	}
+	// what a click can hit of the bodies: what is drawn, not a trigger's volume (a map's buy zones and triggers are boxes round what is in them)
+	constexpr uint32_t CLICKED = pod::Collider::CATEGORY_ALL & ~pod::Collider::CATEGORY_TRIGGER;
 	// the body the ray hits, or a bodiless thing within a few pixels of the mouse that is nearer
 	uf::Object* pick( const pod::Vector2i& at ) {
 		auto& scene = uf::scene::getCurrentScene();
 		const auto ray = ::rayAt( at );
+		const auto view = ::view();
 		uf::Object* picked = NULL;
 		float nearest = FLT_MAX;
 		if ( scene.hasComponent<pod::World>() ) {
-			const auto hit = uf::physics::rayCast( ray, uf::physics::getWorld(), ::reach(), pod::Collider::CATEGORY_ALL );
+			auto hit = uf::physics::rayCast( ray, uf::physics::getWorld(), ::reach(), ::CLICKED );
+			// (one the eye is in is not seen: the player's, round where the editor opens)
+			if ( hit.hit && hit.contact.penetration <= 0.0f ) hit = uf::physics::rayCast( ray, uf::physics::getWorld(), hit.body, ::reach(), ::CLICKED );
 			if ( hit.hit && hit.body && hit.body->object ) { picked = hit.body->object; nearest = hit.contact.penetration; }
 		}
 		float closest = 12.0f; // pixels
@@ -283,11 +288,11 @@ namespace {
 			if ( screen.z <= ::lens.clip.x ) return;
 			const float off = std::hypot( screen.x - at.x, screen.y - at.y );
 			const float away = uf::vector::norm( position - ray.origin );
-			if ( off < closest && away < nearest ) { closest = off; picked = &object; nearest = away; }
+			// (its mark is a cross 5 pixels each way, see marks(): one on or a little in what the ray hits, a spawn on the floor, shows its arms)
+			if ( off < closest && away < nearest + 5.0f * view.pixel( position ) ) { closest = off; picked = &object; nearest = away; }
 		});
 		// a skinned model by its bones: it has no body to hit, its skin is where its joints put it
 		float boned = 10.0f * uf::gui::scale();
-		const auto view = ::view();
 		const pod::Vector2f mouse = { at.x + 0.5f, at.y + 0.5f };
 		for ( auto* owner : scene.getGraph() ) {
 			if ( !owner->hasComponent<pod::Graph>() ) continue;
@@ -2491,7 +2496,7 @@ void uf::editor::open( bool on ) {
 	float distance = 5.0f;
 	if ( scene.hasComponent<pod::World>() ) {
 		const pod::PhysicsBody* self = player.hasComponent<pod::PhysicsBody>() ? &player.getComponent<pod::PhysicsBody>() : NULL; // (the eye is in it)
-		const auto hit = uf::physics::rayCast( pod::Ray{ eye.position, forward }, uf::physics::getWorld(), self, 64.0f, pod::Collider::CATEGORY_ALL );
+		const auto hit = uf::physics::rayCast( pod::Ray{ eye.position, forward }, uf::physics::getWorld(), self, 64.0f, ::CLICKED ); // (on what it sees)
 		if ( hit.hit ) distance = std::clamp( hit.contact.penetration, 1.0f, 64.0f );
 	}
 	::orbit = uf::editor::orbitOf( eye.position, forward, distance );
