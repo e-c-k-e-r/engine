@@ -17,6 +17,7 @@ local tracked = ent:name() == "func_tracktrain"
 local function has( bits, bit ) return math.floor( bits / bit ) % 2 == 1 end
 local NO_PITCH, NO_CONTROL, FIXED = 1, 2, 16 -- the train's spawnflags
 local DISABLED, BRANCH_REVERSE, DISABLE_TRAIN, TELEPORT = 1, 4, 8, 16 -- a path_track's
+local PLAYER, NPC = 4, 8 -- collider categories (pod::Collider)
 local flags = tonumber(valve["spawnflags"]) or 0
 
 -- its speeds (metres a second): `speed` the one it starts at (its sign the way it goes), `startspeed` the most it is asked for (else `speed`, else 100)
@@ -283,7 +284,8 @@ ent:bind( "tick", function(self)
 	face( dt )
 	moved = true
 
-	-- carry what rides on it (the body's box, a little wider and up to 2.5 m over it)
+	-- carry the characters that ride on it (the body's box, a little wider and up to 2.5 m over it): their movement sets their velocity, which the
+	-- train's (its move, as the physics has it) does not reach; what else rides it is carried by the physics
 	local delta = transform.position - before
 	if physicsBody:initialized() and length( delta ) > 0 then
 		local box = physicsBody:bounds()
@@ -292,7 +294,8 @@ ent:bind( "tick", function(self)
 			local e = all[i]
 			if e:uid() ~= ent:uid() then
 				local body = e:getComponent("PhysicsBody")
-				if body:initialized() then
+				local category = body:initialized() and body:getCollider().category or 0
+				if has( category, PLAYER ) or has( category, NPC ) then
 					local pos = body:getTransform().position
 					local riding =
 						pos.x >= box.min.x - 0.6 and pos.x <= box.max.x + 0.6 and

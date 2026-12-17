@@ -2516,6 +2516,71 @@ TEST(PhysicsActivity_MovingKinematicBodyStillPushesThings, {
 	EXPECT_TRUE( door.transform->position.x < ball.transform->position.x ); // still behind it
 })
 
+// a massless body moved by writing where it is (a script's transform, a parent) moves as one its velocity moves: what rides it is carried and what
+// is in its way pushed the same, and it is with the moving bodies (its bounds where it is) while it moves, the static BVH rebuilt once when it stops
+namespace {
+	// a platform under a box, moved along x at 1 m/s for 2 s: driven as the door script does, or by where it is put each step
+	float carried( bool byVelocity ) {
+		pod::World world;
+		uf::Object platformObj, boxObj;
+		auto& platform = uf::physics::create( world, platformObj, pod::AABB{{-2,-0.25f,-2},{2,0.25f,2}}, 0.0f );
+		platform.transform->position = { 0, 0, 0 };
+		uf::physics::update( platform );
+		auto& box = uf::physics::create( world, boxObj, pod::AABB{{-0.25f,-0.25f,-0.25f},{0.25f,0.25f,0.25f}}, 1.0f );
+		box.transform->position = { 0, 0.5f, 0 };
+		uf::physics::update( box );
+		const float dt = uf::physics::settings.timestep;
+		for ( int i = 0; i < 120; ++i ) {
+			if ( byVelocity ) uf::physics::setVelocity( platform, { 1, 0, 0 } );
+			else platform.transform->position.x += dt;
+			uf::physics::step( world, dt );
+		}
+		return box.transform->position.x;
+	}
+	float pushed( bool byVelocity, int& rebuilds, bool& kinematic, float& boundsX, bool& stopped ) {
+		pod::World world;
+		world.gravity = {};
+		uf::Object doorObj, ballObj, wallObj;
+		uf::physics::create( world, wallObj, pod::AABB{{-10,-6,-10},{10,-5,10}}, 0.0f );
+		auto& door = uf::physics::create( world, doorObj, pod::AABB{{-0.5f,-2,-2},{0.5f,2,2}}, 0.0f );
+		door.transform->position = { -3, 0, 0 };
+		uf::physics::update( door );
+		auto& ball = uf::physics::create( world, ballObj, pod::Sphere{0.5f}, 1.0f );
+		ball.transform->position = { 0, 0, 0 };
+		uf::physics::update( ball );
+		const float dt = uf::physics::settings.timestep;
+		uf::physics::step( world, dt ); // (builds both BVHs)
+		rebuilds = 0;
+		for ( int i = 0; i < 180; ++i ) {
+			if ( byVelocity ) uf::physics::setVelocity( door, { 2, 0, 0 } );
+			else door.transform->position.x += 2 * dt;
+			const bool wasDirty = world.staticBvh.dirty;
+			uf::physics::step( world, dt );
+			if ( wasDirty ) ++rebuilds;
+		}
+		kinematic = door.activity.kinematic;
+		boundsX = ( door.bounds.min.x + door.bounds.max.x ) * 0.5f - door.transform->position.x;
+		if ( byVelocity ) uf::physics::setVelocity( door, {} );
+		for ( int i = 0; i < 12; ++i ) uf::physics::step( world, dt );
+		stopped = !door.activity.kinematic && !world.staticBvh.dirty;
+		return ball.transform->position.x;
+	}
+}
+TEST(PhysicsActivity_AMasslessBodyMovedByItsTransformCarriesAsOneMovedByItsVelocity, {
+	const float byVelocity = carried( true ), byTransform = carried( false );
+	EXPECT_TRUE( byVelocity > 1.5f );
+	EXPECT_NEAR( byTransform, byVelocity, 0.05f );
+})
+TEST(PhysicsActivity_AMasslessBodyMovedByItsTransformPushesAndMovesInTheBroadphase, {
+	int rebuildsV = 0, rebuildsT = 0; bool kinematicV = false, kinematicT = false, stoppedV = false, stoppedT = false; float boundsV = 1, boundsT = 1;
+	const float byVelocity = pushed( true, rebuildsV, kinematicV, boundsV, stoppedV ), byTransform = pushed( false, rebuildsT, kinematicT, boundsT, stoppedT );
+	EXPECT_TRUE( byVelocity > 1.0f );
+	EXPECT_NEAR( byTransform, byVelocity, 0.1f );
+	EXPECT_TRUE( kinematicT && rebuildsT <= 1 );
+	EXPECT_NEAR( boundsT, 0.0f, 1.0e-3f ); // (its bounds where it is)
+	EXPECT_TRUE( stoppedT );
+})
+
 // GJK / EPA against brute force
 // depth is min over unit n of (support_A(n) - support_B(-n)) . n, apart when negative
 namespace {
