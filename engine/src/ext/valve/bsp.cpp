@@ -1666,10 +1666,10 @@ namespace impl {
 		}
 	}
 	// infodecals laid on the world's faces as Source lays one: on the faces whose plane it is on (within DECAL_PLANE units), its texture's size times its
-	// $decalscale, across a face by the surface's own axes (a floor's or a ceiling's along the world's x, a wall's down), cut to each face; an additive
-	// one (no such blend here) is left out, as are displacements. And the overlays (info_overlay, as VBSP compiled them): each on the faces it lists, its
-	// corners' texture's range laid across them by the two triangles of its quad, the later in their order a hair higher. All lit by the faces' lightmaps
-	// (an atlas of them, as a brush model's), a hair off them
+	// $decalscale, across a face by the surface's own axes (a floor's or a ceiling's along the world's x, a wall's down), cut to each face (a displacement's
+	// triangles near it, as far either way as its smaller half reaches); an additive one (no such blend here) is left out. And the overlays (info_overlay,
+	// as VBSP compiled them): each on the faces it lists, its corners' texture's range laid across them by the two triangles of its quad, the later in their
+	// order a hair higher. All lit by the faces' lightmaps (an atlas of them, as a brush model's), a hair off them
 	constexpr float DECAL_PLANE = 4.0f, DECAL_LIFT = 0.01f; // (Source units; metres)
 	void compileDecals( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, const impl::Lightmaps& faceLightmaps ) {
 		if ( ( context.decals.empty() && context.overlays.empty() ) || context.models.empty() ) return;
@@ -1701,6 +1701,64 @@ namespace impl {
 				if ( ( da >= 0.0f ) != ( db >= 0.0f ) ) clipped.push_back( a + ( b - a ) * ( da / ( da - db ) ) );
 			}
 			polygon.swap( clipped );
+		};
+		// a displacement's triangles, as the world is made of them (in the engine's space, their lightmap coordinates on its grid), made once; and a polygon of
+		// their corners cut as a face's is, and laid on it as a face's (each corner `lift` metres off along its own normal)
+		uf::stl::unordered_map<int32_t, impl::Meshlet> displaced;
+		const auto displacementOf = [&]( int32_t faceID ) -> const impl::Meshlet* {
+			if ( faceID < 0 || faceID >= (int32_t) context.faces.size() ) return NULL;
+			const auto& face = context.faces[faceID];
+			if ( face.dispinfo < 0 || face.dispinfo >= (int32_t) context.dispinfos.size() || face.texinfo < 0 || face.texinfo >= (int32_t) context.texinfos.size() ) return NULL;
+			if ( context.texinfos[face.texinfo].flags & ( 0x2 | 0x4 | 0x8 | 0x80 ) ) return NULL;
+			auto it = displaced.find( faceID );
+			if ( it == displaced.end() ) { it = displaced.emplace( faceID, impl::Meshlet{} ).first; impl::buildDisplacement( context, it->second, faceID ); }
+			return &it->second;
+		};
+		struct Corner { pod::Vector3f p, n; pod::Vector2f st; };
+		uf::stl::vector<Corner> corners, cornersCut;
+		const auto keepCorners = [&]( auto&& inside ) {
+			cornersCut.clear();
+			for ( size_t k = 0; k < corners.size(); ++k ) {
+				const auto& a = corners[k];
+				const auto& b = corners[( k + 1 ) % corners.size()];
+				const float da = inside( a.p ), db = inside( b.p );
+				if ( da >= 0.0f ) cornersCut.push_back( a );
+				if ( ( da >= 0.0f ) != ( db >= 0.0f ) ) { const float t = da / ( da - db ); cornersCut.push_back( { a.p + ( b.p - a.p ) * t, a.n + ( b.n - a.n ) * t, a.st + ( b.st - a.st ) * t } ); }
+			}
+			corners.swap( cornersCut );
+		};
+		const auto layCorners = [&]( int32_t faceID, uint32_t material, float lift, auto&& uvOf ) {
+			if ( corners.size() < 3 ) return false;
+			auto& meshlet = meshlets[( (uint64_t) faceID << 32 ) | material];
+			meshlet.primitive.instance.materialID = material;
+			meshlet.primitive.instance.lightmapID = faceID;
+			for ( size_t k = 1; k + 1 < corners.size(); ++k ) for ( const size_t c : { (size_t) 0, k, k + 1 } ) {
+				const auto& corner = corners[c];
+				meshlet.indices.emplace_back( (uint32_t) meshlet.vertices.size() );
+				auto& v = meshlet.vertices.emplace_back();
+				const pod::Vector3f normal = uf::vector::normalize( corner.n );
+				v.position = corner.p + normal * lift;
+				v.color = { 255, 255, 255, 255 };
+				v.normal = normal;
+				v.tangent = { 1.0f, 0.0f, 0.0f, 1.0f };
+				v.uv = uvOf( corner.p );
+				v.st = corner.st;
+			}
+			return true;
+		};
+		// each of a displacement's triangles (`within`: whether a triangle's corners are near enough to be cut at all), cut by `cut` and laid
+		const auto layDisplaced = [&]( int32_t faceID, uint32_t material, float lift, auto&& within, auto&& cut, auto&& uvOf ) {
+			const auto* displacement = displacementOf( faceID );
+			if ( !displacement ) return false;
+			bool any = false;
+			for ( size_t i = 0; i + 2 < displacement->indices.size(); i += 3 ) {
+				corners.clear();
+				for ( size_t k = 0; k < 3; ++k ) { const auto& v = displacement->vertices[displacement->indices[i + k]]; corners.push_back( { v.position, v.normal, v.st } ); }
+				if ( !within() ) continue;
+				cut();
+				any = layCorners( faceID, material, lift, uvOf ) || any;
+			}
+			return any;
 		};
 		// the polygon fanned onto a face, as a face is, each corner's texture coordinates by `uvOf`, `lift` metres off it
 		const auto lay = [&]( int32_t faceID, uint32_t material, float lift, auto&& uvOf ) {
@@ -1742,6 +1800,28 @@ namespace impl {
 			bool any = false;
 			for ( int32_t i = 0; i < world.numfaces; ++i ) {
 				const int32_t faceID = world.firstface + i;
+				if ( context.faces[faceID].dispinfo != -1 ) {
+					// (a displacement: by its base face's axes, its triangles that come within the decal's reach of it either way along that face's normal)
+					const auto& face = context.faces[faceID];
+					if ( face.planenum >= context.planes.size() ) continue;
+					const pod::Vector3f normal = normalOf( face );
+					pod::Vector3f S, T;
+					if ( std::fabs( normal.z ) > 0.70710678f ) { S = { 1, 0, 0 }; T = uf::vector::cross( S, normal ); S = uf::vector::cross( normal, T ); }
+					else { T = { 0, 0, -1 }; S = uf::vector::cross( normal, T ); T = uf::vector::cross( S, normal ); }
+					const pod::Vector3f o = impl::convertPos( decal.origin ), s = impl::convertPos( uf::vector::normalize( S ), 1.0f ), t = impl::convertPos( uf::vector::normalize( T ), 1.0f ), n = impl::convertPos( normal, 1.0f );
+					const float w = hw * impl::sourceToMeters, h = hh * impl::sourceToMeters, reach = std::max( DECAL_PLANE, std::min( hw, hh ) ) * impl::sourceToMeters;
+					any = layDisplaced( faceID, decal.material, DECAL_LIFT, [&]() {
+						for ( const auto& c : corners ) { const auto d = c.p - o; if ( std::fabs( uf::vector::dot( d, s ) ) <= w + reach && std::fabs( uf::vector::dot( d, t ) ) <= h + reach && std::fabs( uf::vector::dot( d, n ) ) <= reach ) return true; }
+						return false;
+					}, [&]() {
+						keepCorners( [&]( const pod::Vector3f& p ) { return w - uf::vector::dot( p - o, s ); } ); keepCorners( [&]( const pod::Vector3f& p ) { return w + uf::vector::dot( p - o, s ); } );
+						keepCorners( [&]( const pod::Vector3f& p ) { return h - uf::vector::dot( p - o, t ); } ); keepCorners( [&]( const pod::Vector3f& p ) { return h + uf::vector::dot( p - o, t ); } );
+						keepCorners( [&]( const pod::Vector3f& p ) { return reach - uf::vector::dot( p - o, n ); } ); keepCorners( [&]( const pod::Vector3f& p ) { return reach + uf::vector::dot( p - o, n ); } );
+					}, [&]( const pod::Vector3f& p ) {
+						return pod::Vector2f{ ( uf::vector::dot( p - o, s ) + w ) / ( 2.0f * w ), ( uf::vector::dot( p - o, t ) + h ) / ( 2.0f * h ) };
+					} ) || any;
+					continue;
+				}
 				if ( !faceOf( faceID ) ) continue;
 				const auto& face = context.faces[faceID];
 				const pod::Vector3f normal = normalOf( face );
@@ -1778,8 +1858,30 @@ namespace impl {
 			bool any = false;
 			for ( uint32_t f = 0; f < count; ++f ) {
 				const int32_t faceID = overlay.faces[f];
-				// each of the quad's triangles (0 1 2, 0 2 3), the face cut to it, its texture coordinates by where a corner is in it
+				// each of the quad's triangles (0 1 2, 0 2 3), the face cut to it, its texture coordinates by where a corner is in it (a displacement's
+				// triangles each, in the engine's space: its basis there, in Source's units by the scale)
+				const bool displacement = 0 <= faceID && faceID < (int32_t) context.faces.size() && context.faces[faceID].dispinfo != -1;
+				const pod::Vector3f eo = impl::convertPos( overlay.origin ), eu = impl::convertPos( U, 1.0f ), ev = impl::convertPos( V, 1.0f );
+				const auto basisAt = [&]( const pod::Vector3f& p ) { return pod::Vector2f{ uf::vector::dot( p - eo, eu ), uf::vector::dot( p - eo, ev ) } * ( 1.0f / impl::sourceToMeters ); };
 				for ( int t = 0; t < 2; ++t ) {
+					if ( displacement ) {
+						const int corner[3] = { 0, 1 + t, 2 + t };
+						const pod::Vector2f a = at[corner[0]], b = at[corner[1]], c = at[corner[2]];
+						const float area = ( b.x - a.x ) * ( c.y - a.y ) - ( b.y - a.y ) * ( c.x - a.x );
+						if ( !( std::fabs( area ) > 1.0e-6f ) ) continue;
+						const float side = area > 0.0f ? 1.0f : -1.0f;
+						any = layDisplaced( faceID, material, lift, [&]() { return true; }, [&]() {
+							for ( int e = 0; e < 3; ++e ) {
+								const pod::Vector2f p0 = at[corner[e]], p1 = at[corner[( e + 1 ) % 3]];
+								keepCorners( [&]( const pod::Vector3f& p ) { const auto q = basisAt( p ); return side * ( ( p1.x - p0.x ) * ( q.y - p0.y ) - ( p1.y - p0.y ) * ( q.x - p0.x ) ); } );
+							}
+						}, [&]( const pod::Vector3f& p ) {
+							const auto q = basisAt( p );
+							const float wb = ( ( q.x - a.x ) * ( c.y - a.y ) - ( q.y - a.y ) * ( c.x - a.x ) ) / area, wc = ( ( b.x - a.x ) * ( q.y - a.y ) - ( b.y - a.y ) * ( q.x - a.x ) ) / area;
+							return uv[corner[0]] * ( 1.0f - wb - wc ) + uv[corner[1]] * wb + uv[corner[2]] * wc;
+						} ) || any;
+						continue;
+					}
 					if ( !faceOf( faceID ) ) break;
 					const int corner[3] = { 0, 1 + t, 2 + t };
 					const pod::Vector2f a = at[corner[0]], b = at[corner[1]], c = at[corner[2]];
