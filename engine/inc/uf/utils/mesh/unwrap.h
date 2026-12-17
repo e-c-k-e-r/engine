@@ -9,7 +9,7 @@ namespace pod {
 	struct UF_API Unwrap {
 		struct Settings {
 			uint32_t resolution = 512; // a page's texels a side
-			uint32_t padding = 1; // texels between charts
+			uint32_t padding = 0; // texels between charts (a bake that covers what a face touches needs none)
 			float texelsPerUnit = 0; // its density: 0 is the most that fits the page
 			float angle = 45; // degrees a face may turn from the one it joins and still be of its chart (a sharper crease is a seam)
 		};

@@ -35,6 +35,7 @@ namespace ext {
 			ext::vulkan::enums::CullMode::type_t cullMode = ext::vulkan::enums::CullMode::BACK;
 			ext::vulkan::enums::Face::type_t frontFace = ext::vulkan::enums::Face::CW;
 			float lineWidth = 1.0f;
+			bool conservative = false; // a triangle covers every pixel it touches (VK_EXT_conservative_rasterization, where the device has it)
 
 			struct {
 				bool test = true;

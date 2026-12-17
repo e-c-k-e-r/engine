@@ -441,7 +441,7 @@ namespace uf {
 		void UF_API preprocess( pod::Graph&, const uf::Serializer& = ext::json::null(), const uf::stl::string& = "" ); // applies pre-processing for format importing
 		void UF_API postprocess( pod::Graph& ); // applies post-processing for format importing
 		// the lightmap STs of its meshes that ask for them (`exporter.unwrap`, or a tag's `unwrap mesh`): each lightmap page's (its draws' auxID) triangles, where
-		// they are in the world, laid out by uf::mesh::unwrap (graph.metadata.baking: `resolution`, `settings` `padding`, `texelsPerUnit`, `angle`); how many pages
+		// they are in the world, laid out by uf::mesh::unwrap (graph.metadata.baking: `resolution`, `unwrap` `padding`, `texelsPerUnit`, `angle`; a tag's `lightmap scale` its mesh's texels a unit to the rest's); how many pages
 		size_t UF_API unwrap( pod::Graph& );
 		void UF_API import( pod::Graph::Storage& to, pod::Graph::Storage& from, bool move = true  ); // moves storage from one to the other
 		size_t UF_API releaseReplacedImages( pod::Graph::Storage& to, pod::Graph::Storage& from, size_t* shared = NULL );

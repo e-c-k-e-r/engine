@@ -188,6 +188,12 @@ void ext::vulkan::Pipeline::initialize( const Graphic& graphic, const GraphicDes
 		rasterizationState.depthBiasConstantFactor = graphic.descriptor.depth.bias.constant;
 		rasterizationState.depthBiasSlopeFactor = graphic.descriptor.depth.bias.slope;
 		rasterizationState.depthBiasClamp = graphic.descriptor.depth.bias.clamp;
+		// (a triangle covers every pixel it touches, where the device can)
+		VkPipelineRasterizationConservativeStateCreateInfoEXT conservativeState = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_CONSERVATIVE_STATE_CREATE_INFO_EXT };
+		if ( descriptor.conservative && device.extensions.enabled.device.count( VK_EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME ) && device.extensions.enabled.device.at( VK_EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME ) ) {
+			conservativeState.conservativeRasterizationMode = VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT;
+			rasterizationState.pNext = &conservativeState;
+		}
 
 		VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
 		if ( renderMode.getType() != "Swapchain" ) {

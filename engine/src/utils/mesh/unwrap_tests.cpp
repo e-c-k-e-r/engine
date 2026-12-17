@@ -93,10 +93,10 @@ TEST(Unwrap_AFaceSpansFromItsFirstTexelsCentreToItsLasts, {
 	EXPECT_TRUE( uf::mesh::unwrap( corners, settings, unwrap ) );
 	float x0 = INFINITY, x1 = -INFINITY, y0 = INFINITY, y1 = -INFINITY;
 	for ( const auto& st : unwrap.sts ) { x0 = std::min( x0, st.x * 64 ); x1 = std::max( x1, st.x * 64 ); y0 = std::min( y0, st.y * 64 ); y1 = std::max( y1, st.y * 64 ); }
-	EXPECT_NEAR( x1 - x0, 30.0f + 2.0f / 64.0f, 1.0e-3f );
-	EXPECT_NEAR( y1 - y0, 10.0f + 2.0f / 64.0f, 1.0e-3f );
-	EXPECT_NEAR( x0 - std::floor( x0 ), 0.5f - 1.0f / 64.0f, 1.0e-3f );
-	EXPECT_NEAR( y0 - std::floor( y0 ), 0.5f - 1.0f / 64.0f, 1.0e-3f );
+	EXPECT_NEAR( x1 - x0, 30.0f + 2.0f / 256.0f, 1.0e-3f );
+	EXPECT_NEAR( y1 - y0, 10.0f + 2.0f / 256.0f, 1.0e-3f );
+	EXPECT_NEAR( x0 - std::floor( x0 ), 0.5f - 1.0f / 256.0f, 1.0e-3f );
+	EXPECT_NEAR( y0 - std::floor( y0 ), 0.5f - 1.0f / 256.0f, 1.0e-3f );
 	EXPECT_NEAR( unwrap.covered, 30.0f * 10.0f / ( 64.0f * 64.0f ), 1.0e-2f );
 })
 

@@ -346,31 +346,31 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 	// first, each at the first place along the page's rows where it meets none before it (so the small ones go in what the big ones leave)
 	const int32_t resolution = (int32_t) std::max<uint32_t>( settings.resolution, 1 );
 	const int32_t padding = (int32_t) settings.padding;
-	struct Mask { int32_t nw = 0, nh = 0, w = 0, h = 0, words = 0, run = 1, widest = 0, wide = 0; uf::stl::vector<uint64_t> bits; uf::stl::vector<int32_t> counts, order; int32_t x = 0, y = 0; };
-	uf::stl::vector<Mask> masks( charts );
-	const float inset = 1.0f / 64.0f;
+	struct Mask { int32_t nw = 0, nh = 0, w = 0, h = 0, words = 0, run = 1; uf::stl::vector<uint64_t> bits; uf::stl::vector<int32_t> counts, runs, order; int32_t x = 0, y = 0; };
+	// (a pack at a density: its charts' masks (where each went, when it fit), its page and what it knows of the page's rows)
+	struct Attempt { float density = 0; bool fit = false; uf::stl::vector<Mask> masks; uf::stl::vector<uint64_t> page; uf::stl::vector<int32_t> spare, longest, needs; uf::stl::vector<uint32_t> sorted; };
+	const float inset = 1.0f / 256.0f; // (a rasterizer's step: its edge texels' centres are its, by any rule)
 	auto spans = [&]( float density, size_t c, int32_t& nw, int32_t& nh ) {
-		nw = std::max<int32_t>( 1, (int32_t) std::lround( extents[c].x * density ) );
-		nh = std::max<int32_t>( 1, (int32_t) std::lround( extents[c].y * density ) );
+		// (under half a texel: one texel that way, its centre in the chart, which the bake's conservative surface pass draws)
+		nw = (int32_t) std::lround( extents[c].x * density );
+		nh = (int32_t) std::lround( extents[c].y * density );
 	};
 	// (where a chart's corner is in its texels: its span from its first texel's centre to its last's, just outside them, so they are drawn)
-	auto texelOf = [&]( size_t c, const V2& p ) {
-		const auto& m = masks[c];
+	auto texelOf = [&]( const Mask& m, size_t c, const V2& p ) {
 		const float sx = extents[c].x > 0 ? ( m.nw + 2 * inset ) / extents[c].x : 0;
 		const float sy = extents[c].y > 0 ? ( m.nh + 2 * inset ) / extents[c].y : 0;
 		return V2{ 0.5f - inset + p.x * sx, 0.5f - inset + p.y * sy };
 	};
-	auto shape = [&]( size_t c, float density ) {
-		auto& m = masks[c];
+	auto shape = [&]( Mask& m, size_t c, float density ) {
 		spans( density, c, m.nw, m.nh );
 		const int32_t cw = m.nw + 1, ch = m.nh + 1;
 		uf::stl::vector<uint8_t> touched( (size_t) cw * ch, 0 );
 		for ( uint32_t i = firsts[c]; i < firsts[c + 1]; ++i ) {
 			const uint32_t t = byChart[i];
-			const V2 q[3] = { texelOf( c, planar[t * 3] ), texelOf( c, planar[t * 3 + 1] ), texelOf( c, planar[t * 3 + 2] ) };
+			const V2 q[3] = { texelOf( m, c, planar[t * 3] ), texelOf( m, c, planar[t * 3 + 1] ), texelOf( m, c, planar[t * 3 + 2] ) };
 			const bool flat = cross2( q[0], q[1], q[2] ) <= 0;
-			const int32_t x0 = std::clamp( (int32_t) std::floor( std::min( { q[0].x, q[1].x, q[2].x } ) ), 0, cw - 1 ), x1 = std::clamp( (int32_t) std::floor( std::max( { q[0].x, q[1].x, q[2].x } ) ), 0, cw - 1 );
-			const int32_t y0 = std::clamp( (int32_t) std::floor( std::min( { q[0].y, q[1].y, q[2].y } ) ), 0, ch - 1 ), y1 = std::clamp( (int32_t) std::floor( std::max( { q[0].y, q[1].y, q[2].y } ) ), 0, ch - 1 );
+			const int32_t x0 = std::clamp( (int32_t) std::floor( std::min( { q[0].x, q[1].x, q[2].x } ) ), (int32_t) 0, cw - 1 ), x1 = std::clamp( (int32_t) std::floor( std::max( { q[0].x, q[1].x, q[2].x } ) ), (int32_t) 0, cw - 1 );
+			const int32_t y0 = std::clamp( (int32_t) std::floor( std::min( { q[0].y, q[1].y, q[2].y } ) ), (int32_t) 0, ch - 1 ), y1 = std::clamp( (int32_t) std::floor( std::max( { q[0].y, q[1].y, q[2].y } ) ), (int32_t) 0, ch - 1 );
 			for ( int32_t y = y0; y <= y1; ++y ) for ( int32_t x = x0; x <= x1; ++x ) {
 				bool in = true;
 				// (a texel touches it unless one of its edges has the texel wholly outside)
@@ -399,35 +399,40 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 		m.run = 0;
 		for ( int32_t x = first; x < m.w && ( m.bits[x / 64] >> ( x % 64 ) & 1 ); ++x ) ++m.run;
 		for ( int32_t y = 0; y < m.h; ++y ) for ( int32_t k = 0; k < m.words; ++k ) m.counts[y] += __builtin_popcountll( m.bits[(size_t) y * m.words + k] );
-		// (its widest row, by its longest run: a place for it has a free run as long under that row; and its rows fullest first, which meet what is taken soonest)
-		m.widest = 0; m.wide = 0;
+		// (each row's longest run: a place for it has a free run as long under each; and its rows spread, its ends, its middle, its quarters, and so on, as
+		// what it meets of the page's is most often a chart along a few of them, anywhere)
+		m.runs.assign( m.h, 0 );
 		for ( int32_t y = 0; y < m.h; ++y ) {
-			int32_t run = 0, most = 0;
-			for ( int32_t x = 0; x < m.w; ++x ) { run = ( m.bits[(size_t) y * m.words + x / 64] >> ( x % 64 ) & 1 ) ? run + 1 : 0; most = std::max( most, run ); }
-			if ( most > m.wide ) { m.wide = most; m.widest = y; }
+			int32_t run = 0;
+			for ( int32_t x = 0; x < m.w; ++x ) { run = ( m.bits[(size_t) y * m.words + x / 64] >> ( x % 64 ) & 1 ) ? run + 1 : 0; m.runs[y] = std::max( m.runs[y], run ); }
 		}
-		m.order.resize( m.h );
-		for ( int32_t y = 0; y < m.h; ++y ) m.order[y] = y;
-		std::stable_sort( m.order.begin(), m.order.end(), [&]( int32_t a, int32_t b ) { return m.counts[a] > m.counts[b]; } );
+		m.order.clear();
+		if ( m.h > 0 ) m.order.emplace_back( 0 );
+		if ( m.h > 1 ) m.order.emplace_back( m.h - 1 );
+		for ( int32_t step = 1 << 30; step >= 1; step >>= 1 ) for ( int32_t y = step; y < m.h - 1; y += step * 2 ) m.order.emplace_back( y );
+		m.order.erase( std::remove_if( m.order.begin(), m.order.end(), [&]( int32_t y ) { return m.counts[y] == 0; } ), m.order.end() );
 	};
 
 	const int32_t pageWords = ( resolution + 63 ) / 64 + 1; // (a word past each row: what a mask reads beyond its last is nothing)
-	uf::stl::vector<uint64_t> page;
-	uf::stl::vector<int32_t> spare; // (each row's free texels)
-	uf::stl::vector<int32_t> longest; // (each row's longest run of free texels)
-	uf::stl::vector<int32_t> needs; // (the shortest first run of the charts from each on in the order they are packed)
-	uf::stl::vector<uint32_t> sorted( charts );
-	struct Kept { int32_t x, y, nw, nh, texels; };
-	uf::stl::vector<Kept> kept;
-	double reached = 0; // (a pack that fit: how far down the page it went; one that did not: how much of the charts' texels it placed)
-	auto pack = [&]( float density ) {
-		// (each chart's shape on its own: a share of them a worker)
-		{
+	// (each chart's shape at a density, a share of them a worker when it is not one itself; and how many texels they are)
+	auto shapes = [&]( Attempt& at, float density, bool threads ) {
+		at.masks.resize( charts );
+		if ( threads && uf::thread::available() > 0 ) {
 			auto tasks = uf::thread::schedule( charts > 256 );
 			const size_t share = std::max<size_t>( 64, charts / 32 );
-			for ( size_t from = 0; from < charts; from += share ) tasks.queue( [&, from]{ for ( size_t c = from; c < std::min( charts, from + share ); ++c ) shape( c, density ); } );
+			for ( size_t from = 0; from < charts; from += share ) tasks.queue( [&, from]{ for ( size_t c = from; c < std::min( charts, from + share ); ++c ) shape( at.masks[c], c, density ); } );
 			uf::thread::execute( tasks );
-		}
+		} else for ( size_t c = 0; c < charts; ++c ) shape( at.masks[c], c, density );
+		double texels = 0;
+		for ( const auto& m : at.masks ) for ( const int32_t n : m.counts ) texels += n;
+		return texels;
+	};
+	// (the page's rows: its free texels a row, `spare`; each row's longest run of them, `longest`; the shortest first run of the charts from each on in the
+	// order they are packed, `needs`)
+	auto pack = [&]( Attempt& at, float density, bool threads ) {
+		auto& masks = at.masks; auto& page = at.page; auto& spare = at.spare; auto& longest = at.longest; auto& needs = at.needs; auto& sorted = at.sorted;
+		shapes( at, density, threads );
+		sorted.resize( charts );
 		for ( size_t c = 0; c < charts; ++c ) if ( masks[c].w > resolution || masks[c].h > resolution ) return false;
 		for ( size_t c = 0; c < charts; ++c ) sorted[c] = (uint32_t) c;
 		std::sort( sorted.begin(), sorted.end(), [&]( uint32_t a, uint32_t b ) { return masks[a].h != masks[b].h ? masks[a].h > masks[b].h : masks[a].w != masks[b].w ? masks[a].w > masks[b].w : a < b; } );
@@ -442,7 +447,7 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 			return s ? ( row[w] >> s ) | ( row[w + 1] << ( 64 - s ) ) : row[w];
 		};
 		// (the first of its texels that is on one taken at x, y: its row and its column in the mask, or a row of -1 when none is)
-		auto collide = [&]( const Mask& m, int32_t x, int32_t y, int32_t& column ) {
+		auto collide = [&]( const Mask& m, int32_t x, int32_t y, int32_t& column ) -> int32_t {
 			for ( const int32_t r : m.order ) {
 				const uint64_t* row = &page[(size_t) ( y + r ) * pageWords];
 				for ( int32_t k = 0; k < m.words; ++k ) {
@@ -483,9 +488,8 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 			while ( top < resolution && longest[top] < needs[i] ) ++top;
 			bool put = false;
 			for ( int32_t y = std::max( top, fromY ); y + m.h <= resolution && !put; ++y ) {
-				if ( longest[y] < m.run || longest[y + m.widest] < m.wide ) continue;
-				bool room = true;
-				for ( int32_t r = 0; r < m.h && room; ++r ) room = spare[y + r] >= m.counts[r];
+				bool room = longest[y] >= m.run;
+				for ( size_t k = 0; k < m.order.size() && room; ++k ) { const int32_t r = m.order[k]; room = longest[y + r] >= m.runs[r] && spare[y + r] >= m.counts[r]; }
 				if ( !room ) continue;
 				// (from the left: where it meets a taken texel, on to where that texel of it would be on the next free one of that row, as every place
 				// between has it on a taken one)
@@ -512,63 +516,65 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 					break;
 				}
 			}
-			if ( !put ) {
-				double placed = 0, all = 0;
-				for ( size_t j = 0; j < charts; ++j ) { double n = 0; for ( const int32_t c : masks[sorted[j]].counts ) n += c; all += n; if ( j < i ) placed += n; }
-				reached = all > 0 ? placed / all : 0;
-				return false;
-			}
+			if ( !put ) return false;
 			after[key] = { m.y, m.x };
 		}
-		int32_t bottom = 0;
-		for ( size_t c = 0; c < charts; ++c ) bottom = std::max( bottom, masks[c].y + masks[c].h );
-		reached = (double) bottom / resolution;
-		// (kept: the last that fit is the one laid out, without packing it again)
-		kept.resize( charts );
-		for ( size_t c = 0; c < charts; ++c ) { int32_t n = 0; for ( const int32_t k : masks[c].counts ) n += k; kept[c] = { masks[c].x, masks[c].y, masks[c].nw, masks[c].nh, n }; }
 		return true;
 	};
 
 	double area = 0;
 	for ( size_t t = 0; t < triangles; ++t ) area += areas[t];
+	Attempt best;
 	float density = settings.texelsPerUnit;
 	if ( density > 0 ) {
-		if ( !pack( density ) ) return false;
+		if ( !pack( best, density, true ) ) return false;
 	} else {
-		// the most that fits: from what three quarters of the page in faces would be, each guess by how far down the page the one before went (its texels
-		// go as the square of the density) or how much of it it placed, between the most that fit and the least that did not, to a hundredth
-		const float full = (float) std::sqrt( (double) resolution * resolution / std::max( area, 1.0e-12 ) );
-		float least = 0, most = INFINITY, guess = full * 0.866f;
-		for ( int i = 0; i < 12; ++i ) {
-			if ( pack( guess ) ) { least = guess; guess *= (float) std::sqrt( 1.0 / std::max( reached, 0.01 ) ) * 0.998f; }
-			else { most = guess; guess *= (float) std::sqrt( std::max( reached, 0.01 ) ) * 0.998f; }
-			if ( least > 0 && most < INFINITY ) {
-				if ( most / least <= 1.01f ) break;
-				if ( !( guess > least && guess < most ) ) guess = std::sqrt( least * most );
+		// the most that fits: aimed between where its charts' masks would be as many texels as the page (more cannot fit) and where they would be 85% of it
+		// (a pack seldom leaves more between them), by their texels at one density (a texel a face's square of a texel, and its edges' a texel along them
+		// each), then narrowed in rounds of densities packed side by side, one a worker, to a two hundredth
+		const double page = (double) resolution * resolution;
+		const float full = (float) std::sqrt( page / std::max( area, 1.0e-12 ) );
+		float lo = full * 0.85f, hi = full;
+		{
+			Attempt probe;
+			const double edges = std::max( 0.0, shapes( probe, lo, true ) - area * lo * lo ) / lo;
+			auto at = [&]( double fill ) { return (float) ( ( -edges + std::sqrt( edges * edges + 4.0 * area * fill * page ) ) / ( 2.0 * area ) ); };
+			lo = at( 0.85 ); hi = at( 1.02 );
+		}
+		const size_t side = std::max<size_t>( uf::thread::available(), 1 );
+		float least = 0, most = hi;
+		for ( int round = 0; round < 16 && ( least <= 0 || most / least > 1.005f ); ++round ) {
+			// (the first round from `lo` up, a later one between the most that fit and the least that did not; none fit yet: from under the least that did not)
+			uf::stl::vector<Attempt> attempts( side );
+			if ( least > 0 ) for ( size_t k = 0; k < side; ++k ) attempts[k].density = least * std::pow( most / least, float( k + 1 ) / float( side + 1 ) );
+			else {
+				const float from = round == 0 ? lo : most * 0.85f;
+				for ( size_t k = 0; k < side; ++k ) attempts[k].density = from * std::pow( most / from, float( k ) / float( side ) );
 			}
-			if ( least > 0 && most == INFINITY && reached > 0.99 ) break;
+			auto tasks = uf::thread::schedule( uf::thread::available() > 0 );
+			for ( auto& at : attempts ) tasks.queue( [&]{ at.fit = pack( at, at.density, false ); } );
+			uf::thread::execute( tasks );
+			for ( auto& at : attempts ) {
+				if ( at.fit && at.density > least ) { least = at.density; best = std::move( at ); }
+				else if ( !at.fit && at.density < most ) most = at.density;
+			}
+			if ( least <= 0 && most < full * 1.0e-6f ) return false;
 		}
-		if ( least <= 0 ) {
-			// (none fit yet: halved until one does)
-			for ( guess = most * 0.5f; guess > full * 1.0e-6f && !pack( guess ); guess *= 0.5f );
-			if ( guess <= full * 1.0e-6f ) return false;
-			least = guess;
-		}
+		if ( least <= 0 || !best.fit ) return false;
 		density = least;
-		// (the last that fit, as it was laid out)
-		if ( kept.size() != charts ) return false;
-		for ( size_t c = 0; c < charts; ++c ) { masks[c].x = kept[c].x; masks[c].y = kept[c].y; masks[c].nw = kept[c].nw; masks[c].nh = kept[c].nh; }
 	}
+	// (the densest that fit, as it was laid out)
+	const auto& masks = best.masks;
 	out.texelsPerUnit = density;
 
 	double filled = 0, covered = 0;
 	for ( size_t c = 0; c < charts; ++c ) {
 		const auto& m = masks[c];
-		filled += kept[c].texels;
+		for ( const int32_t n : m.counts ) filled += n;
 		for ( uint32_t i = firsts[c]; i < firsts[c + 1]; ++i ) {
 			const uint32_t t = byChart[i];
 			for ( int k = 0; k < 3; ++k ) {
-				const V2 at = texelOf( c, planar[t * 3 + k] );
+				const V2 at = texelOf( m, c, planar[t * 3 + k] );
 				out.sts[t * 3 + k] = { ( m.x + at.x ) / resolution, ( m.y + at.y ) / resolution };
 			}
 			covered += std::abs( cross2( out.sts[t * 3], out.sts[t * 3 + 1], out.sts[t * 3 + 2] ) ) * 0.5;

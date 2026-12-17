@@ -52,7 +52,9 @@ size_t uf::graph::unwrap( pod::Graph& graph ) {
 		if ( mesh.vertex.attributes[st].descriptor.type != uf::renderer::enums::Type::FLOAT || mesh.vertex.attributes[st].descriptor.components != 2 ) { UF_MSG_WARNING( "unwrap: {}'s STs are not two floats", name ); continue; }
 		if ( mesh.topology == uf::mesh::Topology::STRIP ) { UF_MSG_WARNING( "unwrap: {} is of strips", name ); continue; }
 		mesh.updateDescriptor();
-		const pod::Matrix4f world = worldOf( graph, (int32_t) index );
+		// (a tag's `lightmap scale`: its texels a unit to the rest's, 2 twice as fine; as its triangles are that much bigger where they are laid out)
+		const float scale = ext::json::find( name, graph.metadata["tags"] )["lightmap scale"].as<float>( 1.0f );
+		const pod::Matrix4f world = uf::matrix::multiply( uf::matrix::scale( uf::matrix::identity(), pod::Vector3f{ scale, scale, scale } ), worldOf( graph, (int32_t) index ) );
 		const pod::DrawCommand* commands = mesh.indirect.count ? (const pod::DrawCommand*) mesh.getBuffer( mesh.indirect ).data() : NULL;
 		for ( size_t v = 0; v < mesh.buffer_views.size(); ++v ) {
 			const auto& view = mesh.buffer_views[v];
@@ -76,9 +78,9 @@ size_t uf::graph::unwrap( pod::Graph& graph ) {
 	auto& baking = graph.metadata["baking"];
 	pod::Unwrap::Settings settings;
 	settings.resolution = baking["resolution"].as<uint32_t>( 2048 );
-	settings.padding = baking["settings"]["padding"].as<uint32_t>( settings.padding );
-	settings.texelsPerUnit = baking["settings"]["texelsPerUnit"].as<float>( settings.texelsPerUnit );
-	settings.angle = baking["settings"]["angle"].as<float>( settings.angle );
+	settings.padding = baking["unwrap"]["padding"].as<uint32_t>( settings.padding );
+	settings.texelsPerUnit = baking["unwrap"]["texelsPerUnit"].as<float>( settings.texelsPerUnit );
+	settings.angle = baking["unwrap"]["angle"].as<float>( settings.angle );
 
 	for ( auto& [id, page] : pages ) {
 		page.laid = uf::mesh::unwrap( page.corners, settings, page.result );

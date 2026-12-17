@@ -74,6 +74,11 @@ pod::Thread& uf::thread::fetchWorker( const uf::stl::string& name ) {
 	}
 	UF_EXCEPTION("cannot find free worker");
 }
+uint32_t uf::thread::available( const uf::stl::string& name ) {
+	uint32_t count = 0;
+	for ( uint32_t i = 0; i < uf::thread::workers; ++i ) if ( std::this_thread::get_id() != uf::thread::get( FMT_FORMAT("{} {}", name, i) ).thread.get_id() ) ++count;
+	return count;
+}
 pod::Thread::Tasks uf::thread::schedule( bool async, bool wait ) {
 	// to-do: check if const char* overload works again
 	return schedule( uf::stl::string( async ? uf::thread::workerThreadName : uf::thread::mainThreadName ), wait );

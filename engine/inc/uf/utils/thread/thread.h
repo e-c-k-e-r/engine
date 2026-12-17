@@ -159,6 +159,7 @@ namespace uf {
 		pod::Thread::Tasks UF_API schedule( bool multithread, bool waits = true );
 		pod::Thread::Tasks UF_API schedule( const uf::stl::string& name = uf::thread::workerThreadName, bool waits = true );
 		std::shared_ptr<pod::Thread::Tasks::Tracker> UF_API execute( pod::Thread::Tasks& tasks );
+		uint32_t UF_API available( const uf::stl::string& name = uf::thread::workerThreadName ); // the workers tasks queued from this thread run on side by side: every one, but this one when it is one
 		void UF_API wait( std::shared_ptr<pod::Thread::Tasks::Tracker> );
 
 	/* Acts on global threads */
