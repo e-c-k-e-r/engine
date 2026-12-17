@@ -229,6 +229,20 @@ namespace impl {
 		int32_t size;
 	};
 
+	// an info_overlay as VBSP compiles it: the faces it is on, its texture's range across its corners, its corners in its basis (whose U axis is in their
+	// z, V = N x U), where it is and its normal
+	struct BspOverlay {
+		int32_t id;
+		int16_t texinfo;
+		uint16_t faceCountAndRenderOrder; // (14 bits of faces, 2 of the order it is drawn in)
+		int32_t faces[64];
+		float u[2], v[2];
+		pod::Vector3f uvPoints[4];
+		pod::Vector3f origin;
+		pod::Vector3f basisNormal;
+	};
+	static_assert( sizeof( BspOverlay ) == 352, "doverlay_t is 352 bytes" );
+
 	struct BspTexInfo {
 		pod::Vector4f textureVecs[2];
 		pod::Vector4f lightmapVecs[2];
@@ -283,7 +297,7 @@ namespace impl {
 		// disptris
 		uf::stl::vector<uint8_t> pakfile;
 		uf::stl::vector<impl::BspCubemap> cubemaps;
-		// overlay
+		uf::stl::vector<impl::BspOverlay> overlays;
 		uf::stl::vector<uint8_t> lighting;
 		// ambient lighting (see BspAmbientCube)
 		uf::stl::vector<impl::BspAmbientIndex> ambientIndex;
@@ -718,6 +732,7 @@ namespace impl {
 		impl::extractLump<impl::BspDispVert>(buffer, header->lumps[impl::BspLump::LUMP_DISP_VERTS], context.dispverts);
 		impl::extractLump<uint8_t>(buffer, header->lumps[impl::BspLump::LUMP_PAKFILE], context.pakfile);
 		impl::extractLump<impl::BspCubemap>(buffer, header->lumps[impl::BspLump::LUMP_CUBEMAPS], context.cubemaps);
+		impl::extractLump<impl::BspOverlay>(buffer, header->lumps[impl::BspLump::LUMP_OVERLAYS], context.overlays);
 		impl::extractLump<uint8_t>(buffer, header->lumps[impl::BspLump::LUMP_LIGHTING], context.lighting);
 		context.modelToMesh.assign( context.models.size(), -1 );
 		context.texdataToMaterial.assign( context.texdatas.size(), -1 );
@@ -1651,15 +1666,68 @@ namespace impl {
 		}
 	}
 	// infodecals laid on the world's faces as Source lays one: on the faces whose plane it is on (within DECAL_PLANE units), its texture's size times its
-	// $decalscale, across a face by the surface's own axes (a floor's or a ceiling's along the world's x, a wall's down), cut to each face; lit by their
-	// lightmaps (an atlas of them, as a brush model's), a hair off them. An additive one (no such blend here) is left out, as are displacements
+	// $decalscale, across a face by the surface's own axes (a floor's or a ceiling's along the world's x, a wall's down), cut to each face; an additive
+	// one (no such blend here) is left out, as are displacements. And the overlays (info_overlay, as VBSP compiled them): each on the faces it lists, its
+	// corners' texture's range laid across them by the two triangles of its quad, the later in their order a hair higher. All lit by the faces' lightmaps
+	// (an atlas of them, as a brush model's), a hair off them
 	constexpr float DECAL_PLANE = 4.0f, DECAL_LIFT = 0.01f; // (Source units; metres)
 	void compileDecals( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, const impl::Lightmaps& faceLightmaps ) {
-		if ( context.decals.empty() || context.models.empty() ) return;
+		if ( ( context.decals.empty() && context.overlays.empty() ) || context.models.empty() ) return;
 		uf::stl::unordered_map<uint64_t, impl::Meshlet> meshlets;
 		const auto& world = context.models[0];
 		uf::stl::vector<pod::Vector3f> polygon, clipped;
-		size_t laid = 0;
+		// a face's corners (Source's units), and whether it can have one laid on it
+		const auto faceOf = [&]( int32_t faceID ) {
+			polygon.clear();
+			if ( faceID < 0 || faceID >= (int32_t) context.faces.size() ) return false;
+			const auto& face = context.faces[faceID];
+			if ( face.numedges < 3 || face.dispinfo != -1 || face.texinfo < 0 || face.texinfo >= (int32_t) context.texinfos.size() || face.planenum >= context.planes.size() ) return false;
+			if ( context.texinfos[face.texinfo].flags & ( 0x2 | 0x4 | 0x8 | 0x80 ) ) return false; // (sky, water, nodraw)
+			for ( int16_t k = 0; k < face.numedges; ++k ) {
+				const int32_t se = context.surfedges[face.firstedge + k];
+				polygon.push_back( context.vertices[se >= 0 ? context.edges[se].x : context.edges[-se].y] );
+			}
+			return true;
+		};
+		const auto normalOf = [&]( const impl::BspFace& face ) { const auto& plane = context.planes[face.planenum]; return face.side ? plane.normal * -1.0f : plane.normal; };
+		// the polygon kept where `inside` (a distance, >= 0 in) is
+		const auto keep = [&]( auto&& inside ) {
+			clipped.clear();
+			for ( size_t k = 0; k < polygon.size(); ++k ) {
+				const auto& a = polygon[k];
+				const auto& b = polygon[( k + 1 ) % polygon.size()];
+				const float da = inside( a ), db = inside( b );
+				if ( da >= 0.0f ) clipped.push_back( a );
+				if ( ( da >= 0.0f ) != ( db >= 0.0f ) ) clipped.push_back( a + ( b - a ) * ( da / ( da - db ) ) );
+			}
+			polygon.swap( clipped );
+		};
+		// the polygon fanned onto a face, as a face is, each corner's texture coordinates by `uvOf`, `lift` metres off it
+		const auto lay = [&]( int32_t faceID, uint32_t material, float lift, auto&& uvOf ) {
+			if ( polygon.size() < 3 ) return false;
+			const auto& face = context.faces[faceID];
+			auto& meshlet = meshlets[( (uint64_t) faceID << 32 ) | material];
+			meshlet.primitive.instance.materialID = material;
+			meshlet.primitive.instance.lightmapID = faceID;
+			const auto& info = context.texinfos[face.texinfo];
+			const pod::Vector3f normal = impl::convertPos( normalOf( face ), 1.0f );
+			const auto vertexOf = [&]( const pod::Vector3f& p ) {
+				meshlet.indices.emplace_back( (uint32_t) meshlet.vertices.size() );
+				auto& v = meshlet.vertices.emplace_back();
+				v.position = impl::convertPos( p ) + normal * lift;
+				v.color = { 255, 255, 255, 255 };
+				v.normal = normal;
+				v.tangent = { 1.0f, 0.0f, 0.0f, 1.0f };
+				v.uv = uvOf( p );
+				const pod::Vector4f at = { p.x, p.y, p.z, 1.0f };
+				v.st.x = ( uf::vector::dot( at, info.lightmapVecs[0] ) + 0.5f - face.lightmapTextureMins.x ) / ( face.lightmapTextureSize.x + 1.0f );
+				v.st.y = ( uf::vector::dot( at, info.lightmapVecs[1] ) + 0.5f - face.lightmapTextureMins.y ) / ( face.lightmapTextureSize.y + 1.0f );
+			};
+			for ( size_t k = 1; k + 1 < polygon.size(); ++k ) { vertexOf( polygon[0] ); vertexOf( polygon[k] ); vertexOf( polygon[k + 1] ); }
+			return true;
+		};
+
+		size_t decals = 0, overlays = 0;
 		for ( const auto& decal : context.decals ) {
 			const auto& name = graph.materials[decal.material];
 			uf::Serializer vmt;
@@ -1674,63 +1742,65 @@ namespace impl {
 			bool any = false;
 			for ( int32_t i = 0; i < world.numfaces; ++i ) {
 				const int32_t faceID = world.firstface + i;
+				if ( !faceOf( faceID ) ) continue;
 				const auto& face = context.faces[faceID];
-				if ( face.numedges < 3 || face.dispinfo != -1 || face.texinfo < 0 || face.texinfo >= (int32_t) context.texinfos.size() ) continue;
-				if ( context.texinfos[face.texinfo].flags & ( 0x2 | 0x4 | 0x8 | 0x80 ) ) continue; // (sky, water, nodraw)
-				if ( face.planenum >= context.planes.size() ) continue;
-				const auto& plane = context.planes[face.planenum];
-				const pod::Vector3f normal = face.side ? plane.normal * -1.0f : plane.normal;
-				const float distance = face.side ? -plane.dist : plane.dist;
+				const pod::Vector3f normal = normalOf( face );
+				const float distance = face.side ? -context.planes[face.planenum].dist : context.planes[face.planenum].dist;
 				if ( std::fabs( uf::vector::dot( normal, decal.origin ) - distance ) > DECAL_PLANE ) continue;
 				// its axes on the face (Source's R_DecalComputeBasis, with no axis of its own)
 				pod::Vector3f S, T;
 				if ( std::fabs( normal.z ) > 0.70710678f ) { S = { 1, 0, 0 }; T = uf::vector::cross( S, normal ); S = uf::vector::cross( normal, T ); }
 				else { T = { 0, 0, -1 }; S = uf::vector::cross( normal, T ); T = uf::vector::cross( S, normal ); }
 				S = uf::vector::normalize( S ); T = uf::vector::normalize( T );
-				// the face's corners, cut to the decal's rectangle
-				polygon.clear();
-				for ( int16_t k = 0; k < face.numedges; ++k ) {
-					const int32_t se = context.surfedges[face.firstedge + k];
-					polygon.push_back( context.vertices[se >= 0 ? context.edges[se].x : context.edges[-se].y] );
-				}
-				const auto cut = [&]( const pod::Vector3f& axis, float limit, float sign ) {
-					clipped.clear();
-					for ( size_t k = 0; k < polygon.size(); ++k ) {
-						const auto& a = polygon[k];
-						const auto& b = polygon[( k + 1 ) % polygon.size()];
-						const float da = limit - sign * uf::vector::dot( a - decal.origin, axis ), db = limit - sign * uf::vector::dot( b - decal.origin, axis );
-						if ( da >= 0.0f ) clipped.push_back( a );
-						if ( ( da >= 0.0f ) != ( db >= 0.0f ) ) clipped.push_back( a + ( b - a ) * ( da / ( da - db ) ) );
-					}
-					polygon.swap( clipped );
-				};
-				cut( S, hw, 1.0f ); cut( S, hw, -1.0f ); cut( T, hh, 1.0f ); cut( T, hh, -1.0f );
-				if ( polygon.size() < 3 ) continue;
-				// fanned, as a face is
-				auto& meshlet = meshlets[( (uint64_t) faceID << 32 ) | decal.material];
-				meshlet.primitive.instance.materialID = decal.material;
-				meshlet.primitive.instance.lightmapID = faceID;
-				const auto& info = context.texinfos[face.texinfo];
-				const pod::Vector3f lifted = impl::convertPos( normal, 1.0f ) * DECAL_LIFT;
-				const auto vertexOf = [&]( const pod::Vector3f& p ) {
-					meshlet.indices.emplace_back( (uint32_t) meshlet.vertices.size() );
-					auto& v = meshlet.vertices.emplace_back();
-					v.position = impl::convertPos( p ) + lifted;
-					v.color = { 255, 255, 255, 255 };
-					v.normal = impl::convertPos( normal, 1.0f );
-					v.tangent = { 1.0f, 0.0f, 0.0f, 1.0f };
-					v.uv = { ( uf::vector::dot( p - decal.origin, S ) + hw ) / ( 2.0f * hw ), ( uf::vector::dot( p - decal.origin, T ) + hh ) / ( 2.0f * hh ) };
-					const pod::Vector4f at = { p.x, p.y, p.z, 1.0f };
-					v.st.x = ( uf::vector::dot( at, info.lightmapVecs[0] ) + 0.5f - face.lightmapTextureMins.x ) / ( face.lightmapTextureSize.x + 1.0f );
-					v.st.y = ( uf::vector::dot( at, info.lightmapVecs[1] ) + 0.5f - face.lightmapTextureMins.y ) / ( face.lightmapTextureSize.y + 1.0f );
-				};
-				for ( size_t k = 1; k + 1 < polygon.size(); ++k ) { vertexOf( polygon[0] ); vertexOf( polygon[k] ); vertexOf( polygon[k + 1] ); }
-				any = true;
+				keep( [&]( const pod::Vector3f& p ) { return hw - uf::vector::dot( p - decal.origin, S ); } );
+				keep( [&]( const pod::Vector3f& p ) { return hw + uf::vector::dot( p - decal.origin, S ); } );
+				keep( [&]( const pod::Vector3f& p ) { return hh - uf::vector::dot( p - decal.origin, T ); } );
+				keep( [&]( const pod::Vector3f& p ) { return hh + uf::vector::dot( p - decal.origin, T ); } );
+				any = lay( faceID, decal.material, DECAL_LIFT, [&]( const pod::Vector3f& p ) {
+					return pod::Vector2f{ ( uf::vector::dot( p - decal.origin, S ) + hw ) / ( 2.0f * hw ), ( uf::vector::dot( p - decal.origin, T ) + hh ) / ( 2.0f * hh ) };
+				} ) || any;
 			}
-			laid += any;
+			decals += any;
+		}
+		for ( const auto& overlay : context.overlays ) {
+			if ( overlay.texinfo < 0 || overlay.texinfo >= (int32_t) context.texinfos.size() ) continue;
+			const int32_t texData = context.texinfos[overlay.texinfo].texData;
+			if ( texData < 0 || texData >= (int32_t) context.texdatas.size() ) continue;
+			const uint32_t material = (uint32_t) context.texdataToMaterial[texData];
+			const pod::Vector3f N = overlay.basisNormal, U = { overlay.uvPoints[0].z, overlay.uvPoints[1].z, overlay.uvPoints[2].z };
+			const pod::Vector3f V = uf::vector::cross( N, U ) * ( overlay.uvPoints[3].z == 1.0f ? -1.0f : 1.0f );
+			// its corners in its basis, and their texture coordinates (lower left, upper left, upper right, lower right)
+			const pod::Vector2f at[4] = { { overlay.uvPoints[0].x, overlay.uvPoints[0].y }, { overlay.uvPoints[1].x, overlay.uvPoints[1].y }, { overlay.uvPoints[2].x, overlay.uvPoints[2].y }, { overlay.uvPoints[3].x, overlay.uvPoints[3].y } };
+			const pod::Vector2f uv[4] = { { overlay.u[0], overlay.v[0] }, { overlay.u[0], overlay.v[1] }, { overlay.u[1], overlay.v[1] }, { overlay.u[1], overlay.v[0] } };
+			const auto basisOf = [&]( const pod::Vector3f& p ) { return pod::Vector2f{ uf::vector::dot( p - overlay.origin, U ), uf::vector::dot( p - overlay.origin, V ) }; };
+			const float lift = DECAL_LIFT * ( 1.0f + ( overlay.faceCountAndRenderOrder >> 14 ) );
+			const uint32_t count = std::min<uint32_t>( overlay.faceCountAndRenderOrder & 0x3FFF, 64 );
+			bool any = false;
+			for ( uint32_t f = 0; f < count; ++f ) {
+				const int32_t faceID = overlay.faces[f];
+				// each of the quad's triangles (0 1 2, 0 2 3), the face cut to it, its texture coordinates by where a corner is in it
+				for ( int t = 0; t < 2; ++t ) {
+					if ( !faceOf( faceID ) ) break;
+					const int corner[3] = { 0, 1 + t, 2 + t };
+					const pod::Vector2f a = at[corner[0]], b = at[corner[1]], c = at[corner[2]];
+					const float area = ( b.x - a.x ) * ( c.y - a.y ) - ( b.y - a.y ) * ( c.x - a.x );
+					if ( !( std::fabs( area ) > 1.0e-6f ) ) continue;
+					const float side = area > 0.0f ? 1.0f : -1.0f;
+					for ( int e = 0; e < 3; ++e ) {
+						const pod::Vector2f p0 = at[corner[e]], p1 = at[corner[( e + 1 ) % 3]];
+						keep( [&]( const pod::Vector3f& p ) { const auto q = basisOf( p ); return side * ( ( p1.x - p0.x ) * ( q.y - p0.y ) - ( p1.y - p0.y ) * ( q.x - p0.x ) ); } );
+					}
+					any = lay( faceID, material, lift, [&]( const pod::Vector3f& p ) {
+						const auto q = basisOf( p );
+						const float wb = ( ( q.x - a.x ) * ( c.y - a.y ) - ( q.y - a.y ) * ( c.x - a.x ) ) / area, wc = ( ( b.x - a.x ) * ( q.y - a.y ) - ( b.y - a.y ) * ( q.x - a.x ) ) / area;
+						return uv[corner[0]] * ( 1.0f - wb - wc ) + uv[corner[1]] * wb + uv[corner[2]] * wc;
+					} ) || any;
+				}
+			}
+			overlays += any;
 		}
 		if ( meshlets.empty() ) return;
-		UF_MSG_INFO( "Decals: {} of {} laid on the world", laid, context.decals.size() );
+		UF_MSG_INFO( "Decals: {} of {} infodecals, {} of {} overlays laid on the world", decals, context.decals.size(), overlays, context.overlays.size() );
 		const uf::stl::string meshName = "model_0_decals";
 		graph.meshes.emplace_back( meshName );
 		graph.primitives.emplace_back( meshName );
