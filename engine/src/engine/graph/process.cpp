@@ -795,8 +795,25 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 				node.metadata["physics"]["type"] = "bounding box";
 			}
 		}
+		// a brush that is turned off and on (func_brush): solid as the world is unless its Solidity is never (1); its inputs Enable, Disable, Toggle
+		else if ( node.name == "func_brush" ) {
+			loadJson["assets"].emplace_back("lua://valve/brush.lua");
+			if ( ext::json::isNull( node.metadata["physics"] ) ) {
+				node.metadata["physics"]["type"] = "mesh";
+				node.metadata["physics"]["category"] = metadataValve["Solidity"].as<int>( 0 ) == 1 ? "trigger" : "static";
+			}
+		}
+		// bind a spinning brush
+		else if ( ext::json::isObject( metadataValve["rotating"] ) ) {
+			node.metadata["rotating"] = metadataValve["rotating"];
+			loadJson["assets"].emplace_back("lua://valve/rotating.lua");
+			if ( ext::json::isNull( node.metadata["physics"] ) ) {
+				node.metadata["physics"]["type"] = "mesh";
+				node.metadata["physics"]["category"] = "trigger";
+			}
+		}
 		// bind train / moving platform
-		else if ( node.name == "func_train" || node.name == "func_track" ) {
+		else if ( node.name == "func_train" || node.name == "func_track" || node.name == "func_tracktrain" ) {
 			loadJson["assets"].emplace_back("lua://valve/train.lua");
 			// signal to assign a physics body
 			if ( ext::json::isNull( node.metadata["physics"] ) ) {

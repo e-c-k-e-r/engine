@@ -21,7 +21,13 @@
 		{ "filename": "./io/auto.json", "delay": 2 },
 		{ "filename": "./io/light.json", "delay": 2 },
 		{ "filename": "./io/light_dark.json", "delay": 2 },
-		{ "filename": "./io/light_flicker.json", "delay": 2 }
+		{ "filename": "./io/light_flicker.json", "delay": 2 },
+		{ "filename": "./io/track_a.json", "delay": 2 },
+		{ "filename": "./io/track_b.json", "delay": 2 },
+		{ "filename": "./io/track_c.json", "delay": 2 },
+		{ "filename": "./io/track_d.json", "delay": 2 },
+		{ "filename": "./io/track_e.json", "delay": 2 },
+		{ "filename": "./io/train.json", "delay": 2 }
 	],
 	"metadata": {
 		"rt": { "lightClearance": 0.05 },

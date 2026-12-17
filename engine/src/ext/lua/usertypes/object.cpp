@@ -4,6 +4,8 @@
 #include <uf/utils/math/transform.h>
 #include <uf/engine/object/behaviors/lua.h>
 #include <uf/engine/gui/panel.h>
+#include <uf/engine/graph/graph.h>
+#include <uf/engine/graph/visibility.h>
 
 uf::stl::unordered_map<uf::stl::string, ext::lua::GetComponent> ext::lua::componentGetters;
 
@@ -163,6 +165,14 @@ namespace binds {
 		ext::json::Value payload = ext::lua::toSerializer(table);
 		self.lazyCallHook( name, payload );
 	}
+	// what its graph node draws left out of the draws, or put back (uf::graph::setHidden); false: it is no graph's node, or that has no instance yet
+	bool setHidden( uf::Object& self, bool hidden ) {
+		pod::Graph* graph = NULL;
+		auto* node = uf::graph::nodeOf( self, &graph );
+		if ( !node || !graph || node->object < 0 ) return false;
+		uf::graph::setHidden( *graph, *node, hidden );
+		return true;
+	}
 	void queueHook( uf::Object& self, const uf::stl::string& name, sol::table table, sol::optional<float> delay ) {
 		ext::json::Value payload = ext::lua::toSerializer(table);
 		self.queueHook( name, payload, delay.value_or(0.0f) );
@@ -258,6 +268,7 @@ namespace {
 				.method<&binds::callHook>( "callHook" )
 				.method<&binds::lazyCallHook>( "lazyCallHook" )
 				.method<&binds::queueHook>( "queueHook" )
+				.method<&binds::setHidden>( "setHidden" )
 				.meta( "__tostring", &bind<&binds::toString> )
 				.global( "Object", &construct )
 				.done();

@@ -33,6 +33,8 @@ namespace binds {
 			else uf::physics::setGravity( self );
 		}
 		
+		// what it collides as, by name ("static", "dynamic", "trigger", "none", ...: uf::physics::setColliderCategory)
+		void setCategory( pod::PhysicsBody& self, const uf::stl::string& category ) { uf::physics::setColliderCategory( self, category ); }
 		void applyRotation( pod::PhysicsBody& self, const pod::Quaternion<>& q ) {
 			return uf::physics::applyRotation( self, q );
 		}
@@ -271,6 +273,7 @@ namespace {
 				.method<&binds::body::applyAngularVelocity>( "applyAngularVelocity" )
 				.method<&uf::physics::applyImpulse>( "applyImpulse" )
 				.method<&binds::body::applyRotation>( "applyRotation" )
+				.method<&binds::body::setCategory>( "setCategory" )
 				.method<&binds::body::getTransform>( "getTransform" )
 				.method<&binds::body::getCollisionEvents>( "getCollisionEvents" )
 				.method<&binds::body::hasCollisionEvents>( "hasCollisionEvents" )

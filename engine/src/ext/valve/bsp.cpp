@@ -2165,6 +2165,41 @@ namespace impl {
 				metadataDoor["lip"] = metadata["lip"].as<float>(8.0f) * scale;
 				metadataDoor["spawnflags"] = metadata["spawnflags"].as<int>(0);
 			}
+			// a model's door (prop_door_rotating), hinged at its origin about the world's up, as the door script reads a brush's: its distance and speed in
+			// degrees, back after `returndelay` (-1: never), one way when its `opendir` says (its flags as a func_door's), opened by use unless locked or deaf to it
+			if ( classname == "prop_door_rotating" ) {
+				auto& metadataDoor = metadata["door"];
+				const int flags = metadata["spawnflags"].as<int>( 0 ), opendir = metadata["opendir"].as<int>( 0 );
+				metadataDoor["axis"] = uf::vector::encode( pod::Vector3f{ 0, 1, 0 } );
+				metadataDoor["distance"] = metadata["distance"].as<float>( 90.0f );
+				metadataDoor["speed"] = metadata["speed"].as<float>( 100.0f );
+				metadataDoor["wait"] = metadata["returndelay"].as<float>( -1.0f );
+				metadataDoor["spawnflags"] = ( opendir != 0 ? 16 : 0 ) | ( opendir == 2 ? 2 : 0 );
+				metadataDoor["use"] = ( flags & ( 2048 | 32768 ) ) == 0;
+			}
+			// a brush moved along a line between two places (func_movelinear): by its inputs (Open, Close), staying where it is sent
+			if ( classname == "func_movelinear" ) {
+				auto& metadataDoor = metadata["door"];
+				const auto pyr = impl::str2vec<pod::Vector3f>( metadata["movedir"].as<uf::stl::string>( "0 0 0" ) );
+				const float pitch = pyr.x * DEG_2_RAD, yaw = pyr.y * DEG_2_RAD;
+				metadataDoor["direction"] = uf::vector::encode( uf::vector::normalize( pod::Vector3f{ std::cos( yaw ) * std::cos( pitch ), -std::sin( pitch ), -( std::sin( yaw ) * std::cos( pitch ) ) } ) );
+				metadataDoor["travel"] = metadata["movedistance"].as<float>( 100.0f ) * impl::sourceToMeters;
+				metadataDoor["speed"] = metadata["speed"].as<float>( 100.0f ) * impl::sourceToMeters;
+				metadataDoor["wait"] = -1.0f;
+				metadataDoor["spawnflags"] = 0;
+				metadataDoor["use"] = false;
+			}
+			// a brush that spins about its origin (func_rotating): about Source's z, x or y (its flags 4, 8), `maxspeed` degrees a second, on at first (flag 1),
+			// the other way (flag 2)
+			if ( classname == "func_rotating" ) {
+				auto& metadataRotating = metadata["rotating"];
+				const int flags = metadata["spawnflags"].as<int>( 0 );
+				const pod::Vector3f axis = ( flags & 4 ) ? pod::Vector3f{ 1, 0, 0 } : ( flags & 8 ) ? pod::Vector3f{ 0, 1, 0 } : pod::Vector3f{ 0, 0, 1 };
+				metadataRotating["axis"] = uf::vector::encode( impl::convertPos( axis, 1.0f ) );
+				metadataRotating["speed"] = metadata["maxspeed"].as<float>( 100.0f ) * DEG_2_RAD;
+				metadataRotating["on"] = ( flags & 1 ) != 0;
+				metadataRotating["reverse"] = ( flags & 2 ) != 0;
+			}
 
 			// parse parent
 			auto targetname = metadata["targetname"].as<uf::stl::string>("");

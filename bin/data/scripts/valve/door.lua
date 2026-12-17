@@ -9,6 +9,7 @@ end
 
 local state = 0
 local currentDistance = 0
+local goal = nil -- (where a func_movelinear's SetPosition sends it, a share of the way; nil: all the way open or shut)
 local polarity = 1
 
 local transform = ent:getComponent("Transform")
@@ -70,7 +71,10 @@ else
 
 	local lip = metadataDoor["lip"] or 8.0
 
-	if physicsBody:initialized() then
+	if metadataDoor["travel"] then
+		-- (how far it goes, said: a func_movelinear's)
+		targetDistance = metadataDoor["travel"]
+	elseif physicsBody:initialized() then
 		local obb = OBB(physicsBody:bounds())
 		local size = obb.extent * 2.0
 
@@ -87,6 +91,9 @@ else
 
 	if targetDistance <= 0 then targetDistance = 0.1 end
 end
+-- whether it is opened by use: the importer says (a model's door, a func_movelinear), else a func_door's flag (256)
+local useOpens = metadataDoor["use"]
+if useOpens == nil then useOpens = (math.floor(flags / 256) % 2) ~= 0 end
 
 local soundEmitter = ent
 
@@ -149,24 +156,28 @@ ent:bind( "tick", function(self)
 		deltaMove = step
 		currentDistance = currentDistance + step
 
-		if currentDistance >= targetDistance then
-			deltaMove = deltaMove - (currentDistance - targetDistance)
-			currentDistance = targetDistance
+		local limit = goal or targetDistance
+		if currentDistance >= limit then
+			deltaMove = deltaMove - (currentDistance - limit)
+			currentDistance = limit
 			state = 2
 			timer:reset()
 			playSound(sounds["close"])
 
-			ent:queueHook("io:FireOutput.%UID%", { output = "OnOpen" }, 0)
+			if not goal then ent:queueHook("io:FireOutput.%UID%", { output = "OnOpen" }, 0) end
+			goal = nil
 		end
 	elseif state == 3 then
 		deltaMove = -step
 		currentDistance = currentDistance - step
 
-		if currentDistance <= 0 then
-			deltaMove = deltaMove - currentDistance
-			currentDistance = 0
-			state = 0
+		local floor = goal or 0
+		if currentDistance <= floor then
+			deltaMove = deltaMove - (currentDistance - floor)
+			currentDistance = floor
+			state = floor > 0 and 2 or 0
 			playSound(sounds["close"])
+			goal = nil
 		end
 	elseif state == 2 and wait >= 0 then
 		if timer:elapsed() >= wait then
@@ -204,8 +215,6 @@ end )
 ent:addHook( "entity:Use.%UID%", function( payload )
 	if payload.user == ent:uid() then return end
 
-	local useOpens = (math.floor(flags / 256) % 2) ~= 0
-
 	if useOpens then
 		toggleDoor( payload )
 
@@ -224,7 +233,16 @@ ent:addHook("io:Input.%UID%", function( payload )
 		uid = ent:uid()
 	}
 
-	if input == "Open" and (state == 0 or state == 3) then
+	if input == "Open" or input == "Close" or input == "Toggle" or input == "Use" then goal = nil end
+	if input == "SetPosition" then
+		-- (a share of the way: a func_movelinear's)
+		goal = math.max( 0.0, math.min( 1.0, tonumber(payload.parameter) or 0.0 ) ) * targetDistance
+		if goal > currentDistance then state = 1 elseif goal < currentDistance then state = 3 else goal = nil end
+	elseif input == "SetSpeed" and not isRotating then
+		speed = math.max( 0.0, tonumber(payload.parameter) or 0.0 ) * (tonumber(metadataValve["metersPerUnit"]) or 0.0254)
+	elseif input == "Open" and state == 2 and currentDistance < targetDistance then
+		state = 1 -- (from where SetPosition left it, on to the whole way)
+	elseif input == "Open" and (state == 0 or state == 3) then
 		toggleDoor(mockPayload)
 	elseif input == "Close" and (state == 2 or state == 1) then
 		toggleDoor(mockPayload)

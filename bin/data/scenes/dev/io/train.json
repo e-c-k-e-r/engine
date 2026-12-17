@@ -1,0 +1,49 @@
+{
+	"type": "Object",
+	"name": "func_tracktrain",
+	"assets": [
+		"lua://valve/io.lua",
+		"lua://valve/train.lua"
+	],
+	"transform": {
+		"position": [
+			0,
+			30,
+			0
+		]
+	},
+	"metadata": {
+		"valve": {
+			"classname": "func_tracktrain",
+			"targetname": "t_train",
+			"target": "t_track_a",
+			"metersPerUnit": 1,
+			"speed": 0,
+			"startspeed": 4,
+			"height": 0.5,
+			"wheels": 1,
+			"orientationtype": 1,
+			"spawnflags": 2,
+			"connections": [
+				{
+					"output": "OnStart",
+					"target": "t_sink",
+					"input": "Hit",
+					"parameter": "start",
+					"delay": 0.0,
+					"times": -1
+				}
+			]
+		},
+		"connections": [
+			{
+				"output": "OnStart",
+				"target": "t_sink",
+				"input": "Hit",
+				"parameter": "start",
+				"delay": 0.0,
+				"times": -1
+			}
+		]
+	}
+}
