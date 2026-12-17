@@ -294,6 +294,10 @@ namespace impl {
 		// worldlight
 		// other
 
+		// the map's infodecals: where each is (Source's units) and its material
+		struct Decal { pod::Vector3f origin; uint32_t material = 0; };
+		uf::stl::vector<Decal> decals;
+
 		int32_t skyArea = -1;
 		pod::Vector3f skyMins = {}, skyMaxs = {};
 		uf::stl::unordered_set<int32_t> skyboxFaces;
@@ -1628,6 +1632,118 @@ namespace impl {
 		}
 	}
 
+	// the map's infodecals, their materials added (read with the rest of them; laid on the world by compileDecals, when their images' sizes are known)
+	void findDecals( pod::Graph& graph, impl::BspContext& context ) {
+		for ( auto& node : graph.nodes ) {
+			auto& metadataValve = node.metadata["valve"];
+			if ( metadataValve["classname"].as<uf::stl::string>("") != "infodecal" ) continue;
+			auto name = uf::string::lowercase( uf::string::replace( metadataValve["texture"].as<uf::stl::string>(""), "\\", "/" ) );
+			const auto origin = metadataValve["origin"].as<uf::stl::string>("");
+			if ( name.empty() || origin.empty() ) continue;
+			auto it = std::find( graph.materials.begin(), graph.materials.end(), name );
+			uint32_t material = (uint32_t) std::distance( graph.materials.begin(), it );
+			if ( it == graph.materials.end() ) {
+				int32_t textureID = -1;
+				material = (uint32_t) impl::addMaterial( graph, name, textureID );
+				uf::graph::getStorage( graph ).materials[name].indexAlbedo = textureID;
+			}
+			context.decals.push_back( { impl::str2vec<pod::Vector3f>( origin ), material } );
+		}
+	}
+	// infodecals laid on the world's faces as Source lays one: on the faces whose plane it is on (within DECAL_PLANE units), its texture's size times its
+	// $decalscale, across a face by the surface's own axes (a floor's or a ceiling's along the world's x, a wall's down), cut to each face; lit by their
+	// lightmaps (an atlas of them, as a brush model's), a hair off them. An additive one (no such blend here) is left out, as are displacements
+	constexpr float DECAL_PLANE = 4.0f, DECAL_LIFT = 0.01f; // (Source units; metres)
+	void compileDecals( pod::Graph& graph, pod::Graph::Storage& storage, impl::BspContext& context, const impl::Lightmaps& faceLightmaps ) {
+		if ( context.decals.empty() || context.models.empty() ) return;
+		uf::stl::unordered_map<uint64_t, impl::Meshlet> meshlets;
+		const auto& world = context.models[0];
+		uf::stl::vector<pod::Vector3f> polygon, clipped;
+		size_t laid = 0;
+		for ( const auto& decal : context.decals ) {
+			const auto& name = graph.materials[decal.material];
+			uf::Serializer vmt;
+			float scale = 1.0f;
+			if ( ext::valve::loadVmt( vmt, FMT_FORMAT( "materials/{}.vmt", name ) ) ) {
+				if ( vmt["$additive"].as<int>( 0 ) != 0 ) continue;
+				scale = vmt["$decalscale"].as<float>( 1.0f );
+			}
+			const auto size = storage.images[name].data.getDimensions();
+			if ( size.x == 0 || size.y == 0 ) continue;
+			const float hw = size.x * scale * 0.5f, hh = size.y * scale * 0.5f;
+			bool any = false;
+			for ( int32_t i = 0; i < world.numfaces; ++i ) {
+				const int32_t faceID = world.firstface + i;
+				const auto& face = context.faces[faceID];
+				if ( face.numedges < 3 || face.dispinfo != -1 || face.texinfo < 0 || face.texinfo >= (int32_t) context.texinfos.size() ) continue;
+				if ( context.texinfos[face.texinfo].flags & ( 0x2 | 0x4 | 0x8 | 0x80 ) ) continue; // (sky, water, nodraw)
+				if ( face.planenum >= context.planes.size() ) continue;
+				const auto& plane = context.planes[face.planenum];
+				const pod::Vector3f normal = face.side ? plane.normal * -1.0f : plane.normal;
+				const float distance = face.side ? -plane.dist : plane.dist;
+				if ( std::fabs( uf::vector::dot( normal, decal.origin ) - distance ) > DECAL_PLANE ) continue;
+				// its axes on the face (Source's R_DecalComputeBasis, with no axis of its own)
+				pod::Vector3f S, T;
+				if ( std::fabs( normal.z ) > 0.70710678f ) { S = { 1, 0, 0 }; T = uf::vector::cross( S, normal ); S = uf::vector::cross( normal, T ); }
+				else { T = { 0, 0, -1 }; S = uf::vector::cross( normal, T ); T = uf::vector::cross( S, normal ); }
+				S = uf::vector::normalize( S ); T = uf::vector::normalize( T );
+				// the face's corners, cut to the decal's rectangle
+				polygon.clear();
+				for ( int16_t k = 0; k < face.numedges; ++k ) {
+					const int32_t se = context.surfedges[face.firstedge + k];
+					polygon.push_back( context.vertices[se >= 0 ? context.edges[se].x : context.edges[-se].y] );
+				}
+				const auto cut = [&]( const pod::Vector3f& axis, float limit, float sign ) {
+					clipped.clear();
+					for ( size_t k = 0; k < polygon.size(); ++k ) {
+						const auto& a = polygon[k];
+						const auto& b = polygon[( k + 1 ) % polygon.size()];
+						const float da = limit - sign * uf::vector::dot( a - decal.origin, axis ), db = limit - sign * uf::vector::dot( b - decal.origin, axis );
+						if ( da >= 0.0f ) clipped.push_back( a );
+						if ( ( da >= 0.0f ) != ( db >= 0.0f ) ) clipped.push_back( a + ( b - a ) * ( da / ( da - db ) ) );
+					}
+					polygon.swap( clipped );
+				};
+				cut( S, hw, 1.0f ); cut( S, hw, -1.0f ); cut( T, hh, 1.0f ); cut( T, hh, -1.0f );
+				if ( polygon.size() < 3 ) continue;
+				// fanned, as a face is
+				auto& meshlet = meshlets[( (uint64_t) faceID << 32 ) | decal.material];
+				meshlet.primitive.instance.materialID = decal.material;
+				meshlet.primitive.instance.lightmapID = faceID;
+				const auto& info = context.texinfos[face.texinfo];
+				const pod::Vector3f lifted = impl::convertPos( normal, 1.0f ) * DECAL_LIFT;
+				const auto vertexOf = [&]( const pod::Vector3f& p ) {
+					meshlet.indices.emplace_back( (uint32_t) meshlet.vertices.size() );
+					auto& v = meshlet.vertices.emplace_back();
+					v.position = impl::convertPos( p ) + lifted;
+					v.color = { 255, 255, 255, 255 };
+					v.normal = impl::convertPos( normal, 1.0f );
+					v.tangent = { 1.0f, 0.0f, 0.0f, 1.0f };
+					v.uv = { ( uf::vector::dot( p - decal.origin, S ) + hw ) / ( 2.0f * hw ), ( uf::vector::dot( p - decal.origin, T ) + hh ) / ( 2.0f * hh ) };
+					const pod::Vector4f at = { p.x, p.y, p.z, 1.0f };
+					v.st.x = ( uf::vector::dot( at, info.lightmapVecs[0] ) + 0.5f - face.lightmapTextureMins.x ) / ( face.lightmapTextureSize.x + 1.0f );
+					v.st.y = ( uf::vector::dot( at, info.lightmapVecs[1] ) + 0.5f - face.lightmapTextureMins.y ) / ( face.lightmapTextureSize.y + 1.0f );
+				};
+				for ( size_t k = 1; k + 1 < polygon.size(); ++k ) { vertexOf( polygon[0] ); vertexOf( polygon[k] ); vertexOf( polygon[k + 1] ); }
+				any = true;
+			}
+			laid += any;
+		}
+		if ( meshlets.empty() ) return;
+		UF_MSG_INFO( "Decals: {} of {} laid on the world", laid, context.decals.size() );
+		const uf::stl::string meshName = "model_0_decals";
+		graph.meshes.emplace_back( meshName );
+		graph.primitives.emplace_back( meshName );
+		auto& mesh = storage.meshes[meshName];
+		auto& primitives = storage.primitives[meshName];
+		impl::compileBrushModel( graph, storage, context, "lightmap.model_0_decals", faceLightmaps, meshlets, mesh, primitives );
+		const auto nodeID = graph.nodes.size();
+		auto& node = graph.nodes.emplace_back();
+		node.name = "decals";
+		node.mesh = (int32_t) ( graph.meshes.size() - 1 );
+		graph.root.children.emplace_back( nodeID );
+	}
+
 	// a cube as the engine has it: Source's +x -x +y -y +z -z are +z -z -x +x +y -y (convertPos)
 	void ambientCubeToEngine( const impl::BspAmbientCube& source, pod::Vector3f cube[6] ) {
 		pod::Vector3f colors[6];
@@ -2232,12 +2348,14 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	impl::loadSkybox( graph, storage );
 	impl::findSkybox( graph, context );
 	impl::findFog( graph );
+	impl::findDecals( graph, context );
 	impl::readModels( graph, storage, context, faceLightmaps );
 	impl::compileWaterVolumes( graph, context );
 	impl::readStaticProps( graph, context, buffer );
 	impl::processNodes( graph, context );
 	impl::tagRegions( graph, context );
 	impl::loadMaterialImages( graph, storage );
+	impl::compileDecals( graph, storage, context, faceLightmaps );
 	impl::fullbrightMaterials( graph, storage );
 	impl::describeSurfaces( graph );
 	impl::readAmbientProbes( context, storage, uf::graph::tokenOf( graph ) );
