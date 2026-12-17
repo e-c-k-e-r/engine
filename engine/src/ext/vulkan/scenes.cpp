@@ -20,6 +20,7 @@ namespace {
 		size_t sent[ARRAYS] = {}; // the bytes each was last sent
 		uint64_t versions[ARRAYS] = {}; // one more each time one is sent (LIGHTS, with ray tracing on: each time what it holds differs)
 		uf::stl::vector<uint8_t> lights; // (what that is told by)
+		ext::vulkan::Texture3D noise; // (its view's: an alias, see setSceneNoise)
 	};
 	std::mutex scenesMutex;
 	uf::stl::vector<Scene> scenes( 1 ); // [0]: none
@@ -199,6 +200,15 @@ size_t ext::vulkan::arraySent( uf::renderer::SceneId id, uf::renderer::SceneArra
 bool ext::vulkan::sceneLive( uf::renderer::SceneId id ) {
 	std::lock_guard<std::mutex> lock( ::scenesMutex );
 	return ::sceneOf( id ) != NULL;
+}
+void ext::vulkan::setSceneNoise( uf::renderer::SceneId id, const ext::vulkan::Texture3D& noise ) {
+	std::lock_guard<std::mutex> lock( ::scenesMutex );
+	if ( auto* scene = ::sceneOf( id ) ) scene->noise.aliasTexture( noise );
+}
+ext::vulkan::Texture3D ext::vulkan::sceneNoise( uf::renderer::SceneId id ) {
+	std::lock_guard<std::mutex> lock( ::scenesMutex );
+	const auto* scene = ::sceneOf( id );
+	return scene && scene->noise.image ? scene->noise : ext::vulkan::Texture3D::empty;
 }
 ext::vulkan::Buffer& ext::vulkan::sceneArray( uf::renderer::SceneId id, uf::renderer::SceneArray array ) {
 	std::lock_guard<std::mutex> lock( ::scenesMutex );

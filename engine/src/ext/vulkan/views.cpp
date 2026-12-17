@@ -714,6 +714,7 @@ void ext::vulkan::destroyView( uf::renderer::ViewId id ) {
 	auto* view = ::viewOf( id );
 	if ( !view ) return;
 	ext::vulkan::unregisterRenderMode( view->mode ); // (the next scene's makes its own: it finds none)
+	if ( view->scene ) { ext::vulkan::setSceneNoise( view->scene, ext::vulkan::Texture3D::empty ); ext::vulkan::rebindDrawables( view->scene ); } // (its noise is let go)
 	::retired.emplace_back( Retired{ view->mode, view->noise } );
 	*view = View{};
 	::unusedViews.emplace_back( id );
@@ -739,9 +740,13 @@ void ext::vulkan::setScene( uf::renderer::ViewId id, uf::renderer::SceneId scene
 	std::lock_guard<std::mutex> lock( ::viewsMutex );
 	auto* view = ::viewOf( id );
 	if ( !view ) return;
-	if ( view->scene != scene ) ext::vulkan::states::rebuild = true; // (its passes are bound to that scene's arrays)
+	if ( view->scene == scene ) return;
+	ext::vulkan::states::rebuild = true; // (its passes are bound to that scene's arrays)
 	view->scene = scene;
 	view->mode->scene = scene;
+	// (its drawables read the fog's noise too: water's waves without a normal map)
+	ext::vulkan::setSceneNoise( scene, view->noise );
+	ext::vulkan::rebindDrawables( scene );
 }
 void ext::vulkan::setGI( uf::renderer::ViewId id, const uf::renderer::ViewGI& gi ) {
 	std::lock_guard<std::mutex> lock( ::viewsMutex );

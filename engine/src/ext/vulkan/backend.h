@@ -53,6 +53,9 @@ namespace ext {
 		size_t UF_API arrayLimit();
 		bool UF_API sceneImages( uf::renderer::SceneId, uf::stl::vector<uf::renderer::TextureId>& flat, uf::stl::vector<uf::renderer::TextureId>& cubes, int32_t& sky ); // (what its view's table is made of)
 		bool UF_API sceneLive( uf::renderer::SceneId );
+		// the fog's noise of the view that draws it (setScene: none yet, the empty one), what its drawables' shaders read as samplerNoise
+		void UF_API setSceneNoise( uf::renderer::SceneId, const ext::vulkan::Texture3D& );
+		ext::vulkan::Texture3D UF_API sceneNoise( uf::renderer::SceneId );
 		size_t UF_API arraySent( uf::renderer::SceneId, uf::renderer::SceneArray, uint64_t* version = NULL ); // (the bytes it was last sent; a version that is one more each time it is, LIGHTS with ray tracing on each time it differs)
 		bool UF_API sceneTraced( uf::renderer::SceneId, uint64_t& version, uf::stl::vector<pod::Instance>&, uf::stl::vector<pod::Matrix4f>& models, uf::stl::vector<int32_t>& notOpaque ); // (what its TLAS is made of: false when none of it was sent since `version`)
 		void UF_API tickScenes( bool all = false ); // frees the ones let go of a tick ago (all: every one, at the end)

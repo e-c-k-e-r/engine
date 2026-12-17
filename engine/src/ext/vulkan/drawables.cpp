@@ -145,6 +145,8 @@ namespace {
 			shader.aliasBuffer( "objects", ::arrayOf( d, A::OBJECTS ) );
 			shader.aliasBuffer( "camera", ::arrayOf( d, A::CAMERA ) );
 			if ( shader.hasUniform( "SceneTime" ) ) shader.aliasBuffer( "sceneTime", ::arrayOf( d, A::TIME ) );
+			shader.textures.clear();
+			if ( shader.hasTexture( "samplerNoise" ) ) shader.addTexture( "samplerNoise" ).aliasTexture( ext::vulkan::sceneNoise( d.scene ) );
 		}
 		{
 			auto& shader = graphic.material.getShader("fragment", "depth");
