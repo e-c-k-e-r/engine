@@ -16,15 +16,21 @@ local lip = (tonumber(metadataValve["lip"]) or 8.0) * SOURCE_TO_METERS
 local wait = tonumber(metadataValve["wait"]) or 1.0
 local flags = tonumber(metadataValve["spawnflags"]) or 0
 
--- movement direction: movedir vector, else angle keyvalue, else local up
+-- Source's forward of angles (AngleVectors: cp cy, cp sy, -sp) in the engine's axes, as the importer puts a position (Source x, y, z -> -y, z, x)
+local function forwardOf( pitch, yaw )
+	local p, y = math.rad(pitch), math.rad(yaw)
+	return Vector3f(-math.sin(y) * math.cos(p), -math.sin(p), math.cos(y) * math.cos(p))
+end
+
+-- movement direction: movedir (Source's angles "p y r"; a table is an engine vector already), else the angle key (-1 up, -2 down, else a yaw), else up
 local moveDir = Vector3f(0, 1, 0)
 local movedir = metadataValve["movedir"]
 if type(movedir) == "table" then
 	moveDir = Vector3f(movedir[1], movedir[2], movedir[3]):normalize()
 elseif type(movedir) == "string" and movedir ~= "" then
-	local x, y, z = movedir:match("^%s*(-?%d+%.?%d*)%s+(-?%d+%.?%d*)%s+(-?%d+%.?%d*)%s*$")
-	if x then
-		moveDir = Vector3f(tonumber(x), tonumber(y), tonumber(z)):normalize()
+	local p, y = movedir:match("^%s*(%S+)%s+(%S+)")
+	if tonumber(p) and tonumber(y) then
+		moveDir = forwardOf(tonumber(p), tonumber(y)):normalize()
 	end
 else
 	local angle = tonumber(metadataValve["angle"])
@@ -34,8 +40,7 @@ else
 		elseif angle == -2 then
 			moveDir = Vector3f(0, -1, 0)
 		else
-			local yaw = math.rad(angle)
-			moveDir = Vector3f(math.cos(yaw), 0.0, -math.sin(yaw))
+			moveDir = forwardOf(0, angle)
 		end
 	end
 end
@@ -44,7 +49,19 @@ local pressTime = 0.5
 if wait > 0 then
 	pressTime = math.max(0.25, math.min(wait, 2.0))
 end
-local speed = lip / pressTime
+-- how far it goes: as Source's, its size along its direction less its lip (buttons.cpp), known once its body is (until then its lip); none with "Don't move" (flag 1)
+local dontMove = (flags % 2) == 1
+local travel = dontMove and 0.0 or lip
+local measured = dontMove
+local speed = travel / pressTime
+local function measure()
+	if measured or not physicsBody:initialized() then return end
+	measured = true
+	local obb = OBB(physicsBody:bounds())
+	local size = obb.extent * 2.0
+	travel = math.max(0.0, math.abs(moveDir:dot(size)) - lip)
+	speed = travel / pressTime
+end
 
 -- 0 = idle, 1 = pressing out, 2 = held, 3 = retracting
 local state = 0
@@ -52,6 +69,7 @@ local currentDistance = 0
 
 local function press()
 	if state ~= 0 then return end
+	measure()
 	state = 1
 	ent:queueHook("io:FireOutput.%UID%", { output = "OnPressed" }, 0)
 	ent:queueHook("io:FireOutput.%UID%", { output = "OnUsed" }, 0)
@@ -65,14 +83,15 @@ end
 
 ent:bind( "tick", function(self)
 	if state == 1 then
-		local remaining = lip - currentDistance
+		local remaining = travel - currentDistance
 		local move = math.min(time.delta() * speed, remaining)
 		currentDistance = currentDistance + move
 		transform.position = transform.position + moveDir * move
 
-		if currentDistance >= lip then
+		if currentDistance >= travel then
 			state = 2
 			timer:reset()
+			ent:queueHook("io:FireOutput.%UID%", { output = "OnIn" }, 0) -- (all the way in)
 		end
 	elseif state == 3 then
 		local move = math.min(time.delta() * speed, currentDistance)
@@ -81,6 +100,7 @@ ent:bind( "tick", function(self)
 
 		if currentDistance <= 0 then
 			state = 0
+			ent:queueHook("io:FireOutput.%UID%", { output = "OnOut" }, 0) -- (all the way back out)
 			ent:queueHook("io:FireOutput.%UID%", { output = "OnUnpressed" }, 0)
 		end
 	elseif state == 2 and wait > 0 then

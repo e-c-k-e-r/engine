@@ -83,23 +83,13 @@ namespace impl {
 			size_t len = entry->size - prefixSkip;
 			const char* data = reader.read< char >(len);
 
+			// four names of 32 bytes each (then a word: don't inherit), any of them empty
 			if ( data ) {
-				const char* cursor = data;
-				size_t remainingBytes = len;
-
-				for ( auto s = 0; s < 4; ++s ) {
-					if ( remainingBytes <= 0 || *cursor == '\0' ) break;
-
-					auto script = uf::stl::string( cursor );
-					if ( script.empty() ) break;
-
-					map[entry->objectId].emplace_back(script);
-
-					size_t step = strnlen(cursor, remainingBytes) + 1;
-					if ( step > remainingBytes ) break;
-
-					cursor += step;
-					remainingBytes -= step;
+				constexpr size_t SLOT = 32;
+				for ( size_t s = 0; s < 4 && ( s + 1 ) * SLOT <= len; ++s ) {
+					const char* slot = data + s * SLOT;
+					const auto script = uf::stl::string( slot, strnlen( slot, SLOT ) );
+					if ( !script.empty() ) map[entry->objectId].emplace_back( script );
 				}
 			}
 		}

@@ -339,10 +339,35 @@ namespace impl {
 		io.target = tokens.size() > 0 ? tokens[0] : "";
 		io.input = tokens.size() > 1 ? tokens[1] : "";
 		io.parameter = tokens.size() > 2 ? tokens[2] : "";
-		io.delay = tokens.size() > 3 ? std::stof(tokens[3]) : 0.0f;
-		io.timesToFire = tokens.size() > 4 ? std::stoi(tokens[4]) : -1;
+		// (a field that is not a number is the default: a malformed map does not stop its import)
+		char* end = nullptr;
+		io.delay = 0.0f;
+		if ( tokens.size() > 3 ) { const float delay = std::strtof( tokens[3].c_str(), &end ); if ( end != tokens[3].c_str() ) io.delay = delay; }
+		io.timesToFire = -1;
+		if ( tokens.size() > 4 ) { const long times = std::strtol( tokens[4].c_str(), &end, 10 ); if ( end != tokens[4].c_str() ) io.timesToFire = (int) times; }
 
 		return io;
+	}
+	// whether a key of an entity is one of its outputs: its value split by ESC (a newer map's), or `On...` (most outputs' names), or else
+	// five fields split by commas of which the last two are numbers (target, input, parameter, delay, times: OutValue, Position, PlayerOn, ...)
+	bool isOutput( const uf::stl::string& key, const uf::stl::string& value ) {
+		if ( value.find('\x1B') != uf::stl::string::npos ) return true;
+		if ( key.starts_with("On") ) return true;
+		const auto tokens = uf::string::split( value, ',' );
+		if ( tokens.size() != 5 ) return false;
+		const auto number = []( const uf::stl::string& s, bool integer ) {
+			if ( s.empty() ) return false;
+			char* end = nullptr;
+			if ( integer ) std::strtol( s.c_str(), &end, 10 ); else std::strtof( s.c_str(), &end );
+			return end == s.c_str() + s.size();
+		};
+		return number( tokens[3], false ) && number( tokens[4], true );
+	}
+	// whether a key names an entity (targetname, target, parentname, filtername, ...): kept as written, a name that is a number still a name
+	bool isName( const uf::stl::string& key ) {
+		uf::stl::string lower = key;
+		std::transform( lower.begin(), lower.end(), lower.begin(), []( unsigned char c ){ return (char) std::tolower( c ); } );
+		return lower == "target" || lower.ends_with("name") || lower == "damagefilter" || lower == "lightingorigin";
 	}
 
 	int32_t findLeaf( const impl::BspContext& context, const pod::Vector3f& pos ) {
@@ -896,7 +921,7 @@ namespace impl {
 		uf::stl::unordered_map<uf::stl::string, uf::stl::string> dict;
 		uf::stl::vector<impl::BSP_IO> connections;
 		
-		// blocks with no keys, one entity each, keys can repeat (outputs are `On...` keys)
+		// blocks with no keys, one entity each, keys can repeat (outputs, see isOutput)
 		ext::valve::KeyValues lump;
 		ext::valve::parseKeyValues( lump, uf::stl::string( (const char*) context.entities.data() ) );
 		for ( auto& entity : lump.children ) {
@@ -905,7 +930,7 @@ namespace impl {
 			connections.clear();
 			for ( auto& pair : entity.children ) {
 				if ( pair.block ) continue;
-				if ( pair.key.starts_with("On") ) {
+				if ( impl::isOutput( pair.key, pair.value ) ) {
 					connections.emplace_back( impl::parseIO( pair.key, pair.value ) );
 					continue;
 				}
@@ -916,7 +941,7 @@ namespace impl {
 			auto nodeID = graph.nodes.size();
 			auto& node = graph.nodes.emplace_back();
 			auto& metadata = node.metadata["valve"];
-			for ( const auto& [k, v] : dict ) metadata[k] = impl::processValue( v ); // store as metadata for later parsing
+			for ( const auto& [k, v] : dict ) metadata[k] = impl::isName( k ) ? ext::json::Value( v ) : impl::processValue( v ); // store as metadata for later parsing
 
 			// insert IO
 			if ( !connections.empty() ) {
@@ -2282,7 +2307,7 @@ namespace impl {
 				float scale = impl::sourceToMeters;
 				if ( classname == "func_door" ) {
 					auto movedirStr = metadata["movedir"].as<uf::stl::string>("");
-					if ( movedirStr == "" && metadata["angle"].as<float>() ) {
+					if ( movedirStr == "" && metadata["angle"].is<float>() ) { // (0 is east: a direction, not none)
 						float ang = metadata["angle"].as<float>();
 						if ( ang == -1 ) movedirStr = "-90 0 0";
 						else if ( ang == -2 ) movedirStr = "90 0 0";
@@ -2295,10 +2320,11 @@ namespace impl {
 						float pitch = pyr.x * DEG_2_RAD;
 						float yaw   = pyr.y * DEG_2_RAD;
 
+						// Source's forward of the angles (AngleVectors: cp cy, cp sy, -sp), in the engine's axes as a position is (convertPos)
 						pod::Vector3f slideDir;
-						slideDir.x = cos(yaw) * cos(pitch);
-						slideDir.z = -(sin(yaw) * cos(pitch));
+						slideDir.x = -(sin(yaw) * cos(pitch));
 						slideDir.y = -sin(pitch);
+						slideDir.z = cos(yaw) * cos(pitch);
 
 						metadataDoor["direction"] = uf::vector::encode( uf::vector::normalize(slideDir) );
 					}
@@ -2306,12 +2332,13 @@ namespace impl {
 					scale = 1.0f;
 					metadataDoor["distance"] = metadata["distance"].as<float>(90.0f);
 
-					int flags = metadataDoor["spawnflags"].as<int>();
-					pod::Vector3f axis = {0, 1, 0};
-					if ( flags & 64 ) axis = {0, 0, 1};
-					if ( flags & 128 ) axis = {1, 0, 0};
+					// about Source's z (yaw), else its x (flag 64, roll) or y (flag 128, pitch), in the engine's axes as func_rotating's
+					const int flags = metadata["spawnflags"].as<int>( 0 );
+					pod::Vector3f axis = {0, 0, 1};
+					if ( flags & 64 ) axis = {1, 0, 0};
+					if ( flags & 128 ) axis = {0, 1, 0};
 
-					metadataDoor["axis"] = uf::vector::encode( axis );
+					metadataDoor["axis"] = uf::vector::encode( impl::convertPos( axis, 1.0f ) );
 				}
 				
 				metadataDoor["speed"] = metadata["speed"].as<float>(100.0f) * scale;

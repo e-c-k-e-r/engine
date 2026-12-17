@@ -47,7 +47,7 @@ end
 
 local function predictNextSection(sectionIdx, loopCount)
 	local section = songData.sections[sectionIdx + 1]
-	local maxLoops = section.loopCount or 0
+	local maxLoops = section.loop_count or section.loopCount or 0 -- (the importer's key is loop_count)
 
 	if maxLoops > 0 and loopCount < maxLoops then
 		return sectionIdx, loopCount + 1
@@ -71,6 +71,8 @@ local function predictNextSection(sectionIdx, loopCount)
 
 	return nil, 0
 end
+
+local processEvent -- (playSection calls it, and it calls playSection)
 
 local function playSection(sectionIdx, isQueue)
 	if not songData.sections or not songData.sections[sectionIdx + 1] then return end
@@ -99,7 +101,7 @@ local function playSection(sectionIdx, isQueue)
 	end
 end
 
-local function processEvent(eventName)
+processEvent = function(eventName)
 	local altEventName = "theme " .. eventName
 	local section = songData.sections[currentSectionIdx + 1]
 	local eventFound = nil
@@ -146,7 +148,7 @@ end
 
 ent:addHook( "sound:TrackEnded.%UID%", function(self, payload)
 	local section = songData.sections[currentSectionIdx + 1]
-	local maxLoops = section.loopCount or 0
+	local maxLoops = section.loop_count or section.loopCount or 0 -- (the importer's key is loop_count)
 
 	if maxLoops == 0 or currentLoopCount >= maxLoops then
 		currentLoopCount = 0

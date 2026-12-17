@@ -6,8 +6,10 @@ local metadata = ent:getComponent("Metadata")
 _G.IOTargets = _G.IOTargets or {}
 
 local metadataValve = metadata["valve"] or {}
-if metadataValve["targetname"] then
-	local tname = metadataValve["targetname"]
+-- (a name is a string: one that is a number, from an older import, is the same name)
+local targetname = metadataValve["targetname"] ~= nil and tostring(metadataValve["targetname"]) or nil
+if targetname then
+	local tname = targetname
 	if not _G.IOTargets[tname] then
 		_G.IOTargets[tname] = {}
 	end
@@ -47,7 +49,7 @@ local function resolveTargets( name, job )
 		end
 		return #found > 0 and found or nil
 	end
-	return _G.IOTargets[name]
+	return _G.IOTargets[tostring(name)]
 end
 
 ent:addHook("io:Input.%UID%", function(payload)
@@ -152,7 +154,8 @@ ent:addHook("io:FireOutput.%UID%", function(payload)
 					target = conn.target,
 					input = conn.input,
 					parameter = parameter,
-					activator = payload.activator
+					activator = payload.activator,
+					caller = payload.caller or ent:uid() -- (what `!caller` names: the one that fired it)
 				})
 			end
 		end
@@ -160,8 +163,8 @@ ent:addHook("io:FireOutput.%UID%", function(payload)
 end)
 
 ent:addHook("entity:Destroy.%UID%", function()
-	if metadataValve["targetname"] then
-		local tname = metadataValve["targetname"]
+	if targetname then
+		local tname = targetname
 		if _G.IOTargets[tname] then
 			for i, id in ipairs(_G.IOTargets[tname]) do
 				if id == ent:uid() then
@@ -173,9 +176,12 @@ ent:addHook("entity:Destroy.%UID%", function()
 	end
 end)
 
+-- a use of what has no script that says its own (a door: OnUse; a button: OnPressed, OnIn, ...), so they are not fired twice
+local ownUse = metadata["door"] ~= nil or metadataValve["classname"] == "func_button"
 ent:addHook("entity:Use.%UID%", function(payload)
 	if payload.user == ent:uid() then return end
 	ent:callHook("io:FireOutput.%UID%", { output = "OnPlayerUse", activator = payload.user })
+	if ownUse then return end
 	ent:callHook("io:FireOutput.%UID%", { output = "OnUse", activator = payload.user })
 	ent:callHook("io:FireOutput.%UID%", { output = "OnPressed", activator = payload.user })
 	ent:callHook("io:FireOutput.%UID%", { output = "OnIn", activator = payload.user })

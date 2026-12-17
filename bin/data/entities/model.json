@@ -26,7 +26,7 @@
 				"winding order": true
 			},
 			"exporter": {
-				"enabled": true,
+				"enabled": false, // (the editor's Export writes them; a load does not)
 				"pretty": false,
 				"encoding": "auto",
 				"compression": "auto",

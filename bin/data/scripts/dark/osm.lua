@@ -251,6 +251,8 @@ _G.OSM["StdDoor"] = {
 		end
 		st.isOpen = not st.isOpen
 		playActivateSound( entity, dMeta )
+		-- the door itself is told (door.lua moves it on a message), then what it is linked to
+		entity:callHook( "link:Message.%UID%", { message = st.isOpen and "TurnOn" or "TurnOff", caller = payload.user, callerDarkID = dMeta["id"] } )
 		broadcast( entity, dMeta, st.isOpen and "TurnOn" or "TurnOff", payload.user )
 	end
 }

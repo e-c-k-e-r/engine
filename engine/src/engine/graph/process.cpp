@@ -861,12 +861,19 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		else if ( node.name == "math_counter" ) {
 			loadJson["assets"].emplace_back("lua://valve/counter.lua");
 		}
-		// assume all other funcs are to have a physics body
+		// every other func_ brush is solid as the world is (func_wall, func_breakable_surf, func_lod unless its Solid says not, ...), but for the
+		// volumes that are passed through: zones, clips of what is not the player, and effects drawn in a volume
 		else if ( node.name.starts_with("func_") ) {
 			if ( ext::json::isNull( node.metadata["physics"] ) ) {
-				//node.metadata["physics"]["type"] = "bounding box";
+				static const char* volumes[] = {
+					"func_illusionary", "func_areaportal", "func_areaportalwindow", "func_occluder", "func_precipitation", "func_dustmotes",
+					"func_dustcloud", "func_smokevolume", "func_clip_vphysics", "func_vehicleclip", "func_buyzone", "func_bomb_target",
+					"func_hostage_rescue", "func_no_defuse", "func_water_analog", "func_respawnroom", "func_regenerate", "func_capturezone",
+				};
+				const bool volume = node.name.starts_with("func_nav_") || std::any_of( std::begin( volumes ), std::end( volumes ), [&]( const char* name ){ return node.name == name; } )
+					|| ( node.name == "func_lod" && metadataValve["Solid"].as<int>( 0 ) != 0 );
 				node.metadata["physics"]["type"] = "mesh";
-				node.metadata["physics"]["category"] = "trigger";
+				node.metadata["physics"]["category"] = volume ? "trigger" : "static";
 			}
 		}
 
@@ -931,8 +938,8 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			loadJson["assets"].emplace_back("lua://dark/schema_db.lua");
 		}
 
-		// bind io connectivity
-		if ( ext::json::isArray( metadataDark["connections"] ) || metadataDark["id"].is<int>() ) {
+		// bind io connectivity (not a room's box: its id is its room object's, which has a node of its own)
+		if ( !metadataDark["is_room"].as<bool>( false ) && ( ext::json::isArray( metadataDark["connections"] ) || metadataDark["id"].is<int>() ) ) {
 			node.metadata["connections"] = metadataDark["connections"];
 			loadJson["assets"].emplace_back("lua://dark/io.lua");
 			loadJson["assets"].emplace_back("lua://dark/osm.lua");
