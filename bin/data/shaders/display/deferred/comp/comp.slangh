@@ -126,11 +126,11 @@ typealias Joint = column_major float4x4;
 [[vk::binding(0, 2)]] [[vk::image_format("rg32ui")]] RWTexture3D<uint2> bakeFaces;
 [[vk::binding(1, 2)]] [[vk::image_format("rgba8")]] RWTexture3D<float4> bakeLight;
 struct BakeTile {
-	uint4 tile; // its first texel, its page, its side
+	uint4 tile; // its first texel, its page, its texels across
+	uint rows; // and down
 	uint samples; // paths a texel
 	uint bounces; // places a path
 	uint seed;
-	uint padding;
 };
 [[vk::binding(2, 2)]] ConstantBuffer<BakeTile> bake;
 #endif

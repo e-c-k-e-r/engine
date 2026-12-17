@@ -58,7 +58,7 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 		desc.layers = metadata.max.layers;
 		desc.samples = metadataJson["baking"]["samples"].as<uint32_t>( desc.samples );
 		desc.bounces = metadataJson["baking"]["bounces"].as<uint32_t>( desc.bounces );
-		desc.tile = metadataJson["baking"]["tile"].as<uint32_t>( desc.tile );
+		desc.frame = metadataJson["baking"]["frame"].as<uint32_t>( desc.frame );
 		desc.rays = metadataJson["baking"]["rays"].as<bool>( desc.rays );
 		metadata.bake = uf::renderer::bake( uf::graph::getStorage( scene ).scene, desc );
 		if ( !metadata.bake ) { UF_MSG_WARNING( "lightmap baking: the renderer did not start it" ); }

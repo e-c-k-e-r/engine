@@ -422,6 +422,7 @@ float3 ptDirect( PtLobe l, float3 P, float distanceFromEye, bool lightmapped ) {
 // light along a ray in `vertices` places, up to PT_THROUGH glass places are not counted; the caller's surface is kept
 static const uint PT_THROUGH = 8;
 static float ptFirstHit = 0.0;
+static bool ptFirstBack = false; // (what the first ray met, it met from behind: the path started behind a surface, or inside a thing)
 static float ptTailPrev = 0.0, ptTailLast = 0.0, ptTailNext = 0.0;
 static float3 ptTailEnd = float3( 0 );
 static bool ptTailEnded = false;
@@ -437,7 +438,7 @@ float3 ptRadiance( Ray ray, uint vertices, float distance, PtLobe previous, bool
 	[loop]
 	for ( uint step = 0; step < vertices + PT_THROUGH + PT_TAIL; ++step ) {
 		trace( ray, 0.0, ubo.settings.rt.maxDistance );
-		if ( step == 0 ) ptFirstHit = payload.hit ? payload.t : ubo.settings.rt.maxDistance;
+		if ( step == 0 ) { ptFirstHit = payload.hit ? payload.t : ubo.settings.rt.maxDistance; ptFirstBack = false; }
 		if ( !payload.hit ) {
 			radiance += throughput * ptEnvironment( ray.direction );
 			break;
@@ -457,6 +458,7 @@ float3 ptRadiance( Ray ray, uint vertices, float distance, PtLobe previous, bool
 		float3 N = surface.normal.world;
 		N = dot( N, N ) > 0.0 && !any( isnan( N ) ) ? normalize( N ) : -ray.direction;
 		const bool inside = dot( N, ray.direction ) > 0.0;
+		if ( step == 0 ) ptFirstBack = inside && !surface.material.solid;
 		if ( inside ) N = -N;
 		// attenuate light through a solid by distance and absorption
 		if ( inside && surface.material.solid ) throughput *= exp( -surface.material.absorption * hit.t );

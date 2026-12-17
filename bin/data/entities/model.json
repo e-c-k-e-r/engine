@@ -47,7 +47,7 @@
 				"layers": 1,
 				"samples": 64, // paths a texel, where the device traces rays (the lights that stay are lit with their shadows either way)
 				"bounces": 3, // places a path goes (0: the lights alone)
-				"tile": 256, // texels a side lit a frame
+				"frame": 50, // milliseconds a frame of it aims at (what it lights a frame, a band of a page, grows or shrinks to it)
 				"rays": true, // traced where the device can (false: the lights' shadow maps, and no paths)
 				"trigger": { "mode": "rendered", "quit": true },
 			//	"trigger": { "mode": "key", "value": "B" },

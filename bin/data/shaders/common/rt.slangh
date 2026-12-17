@@ -300,6 +300,8 @@ PtTail ptTailAt( float2 pixel ) {
 // sums over the last call's samples for the pass, and whether the tile goes a place deeper
 static float3 ptTailSumLum = float3( 0 ), ptTailSumRGB = float3( 0 );
 static uint ptDeeper = 0u;
+// of the last call's paths, how many met something first, and how many met it from behind
+static uint ptMet = 0u, ptMetBehind = 0u;
 
 // light the paths make: `rt.samples` paths of `rt.paths` bounces, averaged
 float3 ptSurfaceLight( Surface pixelSurface, PtLobe lobe, float3 P, float3 N, float distance, float origin, uint samples, uint vertices );
@@ -315,6 +317,7 @@ float3 ptSurfaceLight( Surface pixelSurface, PtLobe lobe, float3 P, float3 N, fl
 	const float gain = tail.ratio / max( 1.0 - ubo.settings.rt.extrapolate * tail.ratio, 0.1 );
 	ptTailSumLum = float3( 0 );
 	ptTailSumRGB = float3( 0 );
+	ptMet = ptMetBehind = 0u;
 	[loop]
 	for ( uint s = 0; s < samples; ++s ) {
 		float3 picked = ptEmitter( lobe, P, distance );
@@ -333,6 +336,7 @@ float3 ptSurfaceLight( Surface pixelSurface, PtLobe lobe, float3 P, float3 N, fl
 		ptTailEnded = false;
 		ptTailHasEnd = false;
 		float3 radiance = ptRadiance( ray, vertices, distance, lobe, !isTransmit );
+		if ( ptFirstHit < ubo.settings.rt.maxDistance ) { ++ptMet; if ( ptFirstBack ) ++ptMetBehind; }
 		float3 added = ptTailEnd * gain;
 		float tailOwn = 0.0, tailFromGrid = 0.0;
 #if GI

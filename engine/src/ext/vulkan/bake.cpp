@@ -6,18 +6,19 @@
 #include <uf/ext/vulkan/initializers.h>
 #include <uf/utils/io/fmt.h>
 #include <atomic>
+#include <chrono>
 #include <mutex>
 
 // lightmap bakes, in two steps. The surface pass (a render mode of the baking pipeline, graph/baking: a scene's drawables drawn where their lightmap UVs put
 // them) says which face each texel of the pages is of; then the deferred render mode's bake pipeline (display/deferred/comp/bake*.comp, common/bake.slangh)
-// lights them a tile a frame, as its shading lights its pixels, by what lights the whole world: the lights that stay, with their shadows, and paths where the
-// device traces rays (for which it has the scene's acceleration structures made, whatever the renderer's `rt` says). Its images and the tile are its own
-// descriptor set (BAKE_SET); what it made is read back a layer at a time. One goes on at a time, the frames one after another while it does
+// lights them a band of a page a frame, as its shading lights its pixels, by what lights the whole world: the lights that stay, with their shadows, and paths
+// where the device traces rays (for which it has the scene's acceleration structures made, whatever the renderer's `rt` says). Its images and the band are
+// its own descriptor set (BAKE_SET); what it made is read back a layer at a time. One goes on at a time, the frames one after another while it does
 namespace {
-	// what a tile's dispatch reads (BakeTile, display/deferred/comp/comp.slangh)
+	// what a band's dispatch reads (BakeTile, display/deferred/comp/comp.slangh)
 	struct Tile {
-		pod::Vector4ui tile; // its first texel, its page, its side
-		uint32_t samples = 0, bounces = 0, seed = 0, padding = 0;
+		pod::Vector4ui tile; // its first texel, its page, its texels across
+		uint32_t rows = 0, samples = 0, bounces = 0, seed = 0;
 	};
 	struct Bake {
 		uf::renderer::SceneId scene = 0;
@@ -28,7 +29,10 @@ namespace {
 		enum Step : uint8_t { SURFACE, SHADE, DONE } step = SURFACE;
 		bool drawing = false; // (its surface pass draws this frame)
 		bool traces = false;
-		uint32_t side = 0, across = 0, tiles = 0, tile = 0, shaded = 0;
+		// (the band a frame lights: from row `y` of `page`, `rows` down (eight at least, doubled or halved to the frame it aims at); how many frames have
+		// lit it, and since when the last)
+		uint32_t page = 0, y = 0, rows = 8, shaded = 0, frames = 0;
+		std::chrono::steady_clock::time_point given;
 		uf::renderer::BakeId id = 0;
 	};
 	std::mutex bakesMutex;
@@ -55,13 +59,12 @@ namespace {
 		delete bake;
 	}
 	void writeTile( Bake& bake ) {
-		const uint32_t perPage = bake.across * bake.across;
-		const uint32_t page = bake.tile / perPage, at = bake.tile % perPage;
 		Tile tile;
-		tile.tile = { ( at % bake.across ) * bake.side, ( at / bake.across ) * bake.side, page, bake.side };
+		tile.tile = { 0, bake.y, bake.page, bake.desc.size.x };
+		tile.rows = bake.rows;
 		tile.samples = bake.desc.samples;
 		tile.bounces = bake.desc.bounces;
-		tile.seed = bake.id * 0x9E3779B9u + bake.tile;
+		tile.seed = bake.id * 0x9E3779B9u + bake.page * bake.desc.size.y + bake.y;
 		// (written now, by a command waited on: the frame that shades it is the next, and a staged write may come frames later)
 		auto commandBuffer = ext::vulkan::device.fetchCommandBuffer( ext::vulkan::QueueEnum::GRAPHICS, true );
 		vkCmdUpdateBuffer( commandBuffer.handle, bake.uniforms.buffer, 0, sizeof( tile ), (const void*) &tile );
@@ -116,9 +119,6 @@ uf::renderer::BakeId ext::vulkan::bake( uf::renderer::SceneId scene, const uf::r
 	bake->desc = desc;
 	bake->desc.layers = std::max<uint32_t>( desc.layers, 1 );
 	bake->traces = desc.rays && ext::vulkan::canTrace();
-	bake->side = std::max<uint32_t>( 8, std::min( desc.tile ? desc.tile : 256, std::max( desc.size.x, desc.size.y ) ) );
-	bake->across = ( std::max( desc.size.x, desc.size.y ) + bake->side - 1 ) / bake->side;
-	bake->tiles = bake->across * bake->across * bake->desc.layers;
 
 	// (what no face drew is nothing: a face of 0, a light of alpha 0)
 	bake->faces.mips = 0;
@@ -185,7 +185,7 @@ void ext::vulkan::destroyBake( uf::renderer::BakeId id ) {
 		std::lock_guard<std::mutex> lock( ::bakesMutex );
 		auto* bake = ::bakeOf( id );
 		if ( !bake ) return;
-		if ( bake->step != Bake::DONE ) { bake->step = Bake::DONE; ext::vulkan::states::rebuild = true; } // (given back before it was done: its tiles are not shaded on)
+		if ( bake->step != Bake::DONE ) { bake->step = Bake::DONE; ext::vulkan::states::rebuild = true; } // (given back before it was done: its bands are not shaded on)
 		ext::vulkan::unregisterRenderMode( bake->mode ); // (not drawn from now: destroyed a tick on)
 		name = bake->mode->metadata.name;
 		::retired.emplace_back( Retired{ bake } );
@@ -198,14 +198,14 @@ ext::vulkan::BakeShading ext::vulkan::bakeShading( uf::renderer::SceneId scene )
 	std::lock_guard<std::mutex> lock( ::bakesMutex );
 	auto* bake = ::going( scene );
 	if ( !bake || bake->step != Bake::SHADE ) return {};
-	return { bake->side, bake->traces };
+	return { bake->desc.size.x, bake->rows, bake->traces };
 }
 void ext::vulkan::bakeShaded( uf::renderer::SceneId scene ) {
 	std::lock_guard<std::mutex> lock( ::bakesMutex );
 	auto* bake = ::going( scene );
 	if ( bake && bake->step == Bake::SHADE ) ++bake->shaded;
 }
-// each tick, before anything is recorded: the bake going on moves along (its surface pass is made, then drawn a frame; then its tiles are shaded one a frame,
+// each tick, before anything is recorded: the bake going on moves along (its surface pass is made, then drawn a frame; then its bands are shaded one a frame,
 // each after the frame that shaded the one before was submitted and is done); the ones given back a tick ago are destroyed; at the end, every one
 void ext::vulkan::tickBakes( bool all ) {
 	std::lock_guard<std::mutex> lock( ::bakesMutex );
@@ -226,14 +226,14 @@ void ext::vulkan::tickBakes( bool all ) {
 		::rays = false;
 		return;
 	}
-	vkDeviceWaitIdle( ext::vulkan::device ); // (a frame at a time while it goes on: what the last one did is done before the next is given its tile)
+	vkDeviceWaitIdle( ext::vulkan::device ); // (a frame at a time while it goes on: what the last one did is done before the next is given its band)
 
 	if ( bake->step == Bake::SURFACE ) {
 		if ( !bake->mode->executed ) return; // (made first: its pipelines, the frame before it draws)
 		if ( !bake->drawing ) {
 			if ( !::waits ) { ::immediate = ext::vulkan::settings::defaultCommandBufferImmediate; ::waits = true; }
 			ext::vulkan::settings::defaultCommandBufferImmediate = true;
-			// (rays: the scene's drawables' bottom structures and the top one, built from the next frame, before its tiles are shaded)
+			// (rays: the scene's drawables' bottom structures and the top one, built from the next frame, before its bands are shaded)
 			if ( bake->traces ) {
 				::rays = true;
 				ext::vulkan::traceDrawables( bake->scene );
@@ -247,27 +247,41 @@ void ext::vulkan::tickBakes( bool all ) {
 			UF_MSG_DEBUG_IN(Render, "Bake {}: drawing the faces of {} lightmaps", bake->mode->metadata.name, bake->desc.layers);
 			return;
 		}
-		// (drawn: its tiles are shaded from the next frame)
+		// (drawn: its bands are shaded from the next frame)
 		bake->mode->execute = false;
 		bake->step = Bake::SHADE;
-		bake->tile = 0;
-		bake->shaded = 0;
+		bake->page = bake->y = bake->shaded = bake->frames = 0;
+		bake->rows = 8;
 		::writeTile( *bake );
+		bake->given = std::chrono::steady_clock::now();
 		ext::vulkan::states::rebuild = true;
-		UF_MSG_DEBUG_IN(Render, "Bake {}: shading {} tiles of {} texels{}", bake->mode->metadata.name, bake->tiles, bake->side, bake->traces ? FMT_FORMAT( ", {} paths of {} bounces each", bake->desc.samples, bake->desc.bounces ) : uf::stl::string( " (no rays: the lights' shadow maps, and the static field where the renderer has one)" ));
+		UF_MSG_DEBUG_IN(Render, "Bake {}: shading {} pages of {}x{} texels a band at a time, aiming at {} ms a frame{}", bake->mode->metadata.name, bake->desc.layers, bake->desc.size.x, bake->desc.size.y, bake->desc.frame, bake->traces ? FMT_FORMAT( ", {} paths of {} bounces each", bake->desc.samples, bake->desc.bounces ) : uf::stl::string( " (no rays: the lights' shadow maps, and the static field where the renderer has one)" ));
 		return;
 	}
 	if ( bake->step == Bake::SHADE ) {
 		if ( bake->shaded == 0 ) return; // (not given to a frame yet: the shading's pipeline is made, the frames recorded again)
 		bake->shaded = 0;
-		if ( ++bake->tile >= bake->tiles ) {
+		++bake->frames;
+		// (the frame that lit it took, from being given its band to now: the next band is twice as tall under half the frame it aims at, half as tall over
+		// half again; the first frame makes the shading's pipeline, and is not counted)
+		const auto now = std::chrono::steady_clock::now();
+		const double took = std::chrono::duration<double, std::milli>( now - bake->given ).count(), aim = std::max<uint32_t>( bake->desc.frame, 1 );
+		uint32_t rows = bake->rows;
+		if ( bake->frames > 1 && took < aim * 0.5 && rows < bake->desc.size.y ) rows *= 2;
+		else if ( bake->frames > 1 && took > aim * 1.5 && rows > 8 ) rows /= 2;
+		bake->y += bake->rows;
+		if ( bake->y >= bake->desc.size.y ) { bake->y = 0; ++bake->page; }
+		if ( bake->page >= bake->desc.layers ) {
 			bake->step = Bake::DONE;
 			::rays = false;
 			ext::vulkan::states::rebuild = true;
-			UF_MSG_DEBUG_IN(Render, "Bake {}: done", bake->mode->metadata.name);
+			UF_MSG_DEBUG_IN(Render, "Bake {}: done in {} frames", bake->mode->metadata.name, bake->frames);
 			return;
 		}
+		// (a band of another height is a dispatch of another size: the frames are recorded again)
+		if ( rows != bake->rows ) { bake->rows = rows; ext::vulkan::states::rebuild = true; }
 		::writeTile( *bake );
+		bake->given = std::chrono::steady_clock::now();
 	}
 }
 #endif

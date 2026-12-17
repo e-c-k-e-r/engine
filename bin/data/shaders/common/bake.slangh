@@ -33,7 +33,7 @@ void bakeTexel( uint3 id ) {
 	bakeFaces.GetDimensions( width, height, layers );
 	const uint layer = bake.tile.z;
 	const uint2 texel = bake.tile.xy + id.xy;
-	if ( id.x >= bake.tile.w || id.y >= bake.tile.w || texel.x >= width || texel.y >= height || layer >= layers ) return;
+	if ( id.x >= bake.tile.w || id.y >= bake.rows || texel.x >= width || texel.y >= height || layer >= layers ) return;
 	const uint2 face = bakeFaces[uint3( texel, layer )];
 	if ( face.y == 0u ) return; // (no face drew it: what fills between the charts after takes it)
 	const uint instanceID = face.y - 1u, primitiveID = face.x;
@@ -45,7 +45,9 @@ void bakeTexel( uint3 id ) {
 	surface.material.f0 = 0.04;
 	surface.barycentric = bakeBarycentrics( instanceID, primitiveID, ( float2( texel ) + 0.5 ) / float2( width, height ) );
 	surfaceIsHit = true; // (its barycentrics are given, as a ray's hit's are)
+	surfaceMapsNormals = false;
 	populateSurface( instanceID, primitiveID );
+	surfaceMapsNormals = true;
 	surfaceIsHit = false;
 	surface.position.world = mul( surface.object.model, float4( surface.previousPosition, 1.0 ) ).xyz;
 
@@ -85,6 +87,10 @@ void bakeTexel( uint3 id ) {
 		rtStochasticAlpha = false;
 		surface = texelSurface;
 		if ( !any( isnan( paths ) ) && !any( isinf( paths ) ) ) light += paths;
+		// (nearly all its paths met first, they met from behind: its place is under a floor, in a wall, inside a thing (a face that goes on into another
+		// past where they meet), which no one sees but what is drawn beside it takes as it is; as no face's, what fills between the charts takes it. Not
+		// half: a face that is one-sided, a gallery's floor seen from under it, is met from behind by much that is in the open)
+		if ( ptMetBehind * 10u > ptMet * 9u ) { bakeLight[uint3( texel, layer )] = float4( 0 ); return; }
 	}
 #elif GI
 	// the rest of the world where no rays are traced: the static field's light about the texel, four cones about its normal (the world's, not the eye's)

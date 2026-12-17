@@ -1042,11 +1042,11 @@ void ext::vulkan::DeferredRenderMode::tick() {
 		forwardRenderTarget.initialize( *forwardRenderTarget.device );
 	}
 
-	// a bake's shading (display/deferred/comp/bake*.comp, common/bake.slangh): a pipeline of the shading's header, made when a bake first has tiles to shade (with
-	// rays where the device traces them); its images and tile are the bake's set
+	// a bake's shading (display/deferred/comp/bake*.comp, common/bake.slangh): a pipeline of the shading's header, made when a bake first has texels to shade
+	// (with rays where the device traces them); its images and band are the bake's set
 	if ( settings::pipelines::deferred && blitter.initialized && !blitter.material.hasShader( "compute", "bake" ) ) {
 		const auto baking = ext::vulkan::bakeShading( this->scene );
-		if ( baking.side ) {
+		if ( baking.width ) {
 			// (no rays: the static field, when the renderer has it made)
 			const bool field = !baking.traces && giReady && uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false );
 			const uf::stl::string filename = uf::io::root + "/shaders/display/deferred/comp/" + ( baking.traces ? "bake.rt.comp.spv" : field ? "bake.gi.comp.spv" : "bake.comp.spv" );
@@ -1513,14 +1513,14 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 					vkCmdPipelineBarrier( commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &pathsDone, 0, nullptr, 0, nullptr );
 				}
 
-				// a bake's tile (which, its set says)
+				// a bake's band (which, its set says)
 				const auto baking = ext::vulkan::bakeShading( this->scene );
 				ext::vulkan::GraphicDescriptor bakeDescriptor = descriptor;
 				bakeDescriptor.pipeline = "bake";
-				bakeDescriptor.bind.width = baking.side;
-				bakeDescriptor.bind.height = baking.side;
+				bakeDescriptor.bind.width = baking.width;
+				bakeDescriptor.bind.height = baking.height;
 				bakeDescriptor.bind.depth = 1;
-				if ( baking.side && blitter.material.hasShader( "compute", "bake" ) && blitter.hasPipeline( bakeDescriptor ) ) {
+				if ( baking.width && blitter.material.hasShader( "compute", "bake" ) && blitter.hasPipeline( bakeDescriptor ) ) {
 					VkMemoryBarrier before = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
 					before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
 					before.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;

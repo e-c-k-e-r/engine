@@ -85,7 +85,7 @@ namespace ext {
 		VkDescriptorSetLayout UF_API bakeSetLayout();
 		VkDescriptorSet UF_API bakeSet();
 		// what a scene's bake has its shading do this frame: a tile of this side (0: nothing), with rays or without; a frame submitted with it says so (bakeShaded)
-		struct BakeShading { uint32_t side = 0; bool traces = false; };
+		struct BakeShading { uint32_t width = 0, height = 0; bool traces = false; }; // (what a frame of it lights: a band of a page)
 		BakeShading UF_API bakeShading( uf::renderer::SceneId );
 		void UF_API bakeShaded( uf::renderer::SceneId );
 		bool UF_API canTrace(); // the device traces rays (ray queries and acceleration structures)

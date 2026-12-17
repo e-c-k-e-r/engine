@@ -387,6 +387,8 @@ float3 decodeBarycentrics( float2 attributes ) {
 #if DEFERRED_SAMPLING
 // surface is a ray hit (path vertex), not a frame pixel: no neighbour derivatives, no eye reflection
 static bool surfaceIsHit = false;
+// its normal map bends its normal (a lightmap's texel's is not: what it keeps is the light about its face's own normal, the map's detail finer than its texels)
+static bool surfaceMapsNormals = true;
 static float3 surfaceEmission = float3( 0 );
 void populateSurfaceMaterial() {
 	const Material material = materials[surface.instance.materialID >= materials.getCount() ? 0 : surface.instance.materialID];
@@ -481,7 +483,7 @@ void populateSurfaceMaterial() {
 	}
 #endif
 	// Normal mapping
-	if ( validTextureIndex( material.indexNormal ) && any(surface.tangent.world != float3(0)) ) {
+	if ( surfaceMapsNormals && validTextureIndex( material.indexNormal ) && any(surface.tangent.world != float3(0)) ) {
 		const float3 mapped = mul(surface.tbn, normalize( sampleTexture( material.indexNormal ).xyz * 2.0 - float3(1.0)));
 		// no tangent basis on a sliver gives nan, keep the vertex normal
 		if ( !any( isnan( mapped ) ) && !any( isinf( mapped ) ) ) surface.normal.world = mapped;

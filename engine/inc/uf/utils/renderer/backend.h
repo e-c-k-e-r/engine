@@ -246,7 +246,7 @@ namespace uf {
 			uint32_t layers = 1;
 			uint32_t samples = 64; // paths a texel
 			uint32_t bounces = 3; // places a path (0: the lights alone)
-			uint32_t tile = 256;
+			uint32_t frame = 50; // milliseconds a frame of it aims at: what it lights a frame, a band of a page, grows or shrinks to it
 			bool rays = true; // where the device traces them (false: the lights' shadow maps, and no paths)
 		};
 
