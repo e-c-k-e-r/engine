@@ -111,6 +111,9 @@ namespace ext {
 			void end();
 			size_t size() const;
 			static void forgetState(); // a context made (a restart's): the GL state the commands keep track of is as it was at the start, not the last context's
+			// the fog the draws after it are seen through, linear by their distance from the eye: from, to (metres), the most of it (0: none), its colour;
+			// an additive draw fogs to black (it fades out)
+			static void fog( const pod::Vector3f& distance, const pod::Vector3f& color );
 		protected:
 			pod::Matrix4f bindUniform( const Buffer::Descriptor& descriptor );
 			void drawIndexed( const InfoDraw& );

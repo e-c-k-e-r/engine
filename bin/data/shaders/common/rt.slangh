@@ -72,6 +72,7 @@ bool rtGlassThrough( uint instanceID, uint primitiveID, float2 attributes, bool 
 bool rtStopsAt( uint instanceID, uint primitiveID, float2 attributes ) {
 	const Instance instance = instances[instanceID];
 	const Material material = materials[instance.materialID];
+	if ( material.modeAlpha == 4 ) return false; // (ADDITIVE: light, never in the way of any)
 	if ( material.modeAlpha != 1 && material.modeAlpha != 2 ) return true;
 
 	float alpha = material.colorBase.a;

@@ -143,7 +143,7 @@ bool uf::graph::picture( const uf::stl::string& model, uf::Image& out, uint32_t 
 					auto material = storage.materials.map.find( graph.materials[materialID] );
 					if ( material != storage.materials.map.end() ) {
 						base.color = material->second.colorBase;
-						base.cutout = material->second.modeAlpha == pod::Material::AlphaMode::MASK || material->second.modeAlpha == pod::Material::AlphaMode::BLEND;
+						base.cutout = material->second.modeAlpha == pod::Material::AlphaMode::MASK || material->second.modeAlpha == pod::Material::AlphaMode::BLEND || material->second.modeAlpha == pod::Material::AlphaMode::ADDITIVE;
 						const int32_t texture = material->second.indexAlbedo;
 						if ( 0 <= texture && texture < (int32_t) graph.textures.size() ) {
 							auto found = storage.textures.map.find( graph.textures[texture] );

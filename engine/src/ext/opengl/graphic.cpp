@@ -546,7 +546,7 @@ void ext::opengl::Graphic::record( CommandBuffer& commandBuffer, const GraphicDe
 					auto texture2DID = textures[lightmapID].index;
 					if ( 0 <= texture2DID && texture2DID < this->material.textures.size() ) drawCommandInfo.textures.secondary = this->material.textures.at(texture2DID).descriptor;
 				}
-				if ( drawCommandInfo.blend.modeAlpha == pod::Material::AlphaMode::BLEND ) {
+				if ( drawCommandInfo.blend.modeAlpha == pod::Material::AlphaMode::BLEND || drawCommandInfo.blend.modeAlpha == pod::Material::AlphaMode::ADDITIVE ) {
 					drawCommandInfo.descriptor.renderTarget = 1;
 				}
 			}

@@ -26,5 +26,5 @@ float4 main( FragmentInput input ) : SV_Target0 {
 	const bool edge = input.inColor.a < 0.0;
 	const float alpha = edge ? -input.inColor.a * coverage( input.inUv, EDGE ) : input.inColor.a * coverage( input.inUv, 0.5 );
 	if ( alpha < 0.004 ) discard;
-	return float4( edge ? float3( 0, 0, 0 ) : input.inColor.rgb, alpha );
+	return float4( ( edge ? float3( 0, 0, 0 ) : input.inColor.rgb ) * alpha, alpha ); // (the forward pass blends premultiplied)
 }

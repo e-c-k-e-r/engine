@@ -1831,8 +1831,8 @@ namespace {
 					widget = ::made( *row, R"({ "kind": "number", "dock": "fill", "speed": 0.005, "decimals": 3 })" );
 					ext::json::Value v; v = *(const float*) bytes; widget->set( "value", v );
 				} else if ( field.kind == 3 ) {
-					widget = ::made( *row, R"({ "kind": "dropdown", "dock": "fill", "items": [ "default", "opaque", "blend", "mask", "emissive" ] })" );
-					( (uf::gui::Dropdown*) widget )->choose( std::clamp( *(const int32_t*) bytes + 1, 0, 4 ), false );
+					widget = ::made( *row, R"({ "kind": "dropdown", "dock": "fill", "items": [ "default", "opaque", "blend", "mask", "emissive", "additive" ] })" );
+					( (uf::gui::Dropdown*) widget )->choose( std::clamp( *(const int32_t*) bytes + 1, 0, 5 ), false );
 				} else {
 					widget = ::made( *row, field.kind == 2 ? R"({ "kind": "colour", "hdr": true, "alpha": false, "dock": "fill" })" : R"({ "kind": "colour", "alpha": true, "dock": "fill" })" );
 					widget->set( "value", uf::vector::encode( *(const pod::Vector4f*) bytes ) );
