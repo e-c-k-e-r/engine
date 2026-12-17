@@ -1006,6 +1006,21 @@ namespace impl {
 		UF_MSG_INFO( "Regions: {} clusters of {} ({} runs of what each sees), {} of {} nodes in one", listed, clusters, runsTotal, placed, graph.nodes.size() );
 	}
 
+	// the map's fog (its first env_fog_controller that is on): from and to in metres, the most of it, its colour as the 3D sky's (0-1 of the key's bytes)
+	void findFog( pod::Graph& graph ) {
+		for ( auto& node : graph.nodes ) {
+			auto& metadataValve = node.metadata["valve"];
+			if ( metadataValve["classname"].as<uf::stl::string>("") != "env_fog_controller" || metadataValve["fogenable"].as<int>( 0 ) == 0 ) continue;
+			const auto colour = impl::str2vec<pod::Vector3f>( metadataValve["fogcolor"].as<uf::stl::string>( "255 255 255" ) ) / 255.0f;
+			auto& fog = graph.metadata["fog"];
+			fog["from"] = metadataValve["fogstart"].as<float>( 0.0f ) * impl::sourceToMeters;
+			fog["to"] = metadataValve["fogend"].as<float>( 0.0f ) * impl::sourceToMeters;
+			fog["most"] = metadataValve["fogmaxdensity"].as<float>( 1.0f );
+			fog["color"] = uf::vector::encode( colour );
+			return;
+		}
+	}
+
 	void findSkybox( pod::Graph& graph, impl::BspContext& context ) {
 		pod::Vector3f skyCameraOrigin = {NAN, NAN, NAN};
 		for ( auto& node : graph.nodes ) {
@@ -2216,6 +2231,7 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	impl::readEntities( graph, context );
 	impl::loadSkybox( graph, storage );
 	impl::findSkybox( graph, context );
+	impl::findFog( graph );
 	impl::readModels( graph, storage, context, faceLightmaps );
 	impl::compileWaterVolumes( graph, context );
 	impl::readStaticProps( graph, context, buffer );

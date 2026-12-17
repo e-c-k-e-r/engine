@@ -680,6 +680,13 @@ namespace {
 		settings.fog.densityThreshold = metadata.fog.density.threshold;
 		settings.fog.densityMultiplier = metadata.fog.density.multiplier;
 		settings.fog.absorption = metadata.fog.absorbtion;
+		// (by distance: the scene's own, else its graph's)
+		if ( metadata.fog.distance.z > 0.0f ) { settings.fog.distance = metadata.fog.distance; settings.fog.distanceColor = metadata.fog.distanceColor; }
+		else {
+			auto& storage = uf::graph::getStorage( *this );
+			std::lock_guard<std::mutex> lock( *storage.mutex );
+			settings.fog.distance = storage.fog.distance; settings.fog.distanceColor = storage.fog.color;
+		}
 		{
 			// the water the eye is under: what the whole of the view is seen through
 			pod::Medium water;
@@ -877,6 +884,11 @@ void ext::ExtSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Seriali
 	/*this->*/fog.density.threshold = serializer["light"]["fog"]["density"]["threshold"].as(/*this->*/fog.density.threshold);
 	/*this->*/fog.density.multiplier = serializer["light"]["fog"]["density"]["multiplier"].as(/*this->*/fog.density.multiplier);
 	/*this->*/fog.density.scale = serializer["light"]["fog"]["density"]["scale"].as(/*this->*/fog.density.scale);
+	if ( ext::json::isObject( serializer["light"]["fog"]["distance"] ) ) {
+		const auto& distance = serializer["light"]["fog"]["distance"];
+		/*this->*/fog.distance = { distance["from"].as( 0.0f ), distance["to"].as( 0.0f ), distance["most"].as( 1.0f ) };
+		/*this->*/fog.distanceColor = uf::vector::decode( distance["color"], /*this->*/fog.distanceColor );
+	}
 	
 	/*this->*/sky.box.filename = serializer["sky"]["box"]["filename"].as(/*this->*/sky.box.filename);
 

@@ -145,6 +145,7 @@ namespace {
 			shader.aliasBuffer( "objects", ::arrayOf( d, A::OBJECTS ) );
 			shader.aliasBuffer( "camera", ::arrayOf( d, A::CAMERA ) );
 			if ( shader.hasUniform( "SceneTime" ) ) shader.aliasBuffer( "sceneTime", ::arrayOf( d, A::TIME ) );
+			if ( shader.hasUniform( "UBO" ) ) shader.aliasBuffer( "ubo", ext::vulkan::sceneSettings( d.scene ) );
 			shader.textures.clear();
 			if ( shader.hasTexture( "samplerNoise" ) ) shader.addTexture( "samplerNoise" ).aliasTexture( ext::vulkan::sceneNoise( d.scene ) );
 		}

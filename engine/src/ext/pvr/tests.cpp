@@ -631,7 +631,7 @@ namespace {
 	}
 	// boxes (each its own instance, object and material; one flat in y is its top face only) drawn `frames` times with the shadows given (the last returned)
 	struct Box { pod::Vector3f lo, hi; pod::Vector4f color = { 1, 1, 1, 1 }; bool blended = false; };
-	uf::raster::Buffer<uint32_t> drawnScene( const char* shadows, const uf::stl::vector<Box>& boxes, const pod::Vector3f& eye, const pod::Vector3f& at, int frames = 1 ) {
+	uf::raster::Buffer<uint32_t> drawnScene( const char* shadows, const uf::stl::vector<Box>& boxes, const pod::Vector3f& eye, const pod::Vector3f& at, int frames = 1, const uf::renderer::ViewSettings* settings = NULL ) {
 		ext::pvr::vram::initialize();
 		auto& s = ext::pvr::state();
 		const auto scene = ext::pvr::createScene();
@@ -670,6 +670,7 @@ namespace {
 		camera.position = eye;
 		ext::pvr::setCamera( viewId, camera );
 		ext::pvr::setScene( viewId, scene );
+		if ( settings ) ext::pvr::setSettings( viewId, *settings );
 		ext::pvr::Frame frame;
 		for ( int f = 0; f < frames; ++f ) {
 			ext::pvr::begin( s, frame );
@@ -741,6 +742,22 @@ TEST(PVRBackend_AMapsStaticOccluderShadowsWhatIsUnderIt, {
 	const auto r = redsOf( drawnScene( "maps", { floor, caster }, { 0, 2, -4 }, { 0, 0.25f, 0 }, 3 ), drawnScene( "maps", { floor, caster, roof }, { 0, 2, -4 }, { 0, 0.25f, 0 }, 3 ) );
 	EXPECT_GT( r.count, (size_t) 50 );
 	EXPECT_GT( r.darker, r.count / 2 );
+})
+
+// a scene's fog by distance: what is past its end is its colour (by the table), what is before its start is as it was
+TEST(PVRBackend_AScenesFogByDistanceTakesFarThingsToItsColour, {
+	const Box near = { { -1, 0, 2 }, { 1, 0.5f, 3 }, { 1, 0, 0, 1 } }, far = { { -20, 0, 60 }, { 20, 30, 61 }, { 1, 0, 0, 1 } };
+	uf::renderer::ViewSettings settings;
+	settings.fog.distance = { 5, 40, 1 };
+	settings.fog.distanceColor = { 0, 0, 1 };
+	const auto clear = drawnScene( "off", { near, far }, { 0, 1, -2 }, { 0, 1, 10 } );
+	const auto fogged = drawnScene( "off", { near, far }, { 0, 1, -2 }, { 0, 1, 10 }, 1, &settings );
+	// (the middle, low: the near box; high: the far one)
+	const uint32_t nearClear = clear.at( 48, 70 ), nearFogged = fogged.at( 48, 70 ), farFogged = fogged.at( 48, 30 );
+	EXPECT_EQ( nearClear, nearFogged );
+	EXPECT_GT( farFogged & 255, 200u ); // (blue)
+	EXPECT_LT( ( farFogged >> 16 ) & 255, 40u );
+	EXPECT_LT( clear.at( 48, 30 ) & 255, 40u ); // (not blue without: its face is away from the sun, a dark red)
 })
 
 // shadow volumes: a caster is darkened in another's (a box under a higher one), not in its own

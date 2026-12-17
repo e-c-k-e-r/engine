@@ -117,6 +117,7 @@ namespace ext {
 			uint32_t vertexColor = 0; // FOG_COL_VERT: vertex fog's
 			uint16_t density = 0; // FOG_DENSITY: a 1.7 mantissa in its high byte, a signed exponent in its low
 			uint16_t table[128] = {}; // FOG_TABLE, a register each
+			float madeOf[8] = { 0, 0, 0, -1, 0, 0, 0, 0 }; // what it was made of, made again when that changes (the encoder's: the water's colour and end; or a distance's colour, -2, and its from, to and most, 1)
 
 			// the density as a number, and the register for one (its mantissa cut to 7 bits, as KallistiOS's pvr_fog_far_depth does)
 			float scale() const;

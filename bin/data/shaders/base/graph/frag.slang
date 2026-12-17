@@ -28,11 +28,9 @@ struct Camera {
 };
 [[vk::binding(18, 0)]] ConstantBuffer<Camera> camera;
 
-// to-do: bind UBO for settings?
-/*
+// the view's uniforms (the deferred pass's: its eyes and settings), what the fog by distance is read from
 struct UBO { EyeMatrices eyes[2]; Settings settings; };
 [[vk::binding(19, 0)]] ConstantBuffer<UBO> ubo;
-*/
 
 #include "../../common/functions.slangh"
 //#include "../../common/light.slangh"
@@ -193,6 +191,14 @@ float4 main( FragmentInput input, uint primitiveID : SV_PrimitiveID ) : SV_Targe
 */	
 	outFragColor.rgb = surface.fragment.rgb + surface.light.rgb;
 	outFragColor.a = surface.material.albedo.a;
+	// fogged by its distance as the deferred pass fogs what is behind it (a map's fog), but the sky's
+	if ( ubo.settings.fog.distance.z > 0.0 && surface.object.flags.x == 0 ) {
+		const float3 distance = ubo.settings.fog.distance;
+		const uint packed = ubo.settings.fog.distanceColor;
+		const float3 colour = float3( packed & 255u, ( packed >> 8 ) & 255u, ( packed >> 16 ) & 255u ) / 255.0;
+		const float fogged = saturate( ( length( surface.position.world - ubo.eyes[0].eyePos.xyz ) - distance.x ) / max( distance.y - distance.x, 0.0001 ) ) * distance.z;
+		outFragColor.rgb = lerp( outFragColor.rgb, colour, fogged );
+	}
 #endif
 	return outFragColor;
 }

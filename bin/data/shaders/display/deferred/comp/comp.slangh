@@ -205,6 +205,14 @@ void postProcess() {
 #if FOG
 	fog( surface.ray, surface.fragment.rgb, surface.fragment.a );
 #endif
+	// fog by distance (a map's: Source's env_fog_controller), toward its colour from `from` to `to`, at most `most`; not the sky (the 3D sky has its own)
+	if ( ubo.settings.fog.distance.z > 0.0 && !USE_SKYBOX_ON_DIVERGENCE && surface.object.flags.x == 0 ) {
+		const float3 distance = ubo.settings.fog.distance;
+		const uint packed = ubo.settings.fog.distanceColor;
+		const float3 colour = float3( packed & 255u, ( packed >> 8 ) & 255u, ( packed >> 16 ) & 255u ) / 255.0;
+		const float fogged = saturate( ( length( surface.position.eye ) - distance.x ) / max( distance.y - distance.x, 0.0001 ) ) * distance.z;
+		surface.fragment.rgb = lerp( surface.fragment.rgb, colour, fogged );
+	}
 	// camera under (or at) the water sees through it, fogged by how far the light went in it
 	if ( ( ubo.settings.fog.waterColor & 0x1000000u ) != 0u && ubo.settings.fog.waterEnd > 0.0 ) {
 		const uint packed = ubo.settings.fog.waterColor;

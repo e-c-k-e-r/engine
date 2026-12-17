@@ -166,6 +166,9 @@ namespace uf {
 				float densityThreshold = 0.0f;
 				float densityMultiplier = 0.0f;
 				float absorption = 0.0f;
+				// by the distance from the eye (a map's: Source's env_fog_controller), linearly toward its colour: from, to (metres), the most of it (0: none); not the sky
+				pod::Vector3f distance = {};
+				pod::Vector3f distanceColor = {};
 			} fog;
 			// the water the eye is under: what the whole view is seen through
 			struct {

@@ -458,6 +458,7 @@ void uf::graph::import( pod::Graph::Storage& target, pod::Graph::Storage& storag
 	uf::graph::releaseReplacedImages( target, storage, &shared );
 	if ( shared > 0 ) UF_MSG_DEBUG_IN( Graph, "{} images of the graph are ones the scene has already", shared );
 	if ( !storage.sky.empty() ) target.sky = storage.sky;
+	if ( storage.fog.distance.z > 0.0f ) target.fog = storage.fog;
 
 	if ( move ) {
 		target.primitives.merge(std::move(storage.primitives));

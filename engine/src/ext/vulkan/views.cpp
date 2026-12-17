@@ -80,6 +80,9 @@ namespace {
 				alignas(4) float waterSurface;
 				alignas(4) uint32_t waterColor;
 				alignas(4) float waterEnd;
+				// (by distance: from, to, the most of it; its colour, 8 bits each)
+				alignas(16) pod::Vector3f distance;
+				alignas(4) uint32_t distanceColor;
 			} fog;
 
 			struct Bloom {
@@ -188,6 +191,7 @@ namespace {
 		uint32_t frameBase = 0; // the frame count the backend last saw the view change at (its textures): the accumulation counts from it
 		uf::renderer::TextureId sky = 0; // (the scene's: setSky)
 		ext::vulkan::Texture3D noise; // what its fog's density is read from
+		ext::vulkan::Buffer shared; // its deferred pass's uniforms again, made at its first frame: what its scene's drawables read (setSceneSettings)
 		uf::renderer::SceneId scene = 0; // what it draws (setScene)
 		uf::renderer::ViewGI gi; // (setGI, each frame)
 		struct Eyes { pod::Matrix4f view[2], projection[2]; bool valid = false; } now, before; // (the frame's and the one before's, for culling against the depth of the one before)
@@ -210,7 +214,7 @@ namespace {
 	uf::stl::vector<View> views( 1 ); // [0]: none
 	uf::stl::vector<uf::renderer::ViewId> unusedViews;
 	// given back: not drawn from at once, destroyed a tick on (the frames in flight done with it)
-	struct Retired { ext::vulkan::DeferredRenderMode* mode = NULL; ext::vulkan::Texture3D noise; uint8_t ticks = 1; };
+	struct Retired { ext::vulkan::DeferredRenderMode* mode = NULL; ext::vulkan::Texture3D noise; ext::vulkan::Buffer shared; uint8_t ticks = 1; };
 	uf::stl::vector<Retired> retired;
 
 	View* viewOf( uf::renderer::ViewId id ) { return id && id < ::views.size() && ::views[id].mode ? &::views[id] : NULL; }
@@ -501,6 +505,8 @@ namespace {
 				.waterSurface = settings.water.under ? settings.water.surface : 0.0f,
 				.waterColor = settings.water.under ? byte( settings.water.color.x ) | ( byte( settings.water.color.y ) << 8 ) | ( byte( settings.water.color.z ) << 16 ) | 0x1000000u : 0u,
 				.waterEnd = settings.water.under ? settings.water.end : 0.0f,
+				.distance = settings.fog.distance,
+				.distanceColor = byte( settings.fog.distanceColor.x ) | ( byte( settings.fog.distanceColor.y ) << 8 ) | ( byte( settings.fog.distanceColor.z ) << 16 ),
 			};
 			uniforms.settings.bloom = UniformDescriptor::Settings::Bloom{
 				.exposure = settings.exposure,
@@ -599,6 +605,12 @@ namespace {
 				}
 			}
 		}
+
+		// (its own copy, which its scene's drawables read: made at its first frame)
+		if ( !view.shared.buffer ) {
+			view.shared.initialize( (const void*) &uniforms, sizeof( uniforms ), ext::vulkan::enums::Buffer::UNIFORM );
+			if ( view.scene ) { ext::vulkan::setSceneSettings( view.scene, view.shared ); ext::vulkan::rebindDrawables( view.scene ); }
+		} else view.shared.update( (const void*) &uniforms, sizeof( uniforms ) );
 
 		const bool moved = !uf::matrix::equals( uniforms.matrices[0].view, previousUniforms.matrices[0].view, 0.0001f );
 		if ( accumulationReset || moved ) {
@@ -714,8 +726,9 @@ void ext::vulkan::destroyView( uf::renderer::ViewId id ) {
 	auto* view = ::viewOf( id );
 	if ( !view ) return;
 	ext::vulkan::unregisterRenderMode( view->mode ); // (the next scene's makes its own: it finds none)
-	if ( view->scene ) { ext::vulkan::setSceneNoise( view->scene, ext::vulkan::Texture3D::empty ); ext::vulkan::rebindDrawables( view->scene ); } // (its noise is let go)
+	if ( view->scene ) { ext::vulkan::setSceneNoise( view->scene, ext::vulkan::Texture3D::empty ); ext::vulkan::setSceneSettings( view->scene, ext::vulkan::Buffer::empty ); ext::vulkan::rebindDrawables( view->scene ); } // (its noise and uniforms are let go)
 	::retired.emplace_back( Retired{ view->mode, view->noise } );
+	::retired.back().shared.swap( view->shared );
 	*view = View{};
 	::unusedViews.emplace_back( id );
 }
@@ -744,8 +757,9 @@ void ext::vulkan::setScene( uf::renderer::ViewId id, uf::renderer::SceneId scene
 	ext::vulkan::states::rebuild = true; // (its passes are bound to that scene's arrays)
 	view->scene = scene;
 	view->mode->scene = scene;
-	// (its drawables read the fog's noise too: water's waves without a normal map)
+	// (its drawables read the fog's noise too: water's waves without a normal map; and its uniforms, once it has them: the forward pass's fog)
 	ext::vulkan::setSceneNoise( scene, view->noise );
+	if ( view->shared.buffer ) ext::vulkan::setSceneSettings( scene, view->shared );
 	ext::vulkan::rebindDrawables( scene );
 }
 void ext::vulkan::setGI( uf::renderer::ViewId id, const uf::renderer::ViewGI& gi ) {
@@ -840,13 +854,14 @@ void ext::vulkan::tickViews( bool all ) {
 		if ( !all && r.ticks-- > 0 ) { ++i; continue; }
 		ext::vulkan::removeRenderMode( r.mode, true );
 		r.noise.destroy( !all );
+		r.shared.destroy( !all );
 		r = ::retired.back(); ::retired.pop_back();
 	}
 	ext::vulkan::tickShadows( all );
 	if ( all ) ext::vulkan::tickDrawables( true ); // (each tick's is before the backend's tick records: the table's tick)
 	ext::vulkan::tickScenes( all );
 	if ( !all ) return;
-	for ( auto& view : ::views ) if ( view.mode ) { ext::vulkan::removeRenderMode( view.mode, true ); view.noise.destroy( false ); view = View{}; }
+	for ( auto& view : ::views ) if ( view.mode ) { ext::vulkan::removeRenderMode( view.mode, true ); view.noise.destroy( false ); view.shared.destroy( false ); view = View{}; }
 	::views.resize( 1 ); ::unusedViews.clear();
 }
 #endif

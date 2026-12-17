@@ -81,6 +81,9 @@ namespace ext {
 					float multiplier = 5.0f;
 					float scale = 50.0f;
 				} density;
+				// by distance (`light.fog.distance`: from, to, most, color), else its graph's
+				pod::Vector3f distance = {};
+				pod::Vector3f distanceColor = { 1, 1, 1 };
 			} fog;
 			struct {
 				struct {

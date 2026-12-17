@@ -153,7 +153,6 @@ namespace ext {
 				TextureLayout edge, fill;
 				uint32_t edgeMemory = vram::NONE, fillMemory = vram::NONE;
 			} textMasks;
-			pod::Vector4f underwater = { 0, 0, 0, -1 }; // what the frame's fog table was made of: the water's colour and end
 			// blob shadows' texture: a soft dark disc (its middle the shadow scale), white past its edge
 			struct { uint8_t scale = 0; TextureLayout layout; uint32_t memory = vram::NONE; } blob;
 			// render-to-texture shadows' map: a frame of its own (the casters flat on white), drawn into its texture before the frame that reads it

@@ -247,6 +247,8 @@ namespace pod {
 
 			// key of the sky cube map in `images`, under `mutex` as its graph is processed on another thread
 			uf::stl::string sky;
+			// its fog by distance (graph metadata `fog`: from, to, most, color), what a scene with none of its own is fogged by, under `mutex`
+			struct { pod::Vector3f distance = {}, color = {}; } fog;
 
 			std::shared_ptr<std::mutex> mutex = std::make_shared<std::mutex>();
 		}/* storage*/;

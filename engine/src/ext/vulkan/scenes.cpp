@@ -21,6 +21,7 @@ namespace {
 		uint64_t versions[ARRAYS] = {}; // one more each time one is sent (LIGHTS, with ray tracing on: each time what it holds differs)
 		uf::stl::vector<uint8_t> lights; // (what that is told by)
 		ext::vulkan::Texture3D noise; // (its view's: an alias, see setSceneNoise)
+		ext::vulkan::Buffer settings; // (its view's uniforms, the deferred pass's: an alias, see setSceneSettings)
 	};
 	std::mutex scenesMutex;
 	uf::stl::vector<Scene> scenes( 1 ); // [0]: none
@@ -204,6 +205,15 @@ bool ext::vulkan::sceneLive( uf::renderer::SceneId id ) {
 void ext::vulkan::setSceneNoise( uf::renderer::SceneId id, const ext::vulkan::Texture3D& noise ) {
 	std::lock_guard<std::mutex> lock( ::scenesMutex );
 	if ( auto* scene = ::sceneOf( id ) ) scene->noise.aliasTexture( noise );
+}
+void ext::vulkan::setSceneSettings( uf::renderer::SceneId id, const ext::vulkan::Buffer& settings ) {
+	std::lock_guard<std::mutex> lock( ::scenesMutex );
+	if ( auto* scene = ::sceneOf( id ) ) scene->settings.aliasBuffer( settings );
+}
+const ext::vulkan::Buffer& ext::vulkan::sceneSettings( uf::renderer::SceneId id ) {
+	std::lock_guard<std::mutex> lock( ::scenesMutex );
+	const auto* scene = ::sceneOf( id );
+	return scene && scene->settings.buffer ? scene->settings : ext::vulkan::Buffer::empty;
 }
 ext::vulkan::Texture3D ext::vulkan::sceneNoise( uf::renderer::SceneId id ) {
 	std::lock_guard<std::mutex> lock( ::scenesMutex );

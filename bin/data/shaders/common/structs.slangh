@@ -289,6 +289,9 @@ struct SettingsFog {
 	float waterSurface;
 	uint waterColor;
 	float waterEnd;
+	// by distance (a map's): from, to (metres), the most of it (0: none); its colour, 8 bits each
+	float3 distance;
+	uint distanceColor;
 };
 struct SettingsBloom {
 	float exposure;

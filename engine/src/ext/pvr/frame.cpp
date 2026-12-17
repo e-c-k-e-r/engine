@@ -586,10 +586,10 @@ namespace {
 
 	// the fog of the water the eye is in, made again when it changes: each channel's light left after a depth is its colour to the depth over `end` (Vulkan's
 	// composite), the table the mean of the three, toward 1.5 times its colour (the light the water scatters back), as far as its brightest channel is a 255th
-	void underwater( State& s, const pod::Vector3f& color, float end, FogTable& fog ) {
-		const pod::Vector4f key = { color.x, color.y, color.z, end };
-		if ( s.underwater == key ) return;
-		s.underwater = key;
+	void underwater( const pod::Vector3f& color, float end, FogTable& fog ) {
+		const float key[8] = { color.x, color.y, color.z, end, 0, 0, 0, 0 };
+		if ( !memcmp( fog.madeOf, key, sizeof( key ) ) ) return;
+		memcpy( fog.madeOf, key, sizeof( key ) );
 		const float c[3] = { std::clamp( color.x, 0.01f, 0.99f ), std::clamp( color.y, 0.01f, 0.99f ), std::clamp( color.z, 0.01f, 0.99f ) };
 		fog.color = ext::pvr::argb( c[0] * 1.5f, c[1] * 1.5f, c[2] * 1.5f, 1.0f );
 		fog.vertexColor = 0xFFFFFFFF; // (a lightmap's pass multiplies what is there: fogged toward one, the fog the first pass left stays)
@@ -598,6 +598,17 @@ namespace {
 			const float n = depth / end;
 			return 1.0f - ( std::pow( c[0], n ) + std::pow( c[1], n ) + std::pow( c[2], n ) ) / 3.0f;
 		} );
+	}
+
+	// a scene's fog by distance: linearly from `distance.x` to `.y` metres of depth, at most `.z`, toward its colour (as the bytes it is shown as: the map's
+	// fog colour; Vulkan's curve shows the same values nearly so); a lightmap's pass fogged toward one, as under water
+	void distanced( const pod::Vector3f& color, const pod::Vector3f& distance, FogTable& fog ) {
+		const float key[8] = { color.x, color.y, color.z, -2.0f, distance.x, distance.y, distance.z, 1.0f };
+		if ( !memcmp( fog.madeOf, key, sizeof( key ) ) ) return;
+		memcpy( fog.madeOf, key, sizeof( key ) );
+		fog.color = ext::pvr::argb( std::clamp( color.x, 0.0f, 1.0f ), std::clamp( color.y, 0.0f, 1.0f ), std::clamp( color.z, 0.0f, 1.0f ), 1.0f );
+		fog.vertexColor = 0xFFFFFFFF;
+		fog.make( distance.y * 1.05f, [&]( float depth ) { return std::clamp( ( depth - distance.x ) / ( distance.y - distance.x ), 0.0f, 1.0f ) * std::clamp( distance.z, 0.0f, 1.0f ); } );
 	}
 
 	// a convex shape round what casts a shadow, in its object's space: its corners and its faces (each a convex loop of corners)
@@ -1299,10 +1310,14 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	const bool underwater = water.under && water.end > 0.0f;
 	pod::Vector4f hue = { 1, 1, 1, 1 };
 	if ( underwater ) {
-		::underwater( s, water.color, water.end, frame.fog );
+		::underwater( water.color, water.end, frame.fog );
 		const float most = std::max( { water.color.x, water.color.y, water.color.z, 1.0e-3f } );
 		hue = { 0.4f + 0.6f * std::max( water.color.x, 0.01f ) / most, 0.4f + 0.6f * std::max( water.color.y, 0.01f ) / most, 0.4f + 0.6f * std::max( water.color.z, 0.01f ) / most, 1.0f };
 	}
+	// out of the water, the scene's fog by distance (Source's env_fog_controller), if it has one (one table a frame: the water's first)
+	const auto& distance = view.settings.fog.distance;
+	const bool distant = !underwater && distance.z > 0.0f && distance.y > distance.x;
+	if ( distant ) ::distanced( view.settings.fog.distanceColor, distance, frame.fog );
 	const float fogScale = frame.fog.scale();
 	const auto lightingMode = view.lightingMode();
 	const auto shadowsMode = view.shadowsMode();
@@ -1400,7 +1415,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 		const auto& eye = view.camera.eyes[0];
 		const pod::Matrix4f viewProjection = uf::matrix::multiply( eye.projection, d.state.sky ? view.camera.sky[0] : eye.view );
 		const Cull cull = ::cullOf( d.state );
-		const bool fogged = underwater && !d.state.sky;
+		const bool fogged = ( underwater || distant ) && !d.state.sky, hued = underwater && !d.state.sky; // (by the table; in the water's hue)
 		// a map's sky geometry (seen by the sky's camera) behind the world and in front of the sky's cube: its 1/w scaled down as the cube's is, less
 		Screen placed = screen;
 		if ( d.state.sky ) placed.depth = 1.0e-3f;
@@ -1499,7 +1514,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				const pod::Vector4f constant = object->color * material->colorBase;
 				if ( constant.w == 0.0f ) continue;
 				const bool uniform = constant != pod::Vector4f{ 1, 1, 1, 1 };
-				const uint32_t constantARGB = ::argbOf( fogged ? constant * hue : constant );
+				const uint32_t constantARGB = ::argbOf( hued ? constant * hue : constant );
 
 				// what it is drawn with: its texture by its UVs (modulated by a colour), its lightmap by its STs as a second pass multiplying what is there (GLdc's)
 				const auto* albedo = ::textureOf( s, *scene, material->indexAlbedo );
@@ -1548,7 +1563,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					lit = lightmap == NULL;
 					offsetLit = lightmap != NULL && !lighting.empty();
 				}
-				const bool colored = uniform || colors.data || fogged || lit;
+				const bool colored = uniform || colors.data || hued || lit;
 				const List list = material->modeAlpha == pod::Material::AlphaMode::BLEND ? List::TR : material->modeAlpha == pod::Material::AlphaMode::MASK ? List::PT : List::OP;
 				if ( list == List::PT ) {
 					// one reference for the frame (a register): the first cut material's, drawn at an alpha at least its cutoff (as the shaders' test, a byte at
@@ -1631,7 +1646,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					if ( uvs.data ) ::fetchOf<2>( uvs, v, uv );
 					if ( sts.data ) ::fetchOf<2>( sts, v, &::extra[v].s );
 					m.u = uv[0]; m.v = uv[1];
-					m.argb = uniform || !colors.data ? constantARGB : fogged ? ::tinted( ::colorAt( colors, v ), hue ) : ::colorAt( colors, v );
+					m.argb = uniform || !colors.data ? constantARGB : hued ? ::tinted( ::colorAt( colors, v ), hue ) : ::colorAt( colors, v );
 					m.oargb = vertexFog ? (uint32_t) frame.fog.at( m.z, fogScale ) << 24 : 0; // (its fog in the offset colour's alpha)
 					if ( lit || offsetLit ) m.flags |= UNLIT; // (lit as it is first sent)
 				}

@@ -36,6 +36,9 @@ struct SceneTime {
 	float4 time;
 };
 [[vk::binding(19, 0)]] ConstantBuffer<SceneTime> sceneTime;
+// the view's uniforms (the deferred pass's: its eyes and settings), what the fog by distance is read from
+struct UBO { EyeMatrices eyes[2]; Settings settings; };
+[[vk::binding(20, 0)]] ConstantBuffer<UBO> ubo;
 
 #include "../../common/functions.slangh"
 
@@ -128,5 +131,12 @@ float4 main( FragmentInput input, uint primitiveID : SV_PrimitiveID ) : SV_Targe
 	// buffers bind by position and the compiler drops unread ones: read them all (keep this)
 	const float touch = float( drawCommands[uint(input.inId.y)].indices ) + lights[0].power + objects[instance.objectID].model[0][0] + float( addresses[instanceID].drawID );
 	result.a *= 1.0 + touch * 0.0;
+	// fogged by its distance as what is around it is (a map's fog), seen from above
+	if ( !below && ubo.settings.fog.distance.z > 0.0 ) {
+		const float3 distance = ubo.settings.fog.distance;
+		const uint packed = ubo.settings.fog.distanceColor;
+		const float3 colour = float3( packed & 255u, ( packed >> 8 ) & 255u, ( packed >> 16 ) & 255u ) / 255.0;
+		result.rgb = lerp( result.rgb, colour, saturate( ( length( position - eye ) - distance.x ) / max( distance.y - distance.x, 0.0001 ) ) * distance.z );
+	}
 	return result;
 }

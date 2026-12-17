@@ -329,6 +329,11 @@ void uf::graph::process( pod::Graph& graph ) {
 
 	// sky of the graph (a Source map's `skyname`) is what the scene shows behind the world
 	if ( graph.metadata["sky"]["image"].is<uf::stl::string>() ) storage.sky = graph.metadata["sky"]["image"].as<uf::stl::string>();
+	if ( ext::json::isObject( graph.metadata["fog"] ) ) {
+		const auto& fog = graph.metadata["fog"];
+		storage.fog.distance = { fog["from"].as<float>( 0.0f ), fog["to"].as<float>( 0.0f ), fog["most"].as<float>( 1.0f ) };
+		storage.fog.color = uf::vector::decode( fog["color"], pod::Vector3f{ 1, 1, 1 } );
+	}
 
 	// process cubemaps
 	ext::json::forEach( graph.metadata["cubemaps"], [&]( const ext::json::Value& value ) {
