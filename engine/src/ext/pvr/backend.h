@@ -133,7 +133,9 @@ namespace ext {
 		// engine.ext.pvr, read before initialize
 		namespace settings {
 			extern bool strips; // a draw's triangles sent as strips (meshopt's), else as a list
-			extern bool dma; // (Dreamcast) a list sent to the TA by DMA, else through the store queues
+			extern bool dma; // (Dreamcast) a list sent to the TA by DMA (ch2, waited on), else through the store queues (KallistiOS's list ends go through them either way)
+			extern uint32_t vertexBuffer; // (Dreamcast) the TA's vertex buffer, bytes (two of it: one filled while the other is drawn); what is past it is lost
+			extern bool tileCut; // (Dreamcast) a render target (the projected shadows' map) drawn through its own tiles, not the screen's
 			// how draws are lit: not at all (their textures as they are); by the light all around them (an ambient cube: their place's probes, the scene's
 			// ambient, their lights folded in); and their lights as directions from where they are; and each light at each vertex
 			enum class Lighting : uint8_t { FLAT, AMBIENT, DIRECTIONAL, VERTEX };
@@ -180,6 +182,7 @@ namespace ext {
 		void encode( State&, const View&, Frame& );
 		void encodeOverlay( State&, Frame& );
 		void encodeWorld( State&, const View*, Frame& ); // world text and debug lines
+		void forgetMaps(); // the shadow maps made and being made (the frames they were of are gone)
 		// (tests) clip-space vertices sent as a draw's are: its triangles as a list, or the same triangles as strips (strip: restarts of ~0 between them)
 		size_t sendForTests( ParameterList&, const pod::Vector4f* clip, const uint32_t* colors, size_t count, const uint32_t* indices, size_t n, bool strip, Cull cull, uint32_t width, uint32_t height );
 	}

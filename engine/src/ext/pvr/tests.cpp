@@ -517,6 +517,24 @@ TEST(PVRBackend_StripsDrawWhatListsDraw, {
 		EXPECT_EQ( differ, 0 );
 		EXPECT_GT( drawn, 500 );
 		EXPECT_LT( stripped, listed ); // (fewer vertices for the same triangles)
+		// and none of no area sent (one draws a bright line on the console): a strip led by its first vertex twice made one
+		size_t flat = 0;
+		for ( const auto* sent : { &asList.lists[0], &asStrips.lists[0] } ) {
+			uf::stl::vector<pod::Vector2f> run;
+			for ( size_t k = 0; k < sent->size(); ++k ) {
+				const uint32_t* w = (*sent)[k].words;
+				if ( ( w[0] & ext::pvr::pcw::TYPE_MASK ) != ext::pvr::pcw::VERTEX ) { run.clear(); continue; }
+				pod::Vector2f at;
+				memcpy( &at.x, &w[1], 4 ); memcpy( &at.y, &w[2], 4 );
+				run.push_back( at );
+				if ( run.size() >= 3 ) {
+					const auto& p = run[run.size() - 3]; const auto& q = run[run.size() - 2]; const auto& r = run.back();
+					if ( std::fabs( ( q.x - p.x ) * ( r.y - p.y ) - ( q.y - p.y ) * ( r.x - p.x ) ) < 0.01f ) ++flat;
+				}
+				if ( w[0] & ext::pvr::pcw::END_OF_STRIP ) run.clear();
+			}
+		}
+		EXPECT_EQ( flat, (size_t) 0 );
 	}
 })
 #endif

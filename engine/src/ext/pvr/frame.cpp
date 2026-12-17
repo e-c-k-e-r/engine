@@ -325,10 +325,15 @@ namespace {
 		if ( pass.shade && ( made[index].words[0] & UNLIT ) ) ::light( const_cast<Made&>( made[index] ), index, *pass.shade );
 	}
 
-	// whether the PVR would draw it facing as it does (its CW is clockwise on the screen, y down)
+	// twice a triangle's area on the screen, in pixels (> 0: clockwise, y down), and what is under it is none: a triangle of no area draws a bright line
+	// on the console (an emulator draws nothing), and with culling off it can fill whole rows of tiles
+	constexpr float DEGENERATE = 0.01f;
+	FORCE_INLINE float areaOf( const Vertex& a, const Vertex& b, const Vertex& c ) { return ( b.x - a.x ) * ( c.y - a.y ) - ( b.y - a.y ) * ( c.x - a.x ); }
+	// whether the PVR would draw it: of an area, and facing as it does (its CW is clockwise on the screen, y down)
 	FORCE_INLINE bool facing( const Vertex& a, const Vertex& b, const Vertex& c, Cull cull ) {
+		const float area = ::areaOf( a, b, c );
+		if ( !( std::fabs( area ) >= DEGENERATE ) ) return false;
 		if ( cull != Cull::CW && cull != Cull::CCW ) return true;
-		const float area = ( b.x - a.x ) * ( c.y - a.y ) - ( b.y - a.y ) * ( c.x - a.x ); // > 0: clockwise
 		return cull == Cull::CW ? area < 0.0f : area > 0.0f;
 	}
 	// (word by word: at -Os a memcpy of it is a call)
@@ -378,6 +383,11 @@ namespace {
 			}
 			if ( pass.fog ) v.oargb = ( v.oargb & 0x00FFFFFFu ) | (uint32_t) pass.fog->at( v.z, pass.fogScale ) << 24; // (its fog at its own depth)
 		}
+		// (a corner on the line between its neighbours, as where the plane cuts at a corner: the strip would have a triangle of no area)
+		for ( uint32_t i = 0; n > 3 && i < n; ) {
+			if ( std::fabs( ::areaOf( left[( i + n - 1 ) % n], left[i], left[( i + 1 ) % n] ) ) < DEGENERATE ) { for ( uint32_t k = i; k + 1 < n; ++k ) left[k] = left[k + 1]; --n; }
+			else ++i;
+		}
 		if ( !::facing( left[0], left[1], left[2], pass.cull ) ) return 0;
 		// a quad as a strip: 0 1 3 2 (its every other triangle turned back, so both wind as it does)
 		static const uint8_t order3[3] = { 0, 1, 2 }, order4[4] = { 0, 1, 3, 2 };
@@ -408,8 +418,9 @@ namespace {
 	}
 
 	// a draw's strips (restarts of ~0 between them): each triangle tested as a list's is, the ones kept sent as strips again, a strip broken where one is not;
-	// a strip begun on an odd triangle is led by its first vertex twice, so the PVR turns its triangles as the source's (an odd one's area is the other way)
-	// (16- or 32-bit indices, an end all ones of its size)
+	// culled, a strip that would begin on an odd triangle (its area the other way to the PVR, which takes a strip's first as even) has that one sent alone,
+	// its first two corners swapped, and begins at the next (not led by its first vertex twice: a triangle of no area) (16- or 32-bit indices, an end all
+	// ones of its size)
 	template<typename I> size_t strips( ParameterList& out, const Pass& pass, const Made* made, const Extra* extra, const I* strip, size_t n, const Screen& screen ) {
 		size_t sent = 0;
 		const bool culls = pass.cull == Cull::CW || pass.cull == Cull::CCW, keepClockwise = pass.cull == Cull::CCW;
@@ -432,10 +443,9 @@ namespace {
 					sent += odd ? ::cut( out, pass, made, extra, i1, i0, i2, screen ) : ::cut( out, pass, made, extra, i0, i1, i2, screen );
 					continue;
 				}
-				if ( kept && culls ) {
-					const Vertex& a = vertexOf( m0 ); const Vertex& b = vertexOf( m1 ); const Vertex& c = vertexOf( m2 );
-					const float area = ( b.x - a.x ) * ( c.y - a.y ) - ( b.y - a.y ) * ( c.x - a.x ); // > 0: clockwise, as sent
-					kept = ( odd ? -area : area ) > 0.0f ? keepClockwise : ( odd ? -area : area ) < 0.0f && !keepClockwise;
+				if ( kept ) {
+					const float area = ::areaOf( vertexOf( m0 ), vertexOf( m1 ), vertexOf( m2 ) ) * ( odd ? -1.0f : 1.0f ); // > 0: clockwise, as the source winds it
+					kept = std::fabs( area ) >= DEGENERATE && ( !culls || ( area > 0.0f ? keepClockwise : !keepClockwise ) );
 				}
 				if ( !kept ) {
 					if ( open ) { out[out.size() - 1].words[0] |= pcw::END_OF_STRIP; open = false; }
@@ -448,13 +458,13 @@ namespace {
 					continue;
 				}
 				::shaded( pass, made, i0 ); ::shaded( pass, made, i1 ); ::shaded( pass, made, i2 );
-				Parameter* to = out.grow( odd ? 4 : 3 );
-				if ( odd ) ::put( to++, m0, pass.st ? &extra[i0] : NULL, false );
-				::put( to, m0, pass.st ? &extra[i0] : NULL, false );
-				::put( to + 1, m1, pass.st ? &extra[i1] : NULL, false );
-				::put( to + 2, m2, pass.st ? &extra[i2] : NULL, false );
-				sent += odd ? 4 : 3;
-				open = true;
+				Parameter* to = out.grow( 3 );
+				const bool alone = odd && culls;
+				::put( to, alone ? m1 : m0, pass.st ? &extra[alone ? i1 : i0] : NULL, false );
+				::put( to + 1, alone ? m0 : m1, pass.st ? &extra[alone ? i0 : i1] : NULL, false );
+				::put( to + 2, m2, pass.st ? &extra[i2] : NULL, alone );
+				sent += 3;
+				open = !alone;
 			}
 			if ( open ) out[out.size() - 1].words[0] |= pcw::END_OF_STRIP;
 			start = end + 1;
@@ -669,6 +679,15 @@ namespace {
 			screenAt[i][0] = v.x; screenAt[i][1] = v.y; screenAt[i][2] = v.z;
 		}
 		if ( all ) return 0;
+		// (the sides seen edge on are of no area on the screen, and cover nothing)
+		size_t kept = 0;
+		for ( size_t t = 0; t < count; ++t ) {
+			const float* a = screenAt[triangles[t][0]]; const float* b = screenAt[triangles[t][1]]; const float* c = screenAt[triangles[t][2]];
+			if ( !( std::fabs( ( b[0] - a[0] ) * ( c[1] - a[1] ) - ( b[1] - a[1] ) * ( c[0] - a[0] ) ) >= DEGENERATE ) ) continue;
+			if ( kept != t ) memcpy( triangles[kept], triangles[t], sizeof( triangles[t] ) );
+			++kept;
+		}
+		count = kept;
 		for ( size_t t = 0; t < count; ++t ) {
 			if ( t == 0 ) frame.add( List::OP_MODIFIER, compileVolume( List::OP_MODIFIER, Volume::OTHER ) );
 			if ( t + 1 == count ) frame.add( List::OP_MODIFIER, compileVolume( List::OP_MODIFIER, Volume::INCLUDE_LAST ) );
@@ -880,6 +899,9 @@ namespace {
 	}
 }
 
+void ext::pvr::forgetMaps() {
+	for ( auto& map : depthMaps ) map.valid = false;
+}
 void ext::pvr::begin( State& s, Frame& frame ) {
 	frame.clear();
 	frame.width = uf::renderer::settings::width;
@@ -887,10 +909,12 @@ void ext::pvr::begin( State& s, Frame& frame ) {
 	frame.background = 0xFF000000;
 	frame.punchThrough = 128; // (unless a cut material says otherwise: world text's masks are 0 or 1)
 	s.counts = {};
+	s.shadowMap.drawn = false; s.shadowMap.frame.clear(); // (a frame with no view draws none)
 }
 
 // the Gui's layer: GL's (each run of triangles of a texture blended over what is there, untested), in the translucent list nearer than anything else,
-// each triangle a step nearer than the one before so the PVR's sort keeps the Gui's order
+// each triangle a step nearer than the one before so the PVR's sort keeps the Gui's order (a step of a 4096th: the tiles keep a depth to 19 bits);
+// encoded first, so the list sent first begins with it and a vertex buffer that fills loses the world's last, not it
 void ext::pvr::encodeOverlay( State& s, Frame& frame ) {
 	const auto& o = s.overlay;
 	if ( o.indices.empty() ) return;
@@ -928,7 +952,7 @@ void ext::pvr::encodeOverlay( State& s, Frame& frame ) {
 			to[k] = Parameter( vertex );
 		}
 		s.counts.vertices += 3;
-		z += 1.0f;
+		z *= 1.0f + 1.0f / 4096.0f;
 	}
 }
 
@@ -1305,6 +1329,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					desc.fog = fogged ? Fog::TABLE : Fog::NONE;
 					desc.modifier = shadowing && !caster && !d.state.sky && list != List::TR && !( mapping && lit ); // (in a shadow volume: darker)
 					if ( list != List::OP ) { desc.source = Blend::SOURCE_ALPHA; desc.destination = Blend::INVERSE_SOURCE_ALPHA; }
+					if ( list == List::TR ) desc.depthWrite = false; // (what is seen through it is drawn after it, in the PVR's order; a punch-through is solid where drawn, and writes)
 					bool st = false;
 					if ( albedo && uvs.data ) ::sample( desc, *albedo, colored ? Shading::MODULATE_ALPHA : Shading::REPLACE );
 					else if ( lightmap ) { ::sample( desc, *lightmap, Shading::MODULATE_ALPHA ); st = true; lightmap = NULL; desc.offset = offsetLit; }
@@ -1314,7 +1339,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					HeaderDesc desc;
 					desc.list = List::TR;
 					desc.cull = cull;
-					desc.depth = Depth::EQUAL;
+					desc.depth = Depth::GEQUAL; // (the translucent list's, whatever is asked: its own first pass is at its depth, and is not missed)
 					desc.depthWrite = false;
 					desc.source = Blend::ZERO; desc.destination = Blend::OTHER_COLOR; // what is there, times the lightmap
 					::sample( desc, *lightmap, Shading::REPLACE );
@@ -1469,6 +1494,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 						const pod::Vector2f& b = pixels[tri[1]];
 						const pod::Vector2f& c = pixels[tri[2]];
 						if ( std::max( { a.x, b.x, c.x } ) < 0.0f || std::min( { a.x, b.x, c.x } ) > MAP_SIDE || std::max( { a.y, b.y, c.y } ) < 0.0f || std::min( { a.y, b.y, c.y } ) > MAP_SIDE ) continue;
+						if ( !( std::fabs( ( b.x - a.x ) * ( c.y - a.y ) - ( b.y - a.y ) * ( c.x - a.x ) ) >= DEGENERATE ) ) continue;
 						if ( !headed ) { *out.grow( 1 ) = Parameter( ::flatHeader() ); headed = true; }
 						Parameter* to = out.grow( 3 );
 						for ( int k = 0; k < 3; ++k ) {

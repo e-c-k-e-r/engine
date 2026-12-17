@@ -885,6 +885,7 @@ void UF_API uf::tick() {
 			#if UF_USE_LUA
 				if ( ext::lua::enabled ) UF_MSG_INFO( "lua heap: {} KiB", ext::lua::state.memory_used() / 1024 );
 			#endif
+				if ( uf::renderer::backend ) UF_MSG_INFO( "renderer: {}", uf::renderer::describe() );
 				uf::profile::command( "reset" );
 			}
 		}

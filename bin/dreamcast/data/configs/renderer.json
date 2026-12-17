@@ -1,6 +1,11 @@
 {
 	"engine": {
 		"ext": {
+			"pvr": {
+				"vertexBuffer": 640, // (KB, two of it: what a frame sends past it is lost; describe() says how much the largest frame used)
+				"dma": false, // (the lists through the store queues: KallistiOS ends each list through them either way, and DMA to the TA is unmeasured on a console)
+				"tileCut": false // (the shadow map drawn through its own tiles: on once a console shows it the same and faster)
+			},
 			"opengl": {
 				"validation": { "enabled": true },
 				"framebuffer": { "size": 1, "msaa": 1 },

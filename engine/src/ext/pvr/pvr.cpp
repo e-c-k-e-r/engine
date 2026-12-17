@@ -8,11 +8,15 @@
 #if UF_ENV_DREAMCAST
 #include <dc/pvr.h>
 #include <dc/pvr/pvr_dma.h>
+#include <dc/asic.h>
+#include <arch/timer.h>
 #endif
 
 // the PVR backend: each frame, each view's draws as TA parameters; the PC draws them with its reference (its screenshot), the Dreamcast sends them to the PVR
 bool ext::pvr::settings::strips = true;
-bool ext::pvr::settings::dma = true;
+bool ext::pvr::settings::dma = false;
+uint32_t ext::pvr::settings::vertexBuffer = 640 * 1024;
+bool ext::pvr::settings::tileCut = false;
 ext::pvr::settings::Lighting ext::pvr::settings::lighting = ext::pvr::settings::Lighting::DIRECTIONAL;
 ext::pvr::settings::Shadows ext::pvr::settings::shadows = ext::pvr::settings::Shadows::VOLUMES;
 float ext::pvr::settings::shadowScale = 0.5f;
@@ -21,63 +25,158 @@ namespace {
 	using namespace ext::pvr;
 
 #if UF_ENV_DREAMCAST
-	// a frame drawn into a texture (16-bit rows at `address`), before the frame that reads it (the PVR draws the two in turn); then the TA polled until it is
-	// ready again, as KallistiOS's wait sleeps until its 100 Hz tick. (A render writes its last 32 bytes a render late: the frame's last row must not change,
-	// as a shadow map's white edge does not; rendering rows more than the texture keeps Flycast's own render targets from finding it)
-	void submitTexture( const Frame& frame, uint32_t address ) {
-		pvr_wait_ready();
-		pvr_scene_begin_rtt( (pvr_ptr_t) ( PVR_RAM_INT_BASE + address ), frame.width, frame.height, frame.width );
-		for ( List list : { List::OP, List::OP_MODIFIER, List::PT, List::TR } ) {
+	// the scenes sent and the renders done, counted by KallistiOS's render-done event (its handler hooked, and called): what is drawing is waited for by
+	// polling these, where KallistiOS's own wait sleeps until its 100 Hz tick. Each render's region array is noted as it ends (KallistiOS renders through
+	// two in turn, one a TA buffer)
+	volatile uint32_t scenes = 0, rendered = 0;
+	volatile uint32_t regionArrays[2] = {};
+	asic_evt_handler_entry_t renderDone = {};
+	void rendersDone( uint32_t code, void* data ) {
+		const uint32_t table = PVR_GET( PVR_ISP_TILEMAT_ADDR ) & ( PVR_RAM_SIZE - 1 );
+		if ( regionArrays[0] == 0 ) regionArrays[0] = table;
+		else if ( regionArrays[1] == 0 && table != regionArrays[0] ) regionArrays[1] = table;
+		rendered = rendered + 1;
+		if ( renderDone.hdl ) renderDone.hdl( code, renderDone.data );
+	}
+	void sent() { scenes = scenes + 1; }
+	// (a render that never ends is given up on after a while, and taken as done)
+	void waitRendered() {
+		const uint64_t until = timer_ms_gettime64() + 100;
+		while ( rendered != scenes ) {
+			if ( timer_ms_gettime64() > until ) { UF_MSG_WARNING( "pvr: a render did not end ({} sent, {} done)", scenes, rendered ); rendered = scenes; break; }
+			thd_pass();
+		}
+	}
+
+	// a render target drawn through its own tiles alone (settings::tileCut): KallistiOS walks the screen's whole array of tiles whatever the target, a floor
+	// of ~3 ms on the console. Each of the two region arrays is read once (video memory is slow to read), when both are known and are as KallistiOS lays
+	// them out (a starting entry, then a column of tiles after another, six words each, the last marked); for the target's render, the entries of its
+	// tiles are put first (each with its own lists), the last of them marked, in both (which one it renders through is KallistiOS's), and put back after
+	struct RegionArray { uint32_t address = 0; uf::stl::vector<uint32_t> words; };
+	struct { RegionArray arrays[2]; uint32_t columns = 0, rows = 0, cut = 0; bool read = false, refused = false; } tiles;
+	constexpr uint32_t LAST_REGION = 1u << 31;
+	volatile uint32_t* regionWords( uint32_t address ) { return (volatile uint32_t*) ( PVR_RAM_BASE + address ); }
+	bool readRegions( uint32_t width, uint32_t height ) {
+		if ( tiles.read ) return true;
+		if ( tiles.refused || regionArrays[0] == 0 || regionArrays[1] == 0 ) return false;
+		tiles.columns = ( width + 31 ) / 32; tiles.rows = ( height + 31 ) / 32;
+		const uint32_t count = 6 + 6 * tiles.columns * tiles.rows;
+		for ( int a = 0; a < 2; ++a ) {
+			auto& array = tiles.arrays[a];
+			array.address = regionArrays[a];
+			array.words.resize( count );
+			const volatile uint32_t* from = regionWords( array.address );
+			for ( uint32_t i = 0; i < count; ++i ) array.words[i] = from[i];
+			for ( uint32_t x = 0, k = 0; x < tiles.columns; ++x ) for ( uint32_t y = 0; y < tiles.rows; ++y, ++k ) {
+				const uint32_t control = array.words[6 + 6 * k];
+				const bool last = k + 1 == tiles.columns * tiles.rows;
+				if ( ( control & 0x3FFCu ) != ( ( y << 8 ) | ( x << 2 ) ) || ( ( control & LAST_REGION ) != 0 ) != last ) {
+					UF_MSG_WARNING( "pvr: the region array at {:x} is not as KallistiOS lays it out (its tile {} {}): render targets are drawn through every tile", array.address, x, y );
+					tiles.refused = true;
+					return false;
+				}
+			}
+		}
+		tiles.read = true;
+		return true;
+	}
+	void cutTiles( uint32_t width, uint32_t height ) {
+		const uint32_t columns = std::min( ( width + 31 ) / 32, tiles.columns ), rows = std::min( ( height + 31 ) / 32, tiles.rows );
+		tiles.cut = columns * rows;
+		for ( const auto& array : tiles.arrays ) {
+			volatile uint32_t* to = regionWords( array.address );
+			for ( uint32_t x = 0, j = 0; x < columns; ++x ) for ( uint32_t y = 0; y < rows; ++y, ++j ) {
+				const uint32_t* entry = &array.words[6 + 6 * ( x * tiles.rows + y )];
+				for ( int w = 0; w < 6; ++w ) to[6 + 6 * j + w] = entry[w];
+				to[6 + 6 * j] = ( entry[0] & ~LAST_REGION ) | ( j + 1 == tiles.cut ? LAST_REGION : 0 );
+			}
+		}
+	}
+	void uncutTiles() {
+		for ( const auto& array : tiles.arrays ) {
+			volatile uint32_t* to = regionWords( array.address );
+			for ( uint32_t i = 6; i < 6 + 6 * tiles.cut; ++i ) to[i] = array.words[i];
+		}
+		tiles.cut = 0;
+	}
+
+	// a frame's lists to the TA, by DMA (ch2) or through the store queues
+	void sendLists( const Frame& frame, std::initializer_list<List> order ) {
+		for ( List list : order ) {
 			const auto& parameters = frame.lists[(uint8_t) list];
 			pvr_list_begin( (pvr_list_t) list );
 			if ( !parameters.empty() ) {
-				if ( ext::pvr::settings::dma ) pvr_dma_load_ta( parameters.data(), parameters.size() * sizeof( Parameter ), true, NULL, NULL );
+				if ( ext::pvr::settings::dma ) { if ( pvr_dma_load_ta( parameters.data(), parameters.size() * sizeof( Parameter ), true, NULL, NULL ) < 0 ) UF_MSG_WARNING( "pvr: a list's DMA failed" ); }
 				else pvr_prim( parameters.data(), parameters.size() * sizeof( Parameter ) );
 			}
 			pvr_list_finish();
 		}
 		pvr_scene_finish();
+		sent();
+	}
+	// a frame drawn into a texture (16-bit rows at `address`), before the frame that reads it (the PVR draws the two in turn); then the TA polled until it is
+	// ready again. (A render writes its last 32 bytes a render late: the frame's last row must not change, as a shadow map's white edge does not.) Cut to
+	// its tiles, the arrays are cut once what was drawing is drawn, and put back once it is
+	void submitTexture( const Frame& frame, uint32_t address ) {
+		pvr_wait_ready();
+		const bool cutting = ext::pvr::settings::tileCut && ::readRegions( uf::renderer::settings::width, uf::renderer::settings::height );
+		if ( cutting ) { ::waitRendered(); ::cutTiles( frame.width, frame.height ); }
+		pvr_scene_begin_rtt( (pvr_ptr_t) ( PVR_RAM_INT_BASE + address ), frame.width, frame.height, frame.width );
+		::sendLists( frame, { List::OP, List::OP_MODIFIER, List::PT, List::TR } );
+		if ( cutting ) { ::waitRendered(); ::uncutTiles(); }
 		while ( pvr_check_ready() < 0 ) thd_pass();
 	}
-	// a frame to the PVR: its registers, then each list in turn by DMA (or through the store queues), drawn while the next is made
-	void submit( const Frame& frame ) {
-		pvr_wait_ready();
-		pvr_scene_begin();
-		PVR_SET( PVR_PT_ALPHA_REF, frame.punchThrough );
-		pvr_set_bg_color( ( ( frame.background >> 16 ) & 255 ) / 255.0f, ( ( frame.background >> 8 ) & 255 ) / 255.0f, ( frame.background & 255 ) / 255.0f );
-		// the fog's, when they change (a frame still drawing may read the new ones: under water, a frame's worth)
-		static FogTable written;
+	// what the chip reads as it draws, not a scene's own (the fog's table and colours, the punch-through's reference, the cheap shadow's scale): a frame still
+	// drawing reads them as they are, so they are written only when they change, and then once what is drawing is drawn. The background is the scene's own
+	// (KallistiOS lays it at the end of its vertices)
+	struct Globals { FogTable fog; uint32_t punchThrough = 0, shadow = 0; bool valid = false; } globals;
+	void writeGlobals( const Frame& frame ) {
+		auto& g = globals;
 		const auto& fog = frame.fog;
-		if ( fog.color != written.color || fog.vertexColor != written.vertexColor || fog.density != written.density || memcmp( fog.table, written.table, sizeof( fog.table ) ) != 0 ) {
+		const uint32_t shadow = ( frame.shadows ? 1u << 8 : 0u ) | frame.shadowScale; // (what a polygon with `modifier` is multiplied by inside a volume)
+		const bool fogged = !g.valid || fog.color != g.fog.color || fog.vertexColor != g.fog.vertexColor || fog.density != g.fog.density || memcmp( fog.table, g.fog.table, sizeof( fog.table ) ) != 0;
+		if ( !fogged && frame.punchThrough == g.punchThrough && shadow == g.shadow ) return;
+		::waitRendered();
+		PVR_SET( PVR_PT_ALPHA_REF, frame.punchThrough );
+		PVR_SET( PVR_CHEAP_SHADOW, shadow );
+		if ( fogged ) {
 			PVR_SET( PVR_FOG_TABLE_COLOR, fog.color );
 			PVR_SET( PVR_FOG_VERTEX_COLOR, fog.vertexColor );
 			PVR_SET( PVR_FOG_DENSITY, fog.density );
 			for ( uint32_t i = 0; i < 128; ++i ) PVR_SET( PVR_FOG_TABLE_BASE + i * 4, fog.table[i] );
-			written = fog;
 		}
-		// cheap shadow: what a polygon with `modifier` is multiplied by inside a volume
-		static uint32_t shadow = ~0u;
-		const uint32_t scale = ( frame.shadows ? 1u << 8 : 0u ) | frame.shadowScale;
-		if ( scale != shadow ) { PVR_SET( PVR_CHEAP_SHADOW, scale ); shadow = scale; }
-		for ( List list : { List::OP, List::OP_MODIFIER, List::PT, List::TR } ) {
-			const auto& parameters = frame.lists[(uint8_t) list];
-			pvr_list_begin( (pvr_list_t) list );
-			if ( !parameters.empty() ) {
-				if ( ext::pvr::settings::dma ) pvr_dma_load_ta( parameters.data(), parameters.size() * sizeof( Parameter ), true, NULL, NULL );
-				else pvr_prim( parameters.data(), parameters.size() * sizeof( Parameter ) );
-			}
-			pvr_list_finish();
-		}
-		pvr_scene_finish();
+		g.fog = fog; g.punchThrough = frame.punchThrough; g.shadow = shadow; g.valid = true;
+	}
+	// the TA's and the ISP's faults (KallistiOS logs them in a debug build only): out of memory, a strip buffer's halt, the vertex buffer full (what was past
+	// it lost), the object pointer buffer past its end, bad input, input faster than the TA takes it
+	volatile uint32_t faults[6] = {};
+	void faulted( uint32_t code, void* ) { auto& count = faults[code - ASIC_EVT_PVR_ISP_OUTOFMEM]; count = count + 1; } // (in its interrupt: no other writes it)
+	// a frame to the PVR: what the chip reads, then each list in turn, drawn while the next is made; the translucent list first (the Gui's layer at its start:
+	// a vertex buffer that fills loses what is sent last, and the PVR draws the lists in its own order)
+	void submit( const Frame& frame ) {
+		pvr_wait_ready();
+		writeGlobals( frame );
+		pvr_scene_begin();
+		pvr_set_bg_color( ( ( frame.background >> 16 ) & 255 ) / 255.0f, ( ( frame.background >> 8 ) & 255 ) / 255.0f, ( frame.background & 255 ) / 255.0f );
+		::sendLists( frame, { List::TR, List::OP, List::OP_MODIFIER, List::PT } );
 	}
 #endif
 
 	void initialize() {
 	#if UF_ENV_DREAMCAST
-		// GLdc's sizes (opaque, translucent and punch-through bins of 32, a 640 KB vertex buffer, two overflow bins; the translucent list sorted), and bins of 16 for the opaque modifier volumes
-		pvr_init_params_t params = { { PVR_BINSIZE_32, PVR_BINSIZE_16, PVR_BINSIZE_32, PVR_BINSIZE_0, PVR_BINSIZE_32 }, 2560 * 256, 0, 0, 0, 2, 0 };
-		pvr_init( &params );
+		// GLdc's sizes (opaque, translucent and punch-through bins of 32, two overflow bins; the translucent list sorted), bins of 16 for the opaque modifier
+		// volumes, and the vertex buffer settings::vertexBuffer
+		pvr_init_params_t params = { { PVR_BINSIZE_32, PVR_BINSIZE_16, PVR_BINSIZE_32, PVR_BINSIZE_0, PVR_BINSIZE_32 }, (int) ext::pvr::settings::vertexBuffer, 0, 0, 0, 2, 0 };
+		if ( pvr_init( &params ) < 0 ) UF_MSG_ERROR( "pvr: pvr_init failed (initialized already?)" );
 		pvr_set_zclip( 0.0f ); // (the background's 1/w, KallistiOS's 0.0001: what is past 10 km, and the sky, would be behind it; the reference's is 0)
+		globals = {};
+		scenes = rendered = 0; regionArrays[0] = regionArrays[1] = 0; tiles.read = tiles.refused = false; tiles.cut = 0;
+		renderDone = asic_evt_set_handler( ASIC_EVT_PVR_RENDERDONE_TSP, rendersDone, NULL );
+		for ( uint16_t code = ASIC_EVT_PVR_ISP_OUTOFMEM; code <= ASIC_EVT_PVR_TA_INPUT_OVERFLOW; ++code ) {
+			faults[code - ASIC_EVT_PVR_ISP_OUTOFMEM] = 0;
+			asic_evt_set_handler( code, faulted, NULL );
+			asic_evt_enable( code, ASIC_IRQ_DEFAULT );
+		}
 	#endif
 		vram::initialize();
 	}
@@ -95,9 +194,9 @@ namespace {
 		{
 			UF_PROFILE_ZONE( "pvr encode" );
 			begin( s, s.frame );
+			encodeOverlay( s, s.frame ); // (first in its list: see submit)
 			if ( drawn ) encode( s, *drawn, s.frame );
 			encodeWorld( s, drawn, s.frame );
-			encodeOverlay( s, s.frame );
 		}
 	#if UF_ENV_DREAMCAST
 		{
@@ -125,11 +224,21 @@ namespace {
 		}
 	#endif
 	}
+	// (what the PVR may still be drawing is let go once it is drawn, and the PVR is shut down: a renderer made again initializes it again)
 	void destroy() {
 		auto& s = state();
 		std::lock_guard<std::mutex> lock( s.mutex );
+	#if UF_ENV_DREAMCAST
+		::waitRendered();
+		if ( tiles.cut ) ::uncutTiles();
+		for ( uint16_t code = ASIC_EVT_PVR_ISP_OUTOFMEM; code <= ASIC_EVT_PVR_TA_INPUT_OVERFLOW; ++code ) { asic_evt_disable( code, ASIC_IRQ_DEFAULT ); asic_evt_remove_handler( code ); }
+		asic_evt_set_handler( ASIC_EVT_PVR_RENDERDONE_TSP, renderDone.hdl, renderDone.data );
+	#endif
 		releaseAll();
 		vram::destroy();
+	#if UF_ENV_DREAMCAST
+		pvr_shutdown();
+	#endif
 	}
 	uf::Image screenshot( uf::renderer::Capture ) {
 		auto& s = state();
@@ -147,9 +256,18 @@ namespace {
 	uf::stl::string describe() {
 		auto& s = state();
 		std::lock_guard<std::mutex> lock( s.mutex );
-		return FMT_FORMAT( "drawables={} textures={} video memory free={} KB, last frame: draws={} headers={} vertices={} (opaque {}, punch-through {}, translucent {} parameters)",
+		uf::stl::string out = FMT_FORMAT( "drawables={} textures={} video memory free={} KB, last frame: draws={} headers={} vertices={} (opaque {}, punch-through {}, translucent {} parameters)",
 			s.drawables.size(), s.textures.size(), vram::available() / 1024, s.counts.items, s.counts.headers, s.counts.vertices,
 			s.frame.lists[(uint8_t) List::OP].size(), s.frame.lists[(uint8_t) List::PT].size(), s.frame.lists[(uint8_t) List::TR].size() );
+	#if UF_ENV_DREAMCAST
+		// (the PVR's own times, not a timer about a pass; the vertex buffer's use is set when a registration ends, so the last is a frame behind)
+		pvr_stats_t stats;
+		if ( pvr_get_stats( &stats ) == 0 ) out += FMT_FORMAT( "; pvr: frame {:.2f} ms, registration {:.2f} ms, render {:.2f} ms, {:.1f} fps, vertex buffer {} KB (most {} of {} KB)",
+			stats.frame_last_time / 1.0e6, stats.reg_last_time / 1.0e6, stats.rnd_last_time / 1.0e6, stats.frame_rate,
+			stats.vtx_buffer_used / 1024, stats.vtx_buffer_used_max / 1024, ext::pvr::settings::vertexBuffer / 1024 );
+		out += FMT_FORMAT( "; faults: ISP memory {}, strip halt {}, vertex buffer full {}, object pointers {}, input {}, input overflow {}", faults[0], faults[1], faults[2], faults[3], faults[4], faults[5] );
+	#endif
+		return out;
 	}
 
 	const uf::renderer::Backend backend = {
@@ -157,6 +275,8 @@ namespace {
 		.configure = []( ext::json::Value& json ) {
 			ext::pvr::settings::strips = json["strips"].as<bool>( ext::pvr::settings::strips );
 			ext::pvr::settings::dma = json["dma"].as<bool>( ext::pvr::settings::dma );
+			ext::pvr::settings::vertexBuffer = std::max<uint32_t>( 64, json["vertexBuffer"].as<uint32_t>( ext::pvr::settings::vertexBuffer / 1024 ) ) * 1024; // (KB)
+			ext::pvr::settings::tileCut = json["tileCut"].as<bool>( ext::pvr::settings::tileCut );
 			using L = ext::pvr::settings::Lighting;
 			const uf::stl::string lighting = json["lighting"].as<uf::stl::string>( "" );
 			if ( lighting == "flat" ) ext::pvr::settings::lighting = L::FLAT;

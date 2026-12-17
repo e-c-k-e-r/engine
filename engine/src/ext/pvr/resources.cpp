@@ -154,6 +154,7 @@ void ext::pvr::releaseAll() {
 	s.shadowMap.memory = vram::NONE; s.shadowMap.drawn = false; s.shadowMap.frame.clear();
 	s.overlay = {}; s.worldText = {}; s.debug = {};
 	ext::pvr::tickRetired( true );
+	ext::pvr::forgetMaps();
 	s.textures.clear(); s.scenes.clear(); s.meshes.clear(); s.drawables.clear(); s.views.clear();
 	s.frame.clear();
 	s.image = {};
