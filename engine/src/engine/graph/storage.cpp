@@ -14,11 +14,33 @@
 #include <uf/ext/texconv/texconv.h>
 #include <uf/utils/io/file.h>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 
 using namespace graphdetail;
 
 // a graph's storage is the current scene's (or the graph's own: `storage.own`, an icon's): the object/graph/global storage modes are retired (the renderer owns what is on the GPU)
+pod::AABB uf::graph::bounds( pod::Graph& graph, const pod::Matrix4f& into ) {
+	constexpr float big = std::numeric_limits<float>::max();
+	pod::AABB out{ .min = { big, big, big }, .max = { -big, -big, -big } };
+	auto& storage = uf::graph::getStorage( graph );
+	std::lock_guard<std::mutex> lock( *storage.mutex );
+	for ( auto& node : graph.nodes ) {
+		if ( node.mesh < 0 || node.mesh >= (int32_t) graph.primitives.size() || !node.entity ) continue;
+		auto found = storage.primitives.map.find( graph.primitives[node.mesh] );
+		if ( found == storage.primitives.map.end() ) continue;
+		const auto place = uf::matrix::multiply( into, uf::transform::model( node.entity->getComponent<pod::Transform<>>(), true ) );
+		for ( const auto& primitive : found->second ) {
+			const auto& b = primitive.instance.bounds;
+			if ( b.min.x > b.max.x ) continue;
+			for ( int i = 0; i < 8; ++i ) {
+				const auto p = uf::matrix::multiply( place, pod::Vector3f{ i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z } );
+				out.min = uf::vector::min( out.min, p ); out.max = uf::vector::max( out.max, p );
+			}
+		}
+	}
+	return out;
+}
 pod::Graph::Storage& uf::graph::getStorage( pod::Graph& graph ) {
 	if ( graph.storage ) return *graph.storage; // just fetch it if it already exists
 	return uf::scene::getCurrentScene().getComponent<pod::Graph::Storage>();

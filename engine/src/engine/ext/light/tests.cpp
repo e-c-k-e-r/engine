@@ -73,6 +73,19 @@ TEST(Shadows_ASunsCascadesAreAsTheirMapsAreMade, {
 	EXPECT_TRUE( ext::LightBehavior::cascadeKey( { 6.0f, 21.0f }, orientation, eye, resolution ) != key );
 })
 
+// while a bake goes on, a sun's maps are of the world's box: where the eye is says nothing of them, the box and the sun's turn do
+TEST(Shadows_ASunsMapsOfTheWorldDoNotFollowTheEye, {
+	const uf::stl::vector<float> cascades = { 6.0f, 20.0f };
+	const pod::Quaternion<> orientation = uf::quaternion::axisAngle( pod::Vector3f{ 1, 0, 0 }, 0.8f );
+	const pod::AABB world = { { -20, -1, -12 }, { 20, 15, 12 } };
+	const uint64_t key = ext::LightBehavior::cascadeKey( cascades, orientation, pod::Vector3f{ 0, 2, 0 }, 2048, &world );
+	EXPECT_EQ( ext::LightBehavior::cascadeKey( cascades, orientation, pod::Vector3f{ 15, 2, -8 }, 2048, &world ), key );
+	EXPECT_TRUE( ext::LightBehavior::cascadeKey( cascades, orientation, pod::Vector3f{ 0, 2, 0 }, 2048 ) != key );
+	const pod::AABB grown = { { -20, -1, -12 }, { 21, 15, 12 } };
+	EXPECT_TRUE( ext::LightBehavior::cascadeKey( cascades, orientation, pod::Vector3f{ 0, 2, 0 }, 2048, &grown ) != key );
+	EXPECT_TRUE( ext::LightBehavior::cascadeKey( cascades, uf::quaternion::axisAngle( pod::Vector3f{ 1, 0, 0 }, 0.9f ), pod::Vector3f{ 0, 2, 0 }, 2048, &world ) != key );
+})
+
 TEST(Shadows_WhatChangedIsFoundWhereItWas, {
 	pod::Graph::Storage storage;
 	EXPECT_FALSE( uf::graph::changedWithin( storage, pod::Vector4f{ 0, 0, 0, 100 } ) ); // nothing changed

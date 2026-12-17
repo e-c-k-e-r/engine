@@ -15,31 +15,6 @@
 #include <limits>
 #include <mutex>
 
-namespace {
-	// its model's bounds in its own space: every mesh node's, through the node's place
-	pod::AABB boundsOf( uf::Object& self, pod::Graph& graph ) {
-		constexpr float big = std::numeric_limits<float>::max();
-		pod::AABB out{ .min = { big, big, big }, .max = { -big, -big, -big } };
-		auto& storage = uf::graph::getStorage( graph );
-		const auto toSelf = uf::matrix::inverse( uf::transform::model( self.getComponent<pod::Transform<>>(), true ) );
-		std::lock_guard<std::mutex> lock( *storage.mutex );
-		for ( auto& node : graph.nodes ) {
-			if ( node.mesh < 0 || node.mesh >= (int32_t) graph.primitives.size() || !node.entity ) continue;
-			auto found = storage.primitives.map.find( graph.primitives[node.mesh] );
-			if ( found == storage.primitives.map.end() ) continue;
-			const auto into = uf::matrix::multiply( toSelf, uf::transform::model( node.entity->getComponent<pod::Transform<>>(), true ) );
-			for ( const auto& primitive : found->second ) {
-				const auto& b = primitive.instance.bounds;
-				if ( b.min.x > b.max.x ) continue;
-				for ( int i = 0; i < 8; ++i ) {
-					const auto p = uf::matrix::multiply( into, pod::Vector3f{ i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z } );
-					out.min = uf::vector::min( out.min, p ); out.max = uf::vector::max( out.max, p );
-				}
-			}
-		}
-		return out;
-	}
-}
 
 UF_BEHAVIOR_REGISTER_CPP(uf::GraphBehavior)
 UF_BEHAVIOR_TRAITS_CPP(uf::GraphBehavior, ticks = true, renders = false, thread = "")
@@ -111,7 +86,7 @@ void uf::GraphBehavior::initialize( uf::Object& self ) {
 
 		// a box of no size given: its model's, now that it is in (and the model's own mass, asked for and said)
 		if ( uf::ObjectBehavior::fitsItsModel( self ) ) {
-			const auto bounds = ::boundsOf( self, graph );
+			const auto bounds = uf::graph::bounds( graph, uf::matrix::inverse( uf::transform::model( this->getComponent<pod::Transform<>>(), true ) ) ); // (in its own space)
 			auto& physics = metadata["physics"];
 			if ( bounds.min.x <= bounds.max.x ) {
 				physics["center"] = uf::vector::encode( ( bounds.min + bounds.max ) * 0.5f );

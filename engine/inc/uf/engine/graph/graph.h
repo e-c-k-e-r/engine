@@ -295,6 +295,7 @@ namespace uf {
 		
 		const pod::Graph::Storage& UF_API getStorage( const pod::Graph& );
 		const pod::Graph::Storage& UF_API getStorage( const uf::Object& );
+		pod::AABB UF_API bounds( pod::Graph& graph, const pod::Matrix4f& into = uf::matrix::identity() ); // its meshes': every mesh node's through the node's place, then `into` (none: the world's); min over max when it has none
 
 	//	void UF_API process( uf::Object& entity );
 		// a node's drawable (pod::Drawable): the renderer's, made of its mesh (registered once per key) and its draws (their device addresses are written into them)

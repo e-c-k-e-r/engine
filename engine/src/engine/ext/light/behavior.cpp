@@ -1,4 +1,7 @@
 #include "behavior.h"
+#include "../scene/behavior.h"
+#include <cmath>
+#include <limits>
 
 #include <uf/utils/renderer/renderer.h>
 
@@ -25,14 +28,33 @@ namespace {
 		}
 		return m;
 	}
-	// sun cascades: a box about the eye as wide as the reach, snapped to shadow map texels so shadows don't crawl
-	void updateCascades( const uf::stl::vector<float>& cascades, uf::Camera& camera, const pod::Transform<>& lightTransform, size_t resolution ) {
+	// sun cascades: a box about the eye as wide as the reach, snapped to shadow map texels so shadows don't crawl; or, given `world`, each the box that holds it
+	void updateCascades( const uf::stl::vector<float>& cascades, uf::Camera& camera, const pod::Transform<>& lightTransform, size_t resolution, const pod::AABB* world ) {
 		auto& scene = uf::scene::getCurrentScene();
 		const pod::Vector3f eye = uf::transform::flatten( scene.getCamera( scene.getController() ).getTransform() ).position;
 		const pod::Quaternion<> orientation = uf::transform::flatten( lightTransform ).orientation;
 		const pod::Vector3f forward = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 0, 0, 1 } ) );
 		const pod::Vector3f right = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 1, 0, 0 } ) );
 		const pod::Vector3f up = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 0, 1, 0 } ) );
+		if ( world ) {
+			// (its corners across, up and along the light: a square as wide as the wider, from in front of the nearest to past the furthest)
+			pod::Vector3f lo = { INFINITY, INFINITY, INFINITY }, hi = { -INFINITY, -INFINITY, -INFINITY };
+			for ( int i = 0; i < 8; ++i ) {
+				const pod::Vector3f corner = { i & 1 ? world->max.x : world->min.x, i & 2 ? world->max.y : world->min.y, i & 4 ? world->max.z : world->min.z };
+				const pod::Vector3f at = { uf::vector::dot( corner, right ), uf::vector::dot( corner, up ), uf::vector::dot( corner, forward ) };
+				lo = uf::vector::min( lo, at ); hi = uf::vector::max( hi, at );
+			}
+			const float half = std::max( hi.x - lo.x, hi.y - lo.y ) * 0.5f * 1.02f + 0.01f;
+			const float margin = 1.0f;
+			pod::Transform<> view = {};
+			view.position = right * ( ( lo.x + hi.x ) * 0.5f ) + up * ( ( lo.y + hi.y ) * 0.5f ) + forward * ( lo.z - margin );
+			view.orientation = orientation;
+			for ( size_t i = 0; i < cascades.size() && i < uf::camera::maxViews; ++i ) {
+				camera.setView( uf::matrix::inverse( uf::transform::model( view, false ) ), i );
+				camera.setProjection( orthographicBox( half, hi.z - lo.z + 2.0f * margin ), i );
+			}
+			return;
+		}
 
 		for ( size_t i = 0; i < cascades.size() && i < uf::camera::maxViews; ++i ) {
 			const float half = cascades[i] * 1.02f;
@@ -79,13 +101,31 @@ uf::stl::vector<size_t> ext::LightBehavior::chooseRedraws( const uf::stl::vector
 	}
 	return out;
 }
+// a sun that stays, while a bake goes on: the world's box its map is of (the scene's shadow.world); else none (min over max)
+pod::AABB ext::LightBehavior::bakesTheWorld( uf::Entity& self ) {
+	constexpr float big = std::numeric_limits<float>::max();
+	pod::AABB none{ .min = { big, big, big }, .max = { -big, -big, -big } };
+	auto& metadata = self.getComponent<ext::LightBehavior::Metadata>();
+	if ( metadata.type != 4 ) return none;
+	auto& scene = uf::scene::getCurrentScene();
+	if ( !scene.hasComponent<ext::ExtSceneBehavior::Metadata>() ) return none;
+	const auto& world = scene.getComponent<ext::ExtSceneBehavior::Metadata>().shadow.world;
+	if ( !world.covers || world.min.x >= world.max.x ) return none; // (not known yet: no box)
+	return { world.min, world.max };
+}
 // same arithmetic as updateCascades: each cascade's place in whole texels, and along the light in eighths of its width
-uint64_t ext::LightBehavior::cascadeKey( const uf::stl::vector<float>& cascades, const pod::Quaternion<>& orientation, const pod::Vector3f& eye, size_t resolution ) {
+uint64_t ext::LightBehavior::cascadeKey( const uf::stl::vector<float>& cascades, const pod::Quaternion<>& orientation, const pod::Vector3f& eye, size_t resolution, const pod::AABB* world ) {
 	const pod::Vector3f forward = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 0, 0, 1 } ) );
 	const pod::Vector3f right = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 1, 0, 0 } ) );
 	const pod::Vector3f up = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 0, 1, 0 } ) );
 	uint64_t key = 0xCBF29CE484222325ull;
 	const auto mix = [&]( int64_t value ) { key = ( key ^ uint64_t( value ) ) * 0x100000001B3ull; };
+	if ( world ) {
+		// (the box, to a centimetre, and which way the light faces it)
+		for ( const float value : { world->min.x, world->min.y, world->min.z, world->max.x, world->max.y, world->max.z } ) mix( int64_t( std::floor( value * 100.0f ) ) );
+		for ( const float value : { forward.x, forward.y, forward.z, up.x, up.y, up.z } ) mix( int64_t( std::floor( value * 65536.0f ) ) );
+		return key;
+	}
 	for ( size_t i = 0; i < cascades.size() && i < uf::camera::maxViews; ++i ) {
 		const float half = cascades[i] * 1.02f;
 		const float texel = 2.0f * half / std::max<size_t>( resolution, 1 );
@@ -108,7 +148,8 @@ void ext::LightBehavior::updateViews( uf::Entity& self ) {
 	// a sun
 	if ( metadata.shadows && std::abs(metadata.type) == 4 ) {
 		pod.views = metadata.cascades.size();
-		::updateCascades( metadata.cascades, camera, this->getComponent<pod::Transform<>>(), metadata.map.size.x );
+		const pod::AABB world = ext::LightBehavior::bakesTheWorld( self );
+		::updateCascades( metadata.cascades, camera, this->getComponent<pod::Transform<>>(), metadata.map.size.x, world.min.x <= world.max.x ? &world : NULL );
 	// omni light
 	} else if ( metadata.shadows && std::abs(metadata.type) == 1 ) {
 		auto transform = camera.getTransform();

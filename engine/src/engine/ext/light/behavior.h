@@ -5,6 +5,7 @@
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/math/vector.h>
+#include <uf/utils/math/shapes.h>
 
 #include <atomic>
 
@@ -60,10 +61,12 @@ namespace ext {
 		};
 		// makes the views of the light's shadow map
 		void updateViews( uf::Entity& light );
+		// a sun that stays, while a bake goes on: the world's box its map is of (the scene's shadow.world); else none (min over max)
+		pod::AABB bakesTheWorld( uf::Entity& light );
 		// whether the map of a light that is not drawn as it comes in range (its renderer mode: round robin, occlusion, once) is drawn this frame, its views made when it is
 		bool scheduled( uf::Entity& light );
 		uf::stl::vector<size_t> chooseRedraws( const uf::stl::vector<ShadowCandidate>& candidates, size_t budget, uint64_t now, uint64_t starve );
-		// where a sun's cascades are for an eye, snapped to map texels: same key within a texel
-		uint64_t cascadeKey( const uf::stl::vector<float>& cascades, const pod::Quaternion<>& orientation, const pod::Vector3f& eye, size_t resolution );
+		// where a sun's cascades are for an eye, snapped to map texels: same key within a texel; with `world`, every one is of that box (a bake's, see the scene's shadow.world)
+		uint64_t cascadeKey( const uf::stl::vector<float>& cascades, const pod::Quaternion<>& orientation, const pod::Vector3f& eye, size_t resolution, const pod::AABB* world = NULL );
 	}
 }

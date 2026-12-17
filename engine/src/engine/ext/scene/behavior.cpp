@@ -490,8 +490,14 @@ namespace {
 			pod::Vector4f reach = { info.position.x, info.position.y, info.position.z, info.range };
 			if ( sun ) {
 				const auto& cascades = lightMetadata.cascades;
-				key = ( key ^ ext::LightBehavior::cascadeKey( cascades, uf::transform::flatten( info.entity->getComponent<pod::Transform<>>() ).orientation, eye, lightMetadata.map.size.x ) ) * 0x100000001B3ull;
+				const pod::AABB world = ext::LightBehavior::bakesTheWorld( *info.entity );
+				const bool whole = world.min.x <= world.max.x;
+				key = ( key ^ ext::LightBehavior::cascadeKey( cascades, uf::transform::flatten( info.entity->getComponent<pod::Transform<>>() ).orientation, eye, lightMetadata.map.size.x, whole ? &world : NULL ) ) * 0x100000001B3ull;
 				reach = { eye.x, eye.y, eye.z, cascades.empty() ? 1.0e9f : cascades.back() * 1.02f + std::max( cascades.back() * 2.0f, 80.0f ) };
+				if ( whole ) {
+					const pod::Vector3f centre = ( world.min + world.max ) * 0.5f;
+					reach = { centre.x, centre.y, centre.z, uf::vector::norm( world.max - world.min ) * 0.5f };
+				}
 			}
 			auto& drawn = lightMetadata.drawn;
 			const bool never = drawn.frame == 0; // (asked for: the backend draws what it is asked for, if not that frame then the next)

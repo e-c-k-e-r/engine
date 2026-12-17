@@ -53,6 +53,8 @@ namespace ext {
 				uint32_t refresh = 600;
 				bool cache = true;
 				uint32_t typeMap = 1;
+				// while a bake goes on: a sun that stays has its map of the world's bounds (what it bakes is lit over all of it, where its cascades are about the eye)
+				struct { bool covers = false; pod::Vector3f min = {}, max = {}; } world;
 			} shadow;
 			struct {
 				uint32_t mode;

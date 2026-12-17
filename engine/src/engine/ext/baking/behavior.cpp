@@ -10,6 +10,7 @@
 #include "../scene/behavior.h"
 #include "../light/behavior.h"
 #include <uf/utils/time/time.h>
+#include <limits>
 
 #define UF_BAKER_SAVE_MULTITHREAD 0 // really slow
 
@@ -34,6 +35,7 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 	sceneMetadata.light.max = metadata.max.shadows;
 	sceneMetadata.shadow.max = metadata.max.shadows;
 	sceneMetadata.shadow.update = metadata.max.shadows;
+	sceneMetadata.shadow.world.covers = true; // (its box: the scene's models', as they come in, see the start)
 	UF_MSG_DEBUG_IN(Scene, "Temporarily altering shadow limits...");
 
 	this->addHook( "entity:PostInitialization.%UID%", [&](){
@@ -91,6 +93,18 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 			if ( light.shadows && light.map.enabled && light.drawn.frame == 0 ) drawn = false; // (asked for at least once: drawn that frame or the next, before the bake's pass, which is made a frame before it draws)
 		}
 		if ( lights != metadata.start.lights ) { metadata.start.lights = lights; metadata.start.changed = uf::time::current; }
+		// (the world's box, for a sun's map while it goes on: the scene's models' bounds as they are now; one that grew is settled again)
+		{
+			auto& world = uf::scene::getCurrentScene().getComponent<ext::ExtSceneBehavior::Metadata>().shadow.world;
+			constexpr float big = std::numeric_limits<float>::max();
+			pod::AABB box{ .min = { big, big, big }, .max = { -big, -big, -big } };
+			uf::scene::getCurrentScene().process( [&]( uf::Entity* entity ) {
+				if ( !entity->hasComponent<pod::Graph>() ) return;
+				const auto bounds = uf::graph::bounds( entity->getComponent<pod::Graph>() );
+				if ( bounds.min.x <= bounds.max.x ) { box.min = uf::vector::min( box.min, bounds.min ); box.max = uf::vector::max( box.max, bounds.max ); }
+			});
+			if ( box.min.x <= box.max.x && ( world.min.x > world.max.x || uf::vector::norm( box.min - world.min ) + uf::vector::norm( box.max - world.max ) > 0.01f ) ) { world.min = box.min; world.max = box.max; metadata.start.changed = uf::time::current; }
+		}
 		const bool settled = uf::time::current - metadata.start.changed >= metadata.start.settle;
 		const bool late = uf::time::current - metadata.start.at >= metadata.start.wait;
 		const bool ready = lights > 0 && settled && drawn; // (none yet: a scene's lights may come after it, as assets)
@@ -162,6 +176,7 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 	sceneMetadata.light.max = metadata.previous.lights;
 	sceneMetadata.shadow.max = metadata.previous.shadows;
 	sceneMetadata.shadow.update = metadata.previous.update;
+	sceneMetadata.shadow.world.covers = false;
 
 	UF_MSG_DEBUG_IN(Scene, "Reverted shadow limits");
 
@@ -180,6 +195,7 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 void ext::BakingBehavior::render( uf::Object& self ){}
 void ext::BakingBehavior::destroy( uf::Object& self ){
 	auto& metadata = this->getComponent<ext::BakingBehavior::Metadata>();
+	if ( !metadata.initialized.map && uf::scene::getCurrentScene().hasComponent<ext::ExtSceneBehavior::Metadata>() ) uf::scene::getCurrentScene().getComponent<ext::ExtSceneBehavior::Metadata>().shadow.world.covers = false; // (given up before it was done)
 	uf::renderer::destroyBake( metadata.bake );
 	metadata.bake = 0;
 }
