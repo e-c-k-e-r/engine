@@ -2048,6 +2048,7 @@ namespace impl {
 			// parse model
 			auto model = metadata["model"].as<uf::stl::string>();
 			if ( classname == "hostage_entity" ) model.clear();
+			if ( classname.starts_with( "prop_dynamic" ) && !metadata["DefaultAnim"].as<uf::stl::string>( "" ).empty() ) model.clear(); // (one that plays a sequence is its model's own graph, see graph::process)
 			if ( model.length() > 4 && model.ends_with(".mdl") && origin != "" ) impl::attachAmbient( context, node.metadata, impl::str2vec<pod::Vector3f>( origin ) );
 			if ( classname == "worldspawn" ) {
 				node.mesh = context.modelToMesh[0]; // implicitly bind to model 0

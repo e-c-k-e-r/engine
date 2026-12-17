@@ -747,6 +747,18 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			node.metadata["door"] = metadataValve["door"];
 			loadJson["imports"].emplace_back("ent://door.json");
 		}
+		// a dynamic prop that plays a sequence (Source's DefaultAnim): its model as a graph of its own, skinned, the sequence playing (of its body and skin)
+		else if ( node.name.starts_with("prop_dynamic") && !metadataValve["DefaultAnim"].as<uf::stl::string>("").empty() && metadataValve["model"].as<uf::stl::string>("").ends_with(".mdl") ) {
+			const auto sequence = metadataValve["DefaultAnim"].as<uf::stl::string>("");
+			loadJson["imports"].emplace_back("ent://animated.json");
+			loadJson["assets"].emplace_back( FMT_FORMAT( "valve://{}", metadataValve["model"].as<uf::stl::string>("") ) );
+			auto& graphJson = loadJson["metadata"]["graph"];
+			graphJson["key"] = nameID;
+			graphJson["animations"]["animation"] = sequence;
+			graphJson["valve"]["animations"][0] = sequence;
+			graphJson["valve"]["body"] = metadataValve["body"].as<int32_t>( metadataValve["SetBodyGroup"].as<int32_t>( 0 ) );
+			graphJson["valve"]["skin"] = metadataValve["skin"].as<int32_t>( 0 );
+		}
 		// bind prop
 		else if ( ( node.name.starts_with("prop_") || node.name == "func_physbox" ) && ( 0 <= node.mesh && node.mesh < graph.meshes.size() ) ) {
 			auto& meshName = graph.meshes[node.mesh];
