@@ -215,4 +215,4 @@ void client::render() {
 void client::terminate() {
 	client::headless::terminate();
 	client::window->terminate();
-}
+}

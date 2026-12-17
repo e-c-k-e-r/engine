@@ -19,4 +19,4 @@ namespace client {
 	void tick();
 	void render();
 	void terminate();
-}
+}
