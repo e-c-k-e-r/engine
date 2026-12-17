@@ -6,6 +6,9 @@
 namespace ext {
 	namespace opengl {
 		struct UF_API DeferredRenderMode : public RenderMode {
+			// its view's fog by distance (setSettings: from, to, the most of it; its colour), what its world is seen through and its sky is not
+			struct { pod::Vector3f distance = {}; pod::Vector3f color = {}; } fog;
+
 			// RAII
 			virtual const uf::stl::string getType() const;
 

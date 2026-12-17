@@ -85,6 +85,11 @@ namespace {
 		pod::Vector4f color = {1,1,1,1};
 		float lineWidth = 1.0f;
 
+		// fog (CommandBuffer::fog): its colour, and whether the one set is black (an additive draw's; -1: neither yet)
+		bool fogEnabled = false;
+		pod::Vector4f fogColor = {0,0,0,1};
+		int fogBlack = -1;
+
 		// culling
 		bool cullEnabled = false;
 		GLenum cullFace = GL_BACK;
@@ -126,6 +131,7 @@ namespace {
 
 			color = {-1,-1,-1,-1};
 			lineWidth = 1.0f;
+			fogBlack = -1;
 
 			cullEnabled = false;
 			cullFace = GL_BACK;
@@ -324,6 +330,22 @@ void ext::opengl::CommandBuffer::record( const CommandBuffer& commandBuffer ) {
 	infos.insert( infos.end(), commandBuffer.infos.begin(), commandBuffer.infos.end() );
 }
 void ext::opengl::CommandBuffer::forgetState() { ::shadowState = {}; }
+void ext::opengl::CommandBuffer::fog( const pod::Vector3f& distance, const pod::Vector3f& color ) {
+	const bool on = distance.z > 0.0f && distance.y > distance.x;
+	if ( on ) {
+		// GL's reaches all of its colour at its end: the most of it is met at the end by a ramp that goes on past it (as far as the most is short of all)
+		GL_ERROR_CHECK(glFogi(GL_FOG_MODE, GL_LINEAR));
+		GL_ERROR_CHECK(glFogf(GL_FOG_START, distance.x));
+		GL_ERROR_CHECK(glFogf(GL_FOG_END, distance.x + ( distance.y - distance.x ) / std::min( 1.0f, distance.z )));
+		::shadowState.fogColor = { color.x, color.y, color.z, 1.0f };
+		::shadowState.fogBlack = -1;
+	}
+	if ( on != ::shadowState.fogEnabled ) {
+		if ( on ) { GL_ERROR_CHECK(glEnable(GL_FOG)); }
+		else { GL_ERROR_CHECK(glDisable(GL_FOG)); }
+		::shadowState.fogEnabled = on;
+	}
+}
 void ext::opengl::CommandBuffer::submit() {
 	if ( infos.empty() ) return;
 	mutex->lock();
@@ -463,6 +485,12 @@ void ext::opengl::CommandBuffer::drawIndexed( const ext::opengl::CommandBuffer::
 	} else if ( ::shadowState.blendEnabled ) {
 		GL_ERROR_CHECK(glDisable(GL_BLEND));
 		::shadowState.blendEnabled = false;
+	}
+
+	if ( ::shadowState.fogEnabled && (int) additive != ::shadowState.fogBlack ) {
+		const pod::Vector4f black = { 0, 0, 0, 1 };
+		GL_ERROR_CHECK(glFogfv(GL_FOG_COLOR, additive ? &black[0] : &::shadowState.fogColor[0]));
+		::shadowState.fogBlack = additive;
 	}
 
 	if ( drawInfo.descriptor.cullMode != GL_NONE ) {
