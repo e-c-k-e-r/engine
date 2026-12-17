@@ -64,7 +64,7 @@ TEST(Record_AnArchiveThatSaysMoreEntriesThanItHasIsRefusedBeforeItIsGivenMemory,
 	// a whole file (the checksum is right) of a count of 2^40 and nothing after it
 	uf::record::Writer writer;
 	writer.u32( 0x31524655 ); writer.u8( 1 ); writer.string( "g" ); writer.varint( 1ull << 40 );
-	const uint32_t hash = [&]{ uint32_t h = 2166136261u; for ( uint8_t b : writer.data() ) h = ( h ^ b ) * 16777619u; return h; }();
+	const uint32_t hash = uf::algo::fnv1a_bytes<uint32_t>( writer.data().data(), writer.data().size() );
 	writer.u32( hash );
 	uf::stl::vector<uf::record::Entry> back;
 	uf::stl::string why;

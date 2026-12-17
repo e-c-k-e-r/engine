@@ -545,7 +545,7 @@ ext::json::Value /*UF_API*/ uf::matrix::encode( const pod::Matrix<T,R,C>& m, con
 	if ( settings.quantize )
 		#pragma unroll // GCC unroll R*C
 		for ( auto i = 0; i < R*C; ++i )
-			json[i] = uf::math::quantizeShort( m[i] );
+			json[i] = uf::quant::quantize_f32u16( m[i] );
 	else
 		#pragma unroll // GCC unroll R*C
 		for ( auto i = 0; i < R*C; ++i )

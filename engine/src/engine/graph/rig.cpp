@@ -7,58 +7,27 @@ namespace {
 	using Vec = pod::Vector3f;
 	using Quat = pod::Quaternion<>;
 
-	inline Quat mul( const Quat& a, const Quat& b ) { return uf::quaternion::multiply( a, b ); }
-	inline Quat conj( const Quat& q ) { return { -q.x, -q.y, -q.z, q.w }; }
-	inline Vec rotated( const Quat& q, const Vec& v ) { return uf::quaternion::rotate( q, v ); }
-	inline Vec scaled( const Vec& v, float s ) { return { v.x * s, v.y * s, v.z * s }; }
-	inline Vec plus( const Vec& a, const Vec& b ) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
-	inline Vec minus( const Vec& a, const Vec& b ) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
-	inline float dot( const Vec& a, const Vec& b ) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-	inline float length( const Vec& v ) { return std::sqrt( dot( v, v ) ); }
-	inline bool same( const Quat& a, const Quat& b ) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
-	inline bool same( const Vec& a, const Vec& b ) { return a.x == b.x && a.y == b.y && a.z == b.z; }
-	Quat normalized( const Quat& q ) {
-		const float n = std::sqrt( q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w );
-		return n < 1.0e-12f ? Quat{ 0, 0, 0, 1 } : Quat{ q.x / n, q.y / n, q.z / n, q.w / n };
-	}
 
 	inline bool validNode( const pod::Graph& graph, int32_t index ) { return 0 <= index && (size_t) index < graph.nodes.size(); }
 
-	struct Frame {
-		Vec p = {};
-		Quat q = { 0, 0, 0, 1 };
-		float s = 1.0f;
-	};
-	Frame armature( pod::Graph& graph ) {
-		Frame f;
-		if ( graph.root.entity && graph.root.entity->hasComponent<pod::Transform<>>() ) {
-			auto t = uf::transform::flatten( graph.root.entity->getComponent<pod::Transform<>>() );
-			f.p = t.position;
-			f.q = normalized( t.orientation );
-			f.s = std::fabs( t.scale.x ) > 1.0e-6f ? t.scale.x : 1.0f;
-		}
-		return f;
+	// where a node is in the world: its graph's entity's transform, then each of its parents' and its own over it (a scale is taken as even: its x)
+	pod::Transform<> armature( pod::Graph& graph ) {
+		if ( !graph.root.entity || !graph.root.entity->hasComponent<pod::Transform<>>() ) return {};
+		return uf::transform::flatten( graph.root.entity->getComponent<pod::Transform<>>() );
 	}
-	Frame compose( const Frame& parent, const pod::Transform<>& local ) {
-		Frame f;
-		f.p = plus( parent.p, rotated( parent.q, scaled( local.position, parent.s ) ) );
-		f.q = normalized( mul( parent.q, local.orientation ) );
-		f.s = parent.s * ( std::fabs( local.scale.x ) > 1.0e-6f ? local.scale.x : 1.0f );
-		return f;
-	}
-	Frame frameOf( pod::Graph& graph, int32_t index ) {
+	pod::Transform<> frameOf( pod::Graph& graph, int32_t index ) {
 		int32_t path[96];
 		size_t depth = 0;
 		for ( int32_t i = index; ::validNode( graph, i ) && depth < 96; i = graph.nodes[i].parent ) path[depth++] = i;
-		Frame f = armature( graph );
-		while ( depth > 0 ) f = compose( f, graph.nodes[path[--depth]].transform );
+		pod::Transform<> f = armature( graph );
+		while ( depth > 0 ) {
+			pod::Transform<> local = graph.nodes[path[--depth]].transform;
+			local.reference = &f;
+			f = uf::transform::flatten( local, 1 );
+		}
 		return f;
 	}
 
-	Vec vec( ext::json::Value& v, const Vec& fallback = {} ) {
-		if ( !ext::json::isArray( v ) || v.size() < 3 ) return fallback;
-		return { v[0].as<float>( fallback.x ), v[1].as<float>( fallback.y ), v[2].as<float>( fallback.z ) };
-	}
 	void pair( ext::json::Value& v, float& a, float& b ) {
 		if ( !ext::json::isArray( v ) || v.size() < 2 ) return;
 		a = v[0].as<float>( a ); b = v[1].as<float>( b );
@@ -84,8 +53,8 @@ namespace {
 		for ( auto& d : rig.driven ) {
 			if ( !d.valid ) continue;
 			auto& transform = graph.nodes[d.node].transform;
-			if ( ::same( transform.orientation, d.written ) ) transform.orientation = d.base;
-			if ( ::same( transform.position, d.writtenPosition ) ) transform.position = d.basePosition;
+			if ( transform.orientation == d.written ) transform.orientation = d.base;
+			if ( transform.position == d.writtenPosition ) transform.position = d.basePosition;
 			restored = true;
 		}
 		rig.driven.clear();
@@ -122,8 +91,8 @@ namespace {
 			if ( collider.node < 0 ) { UF_MSG_WARNING( "Collider '{}' is on a node that the graph does not have: not used", collider.name ); return; }
 			collider.local.capsule = entry["shape"].as<uf::stl::string>( "sphere" ) == "capsule";
 			collider.local.inside = entry["inside"].as<bool>( false );
-			collider.local.head = vec( entry["offset"] );
-			collider.local.tail = collider.local.capsule ? vec( entry["tail"] ) : collider.local.head;
+			collider.local.head = uf::vector::decode( entry["offset"], Vec{} );
+			collider.local.tail = collider.local.capsule ? uf::vector::decode( entry["tail"], Vec{} ) : collider.local.head;
 			collider.local.radius = entry["radius"].as<float>( 0.0f );
 			collider.world = collider.local;
 			rig.colliders.emplace_back( std::move( collider ) );
@@ -150,7 +119,7 @@ namespace {
 				UF_MSG_WARNING( "IK chain '{}' does not name joints that are each the child of the one before: not used", chain.name );
 				return;
 			}
-			chain.pole = vec( entry["pole"] );
+			chain.pole = uf::vector::decode( entry["pole"], Vec{} );
 			chain.sole = entry["sole"].as<float>( 0.0f );
 			chain.limits.resize( chain.joints.size() );
 			for ( size_t i = 0; i < chain.joints.size(); ++i ) {
@@ -160,8 +129,8 @@ namespace {
 				auto& said = entry["limits"][node.name];
 				if ( ext::json::isObject( said ) ) {
 					limit.limited = true;
-					limit.minimum = vec( said["min"] ); limit.maximum = vec( said["max"] );
-					if ( ext::json::isArray( said["rest"] ) && said["rest"].size() >= 4 ) limit.rest = normalized( Quat{ said["rest"][0].as<float>( 0 ), said["rest"][1].as<float>( 0 ), said["rest"][2].as<float>( 0 ), said["rest"][3].as<float>( 1 ) } );
+					limit.minimum = uf::vector::decode( said["min"], Vec{} ); limit.maximum = uf::vector::decode( said["max"], Vec{} );
+					if ( ext::json::isArray( said["rest"] ) && said["rest"].size() >= 4 ) limit.rest = uf::quaternion::normalize( Quat{ said["rest"][0].as<float>( 0 ), said["rest"][1].as<float>( 0 ), said["rest"][2].as<float>( 0 ), said["rest"][3].as<float>( 1 ) } );
 				}
 				chain.driven.emplace_back( drive( chain.joints[i] ) );
 			}
@@ -182,7 +151,7 @@ namespace {
 			spring.node = it->second;
 			auto& bone = spring.bone;
 			bone.flags = entry["flags"].as<uint32_t>( bone.flags );
-			bone.left = vec( entry["axes"]["left"], bone.left ); bone.up = vec( entry["axes"]["up"], bone.up ); bone.forward = vec( entry["axes"]["forward"], bone.forward );
+			bone.left = uf::vector::decode( entry["axes"]["left"], bone.left ); bone.up = uf::vector::decode( entry["axes"]["up"], bone.up ); bone.forward = uf::vector::decode( entry["axes"]["forward"], bone.forward );
 			bone.length = entry["length"].as<float>( bone.length );
 			bone.gravity = entry["gravity"].as<float>( bone.gravity );
 			::pair( entry["yaw"], bone.yawStiffness, bone.yawDamping );
@@ -194,7 +163,7 @@ namespace {
 			bone.baseGravity = entry["base"]["gravity"].as<float>( 0.0f );
 			bone.baseStiffness = entry["base"]["stiffness"].as<float>( 0.0f );
 			bone.baseDamping = entry["base"]["damping"].as<float>( 0.0f );
-			bone.baseMinimum = vec( entry["base"]["min"] ); bone.baseMaximum = vec( entry["base"]["max"] ); bone.baseFriction = vec( entry["base"]["friction"] );
+			bone.baseMinimum = uf::vector::decode( entry["base"]["min"], Vec{} ); bone.baseMaximum = uf::vector::decode( entry["base"]["max"], Vec{} ); bone.baseFriction = uf::vector::decode( entry["base"]["friction"], Vec{} );
 			spring.driven = drive( spring.node );
 			spring.colliders = collidersOf( entry["colliders"] );
 			rig.springs.emplace_back( std::move( spring ) );
@@ -208,7 +177,7 @@ namespace {
 			common.stiffness = entry["stiffness"].as<float>( common.stiffness );
 			common.drag = entry["drag"].as<float>( common.drag );
 			common.gravity = entry["gravity"].as<float>( common.gravity );
-			common.gravityDirection = vec( entry["gravityDir"], common.gravityDirection );
+			common.gravityDirection = uf::vector::decode( entry["gravityDir"], common.gravityDirection );
 			common.radius = entry["radius"].as<float>( common.radius );
 			if ( ext::json::isArray( entry["bones"] ) ) ext::json::forEach( entry["bones"], [&]( ext::json::Value& said ){
 				const int32_t node = ::nodeRef( graph, ext::json::isObject( said ) ? said["node"] : said, nodes );
@@ -220,7 +189,7 @@ namespace {
 					bone.link.stiffness = said["stiffness"].as<float>( bone.link.stiffness );
 					bone.link.drag = said["drag"].as<float>( bone.link.drag );
 					bone.link.gravity = said["gravity"].as<float>( bone.link.gravity );
-					bone.link.gravityDirection = vec( said["gravityDir"], bone.link.gravityDirection );
+					bone.link.gravityDirection = uf::vector::decode( said["gravityDir"], bone.link.gravityDirection );
 					bone.link.radius = said["radius"].as<float>( bone.link.radius );
 				}
 				// tail: where the first child is, in the bone's axes; with no child, a bit away from the parent
@@ -234,13 +203,13 @@ namespace {
 				}
 				if ( ::validNode( graph, child ) ) {
 					toward = graph.nodes[child].transform.position;
-					distance = length( toward );
+					distance = uf::vector::norm( toward );
 				}
 				if ( distance < 1.0e-6f ) {
 					distance = 0.07f;
-					toward = length( transform.position ) > 1.0e-6f ? rotated( conj( transform.orientation ), transform.position ) : Vec{ 0, 1, 0 };
+					toward = uf::vector::norm( transform.position ) > 1.0e-6f ? uf::quaternion::rotate( uf::quaternion::conjugate( transform.orientation ), transform.position ) : Vec{ 0, 1, 0 };
 				}
-				bone.axis = scaled( toward, 1.0f / std::max( length( toward ), 1.0e-9f ) );
+				bone.axis = toward * ( 1.0f / std::max( uf::vector::norm( toward ), 1.0e-9f ) );
 				bone.length = distance;
 				bone.driven = drive( node );
 				group.bones.emplace_back( std::move( bone ) );
@@ -325,11 +294,11 @@ namespace {
 			const float s = std::sqrt( 1.0f + m[2][2] - m[0][0] - m[1][1] ) * 2.0f;
 			q = { ( m[0][2] + m[2][0] ) / s, ( m[1][2] + m[2][1] ) / s, 0.25f * s, ( m[1][0] - m[0][1] ) / s };
 		}
-		return normalized( q );
+		return uf::quaternion::normalize( q );
 	}
 
 	bool sameFrame( const pod::SpringFrame& a, const pod::SpringFrame& b, float tolerance ) {
-		return length( minus( a.position, b.position ) ) <= tolerance && length( minus( a.forward, b.forward ) ) <= 1.0e-5f && length( minus( a.up, b.up ) ) <= 1.0e-5f && length( minus( a.left, b.left ) ) <= 1.0e-5f;
+		return uf::vector::norm( a.position - b.position ) <= tolerance && uf::vector::norm( a.forward - b.forward ) <= 1.0e-5f && uf::vector::norm( a.up - b.up ) <= 1.0e-5f && uf::vector::norm( a.left - b.left ) <= 1.0e-5f;
 	}
 }
 
@@ -359,8 +328,8 @@ namespace {
 				weight = a * a * ( 3.0f - 2.0f * a );
 			}
 			if ( !chain.latched || weight <= 0.0f ) { chain.latched = false; return false; }
-			if ( length( minus( chain.latch, target ) ) > 0.75f ) { chain.latched = false; return false; }
-			target = plus( target, scaled( minus( chain.latch, target ), weight ) );
+			if ( uf::vector::norm( chain.latch - target ) > 0.75f ) { chain.latched = false; return false; }
+			target = target + ( chain.latch - target ) * weight;
 			return true;
 		}
 		chain.latched = false;
@@ -371,8 +340,8 @@ namespace {
 	void groundFeet( pod::Graph& graph, float delta ) {
 		auto& rig = graph.rig;
 		auto& ground = rig.ground;
-		const Frame armature = ::armature( graph );
-		const float floor = armature.p.y - ground.floor * armature.s; // the level the animation was made on
+		const pod::Transform<> armature = ::armature( graph );
+		const float floor = armature.position.y - ground.floor * armature.scale.x; // the level the animation was made on
 		const float follow = 1.0f - std::exp( -ground.rate * delta );
 		const pod::World& world = ground.world ? *ground.world : uf::physics::getWorld();
 		float lowest = 0.0f;
@@ -381,26 +350,26 @@ namespace {
 			chain.grounded = false;
 			if ( ( chain.targeted && chain.weight > 0.0f ) || chain.joints.empty() ) continue;
 
-			const Frame foot = ::frameOf( graph, chain.joints.back() );
-			const float sole = chain.sole * foot.s;
-			const float clearance = foot.p.y - floor - sole;
+			const pod::Transform<> foot = ::frameOf( graph, chain.joints.back() );
+			const float sole = chain.sole * foot.scale.x;
+			const float clearance = foot.position.y - floor - sole;
 			float lift = 0.0f, weight = 0.0f;
 			Vec normal = { 0, 1, 0 };
 			// ground under it: from above the foot to below
-			const pod::RayQuery hit = uf::physics::rayCast( pod::Ray{ Vec{ foot.p.x, foot.p.y + ground.probe, foot.p.z }, Vec{ 0, -1, 0 } }, world, NULL, ground.probe * 2.0f, pod::Collider::CATEGORY_STATIC | pod::Collider::CATEGORY_DYNAMIC );
+			const pod::RayQuery hit = uf::physics::rayCast( pod::Ray{ Vec{ foot.position.x, foot.position.y + ground.probe, foot.position.z }, Vec{ 0, -1, 0 } }, world, NULL, ground.probe * 2.0f, pod::Collider::CATEGORY_STATIC | pod::Collider::CATEGORY_DYNAMIC );
 			if ( hit.hit ) {
 				const float level = hit.contact.point.y;
 				weight = std::clamp( 1.0f - clearance / std::max( ground.margin, 1.0e-4f ), 0.0f, 1.0f );
-				if ( weight > 0.0f ) lift = std::max( foot.p.y + ( level - floor ) * weight, level + sole ) - foot.p.y; // and never into the ground
-				normal = hit.contact.normal.y < 0.0f ? scaled( hit.contact.normal, -1.0f ) : hit.contact.normal;
+				if ( weight > 0.0f ) lift = std::max( foot.position.y + ( level - floor ) * weight, level + sole ) - foot.position.y; // and never into the ground
+				normal = hit.contact.normal.y < 0.0f ? hit.contact.normal * -1.0f : hit.contact.normal;
 			}
 			chain.lift += ( lift - chain.lift ) * follow;
 			chain.groundWeight += ( weight - chain.groundWeight ) * follow;
 			chain.normal = { chain.normal.x + ( normal.x - chain.normal.x ) * follow, chain.normal.y + ( normal.y - chain.normal.y ) * follow, chain.normal.z + ( normal.z - chain.normal.z ) * follow };
-			const float size = length( chain.normal );
-			if ( size > 1.0e-6f ) chain.normal = scaled( chain.normal, 1.0f / size ); else chain.normal = { 0, 1, 0 };
+			const float size = uf::vector::norm( chain.normal );
+			if ( size > 1.0e-6f ) chain.normal = chain.normal * ( 1.0f / size ); else chain.normal = { 0, 1, 0 };
 			lowest = std::min( lowest, chain.lift );
-			Vec target = { foot.p.x, foot.p.y + chain.lift, foot.p.z };
+			Vec target = { foot.position.x, foot.position.y + chain.lift, foot.position.z };
 			const bool locked = ground.lock && ::lockFoot( graph, index, chain, target );
 			if ( !locked && std::fabs( chain.lift ) < 1.0e-4f && chain.groundWeight < 1.0e-3f ) continue;
 
@@ -408,16 +377,16 @@ namespace {
 			chain.groundTarget = target;
 			const Quat toSlope = uf::quaternion::unitVectors( Vec{ 0, 1, 0 }, chain.normal );
 			const float w = std::clamp( chain.groundWeight, 0.0f, 1.0f );
-			const Quat part = normalized( Quat{ toSlope.x * w, toSlope.y * w, toSlope.z * w, 1.0f + ( toSlope.w - 1.0f ) * w } );
-			chain.groundRotation = normalized( mul( part, foot.q ) );
+			const Quat part = uf::quaternion::normalize( Quat{ toSlope.x * w, toSlope.y * w, toSlope.z * w, 1.0f + ( toSlope.w - 1.0f ) * w } );
+			chain.groundRotation = uf::quaternion::normalize( uf::quaternion::multiply( part, foot.orientation ) );
 		}
 		// the body goes down to the lowest foot and never up, the capsule is on the highest ground
 		ground.drop += ( lowest - ground.drop ) * follow;
 		if ( ground.body >= 0 && std::fabs( ground.drop ) > 1.0e-5f ) {
 			::claim( graph, ground.bodyDriven );
 			auto& node = graph.nodes[ground.body];
-			const Frame parent = ::frameOf( graph, node.parent );
-			node.transform.position = plus( node.transform.position, scaled( rotated( conj( parent.q ), Vec{ 0, ground.drop, 0 } ), 1.0f / parent.s ) );
+			const pod::Transform<> parent = ::frameOf( graph, node.parent );
+			node.transform.position = node.transform.position + uf::quaternion::rotate( uf::quaternion::conjugate( parent.orientation ), Vec{ 0, ground.drop, 0 } ) * ( 1.0f / parent.scale.x );
 			::commit( graph, ground.bodyDriven );
 		}
 	}
@@ -451,14 +420,14 @@ namespace {
 			for ( auto index : group.colliders ) if ( touching < 16 ) touched[touching++] = rig.colliders[index].world;
 
 			// a group that was carried somewhere (or has been out of the picture) starts again from where it is
-			const Frame root = ::frameOf( graph, group.bones[0].node );
+			const pod::Transform<> root = ::frameOf( graph, group.bones[0].node );
 			bool restart = delta > 0.5f;
 			if ( group.hasLast ) {
 				float reach = 0.0f;
 				for ( auto& bone : group.bones ) reach += bone.length;
-				restart = restart || length( minus( root.p, group.lastRoot ) ) > std::max( 1.0f, reach * root.s * 2.0f );
+				restart = restart || uf::vector::norm( root.position - group.lastRoot ) > std::max( 1.0f, reach * root.scale.x * 2.0f );
 			}
-			group.lastRoot = root.p;
+			group.lastRoot = root.position;
 			group.hasLast = true;
 			if ( restart ) for ( auto& bone : group.bones ) { bone.tail.initialized = false; bone.delta = { 0, 0, 0, 1 }; }
 
@@ -467,17 +436,17 @@ namespace {
 				const bool simulate = s < steps;
 				for ( auto& bone : group.bones ) {
 					auto& node = graph.nodes[bone.node];
-					const Frame parent = ::frameOf( graph, node.parent );
+					const pod::Transform<> parent = ::frameOf( graph, node.parent );
 					const Quat base = rig.driven[bone.driven].base;
-					const Quat restWorld = normalized( mul( parent.q, base ) );
-					const Vec origin = plus( parent.p, rotated( parent.q, scaled( node.transform.position, parent.s ) ) );
-					const Vec direction = rotated( restWorld, bone.axis );
-					const float size = bone.length * parent.s * ( std::fabs( node.transform.scale.x ) > 1.0e-6f ? node.transform.scale.x : 1.0f );
+					const Quat restWorld = uf::quaternion::normalize( uf::quaternion::multiply( parent.orientation, base ) );
+					const Vec origin = uf::transform::apply( parent, node.transform.position );
+					const Vec direction = uf::quaternion::rotate( restWorld, bone.axis );
+					const float size = bone.length * parent.scale.x * ( std::fabs( node.transform.scale.x ) > 1.0e-6f ? node.transform.scale.x : 1.0f );
 					if ( simulate ) {
 						const Vec tail = uf::physics::spring::step( bone.link, bone.tail, origin, direction, size, touched, touching, tick );
-						bone.delta = uf::quaternion::unitVectors( direction, minus( tail, origin ) );
+						bone.delta = uf::quaternion::unitVectors( direction, tail - origin );
 					}
-					node.transform.orientation = normalized( mul( mul( mul( conj( parent.q ), bone.delta ), parent.q ), base ) );
+					node.transform.orientation = uf::quaternion::normalize( uf::quaternion::multiply( uf::quaternion::multiply( uf::quaternion::multiply( uf::quaternion::conjugate( parent.orientation ), bone.delta ), parent.orientation ), base ) );
 				}
 			}
 			for ( auto& bone : group.bones ) ::commit( graph, bone.driven );
@@ -495,8 +464,8 @@ void uf::graph::solveRig( pod::Graph& graph, float delta ) {
 	for ( auto& d : rig.driven ) {
 		if ( !d.valid ) continue;
 		auto& transform = graph.nodes[d.node].transform;
-		if ( ::same( transform.orientation, d.written ) ) transform.orientation = d.base; else d.base = transform.orientation;
-		if ( ::same( transform.position, d.writtenPosition ) ) transform.position = d.basePosition; else d.basePosition = transform.position;
+		if ( transform.orientation == d.written ) transform.orientation = d.base; else d.base = transform.orientation;
+		if ( transform.position == d.writtenPosition ) transform.position = d.basePosition; else d.basePosition = transform.position;
 		d.valid = false;
 		rig.active = true;
 	}
@@ -522,10 +491,10 @@ void uf::graph::solveRig( pod::Graph& graph, float delta ) {
 			ik.joints[i].rotation = transform.orientation;
 		}
 		// chain is solved in the space of its root's parent
-		const Frame base = ::frameOf( graph, graph.nodes[chain.joints[0]].parent );
-		const Vec target = scaled( rotated( conj( base.q ), minus( asked ? chain.target : chain.groundTarget, base.p ) ), 1.0f / base.s );
-		const Vec pole = rotated( ik.joints[0].rotation, chain.pole );
-		const Quat tip = normalized( mul( conj( base.q ), asked ? chain.rotation : chain.groundRotation ) );
+		const pod::Transform<> base = ::frameOf( graph, graph.nodes[chain.joints[0]].parent );
+		const Vec target = uf::transform::applyInverse( base, asked ? chain.target : chain.groundTarget );
+		const Vec pole = uf::quaternion::rotate( ik.joints[0].rotation, chain.pole );
+		const Quat tip = uf::quaternion::normalize( uf::quaternion::multiply( uf::quaternion::conjugate( base.orientation ), asked ? chain.rotation : chain.groundRotation ) );
 		uf::physics::ik::Options options;
 		options.weight = asked ? chain.weight : 1.0f;
 		if ( asked && chain.rotated ) { options.tipRotation = &tip; options.tipWeight = chain.rotationWeight; }
@@ -535,12 +504,12 @@ void uf::graph::solveRig( pod::Graph& graph, float delta ) {
 	}
 
 	for ( auto& collider : rig.colliders ) {
-		const Frame f = ::frameOf( graph, collider.node );
+		const pod::Transform<> f = ::frameOf( graph, collider.node );
 		collider.world.capsule = collider.local.capsule;
 		collider.world.inside = collider.local.inside;
-		collider.world.head = plus( f.p, rotated( f.q, scaled( collider.local.head, f.s ) ) );
-		collider.world.tail = plus( f.p, rotated( f.q, scaled( collider.local.tail, f.s ) ) );
-		collider.world.radius = collider.local.radius * f.s;
+		collider.world.head = uf::transform::apply( f, collider.local.head );
+		collider.world.tail = uf::transform::apply( f, collider.local.tail );
+		collider.world.radius = collider.local.radius * f.scale.x;
 	}
 
 	// the spring bones, on the pose the chains left
@@ -550,20 +519,20 @@ void uf::graph::solveRig( pod::Graph& graph, float delta ) {
 		for ( auto& spring : rig.springs ) {
 			if ( ::ragdolled( graph, spring.node ) ) continue;
 			auto& node = graph.nodes[spring.node];
-			const Frame world = ::frameOf( graph, spring.node );
+			const pod::Transform<> world = ::frameOf( graph, spring.node );
 			auto& bone = spring.bone;
 			pod::SpringFrame goal;
-			goal.position = world.p;
-			goal.left = rotated( world.q, bone.left ); goal.up = rotated( world.q, bone.up ); goal.forward = rotated( world.q, bone.forward );
+			goal.position = world.position;
+			goal.left = uf::quaternion::rotate( world.orientation, bone.left ); goal.up = uf::quaternion::rotate( world.orientation, bone.up ); goal.forward = uf::quaternion::rotate( world.orientation, bone.forward );
 
-			const float jump = std::max( 1.0f, bone.length * world.s * 10.0f );
-			if ( spring.hasLast && length( minus( goal.position, spring.lastGoal.position ) ) > jump ) spring.state.initialized = false;
+			const float jump = std::max( 1.0f, bone.length * world.scale.x * 10.0f );
+			if ( spring.hasLast && uf::vector::norm( goal.position - spring.lastGoal.position ) > jump ) spring.state.initialized = false;
 			if ( delta > 0.5f ) spring.state.initialized = false;
 			const bool resting = spring.stillFrames >= 15 && spring.hasLast && ::sameFrame( goal, spring.lastGoal, 1.0e-6f );
 
 			pod::SpringFrame out = goal;
 			if ( !spring.state.initialized ) {
-				uf::physics::spring::reset( bone, spring.state, goal, world.s );
+				uf::physics::spring::reset( bone, spring.state, goal, world.scale.x );
 				spring.stillFrames = 0;
 				spring.delta = { 0, 0, 0, 1 };
 				spring.offset = {};
@@ -579,22 +548,22 @@ void uf::graph::solveRig( pod::Graph& graph, float delta ) {
 					pod::SpringFrame g = goal;
 					if ( spring.hasLast ) {
 						const float a = (float) k / steps;
-						g.position = plus( spring.lastGoal.position, scaled( minus( goal.position, spring.lastGoal.position ), a ) );
+						g.position = spring.lastGoal.position + ( goal.position - spring.lastGoal.position ) * a;
 					}
-					out = uf::physics::spring::step( bone, spring.state, g, world.s, down, h, touched, touching );
+					out = uf::physics::spring::step( bone, spring.state, g, world.scale.x, down, h, touched, touching );
 				}
 				spring.stillFrames = uf::physics::spring::still( spring.state, 1.0e-3f ) ? spring.stillFrames + 1 : 0;
 				spring.delta = ::turnBetween( goal, out );
-				spring.offset = minus( out.position, goal.position );
+				spring.offset = out.position - goal.position;
 			}
 			spring.lastGoal = goal;
 			spring.hasLast = true;
 
 			// what it did, as the node's rotation (turned in the space of its parent) and its place
-			const Frame parent = ::frameOf( graph, node.parent );
-			const Quat local = normalized( mul( mul( mul( conj( parent.q ), spring.delta ), parent.q ), node.transform.orientation ) );
+			const pod::Transform<> parent = ::frameOf( graph, node.parent );
+			const Quat local = uf::quaternion::normalize( uf::quaternion::multiply( uf::quaternion::multiply( uf::quaternion::multiply( uf::quaternion::conjugate( parent.orientation ), spring.delta ), parent.orientation ), node.transform.orientation ) );
 			if ( bone.flags & pod::SpringBone::BASE ) {
-				const Vec position = plus( node.transform.position, scaled( rotated( conj( parent.q ), spring.offset ), 1.0f / parent.s ) );
+				const Vec position = node.transform.position + uf::quaternion::rotate( uf::quaternion::conjugate( parent.orientation ), spring.offset ) * ( 1.0f / parent.scale.x );
 				::drive( graph, spring.driven, local, &position );
 			} else {
 				::drive( graph, spring.driven, local );

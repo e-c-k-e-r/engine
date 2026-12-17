@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <mutex>
-#include <unordered_set>
+#include <uf/utils/memory/unordered_set.h>
 
 namespace {
 	constexpr uint8_t VERSION = 1;
@@ -18,8 +18,8 @@ namespace {
 	constexpr float MOVED = 0.002f, TURNED = 1.0e-4f, SCALED = 1.0e-4f, MOVING = 0.02f, SPINNING = 0.02f;
 	constexpr float VELOCITY_STEP = 1.0f / 128, SPIN_STEP = 1.0f / 256;
 
-	std::unordered_set<TYPE_HASH_T>& allowedSet() {
-		static auto* set = new std::unordered_set<TYPE_HASH_T>{ TYPE_HASH( uf::ObjectBehavior::Metadata ), TYPE_HASH( uf::LuaBehavior::Metadata ) };
+	uf::stl::unordered_set<TYPE_HASH_T>& allowedSet() {
+		static auto* set = new uf::stl::unordered_set<TYPE_HASH_T>{ TYPE_HASH( uf::ObjectBehavior::Metadata ), TYPE_HASH( uf::LuaBehavior::Metadata ) };
 		return *set;
 	}
 	std::mutex& allowedMutex() { static auto* mutex = new std::mutex; return *mutex; }
@@ -31,8 +31,7 @@ namespace {
 		return capture;
 	}
 	float apart( const pod::Quaternion<float>& a, const pod::Quaternion<float>& b ) {
-		const float dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
-		const float sign = dot < 0.0f ? -1.0f : 1.0f;
+		const float sign = uf::quaternion::dot( a, b ) < 0.0f ? -1.0f : 1.0f;
 		return std::max( std::max( std::fabs( a.x - sign * b.x ), std::fabs( a.y - sign * b.y ) ), std::max( std::fabs( a.z - sign * b.z ), std::fabs( a.w - sign * b.w ) ) );
 	}
 

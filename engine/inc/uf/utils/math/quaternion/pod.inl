@@ -80,6 +80,10 @@ template<typename T> T uf::quaternion::roll( const pod::Quaternion<T>& q ) {
 template<typename T> T uf::quaternion::lerp( const T& from, const T& to, typename T::type_t delta ) {
 	return uf::vector::lerp( from, to, delta );
 }
+template<typename T> T uf::quaternion::nlerp( const T& from, const T& to, typename T::type_t delta ) {
+	const T way = uf::quaternion::dot( from, to ) < 0 ? -to : to;
+	return uf::quaternion::normalize( uf::vector::lerp( from, way, delta, false ) );
+}
 template<typename T> T uf::quaternion::slerp( const T& x, const T& y, typename T::type_t a ) {
 	T z = y;
 	auto cosTheta = uf::quaternion::dot(x, y);
@@ -106,6 +110,7 @@ template<typename T> FORCE_INLINE typename T::type_t uf::quaternion::norm( const
 	return uf::vector::norm(quaternion);
 }
 template<typename T> FORCE_INLINE T uf::quaternion::normalize( const T& quaternion ) {
+	if ( uf::vector::magnitude( quaternion ) < EPS2 ) return T{ 0, 0, 0, 1 };
 	return uf::vector::normalize(quaternion);
 }
 template<typename T> FORCE_INLINE pod::Matrix4t<T> uf::quaternion::matrix( const pod::Quaternion<T>& q ) {

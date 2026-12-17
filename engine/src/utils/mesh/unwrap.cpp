@@ -11,10 +11,6 @@ namespace {
 	typedef pod::Vector3f V3;
 	typedef pod::Vector2f V2;
 
-	inline V3 sub( const V3& a, const V3& b ) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
-	inline float dot( const V3& a, const V3& b ) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-	inline V3 cross( const V3& a, const V3& b ) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
-	inline float length( const V3& a ) { return std::sqrt( dot( a, a ) ); }
 	inline float cross2( const V2& o, const V2& a, const V2& b ) { return ( a.x - o.x ) * ( b.y - o.y ) - ( a.y - o.y ) * ( b.x - o.x ); }
 
 	// two triangles' insides meet (along an edge or at a corner is not meeting): no axis of their edges parts them by more than `tolerance`
@@ -77,7 +73,7 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 		lo = { std::min( lo.x, p.x ), std::min( lo.y, p.y ), std::min( lo.z, p.z ) };
 		hi = { std::max( hi.x, p.x ), std::max( hi.y, p.y ), std::max( hi.z, p.z ) };
 	}
-	const float scale = std::max( length( sub( hi, lo ) ), 1.0e-6f );
+	const float scale = std::max( uf::vector::norm( hi - lo ), 1.0e-6f );
 	const float weld = scale * 1.0e-6f;
 	const float touching = scale * 1.0e-5f;
 
@@ -85,8 +81,7 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 	uf::stl::vector<uint32_t> welded( corners.size() );
 	{
 		struct Key { int64_t x, y, z; bool operator==( const Key& o ) const { return x == o.x && y == o.y && z == o.z; } };
-		struct Hash { size_t operator()( const Key& k ) const { return (size_t) ( (uint64_t) k.x * 73856093ull ^ (uint64_t) k.y * 19349663ull ^ (uint64_t) k.z * 83492791ull ); } };
-		uf::stl::unordered_map<Key, uint32_t, Hash> places;
+		uf::stl::unordered_map<Key, uint32_t> places;
 		places.reserve( corners.size() );
 		for ( size_t i = 0; i < corners.size(); ++i ) {
 			const Key key = { std::llround( corners[i].x / weld ), std::llround( corners[i].y / weld ), std::llround( corners[i].z / weld ) };
@@ -99,8 +94,8 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 	uf::stl::vector<float> areas( triangles );
 	const float none = scale * scale * 1.0e-12f;
 	for ( size_t t = 0; t < triangles; ++t ) {
-		const V3 n = cross( sub( corners[t * 3 + 1], corners[t * 3] ), sub( corners[t * 3 + 2], corners[t * 3] ) );
-		const float l = length( n );
+		const V3 n = uf::vector::cross( corners[t * 3 + 1] - corners[t * 3], corners[t * 3 + 2] - corners[t * 3] );
+		const float l = uf::vector::norm( n );
 		areas[t] = l * 0.5f;
 		normals[t] = l > 0 ? V3{ n.x / l, n.y / l, n.z / l } : V3{};
 	}
@@ -155,11 +150,11 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 	auto unfold = [&]( size_t t, int ka, int kb, const V2& a2, const V2& b2 ) {
 		const int kc = 3 - ka - kb;
 		const V3 A = corners[t * 3 + ka], B = corners[t * 3 + kb], C = corners[t * 3 + kc];
-		const V3 e = sub( B, A );
-		const float l = length( e );
-		const float along = l > 0 ? dot( sub( C, A ), e ) / l : 0;
-		const V3 off = sub( sub( C, A ), V3{ e.x * along / l, e.y * along / l, e.z * along / l } );
-		const float h = length( off );
+		const V3 e = B - A;
+		const float l = uf::vector::norm( e );
+		const float along = l > 0 ? uf::vector::dot( C - A, e ) / l : 0;
+		const V3 off = C - A - V3{ e.x * along / l, e.y * along / l, e.z * along / l };
+		const float h = uf::vector::norm( off );
 		const V2 d = { b2.x - a2.x, b2.y - a2.y };
 		const float d2 = std::sqrt( d.x * d.x + d.y * d.y );
 		const V2 u = d2 > 0 ? V2{ d.x / d2, d.y / d2 } : V2{ 1, 0 };
@@ -221,7 +216,7 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 
 		// (the first along its first edge)
 		planar[seed * 3] = { 0, 0 };
-		planar[seed * 3 + 1] = { length( sub( corners[seed * 3 + 1], corners[seed * 3] ) ), 0 };
+		planar[seed * 3 + 1] = { uf::vector::norm( corners[seed * 3 + 1] - corners[seed * 3] ), 0 };
 		planar[seed * 3 + 2] = unfold( seed, 0, 1, planar[seed * 3], planar[seed * 3 + 1] );
 		add( seed );
 		for ( size_t head = 0; head < queue.size(); ++head ) {
@@ -229,7 +224,7 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 			for ( uint32_t i = offsets[t]; i < offsets[t + 1]; ++i ) {
 				const uint32_t next = neighbours[i];
 				if ( chartOf[next] != -1 || degenerate( next ) ) continue;
-				if ( dot( normals[next], normals[t] ) < creased ) continue;
+				if ( uf::vector::dot( normals[next], normals[t] ) < creased ) continue;
 				// (the edge they share: two of its corners already in the chart)
 				int ka = -1, kb = -1;
 				for ( int k = 0; k < 3; ++k ) if ( placedIn[welded[next * 3 + k]] == chart ) { if ( ka < 0 ) ka = k; else if ( kb < 0 ) kb = k; }
@@ -246,7 +241,7 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 						const V2& p = planar[next * 3 + e];
 						const V2& q = planar[next * 3 + ( e + 1 ) % 3];
 						const float flat = std::sqrt( ( q.x - p.x ) * ( q.x - p.x ) + ( q.y - p.y ) * ( q.y - p.y ) );
-						const float real = length( sub( corners[next * 3 + ( e + 1 ) % 3], corners[next * 3 + e] ) );
+						const float real = uf::vector::norm( corners[next * 3 + ( e + 1 ) % 3] - corners[next * 3 + e] );
 						near = std::abs( flat - real ) <= real * STRETCH + touching;
 					}
 					if ( !near ) continue;
@@ -271,7 +266,7 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 		for ( int k = 0; k < 3; ++k ) {
 			if ( placedIn[welded[t * 3 + k]] == chart ) planar[t * 3 + k] = placed[welded[t * 3 + k]];
 			else if ( found ) planar[t * 3 + k] = any;
-			else planar[t * 3 + k] = { length( sub( corners[t * 3 + k], corners[t * 3] ) ), 0 };
+			else planar[t * 3 + k] = { uf::vector::norm( corners[t * 3 + k] - corners[t * 3] ), 0 };
 		}
 	}
 	out.count = (uint32_t) charts;
@@ -481,8 +476,7 @@ bool uf::mesh::unwrap( const uf::stl::vector<pod::Vector3f>& corners, const pod:
 		uf::stl::unordered_map<uint64_t, std::pair<int32_t, int32_t>> after;
 		for ( size_t i = 0; i < charts; ++i ) {
 			auto& m = masks[sorted[i]];
-			uint64_t key = 1469598103934665603ull ^ ( (uint64_t) m.w << 32 | (uint32_t) m.h );
-			for ( const uint64_t bits : m.bits ) key = ( key ^ bits ) * 1099511628211ull;
+			const uint64_t key = uf::algo::fnv1a<uint64_t>( m.bits, uf::algo::fnv1a<uint64_t>( (uint64_t) m.w << 32 | (uint32_t) m.h ) );
 			const auto was = after.find( key );
 			const int32_t fromY = was != after.end() ? was->second.first : 0, fromX = was != after.end() ? was->second.second : 0;
 			while ( top < resolution && longest[top] < needs[i] ) ++top;

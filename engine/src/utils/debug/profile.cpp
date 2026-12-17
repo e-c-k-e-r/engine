@@ -1,6 +1,7 @@
 #include <uf/utils/debug/profile.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/time/time.h>
+#include <uf/utils/math/hash.h>
 
 #include <algorithm>
 #include <atomic>
@@ -143,8 +144,7 @@ void uf::profile::allocation( size_t bytes ) {
 		void* frames[18];
 		int count = backtrace( frames, 18 );
 		if ( count > 2 ) {
-			uint64_t hash = 1469598103934665603ull;
-			for ( int i = 2; i < count && i < 18; ++i ) hash = ( hash ^ (uint64_t)(uintptr_t) frames[i] ) * 1099511628211ull;
+			uint64_t hash = uf::algo::fnv1a_bytes<uint64_t>( frames + 2, ( count - 2 ) * sizeof( void* ) );
 			hash |= 1;
 			size_t at = hash % Buffer::siteSlots;
 			for ( size_t probe = 0; probe < Buffer::siteSlots; ++probe, at = ( at + 1 ) % Buffer::siteSlots ) {

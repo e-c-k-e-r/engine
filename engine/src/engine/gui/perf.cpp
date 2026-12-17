@@ -21,8 +21,7 @@ namespace {
 	}
 	// a zone's colour by its name, the same every frame
 	pod::Vector4f zoneColor( const char* name ) {
-		uint32_t h = 2166136261u;
-		for ( const char* c = name; *c; ++c ) h = ( h ^ (uint8_t) *c ) * 16777619u;
+		const uint32_t h = uf::algo::fnv1a<uint32_t>( name );
 		const float hue = ( h % 360 ) / 360.0f;
 		auto channel = [&]( float offset ) { float x = std::fmod( hue + offset, 1.0f ); return 0.45f + 0.35f * std::max( 0.0f, 1.0f - std::abs( x * 6.0f - 3.0f ) + 0.0f ) * 0.5f + 0.1f; };
 		return { channel( 0.0f ), channel( 0.33f ), channel( 0.66f ), 0.9f };

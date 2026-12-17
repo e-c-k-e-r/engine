@@ -2,16 +2,16 @@
 
 #include <uf/ext/pvr/reference.h>
 #include <uf/ext/pvr/vram.h>
+#include <uf/utils/math/vector.h>
 #include <algorithm>
 #include <cmath>
 
 namespace {
 	using namespace ext::pvr;
 
-	struct Color { float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f; };
+	typedef pod::Vector4f Color; // (red, green, blue, alpha: x, y, z, w)
 	Color fromARGB( uint32_t c ) { return { ( ( c >> 16 ) & 255 ) / 255.0f, ( ( c >> 8 ) & 255 ) / 255.0f, ( c & 255 ) / 255.0f, ( ( c >> 24 ) & 255 ) / 255.0f }; }
-	uint32_t toARGB( const Color& c ) { return ext::pvr::argb( c.r, c.g, c.b, c.a ); }
-	Color mix( const Color& a, const Color& b, float t ) { return { a.r + ( b.r - a.r ) * t, a.g + ( b.g - a.g ) * t, a.b + ( b.b - a.b ) * t, a.a + ( b.a - a.a ) * t }; }
+	uint32_t toARGB( const Color& c ) { return ext::pvr::argb( c.x, c.y, c.z, c.w ); }
 
 	// a texture as a header names it, in video memory: its top level (0) and, mipmapped, each level half the size below it down to 1 x 1
 	struct Texture {
@@ -86,9 +86,9 @@ namespace {
 			const float sx = fx - 0.5f, sy = fy - 0.5f;
 			const int32_t x0 = (int32_t) std::floor( sx ), y0 = (int32_t) std::floor( sy );
 			const float ax = sx - x0, ay = sy - y0;
-			c = mix( mix( read( x0, y0 ), read( x0 + 1, y0 ), ax ), mix( read( x0, y0 + 1 ), read( x0 + 1, y0 + 1 ), ax ), ay );
+			c = uf::vector::mix( uf::vector::mix( read( x0, y0 ), read( x0 + 1, y0 ), ax ), uf::vector::mix( read( x0, y0 + 1 ), read( x0 + 1, y0 + 1 ), ax ), ay );
 		}
-		if ( s.ignoreAlpha ) c.a = 1.0f;
+		if ( s.ignoreAlpha ) c.w = 1.0f;
 		return c;
 	}
 
@@ -97,19 +97,19 @@ namespace {
 		Color color, offset;
 	};
 	// a triangle's UV across the screen: u/w, v/w and 1/w as planes (value at the origin, per x, per y), so a pixel's UV and how fast it changes there can be had
-	struct Gradient { float a[3] = {}, b[3] = {}, c[3] = {}; bool valid = false; };
+	struct Gradient { pod::Vector3f a = {}, b = {}, c = {}; bool valid = false; };
 	Gradient gradientOf( const Corner& p0, const Corner& p1, const Corner& p2 ) {
 		Gradient g;
 		const float det = ( p1.x - p0.x ) * ( p2.y - p0.y ) - ( p2.x - p0.x ) * ( p1.y - p0.y );
 		if ( std::fabs( det ) < 1.0e-12f ) return g;
-		auto plane = [&]( float q0, float q1, float q2, float* out ) {
+		auto plane = [&]( float q0, float q1, float q2 ) {
 			const float dx = ( ( q1 - q0 ) * ( p2.y - p0.y ) - ( q2 - q0 ) * ( p1.y - p0.y ) ) / det;
 			const float dy = ( ( q2 - q0 ) * ( p1.x - p0.x ) - ( q1 - q0 ) * ( p2.x - p0.x ) ) / det;
-			out[0] = q0 - dx * p0.x - dy * p0.y; out[1] = dx; out[2] = dy;
+			return pod::Vector3f{ q0 - dx * p0.x - dy * p0.y, dx, dy };
 		};
-		plane( p0.u * p0.z, p1.u * p1.z, p2.u * p2.z, g.a );
-		plane( p0.v * p0.z, p1.v * p1.z, p2.v * p2.z, g.b );
-		plane( p0.z, p1.z, p2.z, g.c );
+		g.a = plane( p0.u * p0.z, p1.u * p1.z, p2.u * p2.z );
+		g.b = plane( p0.v * p0.z, p1.v * p1.z, p2.v * p2.z );
+		g.c = plane( p0.z, p1.z, p2.z );
 		g.valid = true;
 		return g;
 	}
@@ -117,7 +117,8 @@ namespace {
 	uint32_t levelOf( const Gradient& g, const uf::raster::Fragment& f, const Texture& t, uint8_t bias ) {
 		if ( t.levels <= 1 || !g.valid ) return 0;
 		const float x = f.x + 0.5f, y = f.y + 0.5f;
-		const float A = g.a[0] + g.a[1] * x + g.a[2] * y, B = g.b[0] + g.b[1] * x + g.b[2] * y, C = g.c[0] + g.c[1] * x + g.c[2] * y;
+		const pod::Vector3f at = { 1, x, y };
+		const float A = uf::vector::dot( g.a, at ), B = uf::vector::dot( g.b, at ), C = uf::vector::dot( g.c, at );
 		if ( !( C > 0.0f ) ) return 0;
 		const float ic2 = 1.0f / ( C * C );
 		const float dudx = ( g.a[1] * C - A * g.c[1] ) * ic2, dudy = ( g.a[2] * C - A * g.c[2] ) * ic2;
@@ -129,7 +130,7 @@ namespace {
 	}
 
 	Color interpolate( const uf::raster::Fragment& f, const Color& a, const Color& b, const Color& c ) {
-		return { uf::raster::interpolate( f, a.r, b.r, c.r ), uf::raster::interpolate( f, a.g, b.g, c.g ), uf::raster::interpolate( f, a.b, b.b, c.b ), uf::raster::interpolate( f, a.a, b.a, c.a ) };
+		return { uf::raster::interpolate( f, a.x, b.x, c.x ), uf::raster::interpolate( f, a.y, b.y, c.y ), uf::raster::interpolate( f, a.z, b.z, c.z ), uf::raster::interpolate( f, a.w, b.w, c.w ) };
 	}
 
 	// what a pixel of a triangle is before it is blended: the vertex colour (gouraud, else the last vertex's), the texel shaded with it, the offset colour added,
@@ -137,26 +138,26 @@ namespace {
 	struct Fogging { const FogTable& table; float scale; Color color, vertexColor; };
 	Color shade( const HeaderDesc& d, const Texture& t, const Corner* c[3], const uf::raster::Fragment& f, const Gradient& g, const Fogging& fog ) {
 		Color color = d.gouraud ? interpolate( f, c[0]->color, c[1]->color, c[2]->color ) : c[2]->color;
-		if ( !d.alpha ) color.a = 1.0f;
-		if ( d.fog == Fog::TABLE2 ) color = { fog.color.r, fog.color.g, fog.color.b, fog.table.at( f.z, fog.scale ) / 255.0f };
+		if ( !d.alpha ) color.w = 1.0f;
+		if ( d.fog == Fog::TABLE2 ) color = { fog.color.x, fog.color.y, fog.color.z, fog.table.at( f.z, fog.scale ) / 255.0f };
 		Color out = color;
 		if ( d.texture.enabled && t.valid ) {
 			const Color tx = sample( t, d, uf::raster::interpolate( f, c[0]->u, c[1]->u, c[2]->u ), uf::raster::interpolate( f, c[0]->v, c[1]->v, c[2]->v ), ::levelOf( g, f, t, d.texture.mipBias ) );
 			switch ( d.texture.shading ) {
 				case Shading::REPLACE: out = tx; break;
-				case Shading::MODULATE: out = { color.r * tx.r, color.g * tx.g, color.b * tx.b, tx.a }; break;
-				case Shading::DECAL: out = { tx.r * tx.a + color.r * ( 1 - tx.a ), tx.g * tx.a + color.g * ( 1 - tx.a ), tx.b * tx.a + color.b * ( 1 - tx.a ), color.a }; break;
-				case Shading::MODULATE_ALPHA: out = { color.r * tx.r, color.g * tx.g, color.b * tx.b, color.a * tx.a }; break;
+				case Shading::MODULATE: out = color * tx; out.w = tx.w; break;
+				case Shading::DECAL: out = uf::vector::mix( color, tx, tx.w ); out.w = color.w; break;
+				case Shading::MODULATE_ALPHA: out = color * tx; break;
 			}
 		}
 		Color o;
 		if ( d.offset ) {
 			o = d.gouraud ? interpolate( f, c[0]->offset, c[1]->offset, c[2]->offset ) : c[2]->offset;
-			out.r = std::min( 1.0f, out.r + o.r ); out.g = std::min( 1.0f, out.g + o.g ); out.b = std::min( 1.0f, out.b + o.b );
+			out = { std::min( 1.0f, out.x + o.x ), std::min( 1.0f, out.y + o.y ), std::min( 1.0f, out.z + o.z ), out.w };
 		}
-		auto toward = [&]( const Color& to, float k ) { out.r += ( to.r - out.r ) * k; out.g += ( to.g - out.g ) * k; out.b += ( to.b - out.b ) * k; };
+		auto toward = [&]( const Color& to, float k ) { const float alpha = out.w; out = uf::vector::mix( out, to, k ); out.w = alpha; };
 		if ( d.fog == Fog::TABLE ) toward( fog.color, fog.table.at( f.z, fog.scale ) / 255.0f );
-		else if ( d.fog == Fog::VERTEX && d.offset ) toward( fog.vertexColor, o.a );
+		else if ( d.fog == Fog::VERTEX && d.offset ) toward( fog.vertexColor, o.w );
 		return out;
 	}
 
@@ -166,17 +167,16 @@ namespace {
 				case Blend::ZERO: return { 0, 0, 0, 0 };
 				case Blend::ONE: return { 1, 1, 1, 1 };
 				case Blend::OTHER_COLOR: return other;
-				case Blend::INVERSE_OTHER_COLOR: return { 1 - other.r, 1 - other.g, 1 - other.b, 1 - other.a };
-				case Blend::SOURCE_ALPHA: return { s.a, s.a, s.a, s.a };
-				case Blend::INVERSE_SOURCE_ALPHA: return { 1 - s.a, 1 - s.a, 1 - s.a, 1 - s.a };
-				case Blend::DESTINATION_ALPHA: return { d.a, d.a, d.a, d.a };
-				case Blend::INVERSE_DESTINATION_ALPHA: return { 1 - d.a, 1 - d.a, 1 - d.a, 1 - d.a };
+				case Blend::INVERSE_OTHER_COLOR: return 1.0f - other;
+				case Blend::SOURCE_ALPHA: return { s.w, s.w, s.w, s.w };
+				case Blend::INVERSE_SOURCE_ALPHA: return 1.0f - Color{ s.w, s.w, s.w, s.w };
+				case Blend::DESTINATION_ALPHA: return { d.w, d.w, d.w, d.w };
+				case Blend::INVERSE_DESTINATION_ALPHA: return 1.0f - Color{ d.w, d.w, d.w, d.w };
 			}
 			return { 0, 0, 0, 0 };
 		};
 		const Color fs = factor( source, d ), fd = factor( destination, s );
-		auto one = []( float v ) { return std::clamp( v, 0.0f, 1.0f ); };
-		return { one( s.r * fs.r + d.r * fd.r ), one( s.g * fs.g + d.g * fd.g ), one( s.b * fs.b + d.b * fd.b ), one( s.a * fs.a + d.a * fd.a ) };
+		return uf::vector::clamp( s * fs + d * fd, 0.0f, 1.0f );
 	}
 
 	bool passes( Depth test, float z, float stored ) {
@@ -275,7 +275,7 @@ namespace {
 		for ( size_t k = 0; k < out.data.size(); ++k ) {
 			if ( !inside.data[k] || !affected.data[k] ) continue;
 			Color c = ::fromARGB( out.data[k] );
-			c.r *= scale; c.g *= scale; c.b *= scale;
+			c = { c.x * scale, c.y * scale, c.z * scale, c.w };
 			out.data[k] = ::toARGB( c );
 		}
 	}
@@ -301,7 +301,7 @@ void ext::pvr::reference::draw( const Frame& frame, const uint8_t* vram, uf::ras
 				float& stored = depth.at( f.x, f.y );
 				if ( !::passes( d.depth, f.z, stored ) ) return;
 				const Color s = ::shade( d, texture, corners, f, gradient, fog );
-				if ( list == List::PT && std::lround( s.a * 255.0f ) < frame.punchThrough ) return;
+				if ( list == List::PT && std::lround( s.w * 255.0f ) < frame.punchThrough ) return;
 				uint32_t& pixel = out.at( f.x, f.y );
 				pixel = ::toARGB( ::blend( d.source, d.destination, s, ::fromARGB( pixel ) ) );
 				if ( d.depthWrite ) { stored = f.z; affected.at( f.x, f.y ) = d.modifier; }

@@ -15,6 +15,8 @@
 #include <uf/ext/valve/envmap.h>
 #include <uf/ext/valve/nav.h>
 #include <uf/engine/nav/nav.h>
+#include <uf/engine/region/region.h>
+#include <uf/utils/math/shapes.h>
 #include <uf/utils/string/base64.h>
 #include <uf/ext/valve/water.h>
 #include <uf/engine/ext.h>
@@ -949,22 +951,17 @@ namespace impl {
 		if ( context.visibility.size() < 8 || context.leafs.empty() ) return;
 		const int32_t clusters = *(const int32_t*) context.visibility.data();
 		if ( clusters <= 0 || (size_t) clusters * 8 + 4 > context.visibility.size() ) return;
-		struct Box { pod::Vector3f lo = {}, hi = {}; bool any = false; };
-		uf::stl::vector<Box> boxes( clusters );
+		uf::stl::vector<uf::region::Bounds> boxes( clusters );
 		for ( auto& leaf : context.leafs ) {
 			if ( leaf.cluster < 0 || leaf.cluster >= clusters ) continue;
 			const pod::Vector3f a = impl::convertPos( pod::Vector3f{ (float) leaf.mins[0], (float) leaf.mins[1], (float) leaf.mins[2] } );
 			const pod::Vector3f b = impl::convertPos( pod::Vector3f{ (float) leaf.maxs[0], (float) leaf.maxs[1], (float) leaf.maxs[2] } );
-			const pod::Vector3f lo = uf::vector::min( a, b ), hi = uf::vector::max( a, b );
-			auto& box = boxes[leaf.cluster];
-			box.lo = box.any ? uf::vector::min( box.lo, lo ) : lo;
-			box.hi = box.any ? uf::vector::max( box.hi, hi ) : hi;
-			box.any = true;
+			boxes[leaf.cluster].add( a ); boxes[leaf.cluster].add( b );
 		}
 		auto& regions = graph.metadata["regions"];
 		size_t listed = 0, runsTotal = 0;
 		for ( int32_t cluster = 0; cluster < clusters; ++cluster ) {
-			if ( !boxes[cluster].any ) continue;
+			if ( !boxes[cluster].valid ) continue;
 			auto& entry = regions[listed++];
 			entry["id"] = cluster;
 			entry["bounds"][0] = uf::vector::encode( boxes[cluster].lo );
@@ -972,9 +969,9 @@ namespace impl {
 			const auto seen = impl::clustersSeenFrom( context, cluster, clusters );
 			size_t runs = 0;
 			for ( int32_t c = 0; c < clusters; ) {
-				if ( !seen[c] || !boxes[c].any ) { ++c; continue; }
+				if ( !seen[c] || !boxes[c].valid ) { ++c; continue; }
 				int32_t last = c;
-				while ( last + 1 < clusters && seen[last + 1] && boxes[last + 1].any ) ++last;
+				while ( last + 1 < clusters && seen[last + 1] && boxes[last + 1].valid ) ++last;
 				entry["visible"][runs][0] = c; entry["visible"][runs][1] = last; ++runs;
 				c = last + 1;
 			}
@@ -1002,7 +999,7 @@ namespace impl {
 			const int32_t leaf = impl::findLeaf( context, at );
 			if ( leaf < 0 || leaf >= (int32_t) context.leafs.size() ) continue;
 			const int32_t cluster = context.leafs[leaf].cluster;
-			if ( cluster < 0 || cluster >= clusters || !boxes[cluster].any ) continue;
+			if ( cluster < 0 || cluster >= clusters || !boxes[cluster].valid ) continue;
 			node.metadata["region_in"] = cluster;
 			++placed;
 		}
@@ -1528,7 +1525,7 @@ namespace impl {
 	// the world's water as volumes (pod::Medium): leaves with water (CONTENTS_WATER, slime) by box and surface height (LUMP_LEAFWATERDATA)
 	// side by side leaves with the same surface are one box, a lake is a grid of them
 	void compileWaterVolumes( pod::Graph& graph, impl::BspContext& context ) {
-		struct Box { pod::Vector3f min, max; float surface; };
+		struct Box : pod::AABB { float surface; };
 		uf::stl::vector<Box> boxes;
 		for ( const auto& leaf : context.leafs ) {
 			if ( ( leaf.contents & 0x30 ) == 0 ) continue; // CONTENTS_WATER 0x20, CONTENTS_SLIME 0x10
@@ -1536,7 +1533,7 @@ namespace impl {
 			const auto& data = context.leafWaterData[leaf.leafWaterDataID];
 			const auto a = impl::convertPos( pod::Vector3f{ float( leaf.mins[0] ), float( leaf.mins[1] ), float( leaf.mins[2] ) } );
 			const auto b = impl::convertPos( pod::Vector3f{ float( leaf.maxs[0] ), float( leaf.maxs[1] ), float( leaf.maxs[2] ) } );
-			Box box = { uf::vector::min( a, b ), uf::vector::max( a, b ), data.surfaceZ * impl::sourceToMeters };
+			Box box = { { uf::vector::min( a, b ), uf::vector::max( a, b ) }, data.surfaceZ * impl::sourceToMeters };
 			if ( box.max.x <= box.min.x || box.max.z <= box.min.z ) continue;
 			boxes.emplace_back( box );
 		}

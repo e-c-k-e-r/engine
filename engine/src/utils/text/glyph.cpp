@@ -76,10 +76,7 @@ void uf::glyph::generateSdf( pod::Glyph& glyph ) {
 
 	int HEIGHT = size.y;
 	int WIDTH = size.x;
-	struct Point {
-		int dx, dy;
-		int DistSq() const { return dx*dx + dy*dy; }
-	};
+	typedef pod::Vector2i Point;
 	struct Grid {
 		int w, h;
 		Point grid[128][128];
@@ -98,9 +95,9 @@ void uf::glyph::generateSdf( pod::Glyph& glyph ) {
 	};
 	auto Compare = [&]( Grid &g, Point &p, int x, int y, int offsetx, int offsety )->void{
 		Point other = Get( g, x+offsetx, y+offsety );
-		other.dx += offsetx;
-		other.dy += offsety;
-		if (other.DistSq() < p.DistSq()) p = other;
+		other.x += offsetx;
+		other.y += offsety;
+		if (uf::vector::magnitude(other) < uf::vector::magnitude(p)) p = other;
 	};
 	auto GenerateSDF = [&]( Grid &g )->void{
 		// Pass 0
@@ -153,8 +150,8 @@ void uf::glyph::generateSdf( pod::Glyph& glyph ) {
 	int highest = 0;
 	for ( uint y = 0; y < HEIGHT; ++y ) {
 		for ( uint x = 0; x < WIDTH; ++x ) {
-			int dist1 = (int)( sqrt( (double)Get( grid1, x, y ).DistSq() ) );
-			int dist2 = (int)( sqrt( (double)Get( grid2, x, y ).DistSq() ) );
+			int dist1 = (int)( sqrt( (double)uf::vector::magnitude( Get( grid1, x, y ) ) ) );
+			int dist2 = (int)( sqrt( (double)uf::vector::magnitude( Get( grid2, x, y ) ) ) );
 			int dist = dist1 - dist2;
 
 			lowest = std::min( lowest, dist );

@@ -654,15 +654,15 @@ namespace {
 			pod::Vector3f mean = {};
 			for ( auto& p : points ) mean += p;
 			mean = mean / (float) points.size();
-			float c[3][3] = {};
+			pod::Matrix3f c = {};
 			for ( auto& p : points ) {
 				auto d = p - mean;
-				for ( int r = 0; r < 3; ++r ) for ( int k = 0; k < 3; ++k ) c[r][k] += d[r] * d[k];
+				for ( int r = 0; r < 3; ++r ) for ( int k = 0; k < 3; ++k ) c( r, k ) += d[r] * d[k];
 			}
 			pod::Vector3f axis = { 1, 0, 0 };
 			pod::Vector3f guess = { 0.577f, 0.577f, 0.577f };
 			for ( int round = 0; round < 24; ++round ) {
-				pod::Vector3f next = { c[0][0] * guess.x + c[0][1] * guess.y + c[0][2] * guess.z, c[1][0] * guess.x + c[1][1] * guess.y + c[1][2] * guess.z, c[2][0] * guess.x + c[2][1] * guess.y + c[2][2] * guess.z };
+				pod::Vector3f next = uf::matrix::multiply( c, guess );
 				float n = uf::vector::norm( next );
 				if ( n < 1.0e-12f ) break;
 				guess = next / n;
@@ -754,7 +754,8 @@ void uf::graph::rigRagdoll( pod::Graph& graph, pod::Node& node ) {
 			auto& jointNode = graph.nodes[skin.joints[i]];
 			if ( jointNode.name != jointName || !jointNode.entity ) continue;
 			const float rad = (float) M_PI / 180.0f;
-			pod::Vector3f turn = { angles[1].as<float>( 0.0f ) * rad, -angles[2].as<float>( 0.0f ) * rad, -angles[0].as<float>( 0.0f ) * rad };
+			const pod::Vector3f said = uf::vector::decode( angles, pod::Vector3f{} ) * rad;
+			pod::Vector3f turn = { said.y, -said.z, -said.x };
 			float angle = uf::vector::norm( turn );
 			if ( angle < 1.0e-6f ) break;
 			auto& transform = jointNode.entity->getComponent<pod::Transform<>>();

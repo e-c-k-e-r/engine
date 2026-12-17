@@ -1,5 +1,6 @@
 // The lightmaps that change when their lights do (see lightmap.inl)
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/math/quant.h>
 #include <uf/utils/time/time.h>
 #include <uf/utils/debug/profile.h>
 #include <uf/engine/scene/scene.h>
@@ -36,22 +37,6 @@ namespace {
 	}
 }
 
-pod::Vector3f uf::lightmap::decode( const uint8_t* rgbe ) {
-	if ( rgbe[3] == 0 ) return { 0, 0, 0 };
-	const float scale = std::ldexp( 1.0f / 255.0f, (int) rgbe[3] - 128 );
-	return { rgbe[0] * scale, rgbe[1] * scale, rgbe[2] * scale };
-}
-void uf::lightmap::encode( const pod::Vector3f& color, uint8_t* rgbe ) {
-	const float most = std::max( color.x, std::max( color.y, color.z ) );
-	if ( !( most > 1.0e-6f ) ) { rgbe[0] = rgbe[1] = rgbe[2] = rgbe[3] = 0; return; }
-	int exponent = 0;
-	std::frexp( most, &exponent );
-	const float scale = std::ldexp( 255.0f, -exponent );
-	rgbe[0] = (uint8_t) std::clamp( std::lround( color.x * scale ), 0l, 255l );
-	rgbe[1] = (uint8_t) std::clamp( std::lround( color.y * scale ), 0l, 255l );
-	rgbe[2] = (uint8_t) std::clamp( std::lround( color.z * scale ), 0l, 255l );
-	rgbe[3] = (uint8_t) std::clamp( exponent + 128, 1, 255 );
-}
 void uf::lightmap::dilate( pod::Image& image, size_t passes ) {
 	if ( image.channels != 4 || image.bpp != 32 || image.size.x == 0 || image.size.y == 0 ) return;
 	const int32_t w = (int32_t) image.size.x, h = (int32_t) image.size.y;
@@ -70,12 +55,12 @@ void uf::lightmap::dilate( pod::Image& image, size_t passes ) {
 				if ( ( !dx && !dy ) || nx < 0 || ny < 0 || nx >= w || ny >= h ) continue;
 				const uint8_t* texel = &was[( (size_t) ny * w + nx ) * 4];
 				if ( texel[3] == 0 ) continue;
-				const auto light = uf::lightmap::decode( texel );
+				const auto light = uf::quant::decodeRGBE( texel );
 				sum = { sum.x + light.x, sum.y + light.y, sum.z + light.z };
 				++count;
 			}
 			if ( !count ) continue;
-			uf::lightmap::encode( { sum.x / count, sum.y / count, sum.z / count }, &pixels[at] );
+			uf::quant::encodeRGBE( { sum.x / count, sum.y / count, sum.z / count }, &pixels[at] );
 			if ( pixels[at + 3] == 0 ) pixels[at + 3] = 1; // (black, but drawn: the next pass takes it as it does a face's)
 			any = true;
 		}
@@ -111,9 +96,9 @@ void uf::lightmap::composite( const pod::LightmapTile& tile, const pod::LightLay
 		return;
 	}
 	for ( size_t i = 0; i < texels; ++i ) {
-		pod::Vector3f sum = hasBase ? uf::lightmap::decode( &tile.base[i * 4] ) : pod::Vector3f{ 0, 0, 0 };
-		for ( auto& l : lit ) sum = sum + uf::lightmap::decode( l.pixels + i * 4 ) * l.level;
-		uf::lightmap::encode( sum, out + i * 4 );
+		pod::Vector3f sum = hasBase ? uf::quant::decodeRGBE( &tile.base[i * 4] ) : pod::Vector3f{ 0, 0, 0 };
+		for ( auto& l : lit ) sum = sum + uf::quant::decodeRGBE( l.pixels + i * 4 ) * l.level;
+		uf::quant::encodeRGBE( sum, out + i * 4 );
 	}
 }
 

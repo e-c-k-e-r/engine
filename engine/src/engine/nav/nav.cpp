@@ -1,4 +1,6 @@
 #include <uf/engine/nav/nav.h>
+#include <uf/utils/memory/reader.h>
+#include <uf/utils/memory/writer.h>
 
 #include <algorithm>
 #include <chrono>
@@ -404,65 +406,56 @@ void uf::nav::Builder::finish( Mesh& out, const uf::stl::vector<pod::Vector3f>& 
 namespace {
 	constexpr uint32_t PACK_MAGIC = 0x564E4655; // "UFNV"
 	constexpr uint32_t PACK_VERSION = 1;
-	struct Writer {
-		uf::stl::vector<uint8_t>& out;
-		template<typename T> void put( const T& v ) { const uint8_t* p = (const uint8_t*) &v; out.insert( out.end(), p, p + sizeof(T) ); }
-		void vec( const pod::Vector3f& v ) { put( v.x ); put( v.y ); put( v.z ); }
-	};
-	struct Reader {
-		const uint8_t* data; size_t size, at = 0; bool bad = false;
-		template<typename T> T get() { T v = {}; if ( bad || size - at < sizeof(T) ) { bad = true; return v; } std::memcpy( &v, data + at, sizeof(T) ); at += sizeof(T); return v; }
-		pod::Vector3f vec() { pod::Vector3f v = {}; v.x = get<float>(); v.y = get<float>(); v.z = get<float>(); return v; }
-	};
 }
 
 uf::stl::vector<uint8_t> uf::nav::pack( const Mesh& mesh ) {
 	uf::stl::vector<uint8_t> bytes;
-	Writer out{ bytes };
-	out.put( PACK_MAGIC ); out.put( PACK_VERSION );
-	out.put( (uint32_t) mesh.places.size() );
-	for ( auto& place : mesh.places ) { out.put( (uint16_t) place.size() ); bytes.insert( bytes.end(), place.begin(), place.end() ); }
-	out.put( (uint32_t) mesh.areas.size() );
+	uf::stl::writer out( bytes );
+	out.u32( PACK_MAGIC ); out.u32( PACK_VERSION );
+	out.u32( (uint32_t) mesh.places.size() );
+	for ( auto& place : mesh.places ) { out.u16( (uint16_t) place.size() ); out.bytes( place.data(), place.size() ); }
+	out.u32( (uint32_t) mesh.areas.size() );
 	for ( auto& area : mesh.areas ) {
-		out.put( area.key );
-		out.put( area.x0 ); out.put( area.z0 ); out.put( area.x1 ); out.put( area.z1 );
-		for ( float y : area.y ) out.put( y );
-		out.put( area.place ); out.put( area.flags );
-		out.put( (uint32_t) area.links.size() );
-		for ( auto& link : area.links ) { out.put( link.to ); out.vec( link.a ); out.vec( link.b ); out.vec( link.exit ); out.put( link.kind ); }
+		out.u32( area.key );
+		out.f32( area.x0 ); out.f32( area.z0 ); out.f32( area.x1 ); out.f32( area.z1 );
+		for ( float y : area.y ) out.f32( y );
+		out.u32( (uint32_t) area.place ); out.u32( area.flags );
+		out.u32( (uint32_t) area.links.size() );
+		for ( auto& link : area.links ) { out.u32( link.to ); for ( const auto* v : { &link.a, &link.b, &link.exit } ) { out.f32( v->x ); out.f32( v->y ); out.f32( v->z ); } out.u8( link.kind ); }
 	}
 	return bytes;
 }
 
 bool uf::nav::unpack( const uint8_t* data, size_t size, Mesh& out, uf::stl::string& error ) {
 	out = Mesh();
-	Reader in{ data, size };
+	uf::stl::reader in( data, size );
 	auto fail = [&]( const char* why ) { out = Mesh(); error = why; return false; };
-	if ( in.get<uint32_t>() != PACK_MAGIC ) return fail( "not a packed navigation mesh" );
-	if ( in.get<uint32_t>() != PACK_VERSION ) return fail( "a version of packed navigation mesh that is not read" );
-	const uint32_t places = in.get<uint32_t>();
+	if ( in.u32() != PACK_MAGIC ) return fail( "not a packed navigation mesh" );
+	if ( in.u32() != PACK_VERSION ) return fail( "a version of packed navigation mesh that is not read" );
+	const uint32_t places = in.u32();
 	if ( places > size ) return fail( "a packed navigation mesh that is cut short" );
-	for ( uint32_t i = 0; i < places && !in.bad; ++i ) {
-		const uint16_t length = in.get<uint16_t>();
-		if ( in.bad || size - in.at < length ) return fail( "a packed navigation mesh that is cut short" );
-		out.places.emplace_back( (const char*) data + in.at, length ); in.at += length;
+	for ( uint32_t i = 0; i < places && in.ok(); ++i ) {
+		uf::stl::string place( in.u16(), '\0' );
+		if ( !in.bytes( place.data(), place.size() ) ) return fail( "a packed navigation mesh that is cut short" );
+		out.places.emplace_back( std::move( place ) );
 	}
-	const uint32_t areas = in.get<uint32_t>();
+	const uint32_t areas = in.u32();
 	if ( areas > size ) return fail( "a packed navigation mesh that is cut short" );
-	for ( uint32_t i = 0; i < areas && !in.bad; ++i ) {
+	const auto vec = [&]{ pod::Vector3f v; v.x = in.f32(); v.y = in.f32(); v.z = in.f32(); return v; };
+	for ( uint32_t i = 0; i < areas && in.ok(); ++i ) {
 		Area area;
-		area.key = in.get<uint32_t>();
-		area.x0 = in.get<float>(); area.z0 = in.get<float>(); area.x1 = in.get<float>(); area.z1 = in.get<float>();
-		for ( float& y : area.y ) y = in.get<float>();
-		area.place = in.get<int32_t>(); area.flags = in.get<uint32_t>();
-		const uint32_t links = in.get<uint32_t>();
-		if ( in.bad || links > size ) return fail( "a packed navigation mesh that is cut short" );
+		area.key = in.u32();
+		area.x0 = in.f32(); area.z0 = in.f32(); area.x1 = in.f32(); area.z1 = in.f32();
+		for ( float& y : area.y ) y = in.f32();
+		area.place = (int32_t) in.u32(); area.flags = in.u32();
+		const uint32_t links = in.u32();
+		if ( !in.ok() || links > size ) return fail( "a packed navigation mesh that is cut short" );
 		area.links.resize( links );
-		for ( auto& link : area.links ) { link.to = in.get<uint32_t>(); link.a = in.vec(); link.b = in.vec(); link.exit = in.vec(); link.kind = in.get<uint8_t>(); }
+		for ( auto& link : area.links ) { link.to = in.u32(); link.a = vec(); link.b = vec(); link.exit = vec(); link.kind = in.u8(); }
 		if ( area.place >= (int32_t) out.places.size() ) return fail( "a packed navigation mesh with an area in a place that it does not have" );
 		out.areas.emplace_back( std::move( area ) );
 	}
-	if ( in.bad ) return fail( "a packed navigation mesh that is cut short" );
+	if ( !in.ok() ) return fail( "a packed navigation mesh that is cut short" );
 	for ( auto& area : out.areas ) for ( auto& link : area.links ) if ( link.to >= out.areas.size() ) return fail( "a packed navigation mesh with a link to an area that it does not have" );
 	out.finish();
 	return true;

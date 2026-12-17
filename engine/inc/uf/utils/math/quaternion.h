@@ -32,12 +32,13 @@ namespace uf {
 
 		template<typename T> /*FORCE_INLINE*/ T /*UF_API*/ lerp( const T& from, const T& to, typename T::type_t delta );
 		template<typename T> /*FORCE_INLINE*/ T /*UF_API*/ slerp( const T& from, const T& to, typename T::type_t delta );
+		template<typename T> /*FORCE_INLINE*/ T /*UF_API*/ nlerp( const T& from, const T& to, typename T::type_t delta ); // the shorter way (to or -to), normalized
 
 		template<typename T> /*FORCE_INLINE*/ typename T::type_t /*UF_API*/ distanceSquared( const T& a, const T& b );
 		template<typename T> /*FORCE_INLINE*/ typename T::type_t /*UF_API*/ distance( const T& a, const T& b );
 		template<typename T> /*FORCE_INLINE*/ typename T::type_t /*UF_API*/ magnitude( const T& vector );
 		template<typename T> /*FORCE_INLINE*/ typename T::type_t /*UF_API*/ norm( const T& vector );
-		template<typename T> /*FORCE_INLINE*/ T /*UF_API*/ normalize( const T& vector );
+		template<typename T> /*FORCE_INLINE*/ T /*UF_API*/ normalize( const T& vector ); // (none: no turn)
 
 		template<typename T> /*FORCE_INLINE*/ pod::Matrix4t<T> matrix( const pod::Quaternion<T>& quaternion );
 		template<typename T> /*FORCE_INLINE*/ pod::Matrix3t<T> matrix3( const pod::Quaternion<T>& quaternion );

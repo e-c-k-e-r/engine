@@ -31,14 +31,13 @@ float UF_API uf::quant::dequantize_u16f32( uint16_t h ) {
 	return u.f;
 }
 
-uint32_t UF_API uf::quant::encodeRGBE( const pod::Vector3f& c ) {
+void UF_API uf::quant::encodeRGBE( const pod::Vector3f& c, uint8_t rgbe[4] ) {
 	const float most = std::max( { c.x, c.y, c.z } );
-	if ( !( most > 1.0e-30f ) ) return 0;
+	if ( !( most > 1.0e-6f ) ) { rgbe[0] = rgbe[1] = rgbe[2] = rgbe[3] = 0; return; }
 	int e = 0;
-	const float f = std::frexp( most, &e ); // (most = f x 2^e, f in [0.5, 1))
-	if ( e + 128 < 2 ) return 0;
-	if ( e + 128 > 255 ) e = 127;
-	const float scale = 255.0f * f / most;
-	auto m = [&]( float v ) { return (uint32_t) std::min( 255.0f, std::max( 0.0f, v * scale + 0.5f ) ); };
-	return m( c.x ) | ( m( c.y ) << 8 ) | ( m( c.z ) << 16 ) | ( (uint32_t) ( e + 128 ) << 24 );
+	std::frexp( most, &e ); // (most = f x 2^e, f in [0.5, 1))
+	const float scale = std::ldexp( 255.0f, -e );
+	auto m = [&]( float v ) { return (uint8_t) std::min( 255.0f, std::max( 0.0f, v * scale + 0.5f ) ); };
+	rgbe[0] = m( c.x ); rgbe[1] = m( c.y ); rgbe[2] = m( c.z );
+	rgbe[3] = (uint8_t) std::clamp( e + 128, 2, 255 );
 }

@@ -136,16 +136,12 @@ void uf::meshgrid::partition(uf::meshgrid::Grid& grid,
 	size_t iFirst = primitive.drawCommand.indexID;
 	size_t iCount = primitive.drawCommand.indices;
 
-	struct Triangle {
-		pod::Vector3ui indices;
-		pod::Vector3f verts[3];
-	};
-
 	const uint8_t* idxBase = reinterpret_cast<const uint8_t*>(iPointer);
 	const uint8_t* vtxBase = reinterpret_cast<const uint8_t*>(pPointer);
 
 	for (size_t i = 0; i < iCount; i += 3) {
-		Triangle tri{};
+		pod::Triangle tri{};
+		pod::Vector3ui indices = {};
 		auto readIndex = [&](size_t offs) -> uint32_t {
 			switch (iStride) {
 				case 1: return *(const uint8_t*)(idxBase + iStride * (iFirst + offs));
@@ -153,16 +149,16 @@ void uf::meshgrid::partition(uf::meshgrid::Grid& grid,
 				default: return *(const uint32_t*)(idxBase + iStride * (iFirst + offs));
 			}
 		};
-		tri.indices[0] = readIndex(i);
-		tri.indices[1] = readIndex(i+1);
-		tri.indices[2] = readIndex(i+2);
+		indices[0] = readIndex(i);
+		indices[1] = readIndex(i+1);
+		indices[2] = readIndex(i+2);
 
 		for (int v = 0; v < 3; v++) {
-			tri.verts[v] = *(const pod::Vector3f*)(vtxBase + pStride * (pFirst + tri.indices[v]));
+			tri.points[v] = *(const pod::Vector3f*)(vtxBase + pStride * (pFirst + indices[v]));
 		}
 
-		pod::Vector3f triMin = uf::vector::min(uf::vector::min(tri.verts[0], tri.verts[1]), tri.verts[2]);
-		pod::Vector3f triMax = uf::vector::max(uf::vector::max(tri.verts[0], tri.verts[1]), tri.verts[2]);
+		pod::Vector3f triMin = uf::vector::min(uf::vector::min(tri.points[0], tri.points[1]), tri.points[2]);
+		pod::Vector3f triMax = uf::vector::max(uf::vector::max(tri.points[0], tri.points[1]), tri.points[2]);
 
 		pod::Vector3ui minCell = ::cellCoords(triMin, grid.extents.min, grid.extents.piece, grid.divisions);
 		pod::Vector3ui maxCell = ::cellCoords(triMax, grid.extents.min, grid.extents.piece, grid.divisions);
@@ -173,20 +169,20 @@ void uf::meshgrid::partition(uf::meshgrid::Grid& grid,
 					pod::Vector3ui cid{x,y,z};
 					auto& node = grid.nodes[cid];
 
-					if ( !intersectTriangleAABB(tri.verts[0], tri.verts[1], tri.verts[2], node.extents.min, node.extents.max) ) {
+					if ( !intersectTriangleAABB(tri.points[0], tri.points[1], tri.points[2], node.extents.min, node.extents.max) ) {
 						continue;
 					}
 
 					auto& meshlet = node.meshlets[primitive.instance.primitiveID];
 					meshlet.primitive = primitive;
 
-					meshlet.indices.emplace_back(tri.indices[0]);
-					meshlet.indices.emplace_back(tri.indices[1]);
-					meshlet.indices.emplace_back(tri.indices[2]);
+					meshlet.indices.emplace_back(indices[0]);
+					meshlet.indices.emplace_back(indices[1]);
+					meshlet.indices.emplace_back(indices[2]);
 
 					for (int v = 0; v < 3; v++) {
-						node.effectiveExtents.min = uf::vector::min(node.effectiveExtents.min, tri.verts[v]);
-						node.effectiveExtents.max = uf::vector::max(node.effectiveExtents.max, tri.verts[v]);
+						node.effectiveExtents.min = uf::vector::min(node.effectiveExtents.min, tri.points[v]);
+						node.effectiveExtents.max = uf::vector::max(node.effectiveExtents.max, tri.points[v]);
 					}
 				}
 			}

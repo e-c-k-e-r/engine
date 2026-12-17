@@ -4,25 +4,21 @@
 #include <cctype>
 
 namespace {
-	struct MotionReader {
-		const uint8_t* data; size_t size, at = 0; bool ok = true;
-		template<typename T> T read() { T value{}; if ( at + sizeof(T) > size ) { ok = false; return value; } memcpy( &value, data + at, sizeof(T) ); at += sizeof(T); return value; }
-		void skip( size_t bytes ) { if ( at + bytes > size ) ok = false; else at += bytes; }
-		void names( uf::stl::vector<uf::stl::string>& out ) {
-			read<int32_t>(); read<int32_t>();
-			const int32_t count = read<int32_t>();
-			for ( int32_t i = 0; ok && i < count && i < 100000; ++i ) {
-				uf::stl::string name;
-				if ( read<uint8_t>() == '+' ) {
-					if ( at + 16 > size ) { ok = false; break; }
-					name = uf::stl::string( (const char*) data + at, strnlen( (const char*) data + at, 16 ) );
-					at += 16;
-					std::transform( name.begin(), name.end(), name.begin(), ::tolower );
-				}
-				out.emplace_back( std::move( name ) );
+	// a list of names: each a '+' and 16 bytes (0-padded), or none
+	void names( uf::stl::reader& in, uf::stl::vector<uf::stl::string>& out ) {
+		in.u32(); in.u32();
+		const int32_t count = (int32_t) in.u32();
+		for ( int32_t i = 0; in.ok() && i < count && i < 100000; ++i ) {
+			uf::stl::string name;
+			if ( in.u8() == '+' ) {
+				char raw[16];
+				if ( !in.bytes( raw, sizeof(raw) ) ) break;
+				name = uf::stl::string( raw, strnlen( raw, sizeof(raw) ) );
+				std::transform( name.begin(), name.end(), name.begin(), ::tolower );
 			}
+			out.emplace_back( std::move( name ) );
 		}
-	};
+	}
 }
 
 namespace impl {
@@ -34,58 +30,58 @@ namespace impl {
 
 		uf::stl::vector<uint8_t> buffer;
 		if ( !uf::io::exists( filename ) || !uf::io::readAsBuffer( buffer, filename ) || buffer.size() < 276 ) return false;
-		uint32_t inventory; memcpy( &inventory, &buffer[0], 4 );
+		const uint32_t inventory = uf::stl::reader( buffer ).u32();
 		if ( (size_t) inventory + 4 > buffer.size() ) return false;
-		uint32_t count; memcpy( &count, &buffer[inventory], 4 );
+		uf::stl::reader entries( buffer.data() + inventory, buffer.size() - inventory );
 		size_t start = 0, end = 0;
-		for ( uint32_t i = 0; i < count; ++i ) {
-			const size_t at = (size_t) inventory + 4 + 20 * i;
-			if ( at + 20 > buffer.size() ) break;
-			uf::stl::string name( (const char*) &buffer[at], strnlen( (const char*) &buffer[at], 12 ) );
-			uint32_t offset, length; memcpy( &offset, &buffer[at + 12], 4 ); memcpy( &length, &buffer[at + 16], 4 );
+		for ( uint32_t i = 0, count = entries.u32(); i < count; ++i ) {
+			char raw[12];
+			if ( !entries.bytes( raw, sizeof(raw) ) ) break;
+			const uf::stl::string name( raw, strnlen( raw, sizeof(raw) ) );
+			const uint32_t offset = entries.u32(), length = entries.u32();
+			if ( !entries.ok() ) break;
 			if ( name == "MotDBase" ) { start = (size_t) offset + 24; end = std::min( buffer.size(), start + length ); }
 		}
 		if ( start == 0 || end <= start ) return false;
 
-		MotionReader c{ buffer.data() + start, end - start };
-		c.names( motions );
-		c.skip( 24 * (size_t) c.read<uint32_t>() ); // how each motion is played
-		for ( uint32_t i = 0, n = c.read<uint32_t>(); c.ok && i < n && i < 100000; ++i ) {
+		uf::stl::reader c( buffer.data() + start, end - start );
+		names( c, motions );
+		c.skip( 24 * (size_t) c.u32() ); // how each motion is played
+		for ( uint32_t i = 0, n = c.u32(); c.ok() && i < n && i < 100000; ++i ) {
 			uint8_t record[112];
-			if ( c.at + sizeof(record) > c.size ) { c.ok = false; break; }
-			memcpy( record, c.data + c.at, sizeof(record) ); c.at += sizeof(record);
+			if ( !c.bytes( record, sizeof(record) ) ) break;
 			int32_t components, flags; memcpy( &components, &record[96], 4 ); memcpy( &flags, &record[104], 4 );
 			c.skip( 12 * (size_t) std::max( 0, components ) + 8 * (size_t) std::max( 0, flags ) );
 		}
 		uf::stl::vector<uf::stl::string> archetypes, tagNames;
-		c.names( archetypes );
-		c.names( tagNames );
+		names( c, archetypes );
+		names( c, tagNames );
 		for ( size_t i = 0; i < tagNames.size(); ++i ) if ( !tagNames[i].empty() ) tags[tagNames[i]] = (uint32_t) i;
-		c.read<uint32_t>(); // the number of actors
-		for ( uint32_t i = 0, n = c.read<uint32_t>(); c.ok && i < n && i < 100000; ++i ) { const bool mandatory = c.read<uint32_t>() != 0; tagInfo.emplace_back( mandatory, c.read<float>() ); }
+		c.u32(); // the number of actors
+		for ( uint32_t i = 0, n = c.u32(); c.ok() && i < n && i < 100000; ++i ) { const bool mandatory = c.u32() != 0; tagInfo.emplace_back( mandatory, c.f32() ); }
 
 		auto node = [&]( auto&& self, int depth ) -> int32_t {
 			const int32_t id = (int32_t) nodes.size();
 			nodes.emplace_back();
-			const int32_t data = c.read<int32_t>();
-			for ( int32_t i = 0; c.ok && i < data && i < 100000; ++i ) { const int32_t schema = c.read<int32_t>(); nodes[id].data.emplace_back( schema, c.read<float>() ); }
-			const int32_t branches = c.read<int32_t>();
-			for ( int32_t i = 0; c.ok && i < branches && i < 100000 && depth < 256; ++i ) {
+			const int32_t data = (int32_t) c.u32();
+			for ( int32_t i = 0; c.ok() && i < data && i < 100000; ++i ) { const int32_t schema = (int32_t) c.u32(); nodes[id].data.emplace_back( schema, c.f32() ); }
+			const int32_t branches = (int32_t) c.u32();
+			for ( int32_t i = 0; c.ok() && i < branches && i < 100000 && depth < 256; ++i ) {
 				Branch branch;
-				branch.type = c.read<uint32_t>(); branch.min = c.read<int32_t>(); branch.max = c.read<int32_t>();
+				branch.type = c.u32(); branch.min = (int32_t) c.u32(); branch.max = (int32_t) c.u32();
 				branch.child = self( self, depth + 1 );
 				nodes[id].branches.emplace_back( branch );
 			}
 			return id;
 		};
-		for ( int32_t i = 0, n = c.read<int32_t>(); c.ok && i < n && i < 64; ++i ) roots.emplace_back( node( node, 0 ) );
-		for ( uint32_t i = 0, n = c.read<uint32_t>(); c.ok && i < n && i < 100000; ++i ) {
+		for ( int32_t i = 0, n = (int32_t) c.u32(); c.ok() && i < n && i < 64; ++i ) roots.emplace_back( node( node, 0 ) );
+		for ( uint32_t i = 0, n = c.u32(); c.ok() && i < n && i < 100000; ++i ) {
 			c.skip( 20 );
-			uf::stl::vector<uint32_t> list( std::min<uint32_t>( c.read<uint32_t>(), 4096 ) );
-			for ( auto& motion : list ) motion = c.read<uint32_t>();
+			uf::stl::vector<uint32_t> list( std::min<uint32_t>( c.u32(), 4096 ) );
+			for ( auto& motion : list ) motion = c.u32();
 			schemas.emplace_back( std::move( list ) );
 		}
-		if ( !c.ok ) { UF_MSG_WARNING("The motion database is not what it was expected to be: {}", filename); return false; }
+		if ( !c.ok() ) { UF_MSG_WARNING("The motion database is not what it was expected to be: {}", filename); return false; }
 		loaded = true; failed = false;
 		return true;
 	}

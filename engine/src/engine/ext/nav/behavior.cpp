@@ -56,7 +56,7 @@ namespace {
 		return host && host->hasComponent<pod::Graph>() ? host->getComponent<pod::Graph>().metadata["nav"]["mesh"].as<uf::stl::string>( "" ) : uf::stl::string();
 	}
 	// places the graph says its world has (`graph.metadata.nav.places`), the first that has the point wins
-	struct Places { uf::stl::vector<uf::stl::string> names; uf::stl::vector<std::array<float, 4>> rects; uf::stl::vector<int32_t> of; };
+	struct Places { uf::stl::vector<uf::stl::string> names; uf::stl::vector<pod::Vector4f> rects; uf::stl::vector<int32_t> of; };
 	Places placesOf( const ext::NavBehavior::Metadata& metadata ) {
 		Places places;
 		auto* host = uf::Entity::find( metadata.host );
@@ -67,7 +67,7 @@ namespace {
 			auto& rects = list[i]["rects"];
 			if ( name.empty() ) continue;
 			places.names.emplace_back( name );
-			for ( size_t r = 0; r < rects.size(); ++r ) { places.rects.push_back( { rects[r][0].as<float>( 0.0f ), rects[r][1].as<float>( 0.0f ), rects[r][2].as<float>( 0.0f ), rects[r][3].as<float>( 0.0f ) } ); places.of.push_back( (int32_t) places.names.size() - 1 ); }
+			for ( size_t r = 0; r < rects.size(); ++r ) { places.rects.push_back( uf::vector::decode( rects[r], pod::Vector4f{} ) ); places.of.push_back( (int32_t) places.names.size() - 1 ); }
 		}
 		return places;
 	}
@@ -182,7 +182,6 @@ namespace {
 			}
 		}
 	}
-	uint32_t hash( const uf::stl::string& text ) { uint32_t h = 2166136261u; for ( char c : text ) h = ( h ^ (uint8_t) c ) * 16777619u; return h; }
 	void drawMesh( ext::NavBehavior::Metadata& metadata ) {
 		const pod::Vector3f origin = originOf( metadata ), at = controllerAt() - origin;
 		const float range = metadata.settings.debug.range;
@@ -191,7 +190,7 @@ namespace {
 			const float dx = std::max( std::max( area.x0 - at.x, at.x - area.x1 ), 0.0f ), dz = std::max( std::max( area.z0 - at.z, at.z - area.z1 ), 0.0f );
 			if ( dx * dx + dz * dz > range * range ) continue;
 			pod::Vector4f colour = { 0.8f, 0.8f, 0.8f, 1.0f };
-			if ( 0 <= area.place ) { const uint32_t h = hash( metadata.mesh.places[area.place] ); colour = { 0.3f + ( h & 0xFF ) / 400.0f, 0.3f + ( ( h >> 8 ) & 0xFF ) / 400.0f, 0.3f + ( ( h >> 16 ) & 0xFF ) / 400.0f, 1.0f }; }
+			if ( 0 <= area.place ) { const uint32_t h = uf::algo::fnv1a<uint32_t>( metadata.mesh.places[area.place] ); colour = { 0.3f + ( h & 0xFF ) / 400.0f, 0.3f + ( ( h >> 8 ) & 0xFF ) / 400.0f, 0.3f + ( ( h >> 16 ) & 0xFF ) / 400.0f, 1.0f }; }
 			const float lift = 0.05f;
 			const pod::Vector3f c[4] = { { area.x0, area.y[0] + lift, area.z0 }, { area.x1, area.y[1] + lift, area.z0 }, { area.x1, area.y[3] + lift, area.z1 }, { area.x0, area.y[2] + lift, area.z1 } };
 			for ( int k = 0; k < 4; ++k ) line( c[k], c[( k + 1 ) % 4], colour );
@@ -321,7 +320,7 @@ void ext::NavBehavior::tick( uf::Object& self ) {
 			seeds.push_back( controllerAt() );
 			if ( auto* host = uf::Entity::find( metadata.host ); host && host->hasComponent<pod::Graph>() ) {
 				auto& list = host->getComponent<pod::Graph>().metadata["nav"]["seeds"];
-				for ( size_t i = 0; i < list.size(); ++i ) seeds.push_back( { list[i][0].as<float>( 0.0f ), list[i][1].as<float>( 0.0f ), list[i][2].as<float>( 0.0f ) } );
+				for ( size_t i = 0; i < list.size(); ++i ) seeds.push_back( uf::vector::decode( list[i], pod::Vector3f{} ) );
 			}
 			for ( auto* entity : uf::scene::getCurrentScene().getGraph() ) if ( entity->hasComponent<ext::NavAgentBehavior::Metadata>() ) seeds.push_back( uf::transform::flatten( entity->getComponent<pod::Transform<>>() ).position );
 			const pod::Vector3f origin = originOf( metadata );
@@ -385,7 +384,7 @@ bool ext::NavBehavior::furniture( const uf::stl::string& place, const uf::stl::s
 	for ( size_t i = 0; i < houses.size(); ++i ) {
 		auto& house = houses[i];
 		if ( house["name"].as<uf::stl::string>( "" ) != place || !ext::json::isArray( house[kind] ) ) continue;
-		at = pod::Vector3f{ house[kind][0].as<float>( 0.0f ), house[kind][1].as<float>( 0.0f ), house[kind][2].as<float>( 0.0f ) } + originOf( *metadata );
+		at = uf::vector::decode( house[kind], pod::Vector3f{} ) + originOf( *metadata );
 		yaw = house["yaw"].as<float>( 0.0f );
 		return true;
 	}

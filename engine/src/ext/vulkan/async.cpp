@@ -5,11 +5,11 @@
 
 #include <algorithm>
 #include <condition_variable>
-#include <deque>
+#include <uf/utils/memory/deque.h>
+#include <uf/utils/memory/vector.h>
 #include <memory>
 #include <mutex>
 #include <thread>
-#include <vector>
 
 namespace {
 	struct Task {
@@ -24,9 +24,9 @@ namespace {
 
 	std::mutex mutex;
 	std::condition_variable wakeWorkers, changed;
-	std::deque<std::shared_ptr<Task>> queued;
-	std::vector<std::shared_ptr<Task>> running, finished;
-	std::vector<std::thread> workers;
+	uf::stl::deque<std::shared_ptr<Task>> queued;
+	uf::stl::vector<std::shared_ptr<Task>> running, finished;
+	uf::stl::vector<std::thread> workers;
 	bool stopping = false;
 
 	void work() {
@@ -76,7 +76,7 @@ void ext::vulkan::async::schedule( const void* owner, const uf::stl::string& nam
 }
 
 void ext::vulkan::async::poll() {
-	std::vector<std::shared_ptr<Task>> ready;
+	uf::stl::vector<std::shared_ptr<Task>> ready;
 	{
 		std::lock_guard<std::mutex> lock( ::mutex );
 		if ( finished.empty() ) return;
@@ -111,7 +111,7 @@ size_t ext::vulkan::async::pending( const void* owner ) {
 }
 
 void ext::vulkan::async::shutdown() {
-	std::vector<std::thread> joining;
+	uf::stl::vector<std::thread> joining;
 	{
 		std::lock_guard<std::mutex> lock( ::mutex );
 		stopping = true;

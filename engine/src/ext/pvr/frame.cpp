@@ -55,9 +55,7 @@ namespace {
 		m.flags = codes;
 		if ( !( codes & NEAR_PLANE ) ) ::project( m, cx, cy, cw, screen );
 	}
-	FORCE_INLINE pod::Vector4f clipOf( const pod::Matrix4f& m, const pod::Vector3f& p ) {
-		return { m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12], m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13], m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14], m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15] };
-	}
+	FORCE_INLINE pod::Vector4f clipOf( const pod::Matrix4f& m, const pod::Vector3f& p ) { return uf::matrix::multiply( m, pod::Vector4f{ p.x, p.y, p.z, 1.0f } ); }
 
 	// a mesh attribute of a draw (from its first vertex), read as the floats it stands for as uf::mesh::read does: a quantized one's integers through its
 	// scale and offset, the engine's older 16-bit quantization (unsigned, not quantized) and halves as IEEE halves, bytes over 255
@@ -345,17 +343,17 @@ namespace {
 	}
 
 	// a triangle across the near plane: cut there (a triangle or a quad left), sent as one strip
-	struct Cut { float x, y, z, w, u, v, s, t; float color[4], offset[4]; };
+	struct Cut { pod::Vector4f clip; pod::Vector2f uv, st; pod::Vector4f color, offset; };
 	Cut cutOf( const Made& m, const Extra& e ) {
 		const Vertex& v = vertexOf( m );
-		Cut c{ e.cx, e.cy, e.cz, e.cw, v.u, v.v, e.s, e.t };
+		Cut c{ { e.cx, e.cy, e.cz, e.cw }, { v.u, v.v }, { e.s, e.t } };
 		for ( int k = 0; k < 4; ++k ) { c.color[k] = ( v.argb >> ( 8 * k ) ) & 255; c.offset[k] = ( v.oargb >> ( 8 * k ) ) & 255; }
 		return c;
 	}
 	size_t cut( ParameterList& list, const Pass& pass, const Made* made, const Extra* extra, uint32_t ia, uint32_t ib, uint32_t ic, const Screen& screen ) {
 		const Cut in[3] = { cutOf( made[ia], extra[ia] ), cutOf( made[ib], extra[ib] ), cutOf( made[ic], extra[ic] ) };
 		float d[3];
-		for ( int i = 0; i < 3; ++i ) d[i] = ::inside( in[i].z, in[i].w );
+		for ( int i = 0; i < 3; ++i ) d[i] = ::inside( in[i].clip.z, in[i].clip.w );
 		Cut out[4];
 		uint32_t n = 0;
 		for ( int e = 0; e < 3; ++e ) {
@@ -363,18 +361,16 @@ namespace {
 			if ( d[e] >= 0 ) out[n++] = in[e];
 			if ( ( d[e] >= 0 ) == ( d[f] >= 0 ) ) continue;
 			const float t = d[e] / ( d[e] - d[f] );
-			Cut& m = out[n++];
-			const float* p = &in[e].x; const float* q = &in[f].x; float* r = &m.x;
-			for ( int k = 0; k < 16; ++k ) r[k] = p[k] + ( q[k] - p[k] ) * t;
+			out[n++] = { uf::vector::mix( in[e].clip, in[f].clip, t ), uf::vector::mix( in[e].uv, in[f].uv, t ), uf::vector::mix( in[e].st, in[f].st, t ), uf::vector::mix( in[e].color, in[f].color, t ), uf::vector::mix( in[e].offset, in[f].offset, t ) };
 		}
 		if ( n < 3 ) return 0;
 		Vertex left[4];
 		for ( uint32_t i = 0; i < n; ++i ) {
-			if ( !( out[i].w > 1.0e-6f ) ) return 0;
+			if ( !( out[i].clip.w > 1.0e-6f ) ) return 0;
 			Vertex& v = left[i];
 			v.flags = pcw::VERTEX;
-			::project( v, out[i].x, out[i].y, out[i].w, screen );
-			v.u = pass.st ? out[i].s : out[i].u; v.v = pass.st ? out[i].t : out[i].v;
+			::project( v, out[i].clip.x, out[i].clip.y, out[i].clip.w, screen );
+			v.u = pass.st ? out[i].st.x : out[i].uv.x; v.v = pass.st ? out[i].st.y : out[i].uv.y;
 			v.argb = v.oargb = 0;
 			for ( int k = 0; k < 4; ++k ) {
 				v.argb |= (uint32_t) ( std::clamp( out[i].color[k], 0.0f, 255.0f ) + 0.5f ) << ( 8 * k );
@@ -1440,8 +1436,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 						onMaps[v] = ::onMap( projection, { c.x, c.y, c.z } );
 						if ( turned.data ) {
 							::fetch( turned, v, n, 3 );
-							const auto& m = object->model;
-							const pod::Vector3f world = { m[0] * n[0] + m[4] * n[1] + m[8] * n[2], m[1] * n[0] + m[5] * n[1] + m[9] * n[2], m[2] * n[0] + m[6] * n[1] + m[10] * n[2] };
+							const pod::Vector3f world = uf::matrix::multiply( object->model, pod::Vector3f{ n[0], n[1], n[2] }, 0.0f );
 							facings[v] = uf::vector::dot( world, projection.light );
 						}
 					}

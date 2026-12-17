@@ -14,29 +14,6 @@ namespace impl {
 		return -64.0f * std::floor(x / 64.0f);
 	};
 
-	inline void encodeRGBE(const pod::Vector3f& color, uint8_t* out) {
-		float maxColor = std::max({ color.x, color.y, color.z });
-
-		if ( maxColor < 1e-6f ) {
-			out[0] = 0;
-			out[1] = 0;
-			out[2] = 0;
-			out[3] = 0;
-			return;
-		}
-
-		int exponent;
-		float mantissa = std::frexp(maxColor, &exponent);
-
-		float scale = std::exp2(-(float)(exponent));
-		pod::Vector3f rgb = color * scale;
-
-		out[0] = (uint8_t)(std::clamp(rgb.x * 255.f, 0.f, 255.f));
-		out[1] = (uint8_t)(std::clamp(rgb.y * 255.f, 0.f, 255.f));
-		out[2] = (uint8_t)(std::clamp(rgb.z * 255.f, 0.f, 255.f));
-		out[3] = (uint8_t)(std::clamp(exponent + 128, 0, 255));
-	}
-
 	inline pod::Vector3f hsvToRgb(float h, float s, float v) {
 		if (s <= 0.0f) return {v, v, v};
 

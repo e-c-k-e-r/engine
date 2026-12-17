@@ -1,4 +1,5 @@
 #include <uf/utils/mesh/unwrap.h>
+#include <uf/utils/math/quant.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/tests/tests.h>
 #include <cmath>
@@ -167,15 +168,15 @@ TEST(Lightmap_DilateFillsWhatNoFaceDrewAndKeepsTheDark, {
 	image.size = { 8, 8 };
 	image.pixels.assign( 8 * 8 * 4, 0 );
 	auto at = [&]( int x, int y ) { return &image.pixels[( y * 8 + x ) * 4]; };
-	uf::lightmap::encode( { 1.0f, 0.5f, 0.25f }, at( 2, 2 ) );
+	uf::quant::encodeRGBE( { 1.0f, 0.5f, 0.25f }, at( 2, 2 ) );
 	at( 5, 5 )[3] = 1;
 	uf::lightmap::dilate( image, 1 );
-	const auto lit = uf::lightmap::decode( at( 3, 3 ) );
+	const auto lit = uf::quant::decodeRGBE( at( 3, 3 ) );
 	EXPECT_NEAR( lit.x, 1.0f, 0.01f );
 	EXPECT_NEAR( lit.y, 0.5f, 0.01f );
 	EXPECT_NEAR( lit.z, 0.25f, 0.01f );
 	EXPECT_EQ( (int) at( 5, 5 )[3], 1 );
-	EXPECT_NEAR( uf::lightmap::decode( at( 6, 6 ) ).x, 0.0f, 1.0e-6f );
+	EXPECT_NEAR( uf::quant::decodeRGBE( at( 6, 6 ) ).x, 0.0f, 1.0e-6f );
 	EXPECT_GT( (int) at( 6, 6 )[3], 0 );
 	EXPECT_EQ( (int) at( 0, 7 )[3], 0 ); // (two texels from anything: a second pass's)
 	uf::lightmap::dilate( image, 1 );

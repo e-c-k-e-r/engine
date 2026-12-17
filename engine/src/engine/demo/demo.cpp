@@ -8,6 +8,7 @@
 #include <uf/utils/io/console.h>
 #include <uf/utils/io/file.h>
 #include <uf/utils/io/vfs.h>
+#include <uf/utils/string/ext.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/serialize/serializer.h>
@@ -42,11 +43,6 @@ namespace {
 		return ( 2.0f * u3 - 3.0f * u2 + 1.0f ) * p1 + ( u3 - 2.0f * u2 + u ) * h * m1 + ( -2.0f * u3 + 3.0f * u2 ) * p2 + ( u3 - u2 ) * h * m2;
 	}
 	double rounded( float value, double scale ) { return std::round( double( value ) * scale ) / scale; }
-	uf::stl::string trim( const uf::stl::string& string ) {
-		size_t first = string.find_first_not_of( " \t\r\n" );
-		if ( first == uf::stl::string::npos ) return "";
-		return string.substr( first, string.find_last_not_of( " \t\r\n" ) - first + 1 );
-	}
 	// `data://` goes through the virtual file system, host paths as they are, not the file layer cache (a fresh demo isn't in it)
 	// what is recorded (and benchmarks' numbers) goes in user/; what is shipped is in data/
 	uf::stl::string demosDirectory() { return "user://demos"; }
@@ -71,9 +67,9 @@ namespace {
 	#if !UF_ENV_DREAMCAST
 		std::ifstream file( path.c_str(), std::ios::binary );
 		if ( !file ) return false;
-		std::stringstream stream;
+		uf::stl::stringstream stream;
 		stream << file.rdbuf();
-		text = stream.str().c_str();
+		text = stream.str();
 		return true;
 	#else
 		return false;
@@ -339,7 +335,7 @@ bool uf::demo::fromJson( pod::Demo& demo, const ext::json::Value& source, uf::st
 }
 
 bool uf::demo::load( pod::Demo& demo, const uf::stl::string& requested, uf::stl::string* error ) {
-	const uf::stl::string name = trim( requested );
+	const uf::stl::string name = uf::string::trim( requested );
 	if ( name.empty() ) return fail( error, "no demo named" );
 	const uf::stl::string candidates[] = { name, name + ".json", demosDirectory() + "/" + name, demosDirectory() + "/" + name + ".json", shippedDemosDirectory() + "/" + name, shippedDemosDirectory() + "/" + name + ".json" };
 	uf::stl::string found;
@@ -499,7 +495,7 @@ namespace {
 		while ( from <= filter.size() ) {
 			size_t to = filter.find( ',', from );
 			if ( to == uf::stl::string::npos ) to = filter.size();
-			auto word = trim( filter.substr( from, to - from ) );
+			auto word = uf::string::trim( filter.substr( from, to - from ) );
 			if ( !word.empty() && entity.getName().find( word ) != uf::stl::string::npos ) return true;
 			from = to + 1;
 		}
@@ -675,9 +671,9 @@ namespace {
 
 	uf::stl::vector<uf::stl::string> words( const uf::stl::string& arguments ) {
 		uf::stl::vector<uf::stl::string> result;
-		std::istringstream stream( arguments.c_str() );
-		std::string word;
-		while ( stream >> word ) result.emplace_back( word.c_str() );
+		uf::stl::stringstream stream( arguments );
+		uf::stl::string word;
+		while ( stream >> word ) result.emplace_back( word );
 		return result;
 	}
 	bool keyValue( const uf::stl::string& word, uf::stl::string& key, uf::stl::string& value ) {

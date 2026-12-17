@@ -18,6 +18,8 @@ namespace uf {
 			pod::Vector3f lo = {}, hi = {};
 			bool valid = false;
 
+			// the box grown to hold a point (the first one it holds: that point)
+			void add( const pod::Vector3f& point ) { lo = valid ? uf::vector::min( lo, point ) : point; hi = valid ? uf::vector::max( hi, point ) : point; valid = true; }
 			bool contains( const pod::Vector3f& point ) const;
 			// how far the nearest point of the box is from a point (0 within it)
 			float distance( const pod::Vector3f& point ) const;

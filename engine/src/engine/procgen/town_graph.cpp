@@ -7,23 +7,22 @@
 
 #include <algorithm>
 #include <cmath>
-#include <array>
-#include <map>
+#include <uf/utils/memory/map.h>
 
 namespace {
 	typedef uf::Meshlet_T<uf::graph::mesh::Skinned, uint32_t> Meshlet;
 	typedef pod::Vector3f V;
 
 	enum Paint { GRASS, ROAD, WALL, ROOF, DOOR, WINDOW, TRUNK, LEAVES, PATH, FLOOR, BED, SHOPWALL, SHOPROOF, STONE, WATER, PAINTS };
-	struct Colour { const char* name; float r, g, b; };
+	struct Colour { const char* name; pod::Vector3f color; };
 	const Colour PAINT[PAINTS] = {
-		{ "town/grass", 0.30f, 0.55f, 0.20f }, { "town/road", 0.25f, 0.25f, 0.27f }, { "town/wall", 0.92f, 0.88f, 0.78f }, { "town/roof", 0.62f, 0.18f, 0.14f }, { "town/door", 0.33f, 0.20f, 0.10f },
-		{ "town/window", 0.45f, 0.65f, 0.85f }, { "town/trunk", 0.30f, 0.20f, 0.10f }, { "town/leaves", 0.14f, 0.42f, 0.16f }, { "town/path", 0.62f, 0.56f, 0.44f }, { "town/floor", 0.55f, 0.38f, 0.22f }, { "town/bed", 0.25f, 0.35f, 0.62f }, { "town/shopwall", 0.80f, 0.86f, 0.90f }, { "town/shoproof", 0.18f, 0.30f, 0.55f }, { "town/stone", 0.50f, 0.50f, 0.52f }, { "town/water", 0.20f, 0.45f, 0.70f },
+		{ "town/grass", { 0.30f, 0.55f, 0.20f } }, { "town/road", { 0.25f, 0.25f, 0.27f } }, { "town/wall", { 0.92f, 0.88f, 0.78f } }, { "town/roof", { 0.62f, 0.18f, 0.14f } }, { "town/door", { 0.33f, 0.20f, 0.10f } },
+		{ "town/window", { 0.45f, 0.65f, 0.85f } }, { "town/trunk", { 0.30f, 0.20f, 0.10f } }, { "town/leaves", { 0.14f, 0.42f, 0.16f } }, { "town/path", { 0.62f, 0.56f, 0.44f } }, { "town/floor", { 0.55f, 0.38f, 0.22f } }, { "town/bed", { 0.25f, 0.35f, 0.62f } }, { "town/shopwall", { 0.80f, 0.86f, 0.90f } }, { "town/shoproof", { 0.18f, 0.30f, 0.55f } }, { "town/stone", { 0.50f, 0.50f, 0.52f } }, { "town/water", { 0.20f, 0.45f, 0.70f } },
 	};
 
 	// the shapes, by what they are painted and the chunk that they are in (a slice of the world each)
 	struct Shapes {
-		std::map<std::pair<int32_t, int32_t>, Meshlet> parts; // chunk, paint
+		uf::stl::map<std::pair<int32_t, int32_t>, Meshlet> parts; // chunk, paint
 		int32_t chunk = 0;
 		Meshlet& part( int32_t paint ) { return parts[{ chunk, paint }]; }
 		void triangle( int32_t paint, const V& a, const V& b, const V& c ) {
@@ -172,7 +171,7 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 	const size_t first = graph.materials.size();
 	for ( const auto& paint : PAINT ) {
 		pod::Material material;
-		material.colorBase = { paint.r, paint.g, paint.b, 1.0f };
+		material.colorBase = { paint.color.x, paint.color.y, paint.color.z, 1.0f };
 		material.factorRoughness = 0.9f;
 		graph.materials.emplace_back( paint.name );
 		storage.materials[paint.name] = material;
@@ -261,7 +260,7 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 
 	// places for `nav build`: a house each, the plaza, streets by direction, the rest meadow
 	{
-		struct Named { uf::stl::string name; uf::stl::vector<std::array<float, 4>> rects; };
+		struct Named { uf::stl::string name; uf::stl::vector<pod::Vector4f> rects; };
 		uf::stl::vector<Named> named;
 		auto add = [&]( const uf::stl::string& name, int32_t x, int32_t z ) {
 			Named* found = NULL;
@@ -292,7 +291,7 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 		auto& list = graph.metadata["nav"]["places"];
 		for ( size_t i = 0; i < named.size(); ++i ) {
 			list[i]["name"] = named[i].name;
-			for ( size_t r = 0; r < named[i].rects.size(); ++r ) for ( size_t k = 0; k < 4; ++k ) list[i]["rects"][r][k] = named[i].rects[r][k];
+			for ( size_t r = 0; r < named[i].rects.size(); ++r ) list[i]["rects"][r] = uf::vector::encode( named[i].rects[r] );
 		}
 	}
 

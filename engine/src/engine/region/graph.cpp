@@ -44,9 +44,8 @@ namespace {
 		if ( divisions.x == 0 || divisions.x * divisions.y * divisions.z <= 1 ) return;
 		auto& storage = uf::graph::getStorage( graph );
 		const int32_t world = graph.settings.stream.world;
-		struct Box { pod::Vector3f lo, hi; bool valid = false; void add( const pod::Vector3f& p ) { lo = valid ? uf::vector::min( lo, p ) : p; hi = valid ? uf::vector::max( hi, p ) : p; valid = true; } };
 		const auto boxOf = [&]( const pod::Node& node ) {
-			Box box;
+			uf::region::Bounds box;
 			const auto model = uf::transform::model( node.transform );
 			if ( 0 <= node.mesh && node.mesh < (int32_t) graph.primitives.size() ) {
 				auto found = storage.primitives.map.find( graph.primitives[node.mesh] );
@@ -59,8 +58,8 @@ namespace {
 			if ( !box.valid ) box.add( uf::matrix::multiply( model, pod::Vector3f{}, 1.0f ) );
 			return box;
 		};
-		Box whole;
-		uf::stl::vector<Box> boxes( graph.nodes.size() );
+		uf::region::Bounds whole;
+		uf::stl::vector<uf::region::Bounds> boxes( graph.nodes.size() );
 		for ( size_t index = 0; index < graph.nodes.size(); ++index ) {
 			boxes[index] = boxOf( graph.nodes[index] );
 			whole.add( boxes[index].lo ); whole.add( boxes[index].hi );

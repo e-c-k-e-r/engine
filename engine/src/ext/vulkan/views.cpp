@@ -513,8 +513,8 @@ namespace {
 				auto& state = view.rt.accumulation;
 				if ( state.frame != uf::time::frame ) {
 					state.frame = uf::time::frame;
-					uint64_t hash = 0xcbf29ce484222325ull;
-					const auto mix = [&]( const void* data, size_t size ) { const uint8_t* bytes = (const uint8_t*) data; for ( size_t i = 0; i < size; ++i ) hash = ( hash ^ bytes[i] ) * 0x100000001B3ull; };
+					uint64_t hash = uf::algo::fnv_constants<uint64_t>::basis;
+					const auto mix = [&]( const void* data, size_t size ) { hash = uf::algo::fnv1a_bytes<uint64_t>( data, size, hash ); };
 					for ( auto i = 0; i < 2; ++i ) { mix( &uniforms.matrices[i].view, sizeof(uniforms.matrices[i].view) ); mix( &uniforms.matrices[i].projection, sizeof(uniforms.matrices[i].projection) ); }
 					// (the lights as they were sent, the objects and the poses: the skinned BLASes are refit by the GPU and nothing here sees it, the pose is what was sent)
 					for ( auto array : { uf::renderer::SceneArray::LIGHTS, uf::renderer::SceneArray::OBJECTS, uf::renderer::SceneArray::JOINTS_PREVIOUS } ) { uint64_t version = 0; ext::vulkan::arraySent( view.scene, array, &version ); mix( &version, sizeof(version) ); }

@@ -1,10 +1,11 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/math/quant.h>
 #include <uf/utils/tests/tests.h>
 
 namespace {
 	// a texel as RGBE
-	void texel( uint8_t* out, float r, float g, float b ) { uf::lightmap::encode( { r, g, b }, out ); }
-	pod::Vector3f at( const uf::stl::vector<uint8_t>& pixels, size_t i ) { return uf::lightmap::decode( &pixels[i * 4] ); }
+	void texel( uint8_t* out, float r, float g, float b ) { uf::quant::encodeRGBE( { r, g, b }, out ); }
+	pod::Vector3f at( const uf::stl::vector<uint8_t>& pixels, size_t i ) { return uf::quant::decodeRGBE( &pixels[i * 4] ); }
 	pod::LightmapTile::Layer layerOf( int32_t id, size_t texels, float r, float g, float b ) {
 		pod::LightmapTile::Layer layer;
 		layer.id = id;
@@ -30,15 +31,15 @@ TEST(Lightmap_RgbeKeepsALightToItsPrecision, {
 	const pod::Vector3f samples[] = { { 0.5f, 0.25f, 0.125f }, { 1.5f, 3.0f, 0.75f }, { 0.004f, 0.003f, 0.001f }, { 3.7f, 3.6f, 2.4f } };
 	for ( auto& light : samples ) {
 		uint8_t rgbe[4];
-		uf::lightmap::encode( light, rgbe );
-		const auto back = uf::lightmap::decode( rgbe );
+		uf::quant::encodeRGBE( light, rgbe );
+		const auto back = uf::quant::decodeRGBE( rgbe );
 		const float most = std::max( light.x, std::max( light.y, light.z ) );
 		EXPECT_NEAR( back.x, light.x, most / 120.0f );
 		EXPECT_NEAR( back.y, light.y, most / 120.0f );
 		EXPECT_NEAR( back.z, light.z, most / 120.0f );
 	}
 	uint8_t dark[4] = { 1, 2, 3, 4 };
-	uf::lightmap::encode( { 0, 0, 0 }, dark );
+	uf::quant::encodeRGBE( { 0, 0, 0 }, dark );
 	EXPECT_EQ( (int) dark[3], 0 );
 })
 
@@ -96,7 +97,7 @@ TEST(Lightmap_AChangeOfALightMakesAgainTheTilesThatHaveIt, {
 	}
 	image.loadFromBuffer( atlas.data(), { (unsigned) width, (unsigned) height }, 8, 4 );
 	storage.lightLayers.atlases["atlas"] = { a, b };
-	auto texel = [&]( size_t x, size_t y ) { return uf::lightmap::decode( image.getPixelsPtr() + ( y * width + x ) * 4 ); };
+	auto texel = [&]( size_t x, size_t y ) { return uf::quant::decodeRGBE( image.getPixelsPtr() + ( y * width + x ) * 4 ); };
 
 	EXPECT_NEAR( texel( 1, 1 ).x, 0.4f, 0.01f );
 	EXPECT_NEAR( texel( 5, 1 ).x, 0.4f, 0.01f );

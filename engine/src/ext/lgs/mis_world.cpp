@@ -1,5 +1,6 @@
 #if UF_USE_LGS
 #include "mis_internal.h"
+#include <uf/utils/math/quant.h>
 #include <uf/utils/mesh/algorithms.h>
 
 namespace impl {
@@ -277,7 +278,7 @@ namespace impl {
 								} / 31.0f;
 
 								color = uf::vector::pow( color, 2.2f );
-								impl::encodeRGBE( color, &image.pixels[(y * w + x) * 4] );
+								uf::quant::encodeRGBE( color, &image.pixels[(y * w + x) * 4] );
 							}
 						}
 
@@ -436,7 +437,7 @@ namespace impl {
 					const auto& pixels = it->second.front().image.pixels;
 					pod::Vector3f sum = { 0, 0, 0 };
 					const size_t texels = pixels.size() / 4;
-					for ( size_t k = 0; k < texels; ++k ) sum += uf::lightmap::decode( &pixels[k * 4] );
+					for ( size_t k = 0; k < texels; ++k ) sum += uf::quant::decodeRGBE( &pixels[k * 4] );
 					if ( texels > 0 ) {
 						sum = sum / (float) texels;
 						pod::Vector3f centre = { 0, 0, 0 };

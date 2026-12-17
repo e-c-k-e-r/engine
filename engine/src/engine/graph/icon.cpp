@@ -36,11 +36,8 @@ namespace {
 			return pod::Vector4f{ p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f, channels == 4 ? p[3] / 255.0f : 1.0f };
 		};
 		const auto a = at( x0, y0 ), b = at( x0 + 1, y0 ), c = at( x0, y0 + 1 ), d = at( x0 + 1, y0 + 1 );
-		return ( a * ( 1 - fx ) + b * fx ) * ( 1 - fy ) + ( c * ( 1 - fx ) + d * fx ) * fy;
+		return uf::vector::mix( uf::vector::mix( a, b, fx ), uf::vector::mix( c, d, fx ), fy );
 	}
-	pod::Vector3f cross( const pod::Vector3f& a, const pod::Vector3f& b ) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
-	float dot( const pod::Vector3f& a, const pod::Vector3f& b ) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-	pod::Vector3f normalized( const pod::Vector3f& v ) { const float l = std::sqrt( dot( v, v ) ); return l > 1.0e-12f ? v * ( 1.0f / l ) : v; }
 }
 
 uf::Image uf::graph::pictures::draw( const uf::stl::vector<Triangle>& triangles, uint32_t size, const pod::Vector3f& toEye ) {
@@ -49,12 +46,12 @@ uf::Image uf::graph::pictures::draw( const uf::stl::vector<Triangle>& triangles,
 	uf::stl::vector<float> depth( (size_t) fine * fine, std::numeric_limits<float>::max() );
 
 	// the eye's axes: looking along -toEye, up as near the world's as it can be
-	const pod::Vector3f back = normalized( toEye );
-	pod::Vector3f right = cross( pod::Vector3f{ 0, 1, 0 }, back );
-	if ( dot( right, right ) < 1.0e-6f ) right = { 1, 0, 0 };
-	right = normalized( right );
-	const pod::Vector3f up = cross( back, right );
-	const auto project = [&]( const pod::Vector3f& p ) { return pod::Vector3f{ dot( p, right ), dot( p, up ), -dot( p, back ) }; }; // (z: away from the eye)
+	const pod::Vector3f back = uf::vector::normalize( toEye );
+	pod::Vector3f right = uf::vector::cross( pod::Vector3f{ 0, 1, 0 }, back );
+	if ( uf::vector::dot( right, right ) < 1.0e-6f ) right = { 1, 0, 0 };
+	right = uf::vector::normalize( right );
+	const pod::Vector3f up = uf::vector::cross( back, right );
+	const auto project = [&]( const pod::Vector3f& p ) { return pod::Vector3f{ uf::vector::dot( p, right ), uf::vector::dot( p, up ), -uf::vector::dot( p, back ) }; }; // (z: away from the eye)
 
 	// framed: what it covers, seen so, to the square with a margin
 	float x0 = std::numeric_limits<float>::max(), y0 = x0, x1 = -x0, y1 = -x0;
@@ -67,7 +64,7 @@ uf::Image uf::graph::pictures::draw( const uf::stl::vector<Triangle>& triangles,
 	const auto toScreen = [&]( const pod::Vector3f& q ) { return pod::Vector3f{ ( q.x - cx ) * scale + fine * 0.5f, ( cy - q.y ) * scale + fine * 0.5f, q.z }; };
 
 	// a key light from over the eye's left, a little fill
-	const pod::Vector3f light = normalized( up * 1.2f + back * 0.8f - right * 0.6f );
+	const pod::Vector3f light = uf::vector::normalize( up * 1.2f + back * 0.8f - right * 0.6f );
 	for ( const auto& t : triangles ) {
 		pod::Vector3f s[3];
 		for ( int i = 0; i < 3; ++i ) s[i] = toScreen( project( t.position[i] ) );
@@ -91,10 +88,10 @@ uf::Image uf::graph::pictures::draw( const uf::stl::vector<Triangle>& triangles,
 				albedo = albedo * sample( *t.image, uv );
 				if ( t.cutout && albedo.w < 0.5f ) continue;
 			}
-			pod::Vector3f n = normalized( t.normal[0] * w0 + t.normal[1] * w1 + t.normal[2] * w2 );
-			if ( dot( n, n ) < 0.5f ) n = normalized( cross( t.position[1] - t.position[0], t.position[2] - t.position[0] ) );
-			if ( dot( n, back ) < 0 ) n = n * -1.0f; // (the side the eye sees)
-			const float shade = 0.4f + 0.75f * std::max( 0.0f, dot( n, light ) );
+			pod::Vector3f n = uf::vector::normalize( t.normal[0] * w0 + t.normal[1] * w1 + t.normal[2] * w2 );
+			if ( uf::vector::dot( n, n ) < 0.5f ) n = uf::vector::normalize( uf::vector::cross( t.position[1] - t.position[0], t.position[2] - t.position[0] ) );
+			if ( uf::vector::dot( n, back ) < 0 ) n = n * -1.0f; // (the side the eye sees)
+			const float shade = 0.4f + 0.75f * std::max( 0.0f, uf::vector::dot( n, light ) );
 			depth[at] = z;
 			colour[at] = { std::min( 1.0f, albedo.x * shade ), std::min( 1.0f, albedo.y * shade ), std::min( 1.0f, albedo.z * shade ), 1.0f };
 		}

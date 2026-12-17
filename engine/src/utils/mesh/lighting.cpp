@@ -8,7 +8,6 @@ uint8_t uf::mesh::lighting::displayedTable[256];
 namespace {
 	struct Displayed { Displayed() { for ( int i = 0; i < 256; ++i ) uf::mesh::lighting::displayedTable[i] = (uint8_t) ( std::pow( i / 255.0f, 1.0f / 2.2f ) * 255.0f + 0.5f ); } } const displayed;
 
-	FORCE_INLINE float dot( const pod::Vector3f& a, const pod::Vector3f& b ) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 	// the light's falloff at a squared distance (the world's), and its window to nothing at its radius
 	float falloff( const float a[3], float d2 ) {
 		if ( a[0] + a[1] + a[2] <= 0.0f ) return 1.0f / ( 1.0f + d2 );
@@ -21,12 +20,6 @@ namespace {
 		const float w = std::max( 0.0f, 1.0f - x * x );
 		return w * w;
 	}
-	pod::Vector3f point( const pod::Matrix4f& m, const pod::Vector3f& p ) { return { m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12], m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13], m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14] }; }
-	pod::Vector3f direction( const pod::Matrix4f& m, const pod::Vector3f& d ) {
-		const pod::Vector3f r = { m[0] * d.x + m[4] * d.y + m[8] * d.z, m[1] * d.x + m[5] * d.y + m[9] * d.z, m[2] * d.x + m[6] * d.y + m[10] * d.z };
-		const float l = ::dot( r, r );
-		return l > 0.0f ? r * ( 1.0f / std::sqrt( l ) ) : r;
-	}
 }
 
 namespace {
@@ -36,7 +29,7 @@ namespace {
 		float weight = std::max( { l.color.x, l.color.y, l.color.z } ) * l.intensity;
 		if ( std::abs( l.type ) == 4 ) return weight;
 		const pod::Vector3f to = l.position - center;
-		const float gap = std::max( std::sqrt( ::dot( to, to ) ) - radius, 0.0f );
+		const float gap = std::max( std::sqrt( uf::mesh::lighting::dot( to, to ) ) - radius, 0.0f );
 		if ( l.range > 0.0f && gap >= l.range ) return 0.0f;
 		return weight * ::falloff( l.attenuation, gap * gap ) * ::windowed( l.range * l.range, gap * gap );
 	}
@@ -80,14 +73,14 @@ void uf::mesh::Lighting::choose( const pod::Light* all, size_t count, const pod:
 	}
 	if ( n == 0 ) return;
 	const pod::Matrix4f inverse = uf::matrix::inverse( model );
-	this->center = ::point( inverse, center );
+	this->center = uf::matrix::multiply( inverse, center );
 	lights.reserve( n );
 	for ( size_t k = 0; k < n; ++k ) {
 		const auto& l = all[chosen[k].index];
 		Light light;
 		light.directional = std::abs( l.type ) == 4;
-		light.position = ::point( inverse, l.position );
-		light.direction = ::direction( inverse, light.directional ? l.direction * -1.0f : l.direction );
+		light.position = uf::matrix::multiply( inverse, l.position );
+		light.direction = uf::vector::normalize( uf::matrix::multiply( inverse, light.directional ? l.direction * -1.0f : l.direction, 0.0f ) );
 		light.color = l.color * l.intensity;
 		light.inverseRadius2 = l.range > 0.0f ? 1.0f / ( l.range * l.range ) : 0.0f;
 		light.cosOuter = l.cosOuter; light.cosInner = l.cosInner; light.exponent = l.exponent;
@@ -110,8 +103,7 @@ void uf::mesh::Lighting::ambient( const pod::Vector3f world[6], const pod::Matri
 	// (its object's axes in the world, each way: the world's cube read along them)
 	for ( int axis = 0; axis < 3; ++axis ) {
 		pod::Vector3f d = { model[axis * 4 + 0], model[axis * 4 + 1], model[axis * 4 + 2] };
-		const float l = ::dot( d, d );
-		if ( l > 0.0f ) d = d * ( 1.0f / std::sqrt( l ) );
+		d = uf::vector::normalize( d );
 		cube[axis * 2 + 0] += ::readCube( world, d );
 		cube[axis * 2 + 1] += ::readCube( world, d * -1.0f );
 	}
@@ -127,7 +119,7 @@ void uf::mesh::Lighting::simplify( Mode mode ) {
 	for ( auto& l : lights ) {
 		if ( l.directional ) continue;
 		const pod::Vector3f to = l.position - center;
-		const float o2 = ::dot( to, to );
+		const float o2 = uf::mesh::lighting::dot( to, to );
 		const float d2 = o2 * scale2;
 		if ( mode == Mode::DIRECTIONAL && d2 < 4.0f * radius * radius ) continue; // (near: its light changes across the draw)
 		// what it gives the centre, from where it is
@@ -136,7 +128,7 @@ void uf::mesh::Lighting::simplify( Mode mode ) {
 		k *= l.falloff ? ::falloff( l.attenuation, d2 ) : 1.0f / ( 1.0f + d2 );
 		const float inv = o2 > 0.0f ? 1.0f / std::sqrt( o2 ) : 0.0f;
 		if ( l.cosOuter > -1.0f ) {
-			const float cosAngle = -::dot( to, l.direction ) * inv;
+			const float cosAngle = -uf::mesh::lighting::dot( to, l.direction ) * inv;
 			if ( cosAngle <= l.cosOuter ) k = 0.0f;
 			else if ( cosAngle < l.cosInner ) k *= std::pow( ( cosAngle - l.cosOuter ) / ( l.cosInner - l.cosOuter ), l.exponent );
 		}

@@ -743,7 +743,7 @@ float uf::vector::signedAngle( const T& a, const T& b, const T& axis ) {
 }
 template<typename T>
 FORCE_INLINE T uf::vector::lerp( const T& from, const T& to, double delta, bool clamp ) {
-	delta = fmax( 0, fmin(1,delta) );
+	if ( clamp ) delta = fmax( 0, fmin(1,delta) );
 	// from + ( ( to - from ) * delta )
 #if UF_ENV_DREAMCAST && UF_ENV_DREAMCAST_SIMD
 	if constexpr ( simd_able_v<typename T::type_t> ) {
@@ -935,7 +935,7 @@ ext::json::Value uf::vector::encode( const pod::Vector<T,N>& v, const ext::json:
 	if ( settings.quantize )
 		#pragma unroll // GCC unroll T::size
 		for ( auto i = 0; i < N; ++i )
-			json[i] = uf::math::quantizeShort( v[i] );
+			json[i] = uf::quant::quantize_f32u16( v[i] );
 	else
 		#pragma unroll // GCC unroll T::size
 		for ( auto i = 0; i < N; ++i )
@@ -952,7 +952,7 @@ pod::Vector<T,N>& uf::vector::decode( const ext::json::Value& json, pod::Vector<
 		auto i = 0;
 		ext::json::forEach(json, [&](const ext::json::Value& c){
 			if ( i >= N ) return;
-			v[i] = uf::math::unquantize( c.as<T>(v[i]) );
+			v[i] = c.as<T>(v[i]);
 			++i;
 		});
 	}

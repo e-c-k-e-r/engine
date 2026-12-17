@@ -24,7 +24,7 @@ namespace uf {
 		};
 
 		template<> struct fnv_constants_by_size<8> {
-			static constexpr uint64_t basis = 1469598103934665603ull;
+			static constexpr uint64_t basis = 14695981039346656037ull;
 			static constexpr uint64_t prime = 1099511628211ull;
 		};
 
@@ -50,7 +50,16 @@ namespace uf {
 
 			static constexpr HashT hash(const uf::stl::string_view str, HashT seed = constants::basis) {
 				for (char c : str) {
-					seed = (seed ^ static_cast<HashT>(c)) * constants::prime;
+					seed = (seed ^ static_cast<HashT>(static_cast<uint8_t>(c))) * constants::prime;
+				}
+				return seed;
+			}
+
+			// `size` bytes at `data`
+			static inline HashT bytes(const void* data, size_t size, HashT seed = constants::basis) {
+				const uint8_t* at = static_cast<const uint8_t*>(data);
+				for (size_t i = 0; i < size; ++i) {
+					seed = (seed ^ static_cast<HashT>(at[i])) * constants::prime;
 				}
 				return seed;
 			}
@@ -67,11 +76,7 @@ namespace uf {
 				int
 			> = 0>
 			static inline HashT hash(const T& v, HashT seed = constants::basis) {
-				const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&v);
-				for (size_t i = 0; i < sizeof(T); ++i) {
-					seed = (seed ^ static_cast<HashT>(bytes[i])) * constants::prime;
-				}
-				return seed;
+				return fnv1a_impl::bytes(&v, sizeof(T), seed);
 			}
 
 			template<size_t N>
@@ -91,11 +96,7 @@ namespace uf {
 						seed = (seed ^ static_cast<HashT>(b)) * constants::prime;
 					}
 				} else if constexpr (std::is_trivially_copyable_v<T>) {
-					const uint8_t* bytes = reinterpret_cast<const uint8_t*>(values.data());
-					size_t len = values.size() * sizeof(T);
-					for (size_t i = 0; i < len; ++i) {
-						seed = (seed ^ static_cast<HashT>(bytes[i])) * constants::prime;
-					}
+					seed = bytes(values.data(), values.size() * sizeof(T), seed);
 				} else {
 					for (const T& v : values) {
 						seed = (seed ^ hash(v)) * constants::prime;
@@ -113,6 +114,12 @@ namespace uf {
 		template<typename HashT = size_t, typename T>
 		inline constexpr HashT fnv1a(const T& val, HashT seed) {
 			return fnv1a_impl<HashT>::hash(val, seed);
+		}
+
+		// `size` bytes at `data`, on from `seed` (what hashing what came before gave)
+		template<typename HashT = size_t>
+		inline HashT fnv1a_bytes(const void* data, size_t size, HashT seed = fnv_constants<HashT>::basis) {
+			return fnv1a_impl<HashT>::bytes(data, size, seed);
 		}
 
 		struct hasher {

@@ -15,8 +15,8 @@ using namespace graphdetail;
 
 namespace {
 	std::mutex pendingMutex;
-	std::unordered_map<pod::Graph::Storage*, uf::stl::vector<uf::stl::string>>& pending() {
-		static auto* map = new std::unordered_map<pod::Graph::Storage*, uf::stl::vector<uf::stl::string>>;
+	uf::stl::unordered_map<pod::Graph::Storage*, uf::stl::vector<uf::stl::string>>& pending() {
+		static auto* map = new uf::stl::unordered_map<pod::Graph::Storage*, uf::stl::vector<uf::stl::string>>;
 		return *map;
 	}
 

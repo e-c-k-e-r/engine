@@ -34,7 +34,7 @@ bool uf::graph::ambientFromMetadata( ext::json::Value& metadata, pod::Instance::
 	for ( size_t i = 0; i < 6; ++i ) {
 		auto& color = (*cube)[i];
 		if ( !ext::json::isArray( color ) || color.size() < 3 ) return false;
-		colors[i] = { color[0].as<float>(), color[1].as<float>(), color[2].as<float>() };
+		colors[i] = uf::vector::decode( color, pod::Vector3f{} );
 	}
 	uf::graph::setAmbient( object, colors );
 	return true;
@@ -156,7 +156,7 @@ size_t uf::graph::ambientFromLightmaps( pod::Graph& graph, const uf::stl::vector
 		const auto& pixels = image.getPixels();
 		if ( size.x == 0 || size.y == 0 || pixels.size() < (size_t) size.x * size.y * 4 ) return pod::Vector3f{};
 		const uint32_t x = std::min<uint32_t>( size.x - 1, (uint32_t) std::max( 0.0f, st.x * size.x ) ), y = std::min<uint32_t>( size.y - 1, (uint32_t) std::max( 0.0f, st.y * size.y ) );
-		return uf::lightmap::decode( &pixels[( (size_t) y * size.x + x ) * 4] );
+		return uf::quant::decodeRGBE( &pixels[( (size_t) y * size.x + x ) * 4] );
 	};
 	for ( auto& node : graph.nodes ) {
 		if ( node.mesh < 0 || node.mesh >= (int32_t) graph.meshes.size() || node.mesh >= (int32_t) graph.primitives.size() ) continue;

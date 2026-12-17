@@ -12,8 +12,6 @@ namespace {
 	const pod::Vector4f COLOURS[3] = { { 0.92f, 0.28f, 0.28f, 1 }, { 0.42f, 0.85f, 0.3f, 1 }, { 0.3f, 0.52f, 1.0f, 1 } };
 	const pod::Vector4f LIT = { 1.0f, 0.85f, 0.2f, 1 };
 
-	float dot2( const pod::Vector2f& a, const pod::Vector2f& b ) { return a.x * b.x + a.y * b.y; }
-	float length2( const pod::Vector2f& a ) { return std::sqrt( dot2( a, a ) ); }
 	pod::Vector2f flat( const pod::Vector3f& v ) { return { v.x, v.y }; }
 	float wrap( float angle ) { while ( angle > PI ) angle -= 2.0f * PI; while ( angle < -PI ) angle += 2.0f * PI; return angle; }
 
@@ -24,9 +22,9 @@ namespace {
 	}
 	float toSegment( const pod::Vector2f& p, const pod::Vector2f& a, const pod::Vector2f& b ) {
 		const pod::Vector2f ab = b - a;
-		const float span = dot2( ab, ab );
-		const float t = span > 1.0e-6f ? std::clamp( dot2( p - a, ab ) / span, 0.0f, 1.0f ) : 0.0f;
-		return length2( p - ( a + ab * t ) );
+		const float span = uf::vector::dot( ab, ab );
+		const float t = span > 1.0e-6f ? std::clamp( uf::vector::dot( p - a, ab ) / span, 0.0f, 1.0f ) : 0.0f;
+		return uf::vector::norm( p - ( a + ab * t ) );
 	}
 	bool inside( const pod::Vector2f& p, const pod::Vector2f ( &q )[4] ) {
 		int sign = 0;
@@ -100,7 +98,7 @@ int uf::gizmo::hover( Gizmo& gizmo, const View& view, const pod::Transform<>& wo
 	const float length = gizmo.length * view.pixel( o );
 	const pod::Vector2f centre = flat( c );
 	// the middle first: the arms start under it
-	if ( gizmo.mode != Mode::TURN && length2( mouse - centre ) <= gizmo.reach * 1.5f ) return ( gizmo.hovered = CENTRE );
+	if ( gizmo.mode != Mode::TURN && uf::vector::norm( mouse - centre ) <= gizmo.reach * 1.5f ) return ( gizmo.hovered = CENTRE );
 	int best = NONE;
 	float nearest = gizmo.reach;
 	for ( int i = 0; i < 3; ++i ) {
@@ -199,7 +197,7 @@ pod::Transform<> uf::gizmo::drag( Gizmo& gizmo, const View& view, const pod::Vec
 		case Mode::SIZE: {
 			const pod::Vector2f centre = flat( c );
 			if ( gizmo.active == CENTRE ) {
-				const float factor = snap( length2( mouse - centre ) / std::max( length2( gizmo.pressed - centre ), 1.0f ), gizmo.snaps[2] );
+				const float factor = snap( uf::vector::norm( mouse - centre ) / std::max( uf::vector::norm( gizmo.pressed - centre ), 1.0f ), gizmo.snaps[2] );
 				out.scale = gizmo.start.scale * std::max( factor, 0.01f );
 			} else {
 				// as far out along its axis as the mouse is, over where it was taken: twice as far is twice the size
@@ -256,7 +254,7 @@ void uf::gizmo::draw( const Gizmo& gizmo, const View& view, const pod::Transform
 			// its head
 			const auto base = at( o + axis * ( length * 0.82f ) );
 			pod::Vector2f along = tip - base;
-			const float size = length2( along );
+			const float size = uf::vector::norm( along );
 			if ( size > 1.0e-3f ) {
 				const pod::Vector2f side = pod::Vector2f{ -along.y, along.x } * ( 5.0f / size );
 				uf::gui::quad( tip, base + side, base - side, base - side, colour( i, i ) );

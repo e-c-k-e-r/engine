@@ -51,7 +51,7 @@ namespace {
 			out.push_back( { { h.x, -h.y, h.z }, { h.x, -h.y, -h.z }, { h.x, h.y, -h.z }, { h.x, h.y, -h.z }, colour } ); // +x side
 			out.push_back( { { -h.x, -h.y, -h.z }, { -h.x, -h.y, h.z }, { -h.x, h.y, -h.z }, { -h.x, h.y, -h.z }, colour } ); // -x side
 		} else if ( json["stairs"].is_array() ) { // [ w, h, d, steps ]: rising to -z
-			const V h = V{ json["stairs"][0].as<float>( 1.0f ), json["stairs"][1].as<float>( 1.0f ), json["stairs"][2].as<float>( 1.0f ) } * 0.5f;
+			const V h = uf::vector::decode( json["stairs"], V{ 1, 1, 1 } ) * 0.5f;
 			const int32_t steps = std::max<int32_t>( 1, json["stairs"][3].as<int32_t>( 4 ) );
 			for ( int32_t i = 0; i < steps; ++i ) {
 				const float z1 = h.z - 2.0f * h.z * i / steps, z0 = h.z - 2.0f * h.z * ( i + 1 ) / steps, top = -h.y + 2.0f * h.y * ( i + 1 ) / steps;
@@ -146,7 +146,7 @@ void uf::procgen::loadShapes( pod::Graph& graph, const uf::stl::string& filename
 		pod::Material material;
 		const auto c = colourOf( json["color"] );
 		material.colorBase = { c.x / 255.0f, c.y / 255.0f, c.z / 255.0f, c.w / 255.0f };
-		if ( json["emissive"].is_array() ) material.colorEmissive = { json["emissive"][0].as<float>( 0.0f ), json["emissive"][1].as<float>( 0.0f ), json["emissive"][2].as<float>( 0.0f ), 0.0f };
+		if ( json["emissive"].is_array() ) material.colorEmissive = uf::vector::decode( json["emissive"], pod::Vector4f{} );
 		material.factorRoughness = json["roughness"].as<float>( 0.9f );
 		material.factorMetallic = json["metallic"].as<float>( 0.0f );
 		material.factorAlphaCutoff = json["cutoff"].as<float>( 0.5f );

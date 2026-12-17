@@ -314,7 +314,7 @@ void uf::gui::Colour::open() {
 	uf::gui::attach( *popup );
 }
 bool uf::gui::Colour::set( const uf::stl::string& key, const ext::json::Value& j ) {
-	if ( key == "value" ) { if ( j.is_array() && j.size() >= 3 ) to( { j[0].as<float>( 0 ), j[1].as<float>( 0 ), j[2].as<float>( 0 ), j.size() > 3 ? j[3].as<float>( 1 ) : value.w }, false ); }
+	if ( key == "value" ) { if ( j.is_array() && j.size() >= 3 ) to( uf::vector::decode( j, pod::Vector4f{ 0, 0, 0, value.w } ), false ); }
 	else if ( key == "alpha" ) { alpha = j.as<bool>( alpha ); ::build( *this ); }
 	else if ( key == "hdr" ) { hdr = j.as<bool>( hdr ); ::build( *this ); }
 	else return Panel::set( key, j );

@@ -118,8 +118,8 @@ uint64_t ext::LightBehavior::cascadeKey( const uf::stl::vector<float>& cascades,
 	const pod::Vector3f forward = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 0, 0, 1 } ) );
 	const pod::Vector3f right = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 1, 0, 0 } ) );
 	const pod::Vector3f up = uf::vector::normalize( uf::quaternion::rotate( orientation, pod::Vector3f{ 0, 1, 0 } ) );
-	uint64_t key = 0xCBF29CE484222325ull;
-	const auto mix = [&]( int64_t value ) { key = ( key ^ uint64_t( value ) ) * 0x100000001B3ull; };
+	uint64_t key = uf::algo::fnv_constants<uint64_t>::basis;
+	const auto mix = [&]( int64_t value ) { key = uf::algo::fnv1a<uint64_t>( value, key ); };
 	if ( world ) {
 		// (the box, to a centimetre, and which way the light faces it)
 		for ( const float value : { world->min.x, world->min.y, world->min.z, world->max.x, world->max.y, world->max.z } ) mix( int64_t( std::floor( value * 100.0f ) ) );

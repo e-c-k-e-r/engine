@@ -1605,7 +1605,7 @@ namespace {
 				if ( !e || !e->hasComponent<pod::Transform<>>() || !v.is_array() || v.size() < 3 ) return;
 				auto& transform = e->getComponent<pod::Transform<>>();
 				const auto before = transform;
-				const pod::Vector3f to = { v[0].as<float>( 0 ), v[1].as<float>( 0 ), v[2].as<float>( 0 ) };
+				const pod::Vector3f to = uf::vector::decode( v, pod::Vector3f{} );
 				if ( !std::strcmp( which, "position" ) ) transform.position = to;
 				else if ( !std::strcmp( which, "scale" ) ) transform.scale = to;
 				else { ::degrees = to; transform.orientation = uf::editor::orientationOf( to * ( PI / 180.0f ) ); }

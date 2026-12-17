@@ -483,16 +483,15 @@ namespace {
 			auto& lightMetadata = info.entity->getComponent<ext::LightBehavior::Metadata>();
 			const bool sun = std::abs(info.type) == 4;
 			// where the light is, and where it points (what its cone and its box are made of)
-			uint64_t key = 0xCBF29CE484222325ull;
-			const auto mix = [&]( float value ) { uint32_t bits; std::memcpy( &bits, &value, sizeof(bits) ); key = ( key ^ bits ) * 0x100000001B3ull; };
-			mix( info.position.x ); mix( info.position.y ); mix( info.position.z ); mix( info.direction.x ); mix( info.direction.y ); mix( info.direction.z ); mix( info.range ); mix( info.cosOuter );
+			uint64_t key = uf::algo::fnv_constants<uint64_t>::basis;
+			for ( const float value : { info.position.x, info.position.y, info.position.z, info.direction.x, info.direction.y, info.direction.z, info.range, info.cosOuter } ) key = uf::algo::fnv1a<uint64_t>( value, key );
 			// what the map reaches: the light's range, and a sun's the cascades about the eye
 			pod::Vector4f reach = { info.position.x, info.position.y, info.position.z, info.range };
 			if ( sun ) {
 				const auto& cascades = lightMetadata.cascades;
 				const pod::AABB world = ext::LightBehavior::bakesTheWorld( *info.entity );
 				const bool whole = world.min.x <= world.max.x;
-				key = ( key ^ ext::LightBehavior::cascadeKey( cascades, uf::transform::flatten( info.entity->getComponent<pod::Transform<>>() ).orientation, eye, lightMetadata.map.size.x, whole ? &world : NULL ) ) * 0x100000001B3ull;
+				key = uf::algo::fnv1a<uint64_t>( ext::LightBehavior::cascadeKey( cascades, uf::transform::flatten( info.entity->getComponent<pod::Transform<>>() ).orientation, eye, lightMetadata.map.size.x, whole ? &world : NULL ), key );
 				reach = { eye.x, eye.y, eye.z, cascades.empty() ? 1.0e9f : cascades.back() * 1.02f + std::max( cascades.back() * 2.0f, 80.0f ) };
 				if ( whole ) {
 					const pod::Vector3f centre = ( world.min + world.max ) * 0.5f;
@@ -723,8 +722,8 @@ namespace {
 			gi.lightEpoch = uf::gi::lightMasksOn() ? uf::gi::currentLightEpoch() : 0u;
 			// (what the passes that make the field read of the frame beyond the buffers: the shapes of the bodies, and the ambient light that every surface is lit by)
 			uint64_t inputs = uf::gi::proxiesHash( gi.center, gi.extent, gi.rotation, gi.albedo, gi.count );
-			for ( size_t i = 0; i < 3; ++i ) { uint32_t bits; std::memcpy( &bits, &settings.ambient[i], sizeof(bits) ); inputs = inputs * 0x100000001B3ull + bits; }
-			inputs = inputs * 0x100000001B3ull + uint32_t( settings.lightmaps ); inputs = inputs * 0x100000001B3ull + settings.maxShadows; inputs = inputs * 0x100000001B3ull + settings.shadowSamples;
+			inputs = uf::algo::fnv1a<uint64_t>( settings.ambient, inputs );
+			for ( const uint32_t word : { uint32_t( settings.lightmaps ), uint32_t( settings.maxShadows ), uint32_t( settings.shadowSamples ) } ) inputs = uf::algo::fnv1a<uint64_t>( word, inputs );
 			gi.fieldIdle = uf::gi::fieldIdle( inputs, warm );
 			uf::renderer::setGI( id, gi );
 		}

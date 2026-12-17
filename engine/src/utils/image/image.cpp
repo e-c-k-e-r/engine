@@ -1,4 +1,5 @@
 #include <uf/utils/image/image.h>
+#include <uf/utils/math/quant.h>
 #include <uf/utils/string/ext.h>
 #include <uf/utils/string/hash.h>
 #include <uf/utils/io/iostream.h>
@@ -726,12 +727,8 @@ void uf::image::decodeRGBE( pod::Image& image ) {
 			continue;
 		}
 
-		// decode
-		float exp = (float) pixel.w - 128.0f;
-		float mult = std::exp2(exp);
-
 		const float gamma = 1.0f / 2.2f;
-		auto linear = pod::Vector3f{ pixel.x, pixel.y, pixel.z } * mult / 255.0f;
+		auto linear = uf::quant::decodeRGBE( &pixel.x );
 		// tone-map
 		FOR_EACH( 3, {
 			linear[i] = linear[i] / ( 1 + linear[i] );

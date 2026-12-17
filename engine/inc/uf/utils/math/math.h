@@ -35,9 +35,12 @@ namespace {
 	typedef unsigned int uint;
 }
 namespace uf {
+	namespace quant {
+		// a float as a half's bits, and back (here, not in quant.h, as a vector's encoding is by them)
+		uint16_t UF_API quantize_f32u16( float );
+		float UF_API dequantize_u16f32( uint16_t );
+	}
 	namespace math {
-		uint16_t UF_API quantizeShort( float );
-		float UF_API unquantize( uint16_t );
 
 		template<typename T>
 		inline T lerp( const T& a, const T& b, double f ) {

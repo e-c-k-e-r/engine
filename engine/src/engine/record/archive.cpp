@@ -5,9 +5,7 @@ namespace {
 	constexpr uint8_t VERSION = 1;
 
 	uint32_t checksum( const uint8_t* data, size_t length ) {
-		uint32_t hash = 2166136261u; // FNV-1a
-		for ( size_t i = 0; i < length; ++i ) hash = ( hash ^ data[i] ) * 16777619u;
-		return hash;
+		return uf::algo::fnv1a_bytes<uint32_t>( data, length );
 	}
 	bool refuse( uf::stl::string* why, const char* what ) {
 		if ( why ) *why = what;

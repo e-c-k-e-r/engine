@@ -135,9 +135,9 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID, double budgetMs )
 		const uf::stl::string prefix = FMT_FORMAT( "{}:{}:", token, node.index );
 		for ( auto& [slice, ids] : draws ) {
 			const uf::stl::string key = FMT_FORMAT( "{}{}", prefix, slice );
-			uint64_t signature = 1469598103934665603ull;
-			for ( uint32_t id : ids ) for ( uint32_t word : { id, (uint32_t) mesh.buffer_views[id].index.count, (uint32_t) mesh.buffer_views[id].index.first } ) signature = ( signature ^ word ) * 1099511628211ull;
-			if ( clip.on ) for ( uint32_t word : { (uint32_t) world.center.x, (uint32_t) world.center.y, (uint32_t) world.center.z } ) signature = ( signature ^ word ) * 1099511628211ull; // another place of the eye is another box
+			uint64_t signature = uf::algo::fnv_constants<uint64_t>::basis;
+			for ( uint32_t id : ids ) for ( uint32_t word : { id, (uint32_t) mesh.buffer_views[id].index.count, (uint32_t) mesh.buffer_views[id].index.first } ) signature = uf::algo::fnv1a<uint64_t>( word, signature );
+			if ( clip.on ) for ( uint32_t word : { (uint32_t) world.center.x, (uint32_t) world.center.y, (uint32_t) world.center.z } ) signature = uf::algo::fnv1a<uint64_t>( word, signature ); // another place of the eye is another box
 			auto it = world.slices.find( key );
 			if ( it != world.slices.end() && it->second.signature == signature ) continue;
 
@@ -238,25 +238,19 @@ namespace {
 	std::atomic<uint32_t> keptEpoch{ 0 };
 	std::atomic<size_t> keptUntil{ 0 };
 	constexpr size_t KEPT_FRAMES = 600;
-	uint64_t hashBytes( uint64_t hash, const void* data, size_t size ) {
-		const uint8_t* bytes = (const uint8_t*) data; size_t i = 0;
-		for ( ; i + 8 <= size; i += 8 ) { uint64_t word; std::memcpy( &word, bytes + i, 8 ); hash = ( hash ^ word ) * 0x100000001B3ull; hash ^= hash >> 29; }
-		for ( ; i < size; ++i ) hash = ( hash ^ bytes[i] ) * 0x100000001B3ull;
-		return hash;
-	}
 	// what a brick is for the masks: where it is and how far its voxels are from a surface
 	uint64_t brickKeyOf( const uf::gi::Brick& brick ) {
-		uint64_t hash = hashBytes( 0xCBF29CE484222325ull, &brick.cell, sizeof(brick.cell) );
+		uint64_t hash = uf::algo::fnv1a_bytes<uint64_t>( &brick.cell, sizeof(brick.cell) );
 		int16_t distances[uf::gi::BRICK_VOXELS];
 		for ( uint32_t v = 0; v < uf::gi::BRICK_VOXELS; ++v ) distances[v] = brick.voxels[v].distance;
-		hash = hashBytes( hash, distances, sizeof(distances) );
+		hash = uf::algo::fnv1a_bytes<uint64_t>( distances, sizeof(distances), hash );
 		return hash ? hash : 1ull;
 	}
 	// masks kept per graph: each brick's key and its block (epoch word, mask words per voxel)
 	struct MaskFile { uint32_t words = 0, epoch = 0; uf::stl::vector<uint64_t> keys; uf::stl::vector<uint32_t> blocks; };
 	struct MaskHeader { uint32_t magic, version, words, epoch, bricks, pad; };
 	constexpr uint32_t MASK_MAGIC = 0x4B53414D;
-	uf::stl::string maskPath( const uf::stl::string& name ) { return FMT_FORMAT( "user://cache/gi/masks.{:016x}.lz4", hashBytes( 0xCBF29CE484222325ull, name.data(), name.size() ) ); }
+	uf::stl::string maskPath( const uf::stl::string& name ) { return FMT_FORMAT( "user://cache/gi/masks.{:016x}.lz4", uf::algo::fnv1a<uint64_t>( name ) ); }
 	bool readMasks( const uf::stl::string& name, MaskFile& out ) {
 	#if UF_USE_LZ4
 		if ( name.empty() ) return false;
@@ -487,11 +481,8 @@ bool uf::gi::growLightMasks( pod::Graph::Storage& storage ) {
 	return another;
 }
 uint32_t uf::gi::lightEpoch( const pod::Light* lights, size_t count ) {
-	uint64_t hash = 0xCBF29CE484222325ull;
-	const auto feed = [&]( const void* data, size_t size ) {
-		const uint8_t* bytes = (const uint8_t*) data;
-		for ( size_t i = 0; i < size; ++i ) { hash ^= bytes[i]; hash *= 0x100000001B3ull; }
-	};
+	uint64_t hash = uf::algo::fnv_constants<uint64_t>::basis;
+	const auto feed = [&]( const void* data, size_t size ) { hash = uf::algo::fnv1a_bytes<uint64_t>( data, size, hash ); };
 	for ( size_t i = 0; i < count; ++i ) {
 		const pod::Light& light = lights[i];
 		// a moving light is a candidate for every voxel, end of the buffer is none
@@ -551,12 +542,6 @@ namespace {
 	uf::gi::FieldIdle idle;
 	size_t idleFrame = size_t( -1 );
 	bool idleNow = false;
-	constexpr uint64_t FNV_BASIS = 0xCBF29CE484222325ull;
-	uint64_t fnv( uint64_t hash, const void* data, size_t size ) {
-		const uint8_t* bytes = (const uint8_t*) data;
-		for ( size_t i = 0; i < size; ++i ) { hash ^= bytes[i]; hash *= 0x100000001B3ull; }
-		return hash;
-	}
 	uint64_t mix( uint64_t hash ) { hash ^= hash >> 33; hash *= 0xFF51AFD7ED558CCDull; hash ^= hash >> 33; hash *= 0xC4CEB9FE1A85EC53ull; hash ^= hash >> 33; return hash; }
 }
 void uf::gi::dynamicTouched() { drawnVersion.fetch_add( 1, std::memory_order_relaxed ); }
@@ -586,15 +571,15 @@ uint64_t uf::gi::lightsHash( const pod::Light* lights, size_t count ) {
 		// the map's index follows the eye's order, so only whether it has one is a light's
 		light.indexMap = shadowed ? 1 : -1;
 		light.view = {}; light.projection = {};
-		sum += mix( fnv( FNV_BASIS, &light, sizeof(light) ) );
+		sum += mix( uf::algo::fnv1a_bytes<uint64_t>( &light, sizeof(light) ) );
 	}
 	return sum ^ mix( count );
 }
 uint64_t uf::gi::proxiesHash( const pod::Vector4f* center, const pod::Vector4f* extent, const pod::Vector4f* rotation, const pod::Vector4f* albedo, uint32_t count ) {
 	uint64_t sum = 0;
 	for ( uint32_t i = 0; i < count; ++i ) {
-		uint64_t hash = fnv( FNV_BASIS, &center[i], sizeof(center[i]) );
-		hash = fnv( hash, &extent[i], sizeof(extent[i]) ); hash = fnv( hash, &rotation[i], sizeof(rotation[i]) ); hash = fnv( hash, &albedo[i], sizeof(albedo[i]) );
+		uint64_t hash = uf::algo::fnv1a_bytes<uint64_t>( &center[i], sizeof(center[i]) );
+		for ( const pod::Vector4f* more : { &extent[i], &rotation[i], &albedo[i] } ) hash = uf::algo::fnv1a_bytes<uint64_t>( more, sizeof(*more), hash );
 		sum += mix( hash );
 	}
 	return sum ^ mix( count );

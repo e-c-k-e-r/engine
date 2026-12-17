@@ -7,26 +7,6 @@ namespace {
 	using Quat = pod::Quaternion<>;
 	const float epsilon = 1.0e-6f;
 
-	inline Quat mul( const Quat& a, const Quat& b ) { return uf::quaternion::multiply( a, b ); }
-	inline Quat conj( const Quat& q ) { return { -q.x, -q.y, -q.z, q.w }; }
-	inline float dot( const Vec& a, const Vec& b ) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-	inline float length( const Vec& v ) { return std::sqrt( dot( v, v ) ); }
-	inline Vec scaled( const Vec& v, float s ) { return { v.x * s, v.y * s, v.z * s }; }
-	inline Vec sum( const Vec& a, const Vec& b ) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
-	inline Vec difference( const Vec& a, const Vec& b ) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
-	inline Vec rotated( const Quat& q, const Vec& v ) { return uf::quaternion::rotate( q, v ); }
-	Quat normalized( const Quat& q ) {
-		const float n = std::sqrt( q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w );
-		if ( n < 1.0e-12f ) return { 0, 0, 0, 1 };
-		return { q.x / n, q.y / n, q.z / n, q.w / n };
-	}
-	// the turn that takes one direction to another by the shortest way
-	Quat turn( const Vec& from, const Vec& to ) { return uf::quaternion::unitVectors( from, to ); }
-	// shortest way: of q and -q the nearer one
-	Quat nlerp( const Quat& a, const Quat& b, float t ) {
-		const float sign = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0.0f ? -1.0f : 1.0f;
-		return normalized( Quat{ a.x + ( b.x * sign - a.x ) * t, a.y + ( b.y * sign - a.y ) * t, a.z + ( b.z * sign - a.z ) * t, a.w + ( b.w * sign - a.w ) * t } );
-	}
 
 	// joint positions and turns in the chain's space, kept as the solvers change one at a time
 	struct Pose {
@@ -43,14 +23,14 @@ namespace {
 				pose.position[0] = joint.position;
 				pose.rotation[0] = joint.rotation;
 			} else {
-				pose.position[i] = sum( pose.position[i - 1], rotated( pose.rotation[i - 1], joint.position ) );
-				pose.rotation[i] = normalized( mul( pose.rotation[i - 1], joint.rotation ) );
+				pose.position[i] = pose.position[i - 1] + uf::quaternion::rotate( pose.rotation[i - 1], joint.position );
+				pose.rotation[i] = uf::quaternion::normalize( uf::quaternion::multiply( pose.rotation[i - 1], joint.rotation ) );
 			}
 		}
 	}
 	void place( pod::IKChain& chain, Pose& pose, size_t i, const Quat& world ) {
 		const Quat parent = i > 0 ? pose.rotation[i - 1] : Quat{ 0, 0, 0, 1 };
-		chain.joints[i].rotation = uf::physics::ik::limit( chain.joints[i], normalized( mul( conj( parent ), world ) ) );
+		chain.joints[i].rotation = uf::physics::ik::limit( chain.joints[i], uf::quaternion::normalize( uf::quaternion::multiply( uf::quaternion::conjugate( parent ), world ) ) );
 		refresh( chain, pose, i );
 	}
 
@@ -59,12 +39,12 @@ namespace {
 		const size_t count = chain.joints.size();
 		if ( options.tipRotation && count > 0 ) {
 			const Quat parent = count > 1 ? pose.rotation[count - 2] : Quat{ 0, 0, 0, 1 };
-			const Quat wanted = normalized( mul( conj( parent ), *options.tipRotation ) );
-			chain.joints[count - 1].rotation = uf::physics::ik::limit( chain.joints[count - 1], nlerp( chain.joints[count - 1].rotation, wanted, std::clamp( options.tipWeight, 0.0f, 1.0f ) ) );
+			const Quat wanted = uf::quaternion::normalize( uf::quaternion::multiply( uf::quaternion::conjugate( parent ), *options.tipRotation ) );
+			chain.joints[count - 1].rotation = uf::physics::ik::limit( chain.joints[count - 1], uf::quaternion::nlerp( chain.joints[count - 1].rotation, wanted, std::clamp( options.tipWeight, 0.0f, 1.0f ) ) );
 		}
 		if ( options.weight < 1.0f ) {
 			const float weight = std::clamp( options.weight, 0.0f, 1.0f );
-			for ( size_t i = 0; i + 1 < count; ++i ) chain.joints[i].rotation = nlerp( original[i], chain.joints[i].rotation, weight );
+			for ( size_t i = 0; i + 1 < count; ++i ) chain.joints[i].rotation = uf::quaternion::nlerp( original[i], chain.joints[i].rotation, weight );
 		}
 		refresh( chain, pose, 0 );
 	}
@@ -76,7 +56,7 @@ namespace {
 }
 
 pod::Vector3f uf::physics::ik::rotationVector( const pod::Quaternion<>& rotation ) {
-	Quat q = normalized( rotation );
+	Quat q = uf::quaternion::normalize( rotation );
 	if ( q.w < 0.0f ) q = { -q.x, -q.y, -q.z, -q.w }; // the turn that is less than half of one
 	const float s = std::sqrt( q.x * q.x + q.y * q.y + q.z * q.z );
 	if ( s < 1.0e-8f ) return { q.x * 2.0f, q.y * 2.0f, q.z * 2.0f };
@@ -85,19 +65,19 @@ pod::Vector3f uf::physics::ik::rotationVector( const pod::Quaternion<>& rotation
 }
 
 pod::Quaternion<> uf::physics::ik::fromRotationVector( const pod::Vector3f& vector ) {
-	const float angle = length( vector );
-	if ( angle < 1.0e-8f ) return normalized( Quat{ vector.x * 0.5f, vector.y * 0.5f, vector.z * 0.5f, 1.0f } );
+	const float angle = uf::vector::norm( vector );
+	if ( angle < 1.0e-8f ) return uf::quaternion::normalize( Quat{ vector.x * 0.5f, vector.y * 0.5f, vector.z * 0.5f, 1.0f } );
 	const float half = angle * 0.5f, s = std::sin( half ) / angle;
 	return { vector.x * s, vector.y * s, vector.z * s, std::cos( half ) };
 }
 
 pod::Quaternion<> uf::physics::ik::limit( const pod::IKJoint& joint, const pod::Quaternion<>& rotation ) {
 	if ( !joint.limited ) return rotation;
-	Vec rv = uf::physics::ik::rotationVector( mul( conj( joint.rest ), rotation ) );
+	Vec rv = uf::physics::ik::rotationVector( uf::quaternion::multiply( uf::quaternion::conjugate( joint.rest ), rotation ) );
 	rv.x = std::clamp( rv.x, joint.minimum.x, joint.maximum.x );
 	rv.y = std::clamp( rv.y, joint.minimum.y, joint.maximum.y );
 	rv.z = std::clamp( rv.z, joint.minimum.z, joint.maximum.z );
-	return normalized( mul( joint.rest, uf::physics::ik::fromRotationVector( rv ) ) );
+	return uf::quaternion::normalize( uf::quaternion::multiply( joint.rest, uf::physics::ik::fromRotationVector( rv ) ) );
 }
 
 void uf::physics::ik::forward( const pod::IKChain& chain, uf::stl::vector<pod::Vector3f>& positions, uf::stl::vector<pod::Quaternion<>>& rotations ) {
@@ -115,30 +95,30 @@ uf::physics::ik::Result uf::physics::ik::solveTwoBone( pod::IKChain& chain, cons
 	Pose pose;
 	refresh( chain, pose, 0 );
 
-	const float l1 = length( chain.joints[1].position ), l2 = length( chain.joints[2].position );
+	const float l1 = uf::vector::norm( chain.joints[1].position ), l2 = uf::vector::norm( chain.joints[2].position );
 	const Vec root = pose.position[0];
-	const Vec toTarget = difference( target, root );
-	const float distance = length( toTarget );
+	const Vec toTarget = target - root;
+	const float distance = uf::vector::norm( toTarget );
 	if ( l1 > epsilon && l2 > epsilon && distance > epsilon ) {
-		const Vec direction = scaled( toTarget, 1.0f / distance );
+		const Vec direction = toTarget * ( 1.0f / distance );
 		const float low = std::fabs( l1 - l2 ), high = l1 + l2;
 		const float reach = std::max( std::clamp( distance, low, high ), 1.0e-5f );
 		const float along = ( l1 * l1 - l2 * l2 + reach * reach ) / ( 2.0f * reach );
 		const float height = std::sqrt( std::max( 0.0f, l1 * l1 - along * along ) );
 
 		// the side the middle goes to: the pole's part not along the way to the target, else the side it's on, else any
-		Vec bend = length( pole ) > epsilon ? pole : difference( pose.position[1], root );
-		bend = difference( bend, scaled( direction, dot( bend, direction ) ) );
-		if ( length( bend ) < 1.0e-5f ) {
+		Vec bend = uf::vector::norm( pole ) > epsilon ? pole : pose.position[1] - root;
+		bend = bend - direction * uf::vector::dot( bend, direction );
+		if ( uf::vector::norm( bend ) < 1.0e-5f ) {
 			const Vec axis = std::fabs( direction.y ) < 0.9f ? Vec{ 0, 1, 0 } : Vec{ 1, 0, 0 };
-			bend = difference( axis, scaled( direction, dot( axis, direction ) ) );
+			bend = axis - direction * uf::vector::dot( axis, direction );
 		}
-		bend = scaled( bend, 1.0f / length( bend ) );
+		bend = bend * ( 1.0f / uf::vector::norm( bend ) );
 
-		const Vec middle = sum( sum( root, scaled( direction, along ) ), scaled( bend, height ) );
-		const Vec goal = sum( root, scaled( direction, reach ) );
+		const Vec middle = root + direction * along + bend * height;
+		const Vec goal = root + direction * reach;
 
-		place( chain, pose, 0, mul( turn( difference( pose.position[1], root ), difference( middle, root ) ), pose.rotation[0] ) );
+		place( chain, pose, 0, uf::quaternion::multiply( uf::quaternion::unitVectors( pose.position[1] - root, middle - root ), pose.rotation[0] ) );
 
 		// a hinge (knee, elbow) bends about one axis, at right angles to the plane of the joints
 		const auto& hinge = chain.joints[1];
@@ -148,27 +128,27 @@ uf::physics::ik::Result uf::physics::ik::solveTwoBone( pod::IKChain& chain, cons
 			if ( range < 1.0e-3f ) ++locked; else free = axis;
 		}
 		if ( locked == 2 && free >= 0 ) {
-			const Vec bone = difference( pose.position[1], root ), next = difference( goal, pose.position[1] );
+			const Vec bone = pose.position[1] - root, next = goal - pose.position[1];
 			const Vec normal = { bone.y * next.z - bone.z * next.y, bone.z * next.x - bone.x * next.z, bone.x * next.y - bone.y * next.x };
-			if ( length( bone ) > epsilon && length( normal ) > 1.0e-5f * length( bone ) * length( next ) ) {
-				const Vec k = scaled( bone, 1.0f / length( bone ) );
+			if ( uf::vector::norm( bone ) > epsilon && uf::vector::norm( normal ) > 1.0e-5f * uf::vector::norm( bone ) * uf::vector::norm( next ) ) {
+				const Vec k = bone * ( 1.0f / uf::vector::norm( bone ) );
 				const float low = free == 0 ? hinge.minimum.x : free == 1 ? hinge.minimum.y : hinge.minimum.z, high = free == 0 ? hinge.maximum.x : free == 1 ? hinge.maximum.y : hinge.maximum.z;
 				// hinge axis in the first joint's frame now and wanted: the plane normal and the side the hinge bends toward
 				const Vec axisLocal = free == 0 ? Vec{ 1, 0, 0 } : free == 1 ? Vec{ 0, 1, 0 } : Vec{ 0, 0, 1 };
-				const Vec now = rotated( pose.rotation[0], rotated( hinge.rest, axisLocal ) );
-				const Vec wanted = scaled( normal, ( low + high > 0.0f ? 1.0f : -1.0f ) / length( normal ) );
-				const Vec a = difference( now, scaled( k, dot( now, k ) ) ), b = difference( wanted, scaled( k, dot( wanted, k ) ) );
-				if ( length( a ) > epsilon && length( b ) > epsilon ) {
+				const Vec now = uf::quaternion::rotate( pose.rotation[0], uf::quaternion::rotate( hinge.rest, axisLocal ) );
+				const Vec wanted = normal * ( ( low + high > 0.0f ? 1.0f : -1.0f ) / uf::vector::norm( normal ) );
+				const Vec a = now - k * uf::vector::dot( now, k ), b = wanted - k * uf::vector::dot( wanted, k );
+				if ( uf::vector::norm( a ) > epsilon && uf::vector::norm( b ) > epsilon ) {
 					const Vec c = { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
-					const float roll = std::atan2( dot( c, k ), dot( a, b ) );
-					place( chain, pose, 0, mul( uf::quaternion::axisAngle( k, roll ), pose.rotation[0] ) );
+					const float roll = std::atan2( uf::vector::dot( c, k ), uf::vector::dot( a, b ) );
+					place( chain, pose, 0, uf::quaternion::multiply( uf::quaternion::axisAngle( k, roll ), pose.rotation[0] ) );
 				}
 			}
 		}
-		place( chain, pose, 1, mul( turn( difference( pose.position[2], pose.position[1] ), difference( goal, pose.position[1] ) ), pose.rotation[1] ) );
+		place( chain, pose, 1, uf::quaternion::multiply( uf::quaternion::unitVectors( pose.position[2] - pose.position[1], goal - pose.position[1] ), pose.rotation[1] ) );
 	}
 	finish( chain, pose, original, options );
-	result.error = length( difference( target, pose.position[2] ) );
+	result.error = uf::vector::norm( target - pose.position[2] );
 	result.iterations = 1;
 	result.reached = result.error <= options.tolerance;
 	return result;
@@ -183,17 +163,17 @@ uf::physics::ik::Result uf::physics::ik::solveCCD( pod::IKChain& chain, const po
 	if ( count >= 2 ) {
 		int iteration = 0;
 		for ( ; iteration < options.iterations; ++iteration ) {
-			if ( length( difference( target, pose.position[count - 1] ) ) <= options.tolerance ) break;
+			if ( uf::vector::norm( target - pose.position[count - 1] ) <= options.tolerance ) break;
 			for ( size_t i = count - 1; i-- > 0; ) {
-				const Vec toEnd = difference( pose.position[count - 1], pose.position[i] ), toTarget = difference( target, pose.position[i] );
-				if ( length( toEnd ) < epsilon || length( toTarget ) < epsilon ) continue;
-				place( chain, pose, i, mul( turn( toEnd, toTarget ), pose.rotation[i] ) );
+				const Vec toEnd = pose.position[count - 1] - pose.position[i], toTarget = target - pose.position[i];
+				if ( uf::vector::norm( toEnd ) < epsilon || uf::vector::norm( toTarget ) < epsilon ) continue;
+				place( chain, pose, i, uf::quaternion::multiply( uf::quaternion::unitVectors( toEnd, toTarget ), pose.rotation[i] ) );
 			}
 		}
 		result.iterations = iteration;
 	}
 	finish( chain, pose, original, options );
-	result.error = count > 0 ? length( difference( target, pose.position[count - 1] ) ) : 0.0f;
+	result.error = count > 0 ? uf::vector::norm( target - pose.position[count - 1] ) : 0.0f;
 	result.reached = result.error <= options.tolerance;
 	return result;
 }

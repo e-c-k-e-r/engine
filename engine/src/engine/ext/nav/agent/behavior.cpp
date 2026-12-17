@@ -197,8 +197,7 @@ namespace {
 		uf::Object* who = NULL; float nearest = 40.0f * 40.0f;
 		for ( auto* agent : instances() ) {
 			if ( !hud.pinned.empty() ) { if ( agent->getName() == hud.pinned ) { who = agent; break; } continue; }
-			const auto d = worldOf( *agent ) - eye;
-			const float distance = d.x * d.x + d.y * d.y + d.z * d.z;
+			const float distance = uf::vector::distanceSquared( worldOf( *agent ), eye );
 			if ( distance < nearest ) { nearest = distance; who = agent; }
 		}
 		if ( !who ) return;

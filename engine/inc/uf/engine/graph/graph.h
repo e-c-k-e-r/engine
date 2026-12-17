@@ -484,9 +484,7 @@ namespace uf {
 
 namespace uf {
 	namespace lightmap {
-		// RGBE as the atlases have it: light is (byte / 255) * 2^(exponent byte - 128)
-		pod::Vector3f UF_API decode( const uint8_t* rgbe );
-		void UF_API encode( const pod::Vector3f& color, uint8_t* rgbe );
+		// (a texel's light: RGBE, uf::quant::encodeRGBE / decodeRGBE)
 		float UF_API level( const pod::LightLayers&, int32_t id );
 		// source light styles 1 to 12 (0 is steady), brightness at a time
 		float UF_API preset( int32_t style, double seconds );

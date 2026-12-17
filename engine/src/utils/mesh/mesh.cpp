@@ -341,9 +341,7 @@ void uf::Mesh::interleave() {
 const uf::renderer::AttributeDescriptor::Quantization* uf::renderer::AttributeDescriptor::intern( const Quantization& q ) {
 	static std::mutex mutex;
 	static uf::stl::unordered_map<uint64_t, uf::stl::vector<Quantization*>> kept; // by their bits (never let go: what a descriptor points at is there as long as it is)
-	uint64_t key = 14695981039346656037ull;
-	const uint8_t* bytes[2] = { (const uint8_t*) &q.scale, (const uint8_t*) &q.offset };
-	for ( auto* b : bytes ) for ( size_t i = 0; i < sizeof( pod::Vector4f ); ++i ) key = ( key ^ b[i] ) * 1099511628211ull;
+	const uint64_t key = uf::algo::fnv1a<uint64_t>( q.offset, uf::algo::fnv1a<uint64_t>( q.scale ) );
 	std::lock_guard<std::mutex> lock( mutex );
 	auto& same = kept[key];
 	for ( const auto* k : same ) if ( k->scale == q.scale && k->offset == q.offset ) return k;
