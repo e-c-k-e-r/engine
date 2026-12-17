@@ -1515,8 +1515,25 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				const float radius = bounded ? std::sqrt( bounds.extent.x * bounds.extent.x + bounds.extent.y * bounds.extent.y + bounds.extent.z * bounds.extent.z ) * scale : 0.0f;
 				// (a blended one casts none: Vulkan's shadows take only its solid texels, few; a masked one casts as a solid one)
 				const bool caster = ( shadowing || blobbing || projecting || mapping ) && !lightmap && !d.state.sky && bounded && radius <= CASTER_RADIUS && material->modeAlpha != pod::Material::AlphaMode::BLEND;
+				// whether any of it is on the screen: its bounds not wholly past one edge or behind the eye (a skinned one's are not where its joints take it:
+				// always); one that is not is not lit, made or sent, and is no receiver, but what it casts is still cast
+				bool seen = true;
+				if ( bounded && instance->jointID < 0 ) {
+					const pod::Matrix4f toClip = uf::matrix::multiply( viewProjection, object->model );
+					uint8_t all = NEAR_PLANE | OUTSIDE;
+					for ( int c = 0; c < 8 && all; ++c ) {
+						const pod::Vector4f q = ::clipOf( toClip, { c & 1 ? bounds.max.x : bounds.min.x, c & 2 ? bounds.max.y : bounds.min.y, c & 4 ? bounds.max.z : bounds.min.z } );
+						uint8_t codes = ::inside( q.z, q.w ) < 0.0f ? NEAR_PLANE : 0;
+						if ( q.x < -q.w ) codes |= LEFT;
+						if ( q.x > q.w ) codes |= RIGHT;
+						if ( q.y < -q.w ) codes |= BELOW;
+						if ( q.y > q.w ) codes |= ABOVE;
+						all &= codes;
+					}
+					seen = all == 0;
+				}
 				bool lit = false, offsetLit = false;
-				if ( lightable && normals.data ) {
+				if ( seen && lightable && normals.data ) {
 					lighting.choose( lights, lightCount, object->model, center, radius, lightmap != NULL, uf::renderer::caps().lights );
 					// the light all around it (a lightmap has its own): its place's, else the scene's
 					if ( !lightmap ) {
@@ -1576,7 +1593,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 
 				// skinned on the CPU: its positions (and normals, lit), the sum of its weighted joints, read instead of the mesh's
 				Attribute from = positions, turned = normals;
-				if ( skinnable && instance->jointID >= 0 ) {
+				if ( skinnable && instance->jointID >= 0 && ( seen || ( caster && ( projecting || mapping ) ) ) ) {
 					const bool turning = ( lit || offsetLit ) && held->skin.normals.size() == held->skin.positions.size();
 					if ( skinned.size() < mesh.vertex.count ) skinned.resize( mesh.vertex.count );
 					if ( turning && skinnedNormals.size() < mesh.vertex.count ) skinnedNormals.resize( mesh.vertex.count );
@@ -1598,7 +1615,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				shz_xmtrx_load_unaligned_4x4( &clip[0] );
 			#endif
 				::reserve( reached );
-				for ( uint32_t v = 0; v < reached; ++v ) {
+				for ( uint32_t v = 0; seen && v < reached; ++v ) {
 					float p[3] = { 0, 0, 0 };
 					::fetchOf<3>( places, v, p );
 				#if UF_USE_SH4ZAM
@@ -1619,7 +1636,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					if ( lit || offsetLit ) m.flags |= UNLIT; // (lit as it is first sent)
 				}
 
-				for ( uint32_t p = 0; p < count; ++p ) {
+				for ( uint32_t p = 0; seen && p < count; ++p ) {
 					const auto& pass = passes[p];
 					auto& out = frame.lists[(uint8_t) pass.list];
 					*out.grow( 1 ) = Parameter( pass.header );
@@ -1631,7 +1648,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 					}
 				}
 				// the blobs over it, as a receiver
-				if ( blobbing && !caster && !d.state.sky && list != List::TR && !blobs.empty() ) {
+				if ( seen && blobbing && !caster && !d.state.sky && list != List::TR && !blobs.empty() ) {
 					pod::Vector3f lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
 					if ( bounded ) for ( int c = 0; c < 8; ++c ) {
 						const pod::Vector4f p = ::clipOf( object->model, { c & 1 ? bounds.max.x : bounds.min.x, c & 2 ? bounds.max.y : bounds.min.y, c & 4 ? bounds.max.z : bounds.min.z } );
@@ -1665,7 +1682,7 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				// the map's casters over it, as a receiver (its vertices along the light, how each looks at it)
 				static uf::stl::vector<pod::Vector4f> squares; // (the casters' squares its bounds are under)
 				squares.clear();
-				if ( projecting && !caster && !d.state.sky && list != List::TR && !shadowed.empty() ) {
+				if ( seen && projecting && !caster && !d.state.sky && list != List::TR && !shadowed.empty() ) {
 					// (its bounds along the light first: under no caster's square, nothing to do)
 					pod::Vector4f square = { 1e30f, 1e30f, -1e30f, -1e30f };
 					for ( int c = 0; c < 8 && bounded; ++c ) {
