@@ -68,7 +68,7 @@ namespace ext {
 			uint32_t width = 640, height = 480;
 			ParameterList lists[LISTS];
 			uint32_t background = 0xFF000000; // ARGB, behind everything
-			uint8_t punchThrough = 0; // PT_ALPHA_REF: a punch-through pixel is drawn when its alpha is at least this
+			uint8_t punchThrough = 0; // PT_ALPHA_REF: a punch-through pixel is drawn when its alpha (its texel's times its vertices', bytes: ((t + 1) x (a + 1)) >> 8) is over this, at a vertex alpha of 255 its texel's at least this
 			bool autosort = true; // the translucent list sorted for each pixel (else drawn in the order sent)
 			FogTable fog; // what a fogged polygon is fogged with
 			bool shadows = false; // FPU_SHAD_SCALE: modifier volumes darken what has `modifier` ("cheap shadow"), by shadowScale 256ths

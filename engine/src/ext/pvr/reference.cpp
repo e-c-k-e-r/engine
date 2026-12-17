@@ -136,20 +136,25 @@ namespace {
 	// what a pixel of a triangle is before it is blended: the vertex colour (gouraud, else the last vertex's), the texel shaded with it, the offset colour added,
 	// fogged (Flycast's order: the second table mode's colour, the fog's, is the vertex colour)
 	struct Fogging { const FogTable& table; float scale; Color color, vertexColor; };
-	Color shade( const HeaderDesc& d, const Texture& t, const Corner* c[3], const uf::raster::Fragment& f, const Gradient& g, const Fogging& fog ) {
+	// (and, asked, what the punch-through test reads of its alpha: ((t + 1) x (a + 1)) >> 8 of its texel's alpha and its vertices', each a byte and 255
+	// where its shading does not take it; what was measured on the console, which at a vertex alpha of 255 is the texel's alpha)
+	Color shade( const HeaderDesc& d, const Texture& t, const Corner* c[3], const uf::raster::Fragment& f, const Gradient& g, const Fogging& fog, uint32_t* tested = NULL ) {
 		Color color = d.gouraud ? interpolate( f, c[0]->color, c[1]->color, c[2]->color ) : c[2]->color;
 		if ( !d.alpha ) color.w = 1.0f;
 		if ( d.fog == Fog::TABLE2 ) color = { fog.color.x, fog.color.y, fog.color.z, fog.table.at( f.z, fog.scale ) / 255.0f };
 		Color out = color;
+		long texel = 255, vertex = std::lround( color.w * 255.0f );
 		if ( d.texture.enabled && t.valid ) {
 			const Color tx = sample( t, d, uf::raster::interpolate( f, c[0]->u, c[1]->u, c[2]->u ), uf::raster::interpolate( f, c[0]->v, c[1]->v, c[2]->v ), ::levelOf( g, f, t, d.texture.mipBias ) );
+			texel = std::lround( tx.w * 255.0f );
 			switch ( d.texture.shading ) {
-				case Shading::REPLACE: out = tx; break;
-				case Shading::MODULATE: out = color * tx; out.w = tx.w; break;
-				case Shading::DECAL: out = uf::vector::mix( color, tx, tx.w ); out.w = color.w; break;
+				case Shading::REPLACE: out = tx; vertex = 255; break;
+				case Shading::MODULATE: out = color * tx; out.w = tx.w; vertex = 255; break;
+				case Shading::DECAL: out = uf::vector::mix( color, tx, tx.w ); out.w = color.w; texel = 255; break;
 				case Shading::MODULATE_ALPHA: out = color * tx; break;
 			}
 		}
+		if ( tested ) *tested = (uint32_t) ( ( ( texel + 1 ) * ( vertex + 1 ) ) >> 8 );
 		Color o;
 		if ( d.offset ) {
 			o = d.gouraud ? interpolate( f, c[0]->offset, c[1]->offset, c[2]->offset ) : c[2]->offset;
@@ -300,8 +305,9 @@ void ext::pvr::reference::draw( const Frame& frame, const uint8_t* vram, uf::ras
 			uf::raster::draw( t, all, [&]( const uf::raster::Fragment& f ) {
 				float& stored = depth.at( f.x, f.y );
 				if ( !::passes( d.depth, f.z, stored ) ) return;
-				const Color s = ::shade( d, texture, corners, f, gradient, fog );
-				if ( list == List::PT && std::lround( s.w * 255.0f ) < frame.punchThrough ) return;
+				uint32_t tested = 0;
+				const Color s = ::shade( d, texture, corners, f, gradient, fog, &tested );
+				if ( list == List::PT && tested <= frame.punchThrough ) return; // (drawn above the reference)
 				uint32_t& pixel = out.at( f.x, f.y );
 				pixel = ::toARGB( ::blend( d.source, d.destination, s, ::fromARGB( pixel ) ) );
 				if ( d.depthWrite ) { stored = f.z; affected.at( f.x, f.y ) = d.modifier; }

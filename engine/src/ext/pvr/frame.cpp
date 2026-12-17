@@ -2,6 +2,7 @@
 
 #include "backend.h"
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/memory/unordered_set.h>
 #include <uf/utils/mesh/lighting.h>
 #include <cmath>
 #if UF_USE_SH4ZAM
@@ -248,6 +249,18 @@ namespace {
 	};
 	DepthMap depthMaps[2];
 	uint32_t depthMade = 0;
+	// a map begun round the eye along the light that gives it the most (MAP_SIZE metres square, a texel MAP_SIZE / DEPTH_SIDE across), all of it far; false: no light
+	constexpr float MAP_SIZE = 16.0f;
+	constexpr uint32_t MAP_SIDE = 128, DEPTH_SIDE = 128;
+	bool startMap( DepthMap& map, const pod::Light* lights, size_t count, const pod::Vector3f& eye ) {
+		map.valid = false;
+		if ( ( map.light = ::projectionOf( map.projection, lights, count, eye, MAP_SIZE, DEPTH_SIDE ) ) < 0 ) return false;
+		map.depth.resize( DEPTH_SIDE, DEPTH_SIDE, 0xFFFF );
+		map.near = uf::vector::dot( eye, map.projection.light ) - DepthMap::RANGE;
+		map.scale = 65535.0f / ( 2.0f * DepthMap::RANGE );
+		map.bias = 2.0f * MAP_SIZE / DEPTH_SIDE;
+		return map.valid = true;
+	}
 	// how much of its light reaches a place in the world: the four texels round it, each lit when nothing in it is nearer the light than the place, less a bias
 	float visibilityOf( const DepthMap& map, const pod::Vector3f& w ) {
 		const pod::Vector2f st = ::onMap( map.projection, w );
@@ -1097,8 +1110,6 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	// render-to-texture shadows: one map a frame, along the light that gives the eye's place the most, MAP_SIZE metres square round the eye (snapped to its
 	// texels, so shadows do not crawl as it moves): white, the casters drawn flat into it, a white edge (past the square is lit); what is under a caster in
 	// it and looks at the light drawn again multiplied by it
-	constexpr uint32_t MAP_SIDE = 128;
-	constexpr float MAP_SIZE = 16.0f;
 	Projection projection;
 	static uf::stl::vector<pod::Vector4f> shadowed; // (each caster's square in the map: s, t from, s, t to)
 	shadowed.clear();
@@ -1117,19 +1128,12 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	}
 	// shadow maps: this frame's casters drawn into one (a texel MAP_SIZE / DEPTH_SIDE across), the one before read by the vertices its light lights, less what is
 	// in front of them by two texels (the silhouettes are simplified)
-	constexpr uint32_t DEPTH_SIDE = 128;
 	const bool mapping = ext::pvr::settings::shadows == S::MAPS && lighted;
 	DepthMap& making = depthMaps[depthMade];
 	const DepthMap& reading = depthMaps[depthMade ^ 1];
 	depthMade ^= 1;
 	making.valid = false;
-	if ( mapping && ( making.light = ::projectionOf( making.projection, lights, lightCount, view.camera.position, MAP_SIZE, DEPTH_SIDE ) ) >= 0 ) {
-		making.depth.resize( DEPTH_SIDE, DEPTH_SIDE, 0xFFFF );
-		making.near = uf::vector::dot( view.camera.position, making.projection.light ) - DepthMap::RANGE;
-		making.scale = 65535.0f / ( 2.0f * DepthMap::RANGE );
-		making.bias = 2.0f * MAP_SIZE / DEPTH_SIDE;
-		making.valid = true;
-	}
+	if ( mapping ) ::startMap( making, lights, lightCount, view.camera.position );
 	const bool shadowRead = mapping && reading.valid;
 	// blobs: where each caster stands, gathered first so that what is under it is drawn again as it comes (no light needed); a map's casters' squares likewise
 	constexpr float BLOB_BELOW = 2.0f;
@@ -1314,10 +1318,15 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 				}
 				const bool colored = uniform || colors.data || fogged || lit;
 				const List list = material->modeAlpha == pod::Material::AlphaMode::BLEND ? List::TR : material->modeAlpha == pod::Material::AlphaMode::MASK ? List::PT : List::OP;
-				if ( list == List::PT && !cutoff ) {
-					// one reference for the frame (a register): the first cut material's (GL's test is greater than it)
-					frame.punchThrough = (uint8_t) std::min( 255.0f, std::floor( std::fabs( material->factorAlphaCutoff ) * 255.0f ) + 1.0f );
-					cutoff = true;
+				if ( list == List::PT ) {
+					// one reference for the frame (a register): the first cut material's, drawn at an alpha at least its cutoff (as the shaders' test, a byte at
+					// least the reference); one of another cutoff is drawn by the first's, and said once
+					const uint8_t reference = (uint8_t) std::clamp( std::ceil( std::fabs( material->factorAlphaCutoff ) * 255.0f - 1.0e-3f ), 0.0f, 255.0f );
+					if ( !cutoff ) { frame.punchThrough = reference; cutoff = true; }
+					else if ( reference != frame.punchThrough ) {
+						static uf::stl::unordered_set<uint32_t> said;
+						if ( said.emplace( ( (uint32_t) frame.punchThrough << 8 ) | reference ).second ) UF_MSG_WARNING( "pvr: cut materials of cutoffs {:.3f} and {:.3f} in one frame: the PVR tests a frame's against one, the first's", frame.punchThrough / 255.0f, reference / 255.0f );
+					}
 				}
 				Pass passes[2];
 				uint32_t count = 0;
@@ -1536,6 +1545,16 @@ void ext::pvr::encode( State& s, const View& view, Frame& frame ) {
 	}
 }
 
+size_t ext::pvr::volumeForTests( Frame& frame, const pod::Matrix4f& viewProjection, const pod::Vector3f& min, const pod::Vector3f& max, const pod::Light& light, const pod::Vector3f& eye ) {
+	return ::volume( frame, viewProjection, uf::matrix::identity(), ::shapeOf( min, max, false ), light, eye, 20.0f, Screen{ frame.width * 0.5f, frame.height * 0.5f } );
+}
+bool ext::pvr::visibilityForTests( const pod::Light* lights, size_t count, const pod::Vector3f& eye, const pod::Vector3f* casters, size_t corners, const pod::Vector3f* at, float* seen, size_t places ) {
+	DepthMap map;
+	if ( !::startMap( map, lights, count, eye ) ) return false;
+	for ( size_t k = 0; k + 2 < corners; k += 3 ) ::rasterize( map, casters[k], casters[k + 1], casters[k + 2] );
+	for ( size_t k = 0; k < places; ++k ) seen[k] = ::visibilityOf( map, at[k] );
+	return true;
+}
 size_t ext::pvr::sendForTests( ParameterList& out, const pod::Vector4f* clip, const uint32_t* colors, size_t count, const uint32_t* indices, size_t n, bool strip, Cull cull, uint32_t width, uint32_t height ) {
 	const Screen screen{ width * 0.5f, height * 0.5f };
 	::reserve( count );

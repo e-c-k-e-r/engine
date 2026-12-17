@@ -423,8 +423,61 @@ TEST(PVRReference_PunchThroughDropsUnderTheReference, {
 		EXPECT_EQ( count( image, 0xFFFFFFFF ), above ? 64 * 64 : 0 );
 	}
 })
+
+// what the punch-through test reads is the texel's alpha times the vertices', as the console's: ((t + 1) x (a + 1)) >> 8 over the reference; a texel of
+// 221 (a 4444 nibble of 13) at a vertex alpha of 128 is 111, drawn at a reference of 110 and not at 111 (its float product, 0.435, is 111 too: drawn
+// there by a test of at least); at a vertex alpha of 255, the texel's alpha at least the reference
+TEST(PVRReference_PunchThroughTestsTheTexelTimesTheVertex, {
+	ext::pvr::vram::initialize();
+	uf::stl::vector<uint8_t> rgba( 8 * 8 * 4, 255 );
+	for ( size_t i = 3; i < rgba.size(); i += 4 ) rgba[i] = 221;
+	uf::stl::vector<uint16_t> texels( 64 );
+	ext::pvr::convert( rgba.data(), 8, 8, ext::pvr::Pixel::ARGB4444, true, texels.data() );
+	const uint32_t at = ext::pvr::vram::allocate( 128 );
+	ext::pvr::vram::write( at, texels.data(), 128 );
+	const struct { uint32_t vertex; uint8_t reference; bool drawn; } cases[] = { { 0x80FFFFFF, 110, true }, { 0x80FFFFFF, 111, false }, { 0xFFFFFFFF, 221, true }, { 0xFFFFFFFF, 222, false } };
+	for ( const auto& c : cases ) {
+		auto frame = small();
+		frame.punchThrough = c.reference;
+		ext::pvr::HeaderDesc desc;
+		desc.list = ext::pvr::List::PT;
+		desc.alpha = true;
+		desc.source = ext::pvr::Blend::SOURCE_ALPHA; desc.destination = ext::pvr::Blend::INVERSE_SOURCE_ALPHA;
+		desc.texture.enabled = true;
+		desc.texture.layout = { at, 8, 8, ext::pvr::Pixel::ARGB4444 };
+		desc.texture.filter = ext::pvr::Filter::NEAREST;
+		desc.texture.shading = ext::pvr::Shading::MODULATE_ALPHA;
+		rectangle( frame, desc, 0, 0, 64, 64, 0.5f, c.vertex );
+		uf::raster::Buffer<uint32_t> image;
+		ext::pvr::reference::draw( frame, ext::pvr::vram::memory(), image );
+		EXPECT_EQ( count( image, frame.background ), c.drawn ? 0 : 64 * 64 );
+	}
+	ext::pvr::vram::destroy();
+})
 // world text through the backend: an atlas's signed distances cut into its outline (black) and its fill (its colour), on the screen whatever is behind
 #include "backend.h"
+#include <uf/engine/graph/graph.h>
+namespace {
+	// how many triangles of no area (under 0.01 px²) a list's strips have: one draws a bright line on the console
+	size_t flatTriangles( const ext::pvr::ParameterList& sent ) {
+		size_t flat = 0;
+		uf::stl::vector<pod::Vector2f> run;
+		for ( size_t k = 0; k < sent.size(); ++k ) {
+			const uint32_t* w = sent[k].words;
+			if ( ( w[0] & ext::pvr::pcw::TYPE_MASK ) != ext::pvr::pcw::VERTEX ) { run.clear(); continue; }
+			pod::Vector2f at;
+			memcpy( &at.x, &w[1], 4 ); memcpy( &at.y, &w[2], 4 );
+			run.push_back( at );
+			if ( run.size() >= 3 ) {
+				const auto& p = run[run.size() - 3]; const auto& q = run[run.size() - 2]; const auto& r = run.back();
+				if ( std::fabs( ( q.x - p.x ) * ( r.y - p.y ) - ( q.y - p.y ) * ( r.x - p.x ) ) < 0.01f ) ++flat;
+			}
+			if ( w[0] & ext::pvr::pcw::END_OF_STRIP ) run.clear();
+		}
+		return flat;
+	}
+	size_t drawn( const uf::raster::Buffer<uint32_t>& image, uint32_t background ) { return image.data.size() - (size_t) std::count( image.data.begin(), image.data.end(), background ); }
+}
 TEST(PVRBackend_WorldTextOutlinesAndFills, {
 	ext::pvr::vram::initialize();
 	auto& s = ext::pvr::state();
@@ -517,25 +570,72 @@ TEST(PVRBackend_StripsDrawWhatListsDraw, {
 		EXPECT_EQ( differ, 0 );
 		EXPECT_GT( drawn, 500 );
 		EXPECT_LT( stripped, listed ); // (fewer vertices for the same triangles)
-		// and none of no area sent (one draws a bright line on the console): a strip led by its first vertex twice made one
-		size_t flat = 0;
-		for ( const auto* sent : { &asList.lists[0], &asStrips.lists[0] } ) {
-			uf::stl::vector<pod::Vector2f> run;
-			for ( size_t k = 0; k < sent->size(); ++k ) {
-				const uint32_t* w = (*sent)[k].words;
-				if ( ( w[0] & ext::pvr::pcw::TYPE_MASK ) != ext::pvr::pcw::VERTEX ) { run.clear(); continue; }
-				pod::Vector2f at;
-				memcpy( &at.x, &w[1], 4 ); memcpy( &at.y, &w[2], 4 );
-				run.push_back( at );
-				if ( run.size() >= 3 ) {
-					const auto& p = run[run.size() - 3]; const auto& q = run[run.size() - 2]; const auto& r = run.back();
-					if ( std::fabs( ( q.x - p.x ) * ( r.y - p.y ) - ( q.y - p.y ) * ( r.x - p.x ) ) < 0.01f ) ++flat;
-				}
-				if ( w[0] & ext::pvr::pcw::END_OF_STRIP ) run.clear();
-			}
-		}
-		EXPECT_EQ( flat, (size_t) 0 );
+		// and none of no area sent: a strip led by its first vertex twice made one
+		EXPECT_EQ( flatTriangles( asList.lists[0] ) + flatTriangles( asStrips.lists[0] ), (size_t) 0 );
 	}
+})
+
+// a triangle across the near plane is drawn as what is in front of it: the same pixels as that part sent whole; one with a corner on the plane is a triangle,
+// not a quad of no area
+TEST(PVRBackend_ANearPlaneCutDrawsWhatIsInFront, {
+	const uint32_t white[4] = { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF };
+	const uint32_t one[3] = { 0, 1, 2 }, two[6] = { 0, 1, 2, 0, 2, 3 };
+	// (the PC's projection: w - z is how far inside the near plane; C is behind it, its edges cut half way)
+	const pod::Vector4f crossing[3] = { { -0.5f, -0.5f, 0.5f, 1 }, { 0.5f, -0.5f, 0.5f, 1 }, { 0.0f, 0.5f, 1.5f, 1 } };
+	const pod::Vector4f inFront[4] = { { -0.5f, -0.5f, 0.5f, 1 }, { 0.5f, -0.5f, 0.5f, 1 }, { 0.25f, 0.0f, 0.5f, 1 }, { -0.25f, 0.0f, 0.5f, 1 } };
+	ext::pvr::Frame cut = small(), whole = small();
+	EXPECT_EQ( ext::pvr::sendForTests( cut.lists[0], crossing, white, 3, one, 3, false, ext::pvr::Cull::NONE, 64, 64 ), (size_t) 4 );
+	ext::pvr::sendForTests( whole.lists[0], inFront, white, 4, two, 6, false, ext::pvr::Cull::NONE, 64, 64 );
+	uf::raster::Buffer<uint32_t> a, b;
+	ext::pvr::reference::draw( cut, NULL, a );
+	ext::pvr::reference::draw( whole, NULL, b );
+	int differ = 0;
+	for ( size_t i = 0; i < a.data.size(); ++i ) differ += a.data[i] != b.data[i];
+	EXPECT_EQ( differ, 0 );
+	EXPECT_GT( drawn( a, cut.background ), (size_t) 200 );
+	// (A on the plane: its edge to C is cut at A itself)
+	const pod::Vector4f onThePlane[3] = { { -0.5f, -0.5f, 1.0f, 1 }, { 0.5f, -0.5f, 0.5f, 1 }, { 0.0f, 0.5f, 1.5f, 1 } };
+	ext::pvr::Frame corner = small();
+	EXPECT_EQ( ext::pvr::sendForTests( corner.lists[0], onThePlane, white, 3, one, 3, false, ext::pvr::Cull::NONE, 64, 64 ), (size_t) 3 );
+	EXPECT_EQ( flatTriangles( corner.lists[0] ), (size_t) 0 );
+})
+
+// a box's shadow volume (a sun shining away from the eye, through the box onto a wall behind it): what of the wall is in it is drawn darker, the rest not
+TEST(PVRBackend_AShadowVolumeDarkensWhatIsBehindTheCaster, {
+	ext::pvr::Frame frame = small();
+	frame.shadows = true; frame.shadowScale = 128;
+	// (the eye at the origin looking along +z, a wall 10 away filling the screen: its 1/w 0.1)
+	ext::pvr::HeaderDesc wall;
+	wall.modifier = true;
+	rectangle( frame, wall, 0, 0, 64, 64, 0.1f, 0xFFFFFFFF );
+	pod::Light sun = {};
+	sun.type = 4; sun.direction = { 0, 0, 1 }; sun.color = { 1, 1, 1 }; sun.intensity = 1;
+	const pod::Matrix4f viewProjection = uf::matrix::perspective( 1.5707963f, 1.0f, 0.1f, 0.0f );
+	EXPECT_GT( ext::pvr::volumeForTests( frame, viewProjection, { -3, -3, 2 }, { 3, 3, 3 }, sun, { 0, 0, 0 } ), (size_t) 0 );
+	EXPECT_EQ( flatTriangles( frame.lists[(uint8_t) ext::pvr::List::OP_MODIFIER] ), (size_t) 0 );
+	uf::raster::Buffer<uint32_t> image;
+	ext::pvr::reference::draw( frame, NULL, image );
+	EXPECT_EQ( image.at( 32, 32 ), 0xFF808080u ); // (the wall behind the box: 3 m either way of the middle is ~10 pixels)
+	EXPECT_EQ( image.at( 3, 3 ), 0xFFFFFFFFu );
+	EXPECT_EQ( image.at( 60, 32 ), 0xFFFFFFFFu );
+})
+
+// a shadow map: what is under a caster, along the light, is not lit by it; what is beside it, or between it and the light, is
+TEST(PVRBackend_ADepthMapShadowsWhatIsUnderItsCasters, {
+	pod::Light sun = {};
+	sun.type = 4; sun.direction = { 0, -1, 0 }; sun.color = { 1, 1, 1 }; sun.intensity = 1;
+	// (a 2 m square 2 m up, its two triangles)
+	const pod::Vector3f casters[6] = { { -1, 2, -1 }, { 1, 2, -1 }, { 1, 2, 1 }, { -1, 2, -1 }, { 1, 2, 1 }, { -1, 2, 1 } };
+	const pod::Vector3f at[4] = { { 0, 0, 0 }, { 0.5f, 0, -0.5f }, { 5, 0, 0 }, { 0, 3, 0 } };
+	float seen[4] = { -1, -1, -1, -1 };
+	EXPECT_TRUE( ext::pvr::visibilityForTests( &sun, 1, { 0, 1, 0 }, casters, 6, at, seen, 4 ) );
+	EXPECT_NEAR( seen[0], 0.0f, 1.0e-4f );
+	EXPECT_NEAR( seen[1], 0.0f, 1.0e-4f );
+	EXPECT_NEAR( seen[2], 1.0f, 1.0e-4f );
+	EXPECT_NEAR( seen[3], 1.0f, 1.0e-4f );
+	// (no light: no map)
+	pod::Light none = {};
+	EXPECT_FALSE( ext::pvr::visibilityForTests( &none, 1, { 0, 1, 0 }, casters, 6, at, seen, 4 ) );
 })
 #endif
 

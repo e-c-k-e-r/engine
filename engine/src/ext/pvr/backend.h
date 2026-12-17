@@ -11,6 +11,8 @@
 #include <uf/utils/image/image.h>
 #include <mutex>
 
+namespace pod { struct Light; }
+
 namespace ext {
 	namespace pvr {
 		// what the engine holds an id of: a slot and its generation (one more each time what was there is let go), so an id of one let go is no other's
@@ -185,5 +187,7 @@ namespace ext {
 		void forgetMaps(); // the shadow maps made and being made (the frames they were of are gone)
 		// (tests) clip-space vertices sent as a draw's are: its triangles as a list, or the same triangles as strips (strip: restarts of ~0 between them)
 		size_t sendForTests( ParameterList&, const pod::Vector4f* clip, const uint32_t* colors, size_t count, const uint32_t* indices, size_t n, bool strip, Cull cull, uint32_t width, uint32_t height );
+		size_t volumeForTests( Frame&, const pod::Matrix4f& viewProjection, const pod::Vector3f& min, const pod::Vector3f& max, const pod::Light&, const pod::Vector3f& eye ); // a box's shadow volume (its triangles)
+		bool visibilityForTests( const pod::Light*, size_t count, const pod::Vector3f& eye, const pod::Vector3f* casters, size_t corners, const pod::Vector3f* at, float* seen, size_t places ); // a depth map of the casters' triangles, read at places
 	}
 }
