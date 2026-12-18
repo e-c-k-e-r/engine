@@ -566,6 +566,8 @@ namespace uf {
 
 		// what an entity's graphs are read from: its assets that are graphs (from its file's folder), not a pack or a graph's cache
 		uf::stl::vector<uf::stl::string> UF_API sourcesOf( uf::Object& entity );
+		// what it reads as exported already: its assets that are a graph's export (a folder's graph, `<name>/graph.json`, or a pack, `<name>.pack`)
+		uf::stl::vector<uf::stl::string> UF_API exportsOf( uf::Object& entity );
 		// a graph read again from its source into one of its own (nothing of the scene's touched) and exported, with `exporter` over its metadata's;
 		// one from a game's archives is written under `archives` (they are not written to); what was written, "" when nothing was
 		uf::stl::string UF_API exportFrom( const uf::stl::string& source, const ext::json::Value& metadata, const ext::json::Value& exporter, const uf::stl::string& archives );

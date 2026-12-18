@@ -3626,15 +3626,39 @@ namespace {
 			for ( const auto& file : uf::vfs::list( path, "", true ) ) if ( std::find( files.begin(), files.end(), prefix + file ) == files.end() ) files.emplace_back( prefix + file );
 			return files;
 		};
+		// a model's export folder put in as the folder `into`: of its graph there as JSON and as msgpack (graph.msgpack.lz4, one entry in a pack), the one it
+		// is read as (the msgpack, unless the JSON is newer), decompressed (the pack compresses it)
+		const auto exportFolder = [&]( const uf::stl::string& at, const uf::stl::string& into ) {
+			const auto files = under( at );
+			size_t put = 0;
+			for ( const auto& f : files ) {
+				const auto layout = into + f.substr( at.size() );
+				const auto name = uf::pack::nameOf( layout );
+				const bool over = std::any_of( files.begin(), files.end(), [&]( const uf::stl::string& o ) {
+					const auto other = uf::pack::nameOf( into + o.substr( at.size() ) );
+					if ( o == f || other.path != name.path || other.variant != name.variant ) return false;
+					if ( other.format == name.format ) return name.compression != uf::pack::Compression::NONE; // (the plain one)
+					return name.format == uf::pack::Format::MSGPACK ? uf::io::mtime( o ) > uf::io::mtime( f ) : uf::io::mtime( o ) >= uf::io::mtime( f );
+				});
+				if ( over ) continue;
+				if ( name.compression == uf::pack::Compression::NONE ) { put += copy( f, layout ) ? 1 : 0; continue; }
+				uf::stl::vector<uint8_t> bytes;
+				if ( !uf::io::decompress( bytes, f ) ) { said.emplace_back( FMT_FORMAT( "{} could not be read", f ) ); continue; }
+				put += keep( layout.substr( 0, layout.rfind( '.' ) ), "", bytes.data(), bytes.size() ) ? 1 : 0;
+			}
+			return put;
+		};
 
-		// its folder's files: not its models' sources (their exports go in; one edited as it is, a .geom, as well), what is exported of them already, or caches
+		// its folder's files: not models' sources (the exports of those it loads go in; one edited as it is, a .geom, as well), models' exports (those it
+		// loads go in as they are read), or caches
 		const auto files = under( folder );
 		uf::stl::vector<uf::stl::string> exported;
 		for ( const auto& f : files ) if ( uf::io::filename( f ).starts_with( "graph." ) && ::directoryOf( f ) != folder ) exported.emplace_back( ::directoryOf( f ) );
 		size_t count = 0;
 		for ( const auto& f : files ) {
 			const auto extension = uf::string::lowercase( uf::io::extension( f, -1 ) );
-			if ( extension == "pack" || extension == "lz4" || extension == "gz" || extension == "writing" ) continue;
+			if ( extension == "lz4" || extension == "gz" || extension == "writing" ) continue;
+			if ( extension == "pack" && uf::io::filename( uf::pack::rootOf( f ) ).starts_with( "graph." ) ) continue; // (a material's, a prefab's, go in)
 			const auto* loader = uf::asset::loaderOf( f );
 			if ( loader && loader->type == uf::asset::Type::GRAPH && !uf::io::filename( f ).starts_with( "graph." ) && !uf::graph::keptSource( f ) ) continue; // (a source edited as it is stays)
 			if ( std::any_of( exported.begin(), exported.end(), [&]( const uf::stl::string& d ) { return f.starts_with( d ); } ) ) continue;
@@ -3685,9 +3709,7 @@ namespace {
 				const auto from = uf::asset::readable( source, root );
 				const auto into = beside + ( beside.ends_with( "/" ) ? "" : "/" ) + uf::io::basename( source ) + "/";
 				if ( from.ends_with( "/graph.json" ) ) {
-					const auto at = ::directoryOf( from );
-					for ( const auto& f : under( at ) ) copy( f, into + f.substr( at.size() ) );
-					++models;
+					if ( exportFolder( ::directoryOf( from ), into ) ) ++models;
 				} else if ( const auto reader = uf::string::lowercase( uf::io::extension( from, -1 ) ) == "pack" ? uf::pack::containerOf( from ) : NULL ) {
 					uf::stl::vector<uint8_t> bytes;
 					for ( const auto& entry : reader->entries() ) {
@@ -3701,6 +3723,15 @@ namespace {
 					}
 					++models;
 				} else said.emplace_back( FMT_FORMAT( "{}: not in it, it is not read here and has no export", source ) );
+			}
+			// what it loads as exported already: as it is, where its description names it
+			for ( const auto& named : uf::graph::exportsOf( entity ) ) {
+				if ( !seen.insert( named ).second ) continue;
+				const auto layout = uf::vfs::layoutOf( named );
+				if ( layout.empty() ) { said.emplace_back( FMT_FORMAT( "{}: not in it, it is not under data/", named ) ); continue; }
+				const bool packed = uf::string::lowercase( uf::io::extension( named, -1 ) ) == "pack";
+				if ( packed ? copy( named, layout ) : exportFolder( ::directoryOf( named ), ::directoryOf( layout ) ) > 0 ) ++models;
+				else said.emplace_back( FMT_FORMAT( "{}: not in it, it could not be read", named ) );
 			}
 		};
 		scene.process( each );
