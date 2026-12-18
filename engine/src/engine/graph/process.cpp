@@ -68,7 +68,7 @@ namespace {
 		}
 	}
 	// what its graph reads of a node itself (how its mesh is drawn, the region it is or is in, whether it is laid out under its parent, how it is lit), not its entity
-	const char* const OWN[] = { "sky", "gi.static", "region.id", "region.bounds", "region.anchor", "region.portals", "region_in", "debug.parent node transforms", "ambient", "system" };
+	const char* const OWN[] = { "sky", "gi.static", "region.id", "region.bounds", "region.anchor", "region.portals", "region_in", "debug.parent node transforms", "ambient", "system", "color" }; // ("color": its object's, read as it is made)
 	// (a node that loads no graph of its own: how its mesh is drawn)
 	const char* const DRAWN[] = { "graph.renderer.front face", "graph.renderer.cull mode", "graph.shaders.fragment" };
 }
@@ -830,6 +830,8 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			.color = {1, 1, 1, 1},
 		};
 		uf::graph::ambientFromMetadata( node.metadata, storage.objects[objectKeyName] );
+		// (its colour, what its draws are multiplied by: what its node says, else white)
+		if ( const auto& said = ::member( node.metadata, "color" ); said.is_array() ) storage.objects[objectKeyName].color = uf::vector::decode( said, pod::Vector4f{ 1, 1, 1, 1 } );
 	#if !UF_ENV_DREAMCAST
 		if ( node.name == "skybox" || entity.getComponent<pod::Drawable>().said.sky ) {
 			auto& object = storage.objects[objectKeyName];

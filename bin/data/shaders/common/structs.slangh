@@ -215,6 +215,7 @@ struct Surface {
 
 	float3 uv;
 	float3 st;
+	float4 color; // its vertices' colour where it is (white: none), what its albedo is multiplied by with its object's
 	Space position;
 	Space normal;
 	Space tangent;

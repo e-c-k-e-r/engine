@@ -392,7 +392,8 @@ static bool surfaceMapsNormals = true;
 static float3 surfaceEmission = float3( 0 );
 void populateSurfaceMaterial() {
 	const Material material = materials[surface.instance.materialID >= materials.getCount() ? 0 : surface.instance.materialID];
-	surface.material.albedo = material.colorBase;
+	// (its object's colour and its vertices' tint it, as the forward pass does; its vertices' alpha is a blend's, not its)
+	surface.material.albedo = material.colorBase * float4( surface.object.color.rgb * surface.color.rgb, surface.object.color.a );
 	surface.material.metallic = material.factorMetallic;
 	surface.material.roughness = material.factorRoughness;
 	surface.material.occlusion = material.factorOcclusion;
@@ -586,6 +587,13 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 		[unroll]
 		for ( uint k = 0; k < 3; ++k ) points[k].st = float2( buf[indices[k]*2+0], buf[indices[k]*2+1] );
 	}
+	// (its vertices' colours, where it has them: what its albedo is multiplied by, as the forward pass multiplies it)
+	float4 colours[3] = { float4( 1 ), float4( 1 ), float4( 1 ) };
+	if ( isValidAddress(instanceAddresses.color) ) {
+		uint* buf = (uint*) instanceAddresses.color;
+		[unroll]
+		for ( uint k = 0; k < 3; ++k ) colours[k] = unpackUnorm4x8( buf[indices[k]] );
+	}
 	
 	float3 e0 = points[1].position - points[0].position;
 	float3 e1 = points[2].position - points[0].position;
@@ -681,6 +689,7 @@ void populateSurface( InstanceAddresses instanceAddresses, uint3 indices ) {
 	}
 #endif
 	tri.vertex.uv = points[0].uv * surface.barycentric[0] + points[1].uv * surface.barycentric[1] + points[2].uv * surface.barycentric[2];
+	surface.color = colours[0] * surface.barycentric[0] + colours[1] * surface.barycentric[1] + colours[2] * surface.barycentric[2];
 	tri.vertex.st = points[0].st * surface.barycentric[0] + points[1].st * surface.barycentric[1] + points[2].st * surface.barycentric[2];
 	tri.vertex.tangent = points[0].tangent * surface.barycentric[0] + points[1].tangent * surface.barycentric[1] + points[2].tangent * surface.barycentric[2];
 
