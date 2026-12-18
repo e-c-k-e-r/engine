@@ -1006,6 +1006,22 @@ TEST(GraphReload_ANodeWhoseEntityIsGoneOrWhoseObjectWasGivenBackIsLeftAlone, {
 	graph.nodes[0].entity = entity;
 })
 
+// a material asset says how big its textures are in the world, metres a repeat (pack.json's `size`), 1 where it says none (`test GraphMaterial`)
+TEST(GraphMaterial_AMaterialSaysHowBigItIsInTheWorld, {
+	const uf::stl::string folder = "user://tmp/material_size/";
+	uf::io::mkdir( folder );
+	pod::Material material;
+	EXPECT_TRUE( uf::graph::writeMaterial( folder + "square.pack", material, {}, { 2, 2 } ) );
+	EXPECT_TRUE( uf::graph::writeMaterial( folder + "wide.pack", material, {}, { 4, 0.5f } ) );
+	EXPECT_TRUE( uf::graph::writeMaterial( folder + "plain.pack", material, {} ) );
+	const auto square = uf::graph::materialSize( folder + "square.pack" ), wide = uf::graph::materialSize( folder + "wide.pack" ), plain = uf::graph::materialSize( folder + "plain.pack" );
+	EXPECT_EQ( square.x, 2.0f ); EXPECT_EQ( square.y, 2.0f );
+	EXPECT_EQ( wide.x, 4.0f ); EXPECT_EQ( wide.y, 0.5f );
+	EXPECT_EQ( plain.x, 1.0f ); EXPECT_EQ( plain.y, 1.0f );
+	EXPECT_EQ( uf::graph::materialSize( folder + "an image.png" ).x, 1.0f );
+	EXPECT_EQ( uf::graph::materialSize( "" ).y, 1.0f );
+})
+
 // a mesh's BVH looked at by a reload is the storage's by its key, so it is given back with its mesh: one read again under the same name (a mapped room cut
 // into two draws by a material) is not given the last one's BVH, whose triangles are not its (`test GraphRelease`)
 TEST(GraphRelease_AMeshsBvhIsGivenBackWithIt, {

@@ -553,7 +553,11 @@ namespace uf {
 		// them), its texture indices theirs (their images read through the graph's streams.queue: uf::asset::processIO); false when it cannot be read
 		bool UF_API linkMaterial( pod::Graph& graph, const uf::stl::string& path, pod::Material& material );
 		// written as one (`path` a .pack), its images by slot (albedo, normal, emissive, occlusion, metallicRoughness, transmission)
-		bool UF_API writeMaterial( const uf::stl::string& path, const pod::Material& material, const uf::stl::vector<std::pair<uf::stl::string, const uf::Image*>>& images );
+		// `size`: how big its textures are in the world, metres a repeat (pack.json's `size`; said only when not 1)
+		bool UF_API writeMaterial( const uf::stl::string& path, const pod::Material& material, const uf::stl::vector<std::pair<uf::stl::string, const uf::Image*>>& images, const pod::Vector2f& size = { 1, 1 } );
+		// how big a material asset's textures are in the world, metres a repeat of them along u and v (its pack.json's `size`: a number, or [ u, v ]); 1 where it
+		// says none (a bare image says none)
+		pod::Vector2f UF_API materialSize( const uf::stl::string& path );
 		// an image as the Dreamcast reads it (64 px ARGB4444; a lightmap's 128 px RGB565, RGBE tone-mapped); false: no converter in this build
 		bool UF_API dtexOf( const uf::Image& image, const uf::stl::string& name, uf::stl::vector<uint8_t>& out, uf::stl::string& format );
 		uf::stl::string UF_API dtexFormatOf( const uf::Image& image, const uf::stl::string& name ); // (which of those it is)

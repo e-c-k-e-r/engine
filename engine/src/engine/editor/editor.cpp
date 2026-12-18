@@ -1401,6 +1401,15 @@ namespace {
 		}
 		return best;
 	}
+	// a material of the map's (as a face of it says it: from the map's folder) as big as it says it is in the world (uf::graph::materialSize)
+	pod::Vector2f mapMaterialSize( const uf::stl::string& said ) {
+		return said.empty() ? pod::Vector2f{ 1, 1 } : uf::graph::materialSize( uf::io::resolveURI( said, uf::io::directory( ::mapper.file ) ) );
+	}
+	// a face's texture, its material's size, as the world's where its object is (its offset takes its object's origin, so faces side by side line up)
+	void worldAligned( pod::PolyMesh::Mapping& m, const pod::Vector2f& size, const pod::Vector3f& origin ) {
+		m.scale = size;
+		m.offset = { uf::vector::dot( origin, m.u ) / size.x, uf::vector::dot( origin, m.v ) / size.y };
+	}
 	// a block of the grid (its origin its base's middle: the handles turn and size it about there), its faces the material's; a room is one inside out
 	uf::stl::string mapBlock( const pod::Vector3f& lo, const pod::Vector3f& hi, bool room ) {
 		uint32_t made = 0;
@@ -1412,12 +1421,9 @@ namespace {
 			const int32_t material = ::mapper.material.empty() ? -1 : uf::polymesh::material( object.mesh, ::mapper.material );
 			uf::polymesh::box( object.mesh, lo - base, hi - base, material );
 			if ( room ) uf::polymesh::flip( object.mesh );
-			// (its textures as the world's where it is made: its faces' offsets take where its origin is, so blocks side by side line up; moved, they go with it)
-			for ( auto& face : object.mesh.faces ) {
-				auto& m = face.mapping;
-				m.offset.x += uf::vector::dot( base, m.u ) / ( m.scale.x != 0 ? m.scale.x : 1.0f );
-				m.offset.y += uf::vector::dot( base, m.v ) / ( m.scale.y != 0 ? m.scale.y : 1.0f );
-			}
+			// (its textures the world's where it is made, as big as its material says; moved, they go with it)
+			const auto size = ::mapMaterialSize( ::mapper.material );
+			for ( auto& face : object.mesh.faces ) ::worldAligned( face.mapping, size, base );
 			made = uf::geom::add( ::mapper.geom, std::move( object ) );
 			::mapper.geom.objects.back().name = FMT_FORMAT( "{}{}", room ? "room" : "block", made );
 			return FMT_FORMAT( "{} {} mapped, {:.4g} x {:.4g} x {:.4g} m", room ? "room" : "block", made, hi.x - lo.x, hi.y - lo.y, hi.z - lo.z );
@@ -1459,8 +1465,13 @@ namespace {
 			auto& mesh = object->mesh;
 			if ( face >= (int32_t) mesh.faces.size() || ( face >= 0 && mesh.faces[face].gone ) ) return FMT_FORMAT( "error: object {} has no face {}", id, face );
 			const int32_t index = material.empty() ? -1 : uf::polymesh::material( mesh, material );
+			const auto size = ::mapMaterialSize( material );
 			size_t painted = 0;
-			for ( size_t f = 0; f < mesh.faces.size(); ++f ) if ( !mesh.faces[f].gone && ( face < 0 || (int32_t) f == face ) ) { mesh.faces[f].material = index; ++painted; }
+			for ( size_t f = 0; f < mesh.faces.size(); ++f ) if ( !mesh.faces[f].gone && ( face < 0 || (int32_t) f == face ) ) {
+				mesh.faces[f].material = index;
+				::worldAligned( mesh.faces[f].mapping, size, object->transform.position ); // (as big as its material says, the world's)
+				++painted;
+			}
 			return FMT_FORMAT( "{} face{} of {} painted with {}", painted, painted == 1 ? "" : "s", id, material.empty() ? uf::stl::string( "none" ) : material );
 		} );
 	}

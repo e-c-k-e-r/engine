@@ -494,6 +494,7 @@ TEST(Editor_TheMapperMapsIntoTheScenesMap, {
 	const auto scene = ownScene( bench, "{\n\t\"name\": \"bench scene\"\n}\n" );
 	const auto map = bench.folder + "map.geom";
 	const auto has = [&]( const uf::stl::string& said, const char* what ) { const bool found = said.find( what ) != uf::stl::string::npos; if ( !found ) UF_MSG_ERROR( "{} has no {}", said, what ); return found; };
+	bench.run( "mesh material" ); // (none: what the mapper paints with is kept between scenes, another test's too)
 	EXPECT_TRUE( has( bench.run( "mesh box -2 0 -2 2 3 2" ), "block 1 mapped" ) );
 	EXPECT_TRUE( has( bench.run( "mesh" ), "objects=1 unsaved=true" ) );
 	EXPECT_TRUE( uf::vfs::exists( map ) );
@@ -530,24 +531,36 @@ TEST(Editor_TheMapperMapsIntoTheScenesMap, {
 	uf::scene::getCurrentScene().process( [&]( uf::Entity* e ) { if ( e->getName() == "map" && uf::description::idOf( e->as<uf::Object>() ) == bench.folder + scene + "#1" ) e->queueDeletion(); } );
 })
 
-// a block's textures are the world's where it is mapped, wherever its origin is (blocks side by side line up) (`test Editor`)
+// a block's textures are the world's where it is mapped, wherever its origin is (blocks side by side line up), as big as its material says it is; one painted
+// another is as big as that one (`test Editor`)
 TEST(Editor_ABlocksTexturesAreTheWorlds, {
 	Bench bench;
 	ownScene( bench, "{\n\t\"name\": \"bench scene\"\n}\n" );
+	pod::Material material;
+	EXPECT_TRUE( uf::graph::writeMaterial( bench.folder + "two.pack", material, {}, { 2, 2 } ) );
+	EXPECT_TRUE( uf::graph::writeMaterial( bench.folder + "half.pack", material, {}, { 0.5f, 0.5f } ) );
+	bench.run( "mesh material ./two.pack" );
 	bench.run( "mesh box 0.5 0 0.5 1.5 1.25 2.5" ); // (its origin, its base's middle: 1, 0, 1.5)
+	bench.run( "mesh box 1.5 0 0.5 2 1 1" );
+	bench.run( "mesh paint 2 all ./half.pack" );
 	bench.run( "save" );
 	pod::Geom saved;
 	EXPECT_TRUE( uf::geom::read( bench.folder + "map.geom", saved ) );
-	EXPECT_EQ( saved.objects.size(), (size_t) 1 );
-	if ( saved.objects.size() == 1 ) {
-		const auto& object = saved.objects[0];
+	EXPECT_EQ( saved.objects.size(), (size_t) 2 );
+	if ( saved.objects.size() == 2 ) for ( size_t o = 0; o < 2; ++o ) {
+		const auto& object = saved.objects[o];
 		const auto& mesh = object.mesh;
-		EXPECT_EQ( object.transform.position.x, 1.0f );
-		for ( size_t f = 0; f < mesh.faces.size(); ++f ) for ( const auto v : uf::polymesh::verticesOf( mesh, (int32_t) f ) ) {
-			const auto& local = mesh.vertices[v].position;
-			const auto uv = uf::polymesh::uvOf( mesh.faces[f].mapping, local );
-			const auto world = uf::polymesh::uvOf( uf::polymesh::mappingOf( uf::polymesh::normal( mesh, (int32_t) f ) ), local + object.transform.position );
-			EXPECT_NEAR( uv.x, world.x, 1.0e-5f ); EXPECT_NEAR( uv.y, world.y, 1.0e-5f );
+		const float size = o == 0 ? 2.0f : 0.5f;
+		if ( o == 0 ) EXPECT_EQ( object.transform.position.x, 1.0f );
+		for ( size_t f = 0; f < mesh.faces.size(); ++f ) {
+			EXPECT_EQ( mesh.faces[f].mapping.scale.x, size );
+			auto world = uf::polymesh::mappingOf( uf::polymesh::normal( mesh, (int32_t) f ) );
+			world.scale = { size, size };
+			for ( const auto v : uf::polymesh::verticesOf( mesh, (int32_t) f ) ) {
+				const auto& local = mesh.vertices[v].position;
+				const auto uv = uf::polymesh::uvOf( mesh.faces[f].mapping, local ), expected = uf::polymesh::uvOf( world, local + object.transform.position );
+				EXPECT_NEAR( uv.x, expected.x, 1.0e-5f ); EXPECT_NEAR( uv.y, expected.y, 1.0e-5f );
+			}
 		}
 	}
 	uf::scene::getCurrentScene().process( [&]( uf::Entity* e ) { if ( e->getName() == "map" ) e->queueDeletion(); } );
