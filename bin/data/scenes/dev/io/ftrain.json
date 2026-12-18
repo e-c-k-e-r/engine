@@ -1,0 +1,23 @@
+{
+	"type": "Object",
+	"name": "t_ftrain",
+	"behaviors": [ "PathFollowerBehavior" ],
+	"transform": {
+		"position": [ -4, 30, -8 ]
+	},
+	"metadata": {
+		"io": {
+			"name": "t_ftrain",
+			"links": [
+				{ "relation": "OnStart", "target": "t_sink", "data": { "input": "Hit", "parameter": "fstart" } }
+			]
+		},
+		"follower": {
+			"mode": "corners",
+			"first": "t_corner_a",
+			"speed": 0,
+			"max": 4,
+			"facing": "none"
+		}
+	}
+}

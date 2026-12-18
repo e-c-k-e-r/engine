@@ -1,7 +1,14 @@
+// (a platform's surface: its headers here alone, windows.h's or Xlib's, not in every file that includes Vulkan's)
+#if UF_ENV_WINDOWS
+	#include <uf/spec/windows.h>
+	#define VK_USE_PLATFORM_WIN32_KHR 1
+#elif UF_ENV_LINUX
+	#define VK_USE_PLATFORM_XLIB_KHR 1
+#endif
 #if UF_USE_VULKAN
 #include "backend.h"
 
-// the surface Vulkan draws to, made from what the window says it is (a platform's surface extension comes with vulkan.h through its VK_USE_PLATFORM_* flag)
+// the surface Vulkan draws to, made from what the window says it is (a platform's surface extension comes with vulkan.h through its VK_USE_PLATFORM_* flag, above)
 uf::stl::vector<uf::stl::string> ext::vulkan::surfaceExtensions( const uf::Window::Native& native, bool validation ) {
 	uf::stl::vector<uf::stl::string> extensions = { VK_KHR_SURFACE_EXTENSION_NAME };
 	switch ( native.kind ) {

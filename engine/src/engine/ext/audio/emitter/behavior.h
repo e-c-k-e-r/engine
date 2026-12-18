@@ -6,8 +6,20 @@
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/property/property.h>
 
+#include <cmath>
+
 namespace ext {
 	namespace AudioEmitterBehavior {
+		// how loud: a number, or a mix's name (sfx, bgm, voice); neither: not said
+		struct Volume { float value = NAN; uf::stl::string mix; };
+		// what a sound:Emit says (a script's table, through its properties; a JSON's): a file, and how it plays; what it does not say, its emitter's `audio` says
+		struct Emit {
+			uf::stl::string filename;
+			Volume volume;
+			float pitch = NAN, gain = NAN, rolloffFactor = NAN, maxDistance = NAN, referenceDistance = NAN; // (NaN: not said)
+			int8_t loop = -1, wantsLoop = -1, spatial = -1, unique = -1, streamed = -1; // (-1: not said; wantsLoop: as its file loops, when it says it does)
+			static const uf::property::Table& properties();
+		};
 		// what a change of a property makes again (uf::property)
 		enum Changes : uint32_t { TRACKS = 1, PLAY = 2 }; // its tracks, what it plays
 		UF_BEHAVIOR_DEFINE_TYPE();
@@ -51,3 +63,16 @@ namespace ext {
 		);
 	}
 }
+
+template<> struct uf::property::CodecOf<ext::AudioEmitterBehavior::Volume> {
+	static Codec make() { return { Kind::OTHER, "number or mix",
+		[]( void* f, const ext::json::Value& j ) {
+			auto& v = *(ext::AudioEmitterBehavior::Volume*) f;
+			if ( j.is_number() ) { v.value = (float) j.get<double>(); v.mix.clear(); return true; }
+			if ( j.is_string() ) { v.mix = j.get<uf::stl::string>(); v.value = NAN; return true; }
+			return false;
+		},
+		[]( const void* f, ext::json::Value& j ) { const auto& v = *(const ext::AudioEmitterBehavior::Volume*) f; if ( !v.mix.empty() ) j = v.mix; else if ( unsaid( v.value ) ) j = ext::json::Value(); else j = v.value; },
+		[]( const void* a, const void* b ) { const auto& x = *(const ext::AudioEmitterBehavior::Volume*) a; const auto& y = *(const ext::AudioEmitterBehavior::Volume*) b; return x.mix == y.mix && ( x.value == y.value || ( unsaid( x.value ) && unsaid( y.value ) ) ); },
+		&assignWhole<ext::AudioEmitterBehavior::Volume> }; }
+};

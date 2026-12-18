@@ -1,5 +1,6 @@
 #include <uf/engine/property/property.h>
 #include <uf/engine/scene/settings.h>
+#include <uf/engine/io/io.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/gi/static.h>
@@ -33,6 +34,11 @@
 
 using namespace graphdetail;
 
+namespace {
+	// a member of an object, none when it is not there (a lookup that does not make what it looks for)
+	const ext::json::Value& member( const ext::json::Value& json, const char* key ) { static const ext::json::Value none; return ext::json::isObject( json ) && json.contains( key ) ? json[key] : none; }
+}
+
 size_t uf::graph::redraw( pod::Graph& graph ) {
 	uf::stl::vector<uf::Object*> drawers;
 	auto& scene = uf::scene::getCurrentScene();
@@ -56,20 +62,19 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 	const auto& settings = graph.settings;
 	auto& entityName = entity.getName();
 	auto& metadataJson = entity.getComponent<uf::Serializer>();
-	auto& metadataValve = metadataJson["valve"];
 
-	// how it is drawn: faces, culling, the sky's, blended (the forward pass), part of the static GI
+	// how it is drawn: faces, culling, the sky's (the 3D sky's room: its importer's `sky`), blended (the forward pass), part of the static GI
 	uf::renderer::DrawState state;
 	state.clockwise = settings.renderer.invert;
 	state.cull = settings.renderer.cull;
-	state.sky = entityName == "skybox" || metadataValve["skyboxed"].as<bool>(false);
-	state.giStatic = entityName == "worldspawn" || metadataJson["gi"]["static"].as<bool>(false);
+	state.sky = entityName == "skybox" || ::member( metadataJson, "sky" ).as<bool>(false);
+	state.giStatic = entityName == "worldspawn" || ::member( ::member( metadataJson, "gi" ), "static" ).as<bool>(false);
 
 	// its graph's, or what its own `graph` says over it (its importer's: a water node's shader; its delta's `metadata.graph`)
 	uint8_t face = settings.renderer.frontFace;
-	auto own = metadataJson["graph"];
-	if ( ext::json::isObject( own ) && own["renderer"]["front face"].is<uf::stl::string>() ) {
-		const auto mode = uf::string::lowercase( own["renderer"]["front face"].as<uf::stl::string>() );
+	const auto& own = ::member( metadataJson, "graph" );
+	if ( const auto& said = ::member( ::member( own, "renderer" ), "front face" ); said.is<uf::stl::string>() ) {
+		const auto mode = uf::string::lowercase( said.as<uf::stl::string>() );
 		if ( mode == "cw" ) face = pod::Graph::Settings::CW;
 		else if ( mode == "ccw" ) face = pod::Graph::Settings::CCW;
 		else if ( mode == "auto" ) face = pod::Graph::Settings::AUTO;
@@ -77,8 +82,8 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 	}
 	if ( face == pod::Graph::Settings::CW ) state.clockwise = true;
 	else if ( face == pod::Graph::Settings::CCW ) state.clockwise = false;
-	if ( ext::json::isObject( own ) && own["renderer"]["cull mode"].is<uf::stl::string>() ) {
-		const auto mode = uf::string::lowercase( own["renderer"]["cull mode"].as<uf::stl::string>() );
+	if ( const auto& said = ::member( ::member( own, "renderer" ), "cull mode" ); said.is<uf::stl::string>() ) {
+		const auto mode = uf::string::lowercase( said.as<uf::stl::string>() );
 		if ( mode == "back" ) state.cull = uf::renderer::Cull::BACK;
 		else if ( mode == "front" ) state.cull = uf::renderer::Cull::FRONT;
 		else if ( mode == "none" ) state.cull = uf::renderer::Cull::NONE;
@@ -113,7 +118,7 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 		if ( settings.shaders.geometry != "" ) state.geometry = entity.resolveURI( settings.shaders.geometry, root );
 		const uf::stl::string dir = state.forward ? "/base/graph/" : "/graph/base/";
 		const uf::stl::string fragment = settings.shaders.fragment.empty() ? FMT_FORMAT( "{}/{}", dir, "frag.spv" ) : settings.shaders.fragment;
-		state.fragment = entity.resolveURI( ext::json::isObject( own ) ? own["shaders"]["fragment"].as<uf::stl::string>( fragment ) : fragment, root );
+		state.fragment = entity.resolveURI( ::member( ::member( own, "shaders" ), "fragment" ).as<uf::stl::string>( fragment ), root );
 		state.depth = entity.resolveURI( settings.shaders.depth, root );
 		// (none named: the backend's own)
 		if ( !settings.shaders.culling.empty() ) state.culling = entity.resolveURI( settings.shaders.culling, root );
@@ -182,32 +187,15 @@ void uf::graph::process( pod::Graph& graph ) {
 	settings.baking.active = settings.baking.enabled;
 	settings.lights.lightmapped = false;
 	settings.baking.layers = graphMetadataJson.contains( "baking" ) && graphMetadataJson["baking"].contains( "layers" ) ? graphMetadataJson["baking"]["layers"].as<uint32_t>( 0 ) : 0; // (its baker's, unless its draws say how many)
-	// cringe hack for VBSP loader
-	if ( storage.textures.map.count("lightmap_atlas") > 0 ) {
-		settings.baking.active = false;
-		settings.lights.lightmapped = sceneLightmaps;
-		textureDescriptors["lightmap_atlas"].srgb = false;
-	#if !UF_ENV_DREAMCAST
-		textureDescriptors["lightmap_atlas"].rgbe = true; // (a backend that does not decode it as it draws converts its copy; the Dreamcast's were made its own when exported)
-	#endif
-		if ( !sceneLightmaps ) {
-			for ( auto& name : graph.primitives ) {
-				auto& primitives = storage.primitives[name];
-				for ( auto& primitive : primitives ) {
-					primitive.instance.auxID = -1;
-					primitive.instance.lightmapID = -1;
-				}
-			}
-		}
-	// cringer hack for per-cell lightmaps
-	} else if ( !made.lightmaps.empty() ) {
+	// its importer's own lightmaps (a map's, by cell)
+	if ( !made.lightmaps.empty() ) {
 		settings.baking.active = false;
 		settings.lights.lightmapped = sceneLightmaps;
 		if ( sceneLightmaps ) {
 			for ( const auto& [ key, texture ] : made.lightmaps ) {
 				textureDescriptors[key].srgb = false;
 			#if !UF_ENV_DREAMCAST
-				textureDescriptors[key].rgbe = true;
+				textureDescriptors[key].rgbe = true; // (a backend that does not decode it as it draws converts its copy; the Dreamcast's were made its own when exported)
 			#endif
 			}
 		} else {
@@ -448,17 +436,6 @@ void uf::graph::process( pod::Graph& graph ) {
 		const auto& name = graph.materials[materialID];
 		auto& material = storage.materials[name];
 
-		// 
-		if ( !made.models.empty() || ( graphMetadataJson.contains( "valve" ) && ext::json::isObject( graphMetadataJson["valve"] ) ) ) { // (a Source graph's)
-			// nodraw
-			if ( name.starts_with("tools/") ) {
-				material.colorBase.w = 0.0f;
-				material.modeAlpha = pod::Material::AlphaMode::MASK;
-				material.factorAlphaCutoff = 1.0f;
-				material.indexAlbedo = -1;
-			}
-		}
-
 		// what its description says of it over what its importer made (`materials.<id>`)
 		uf::graph::applyMaterial( material, uf::graph::deltaOf( graph, "materials", (int32_t) materialID ), storage );
 	}
@@ -634,261 +611,23 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 	if ( node.name == "worldspawn" ) {
 		graph.settings.stream.world = node.index;
 	} else if ( graph.settings.debug.simple ) {
-		node.metadata["valve"] = ext::json::null();
-		node.metadata["dark"] = ext::json::null();
-	}
-	
-	// convert metadata["valve"] into internal values:
-	auto& metadataValve = node.metadata["valve"];
-	if ( ext::json::isObject( metadataValve ) ) {
-
-		// bind io connectivity
-		if ( ext::json::isArray( metadataValve["connections"] ) || metadataValve["targetname"].is<uf::stl::string>() ) {
-			node.metadata["connections"] = metadataValve["connections"];
-			loadJson["assets"].emplace_back("lua://valve/io.lua");
-		}
-
-		// bind ambient
-		if ( node.name.starts_with("ambient_") ) {
-			loadJson["assets"].emplace_back("lua://valve/ambient_generic.lua");
-			loadJson["behaviors"].emplace_back("AudioEmitterBehavior");
-		// bind door script
-		} else if ( ext::json::isObject( metadataValve["door"] ) ) {
-			node.metadata["door"] = metadataValve["door"];
-			loadJson["imports"].emplace_back("ent://door.json");
-		}
-		// a dynamic prop that plays a sequence (Source's DefaultAnim): its model as a graph of its own, skinned, the sequence playing (of its body and skin)
-		else if ( node.name.starts_with("prop_dynamic") && !metadataValve["DefaultAnim"].as<uf::stl::string>("").empty() && metadataValve["model"].as<uf::stl::string>("").ends_with(".mdl") ) {
-			const auto sequence = metadataValve["DefaultAnim"].as<uf::stl::string>("");
-			loadJson["imports"].emplace_back("ent://animated.json");
-			loadJson["assets"].emplace_back( FMT_FORMAT( "valve://{}", metadataValve["model"].as<uf::stl::string>("") ) );
-			auto& graphJson = loadJson["metadata"]["graph"];
-			graphJson["key"] = nameID;
-			graphJson["animations"]["animation"] = sequence;
-			graphJson["valve"]["animations"][0] = sequence;
-			graphJson["valve"]["body"] = metadataValve["body"].as<int32_t>( metadataValve["SetBodyGroup"].as<int32_t>( 0 ) );
-			graphJson["valve"]["skin"] = metadataValve["skin"].as<int32_t>( 0 );
-		}
-		// bind prop
-		else if ( ( node.name.starts_with("prop_") || node.name == "func_physbox" ) && ( 0 <= node.mesh && node.mesh < graph.meshes.size() ) ) {
-			auto& meshName = graph.meshes[node.mesh];
-
-			// get flags
-			int spawnflags = metadataValve["spawnflags"].as<int>(0);
-			bool motionDisabled = (spawnflags & 8) != 0;
-			bool preventPickup = (spawnflags & 512) != 0;
-
-			// get mass
-			const auto model = graph.made.models.find( meshName );
-			float baseMass = model != graph.made.models.end() ? model->second.mass : 1.0f;
-			float massScale = metadataValve["massScale"].as<float>(1.0f);
-			// flag as static, only prop_physics and func_physbox are simulated in Source
-			if ( !( node.name.starts_with("prop_physics") || node.name == "func_physbox" ) || motionDisabled || metadataValve["skyboxed"].as<bool>(false) ) massScale = 0;
-			float mass = baseMass * massScale;
-
-			node.metadata["physics"]["type"] = massScale ? "obb" : "mesh";
-			node.metadata["physics"]["mass"] = mass;
-			node.metadata["physics"]["category"] = massScale ? "dynamic" : "static";
-			// its collision model (the .phy's): solid as its convex pieces (a hull body's mesh is a hull a draw), moving or not, about its mass's centre
-			if ( !uf::graph::colliderOf( graph, meshName ).empty() ) {
-				node.metadata["physics"]["type"] = "hull";
-				if ( model != graph.made.models.end() && model->second.centered ) node.metadata["physics"]["center"] = node.metadata["physics"]["offset"] = uf::vector::encode( model->second.center );
-			}
-
-			node.metadata["holdable"] = (mass <= 35.0f) && !motionDisabled && !preventPickup;
-		}
-		// bind button
-		else if ( node.name == "func_button" ) {
-			loadJson["assets"].emplace_back("lua://valve/button.lua");
-			// signal to assign a physics body
-			if ( ext::json::isNull( node.metadata["physics"] ) ) {
-				node.metadata["physics"]["type"] = "bounding box";
-			}
-		}
-		// a brush that is turned off and on (func_brush): solid as the world is unless its Solidity is never (1); its inputs Enable, Disable, Toggle
-		else if ( node.name == "func_brush" ) {
-			loadJson["assets"].emplace_back("lua://valve/brush.lua");
-			if ( ext::json::isNull( node.metadata["physics"] ) ) {
-				node.metadata["physics"]["type"] = "mesh";
-				node.metadata["physics"]["category"] = metadataValve["Solidity"].as<int>( 0 ) == 1 ? "trigger" : "static";
-			}
-		}
-		// bind a spinning brush
-		else if ( ext::json::isObject( metadataValve["rotating"] ) ) {
-			node.metadata["rotating"] = metadataValve["rotating"];
-			loadJson["assets"].emplace_back("lua://valve/rotating.lua");
-			if ( ext::json::isNull( node.metadata["physics"] ) ) { // solid unless its flag 64 says not
-				node.metadata["physics"]["type"] = "mesh";
-				node.metadata["physics"]["category"] = ( metadataValve["spawnflags"].as<int>( 0 ) & 64 ) ? "trigger" : "static";
-			}
-		}
-		// bind train / moving platform
-		else if ( node.name == "func_train" || node.name == "func_track" || node.name == "func_tracktrain" ) {
-			loadJson["assets"].emplace_back("lua://valve/train.lua");
-			// signal to assign a physics body
-			if ( ext::json::isNull( node.metadata["physics"] ) ) {
-				node.metadata["physics"]["type"] = "bounding box";
-			}
-		}
-		else if ( node.name == "hostage_entity" ) {
-			loadJson["imports"].emplace_back("ent://hostage.json");
-			loadJson["assets"].emplace_back( FMT_FORMAT( "valve://models/characters/hostage_0{}.mdl", 1 + node.index % 4 ) );
-		}
-		// bind breakable
-		else if ( node.name == "func_breakable" || node.name.starts_with("breakable_") ) {
-			loadJson["assets"].emplace_back("lua://valve/breakable.lua");
-			// signal to assign a physics body
-			if ( ext::json::isNull( node.metadata["physics"] ) ) {
-				node.metadata["physics"]["type"] = "mesh";
-				node.metadata["physics"]["category"] = "static";
-			}
-		}
-		// bind lights that are switched or run a pattern (the sun has neither)
-		else if ( node.name == "light" || node.name == "light_spot" || node.name == "light_dynamic" || ( node.name == "light_environment" && metadataValve["style"].as<int>(0) >= 32 ) ) {
-			const bool switched = metadataValve["targetname"].is<uf::stl::string>() && !metadataValve["targetname"].as<uf::stl::string>().empty();
-			if ( switched || metadataValve["style"].as<int>(0) != 0 || metadataValve["pattern"].is<uf::stl::string>() || ( metadataValve["spawnflags"].as<int>(0) & 1 ) != 0 ) {
-				loadJson["assets"].emplace_back("lua://valve/light.lua");
-			}
-		}
-		// a ladder is a volume that is climbed, a physics medium given by the importer (ext::valve::loadBsp), it has no body
-		else if ( node.name == "func_ladder" ) {
-		}
-		// bind logic entities (pure I/O, no physics body)
-		else if ( node.name.starts_with("logic_") ) {
-			if ( node.name == "logic_timer" ) {
-				loadJson["assets"].emplace_back("lua://valve/timer.lua");
-			} else if ( node.name == "logic_relay" ) {
-				loadJson["assets"].emplace_back("lua://valve/relay.lua");
-			} else if ( node.name == "logic_counter" ) {
-				loadJson["assets"].emplace_back("lua://valve/counter.lua");
-			} else if ( node.name == "logic_case" ) {
-				loadJson["assets"].emplace_back("lua://valve/case.lua");
-			} else if ( node.name == "logic_auto" ) {
-				loadJson["assets"].emplace_back("lua://valve/auto.lua");
-			}
-		}
-		else if ( node.name == "math_counter" ) {
-			loadJson["assets"].emplace_back("lua://valve/counter.lua");
-		}
-		// every other func_ brush is solid as the world is (func_wall, func_breakable_surf, func_lod unless its Solid says not, ...), but for the
-		// volumes that are passed through: zones, clips of what is not the player, and effects drawn in a volume
-		else if ( node.name.starts_with("func_") ) {
-			if ( ext::json::isNull( node.metadata["physics"] ) ) {
-				static const char* volumes[] = {
-					"func_illusionary", "func_areaportal", "func_areaportalwindow", "func_occluder", "func_precipitation", "func_dustmotes",
-					"func_dustcloud", "func_smokevolume", "func_clip_vphysics", "func_vehicleclip", "func_buyzone", "func_bomb_target",
-					"func_hostage_rescue", "func_no_defuse", "func_water_analog", "func_respawnroom", "func_regenerate", "func_capturezone",
-				};
-				const bool volume = node.name.starts_with("func_nav_") || std::any_of( std::begin( volumes ), std::end( volumes ), [&]( const char* name ){ return node.name == name; } )
-					|| ( node.name == "func_lod" && metadataValve["Solid"].as<int>( 0 ) != 0 );
-				node.metadata["physics"]["type"] = "mesh";
-				node.metadata["physics"]["category"] = volume ? "trigger" : "static";
-			}
-		}
-
-		// check if trigger
-		if ( node.name.starts_with("trigger_") ) {
-			if ( node.name == "trigger_hurt" ) {
-				loadJson["assets"].emplace_back("lua://valve/hurt.lua");
-			} else {
-				loadJson["assets"].emplace_back("lua://valve/trigger.lua");
-			}
-			// signal to assign a physics body
-			if ( ext::json::isNull( node.metadata["physics"] ) ) {
-				node.metadata["physics"]["type"] = "bounding box";
-				node.metadata["physics"]["category"] = "trigger";
-			}
-		} else if ( 0 <= node.mesh && node.mesh < graph.meshes.size() ) {
-			auto& primitives = storage.primitives.map[graph.primitives[node.mesh]];
-			for ( auto& primitive : primitives ) {
-				auto materialID = primitive.instance.materialID;
-				if ( 0 <= materialID && materialID < (int32_t) storage.materials.keys.size() ) {
-					auto& materialName = storage.materials.keys[materialID];
-					// attach trigger script + physics body
-					if ( materialName == "tools/toolstrigger" ) {
-						loadJson["assets"].emplace_back("lua://valve/trigger.lua");
-						// signal to assign a physics body
-						if ( ext::json::isNull( node.metadata["physics"] ) ) {
-							node.metadata["physics"]["type"] = "bounding box";
-							node.metadata["physics"]["category"] = "trigger";
-						}
-						break;
-					}
-				}
-			}
-		}
+		for ( const char* key : { "behaviors", "imports", "assets" } ) if ( node.metadata.contains( key ) ) node.metadata.erase( key );
 	}
 
-	// convert metadata["dark"] into internal values:
-	auto& metadataDark = node.metadata["dark"];
-	if ( ext::json::isObject( metadataDark ) ) {
-		bool emitsAudio = false;
-	
-		// bind elevator
-		bool isElevator = false; // node.name.find("Elevator") != std::string::npos
-		bool isTrap = false; // node.name.find("Trap") != std::string::npos
-		if ( ext::json::isArray( metadataDark["scripts"] ) ) {
-			ext::json::forEach( metadataDark["scripts"], [&]( ext::json::Value& value ){
-				auto script = value.as<uf::stl::string>();
-				if ( script.ends_with("Elevator") ) isElevator = true;
-				if ( script.starts_with("Trap") ) isTrap = true;
-			});
-		}
-
-		if ( metadataDark["class_tags"].is<uf::stl::string>() ) {
-			emitsAudio = true;
-		} else if ( ext::json::isObject( metadataDark["sound"] ) ) {
-			emitsAudio = true;
-		}
-
-		// bind schema DB
-		if ( ext::json::isArray( metadataDark["schema_db"] ) ) {
-			UF_MSG_DEBUG_IN(Graph, "Binding schema DB: {}", node.name);
-			loadJson["assets"].emplace_back("lua://dark/schema_db.lua");
-		}
-
-		// bind io connectivity (not a room's box: its id is its room object's, which has a node of its own)
-		if ( !metadataDark["is_room"].as<bool>( false ) && ( ext::json::isArray( metadataDark["connections"] ) || metadataDark["id"].is<int>() ) ) {
-			node.metadata["connections"] = metadataDark["connections"];
-			loadJson["assets"].emplace_back("lua://dark/io.lua");
-			loadJson["assets"].emplace_back("lua://dark/osm.lua");
-		}
-
-		// bind door
-		if ( ext::json::isObject( metadataDark["door"] ) ) {
-			loadJson["assets"].emplace_back("lua://dark/door.lua");
-			emitsAudio = true;
-		}
-
-		if ( isElevator ) {
-			loadJson["assets"].emplace_back("lua://dark/elevator.lua");
-			emitsAudio = true;
-		}
-
-		// bind songs
-		if ( ext::json::isObject( metadataDark["songs"] ) ) {
-			loadJson["assets"].emplace_back("lua://dark/music.lua");
-			emitsAudio = true;
-		}
-
-		// bind trap
-		if ( isTrap ) {
-			loadJson["assets"].emplace_back("lua://dark/trap.lua");
-			emitsAudio = true;
-		// bind ambient
-		} else if ( ext::json::isObject( metadataDark["sound"] ) ) {
-			loadJson["assets"].emplace_back("lua://dark/ambient.lua");
-			emitsAudio = true;
-		}
-
-		// bind trigger
-		auto& physMeta = node.metadata["physics"];
-		if ( ext::json::isObject( physMeta ) && physMeta["category"].as<uf::stl::string>("") == "trigger" ) {
-			loadJson["assets"].emplace_back("lua://dark/trigger.lua");
-		}
-
-		if ( emitsAudio ) loadJson["behaviors"].emplace_back("AudioEmitterBehavior");
+	// what its importer says its entity is made with, as an entity's file says it: the classes it is (a Mover, a Button...: their properties are in its
+	// metadata), files it is made of (an animated model's, a character's), its assets (a model, a script) and the description of a graph of its own
+	// (what loading one reads as it starts)
+	for ( const char* key : { "behaviors", "imports", "assets" } ) {
+		if ( !node.metadata.contains( key ) || !ext::json::isArray( node.metadata[key] ) ) continue;
+		ext::json::forEach( node.metadata[key], [&]( ext::json::Value& name ){ if ( name.is<uf::stl::string>() ) loadJson[key].emplace_back( name ); } );
 	}
+	if ( ext::json::isArray( loadJson["assets"] ) && node.metadata.contains( "graph" ) && ext::json::isObject( node.metadata["graph"] ) ) loadJson["metadata"]["graph"] = node.metadata["graph"];
+
+	// a light (its importer's): the light entity's file under what else it is, in the one load (a second would bind the first's behaviors again, not its own,
+	// and put its metadata in place of what the node says: its name, its classes')
+	const auto lightName = graph.lights.count( nameID ) > 0 ? nameID : node.name;
+	const bool lit = graph.lights.count( lightName ) > 0;
+	if ( lit ) loadJson["imports"].emplace_back( "/light.json" );
 
 	ext::json::Value root; // (where its entity's file is, what its entity's files are from: none, null)
 	if ( !graph.settings.root.empty() ) root = graph.settings.root;
@@ -900,21 +639,23 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 
 	// import metadata
 	metadataJson.import( node.metadata );
+	// (what it is made with, and what its graph took of it as it was processed: its ambient cube or how it is lit, not its metadata)
+	for ( const char* key : { "behaviors", "imports", "assets", "ambient" } ) if ( metadataJson.contains( key ) ) metadataJson.erase( key );
 	// what its delta says of its metadata (the editor's changes to a node, by its index), over what it was made with, member by member
 	ext::json::overlay( metadataJson, said( "metadata" ) );
 
-	// create as light
+	// create as light: as bright as its graph says its importer's lights are (a sun: its own scale), out to where it is too dim to see (unless it says), its
+	// own falloff; a spot's cone, a sun's shadows (its cascades, as wide as it says it looks) and light everywhere
 	{
-		// attempt to resolve a light name
-		auto lightName = node.name;
-		if ( graph.lights.count( nameID ) > 0 ) lightName = nameID;
-		if ( graph.lights.count( lightName ) > 0 ) {
+		if ( lit ) {
 			auto& l = graph.lights[lightName];
 			
 			const auto& lights = graph.settings.lights;
 			metadata.system.ignoreGraph = !uf::renderer::caps().lights || graph.settings.debug.still; // (a renderer that lights with none leaves its lights alone)
+			constexpr int32_t SPOT = 2, DIRECTIONAL = 4; // (pod::Light's type, the light's own)
+			constexpr float DEGREES = 180.0f / 3.14159265358979f;
 			const float LIGHT_POWER_CUTOFF = 0.005f;
-			float power = l.intensity * lights.scale;
+			float power = l.intensity * ( l.type == DIRECTIONAL ? lights.sun.scale : lights.scale );
 			float range = l.range;
 			if ( range <= 0.0f ) {
 				if ( power > LIGHT_POWER_CUTOFF ) {
@@ -939,56 +680,19 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 			metadataLight["shadows"] = lights.shadows;
 			metadataLight["dynamic"] = false;
 
-			// where a source light points, a `pitch` key is the angle turned over
-			auto pointLikeSource = [&]( ext::json::Value& valve ) {
-				if ( valve["parentname"].is<uf::stl::string>() && !valve["parentname"].as<uf::stl::string>().empty() ) return;
-				pod::Vector3f angles = { 0, 0, 0 };
-				if ( valve["angles"].is<uf::stl::string>() ) {
-					uf::stl::string text = uf::string::replace( valve["angles"].as<uf::stl::string>(), " ", "," );
-					ext::json::Value parsed; ext::json::decode( parsed, FMT_FORMAT( "[{}]", text ) );
-					angles = uf::vector::decode( parsed, angles );
-				}
-				if ( !ext::json::isNull( valve["pitch"] ) ) angles.x = -valve["pitch"].as<float>( 0.0f );
-				const float pitch = angles.x * (3.14159265358979f / 180.0f), yaw = angles.y * (3.14159265358979f / 180.0f);
-				const pod::Vector3f source = { std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), -std::sin(pitch) };
-				const pod::Vector3f direction = { -source.y, source.z, source.x };
-				const pod::Vector3f forward = { 0, 0, 1 };
-				const float cosine = uf::vector::dot( forward, direction );
-				if ( cosine > 0.99999f ) node.transform.orientation = uf::quaternion::identity();
-				else if ( cosine < -0.99999f ) node.transform.orientation = uf::quaternion::axisAngle( pod::Vector3f{ 1, 0, 0 }, 3.14159265358979f );
-				else node.transform.orientation = uf::quaternion::axisAngle( uf::vector::normalize( uf::vector::cross( forward, direction ) ), std::acos( cosine ) );
-			};
-
-			// Source spot: `_cone` degrees, full within `_inner_cone`, `_exponent` falloff (Hammer 45, 30, 1)
-			if ( node.name == "light_spot" ) {
-				auto& valve = node.metadata["valve"];
-				const float outer = valve["_cone"].as<float>( 45.0f );
-				const float inner = std::min( valve["_inner_cone"].as<float>( 30.0f ), outer );
+			if ( l.type == SPOT && l.cosOuter > -1.0f ) {
+				const auto degrees = []( float cosine ) { return std::round( std::acos( std::clamp( cosine, -1.0f, 1.0f ) ) * DEGREES * 1000.0f ) / 1000.0f; };
+				const float outer = degrees( l.cosOuter );
 				metadataLight["type"] = "spot";
 				metadataLight["cone"]["outer"] = outer;
-				metadataLight["cone"]["inner"] = inner;
-				metadataLight["cone"]["exponent"] = valve["_exponent"].as<float>( 1.0f );
+				metadataLight["cone"]["inner"] = std::min( degrees( l.cosInner ), outer );
+				metadataLight["cone"]["exponent"] = l.exponent;
 				// a shadow map is a frustum, not a hemisphere
 				metadataLight["fov"] = std::clamp( outer * 2.0f, 10.0f, 170.0f );
-				pointLikeSource( valve );
 			}
-			else if ( node.name == "light_environment" ) {
-				auto& valve = node.metadata["valve"];
-				int32_t first = -1;
-				for ( size_t i = 0; first < 0 && i < graph.nodes.size(); ++i ) if ( graph.nodes[i].name == "light_environment" ) first = (int32_t) i;
-
-				float red = 255.0f, green = 255.0f, blue = 255.0f, brightness = 200.0f;
-				if ( valve["_light"].is<uf::stl::string>() ) {
-					std::istringstream stream( valve["_light"].as<uf::stl::string>() );
-					stream >> red >> green >> blue;
-					if ( !( stream >> brightness ) ) brightness = 200.0f;
-				}
+			else if ( l.type == DIRECTIONAL ) {
 				const auto& sun = lights.sun;
 				metadataLight["type"] = "directional";
-				metadataLight["color"][0] = std::pow( red / 255.0f, 2.2f );
-				metadataLight["color"][1] = std::pow( green / 255.0f, 2.2f );
-				metadataLight["color"][2] = std::pow( blue / 255.0f, 2.2f );
-				metadataLight["power"] = index == first ? brightness / 255.0f * sun.scale : 0.0f;
 				// cascade reach and biases are in the shader and behavior, a scene's graph's `lights.sun` may say otherwise
 				metadataLight["shadows"] = sun.shadows;
 				metadataLight["resolution"] = sun.resolution;
@@ -997,8 +701,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 				metadataLight["bias"]["slope"] = 0.0f;
 				metadataLight["bias"]["shader"] = 0.0f;
 				metadataLight["global"] = true;
-				metadataLight["spread"] = valve["SunSpreadAngle"].as<float>( 0.0f );
-				pointLikeSource( valve );
+				metadataLight["spread"] = l.spread;
 			}
 			if ( !uf::property::unsaid( lights.bias ) ) {
 				metadataLight["bias"] = lights.bias;
@@ -1008,10 +711,6 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 				if ( key == "transform" ) return;
 				metadataLight[key] = value;
 			});
-
-			auto& metadataJson = entity.getComponent<uf::Serializer>();
-			entity.load("/light.json");
-			// copy
 
 			ext::json::forEach( metadataLight, [&]( const uf::stl::string& key, ext::json::Value& value ) {
 				metadataJson["light"][key] = value;
@@ -1028,7 +727,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 	auto& transform = entity.getComponent<pod::Transform<>>();
 	{
 		transform = node.transform;
-		if ( node.metadata["debug"]["parent node transforms"].as<bool>(true) ) {
+		if ( ::member( ::member( node.metadata, "debug" ), "parent node transforms" ).as<bool>(true) ) {
 			transform.reference = &parent.getComponent<pod::Transform<>>();
 		}
 		// what its delta says of its transform, over its own
@@ -1078,7 +777,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		};
 		uf::graph::ambientFromMetadata( node.metadata, storage.objects[objectKeyName] );
 	#if !UF_ENV_DREAMCAST
-		if ( node.name == "skybox" || node.metadata["valve"]["skyboxed"].as<bool>( false ) ) {
+		if ( node.name == "skybox" || ::member( node.metadata, "sky" ).as<bool>( false ) ) {
 			auto& object = storage.objects[objectKeyName];
 			object.sky = 1;
 			const auto& sky = graph.made.sky;
@@ -1095,7 +794,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		const uf::stl::string category = ext::json::isObject( moving ) && moving.contains( "category" ) ? moving["category"].as<uf::stl::string>( "" ) : "";
 		const bool massive = ext::json::isObject( moving ) && moving.contains( "mass" ) && moving["mass"].as<float>( 0.0f ) > 0.0f && !( moving.contains( "static" ) && moving["static"].as<bool>( false ) );
 		if ( category == "dynamic" || ( category.empty() && massive ) || node.skin >= 0 ||
-			 ( node.metadata["ambient"].is<uf::stl::string>() && node.metadata["ambient"].as<uf::stl::string>() == "probe" ) || graph.settings.ambientFollow ) {
+			 ::member( node.metadata, "ambient" ).as<uf::stl::string>( "" ) == "probe" || graph.settings.ambientFollow ) {
 			storage.ambientFollowers.insert( objectKeyName );
 		}
 

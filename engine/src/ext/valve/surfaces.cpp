@@ -6,7 +6,10 @@
 #include <uf/ext/valve/common.h>
 #include <uf/ext/valve/keyvalues.h>
 #include <uf/utils/io/file.h>
+#include <uf/utils/io/vfs.h>
 #include <uf/utils/string/ext.h>
+#include <uf/engine/sound/sound.h>
+#include <uf/utils/singletons/pre_main.h>
 
 #include <mutex>
 
@@ -20,43 +23,58 @@ namespace {
 	std::mutex tablesMutex;
 	Tables tables;
 
-	// the files a manifest names under `key` (each the first of its name: a game's own over the ones it is made over), else `fallback`
-	uf::stl::vector<uf::stl::string> listed( const uf::stl::string& manifest, const uf::stl::vector<uf::stl::string>& keys, const uf::stl::vector<uf::stl::string>& fallback ) {
-		uf::stl::vector<uf::stl::string> files;
-		const auto add = [&]( const uf::stl::string& file ) {
-			const auto name = uf::string::lowercase( file );
-			if ( std::find( files.begin(), files.end(), name ) == files.end() && uf::io::exists( "valve://" + name ) ) files.emplace_back( name );
-		};
+	// a file of a mount (an archive of a game), as its text
+	bool readOf( pod::Mount& mount, const uf::stl::string& file, uf::stl::string& text ) {
+		uf::stl::vector<uint8_t> bytes;
+		if ( !mount.exists || !mount.read || !mount.exists( mount, file ) || !mount.read( mount, file, bytes ) ) return false;
+		text.assign( bytes.begin(), bytes.end() );
+		return true;
+	}
+	// each top block of a file's text by its name (the first that has it: what was read before)
+	void readBlocks( const uf::stl::string& text, uf::stl::unordered_map<uf::stl::string, ext::valve::KeyValues>& into ) {
 		ext::valve::KeyValues root;
-		if ( uf::io::exists( manifest ) && ext::valve::parseKeyValues( root, uf::io::readAsString( manifest ) ) ) {
+		ext::valve::parseKeyValues( root, text );
+		for ( auto& block : root.children ) {
+			if ( !block.block ) continue;
+			const auto name = uf::string::lowercase( block.key );
+			if ( !into.count( name ) ) into[name] = std::move( block );
+		}
+	}
+	// the files every mounted game's manifest names under `key`, each read from that game's archives (a game made over another has a manifest of its own,
+	// which is not the other's: Counter-Strike's names none of Half-Life 2's level sounds), in the order the archives are mounted; then `fallback`, as found
+	void readGames( const char* manifest, const uf::stl::vector<uf::stl::string>& keys, const uf::stl::vector<uf::stl::string>& fallback, uf::stl::unordered_map<uf::stl::string, ext::valve::KeyValues>& into ) {
+		uf::stl::string prefix, relative;
+		uf::io::splitUri( "valve://scripts", prefix, relative );
+		for ( auto& mount : uf::vfs::mounts ) {
+			uf::stl::string text;
+			if ( mount.prefix != prefix || !::readOf( mount, manifest, text ) ) continue;
+			ext::valve::KeyValues root;
+			if ( !ext::valve::parseKeyValues( root, text ) ) continue;
+			uf::stl::vector<uf::stl::string> files;
 			for ( const auto& block : root.children ) for ( const auto& entry : block.children ) {
 				if ( entry.block ) continue;
-				for ( const auto& key : keys ) if ( uf::string::lowercase( entry.key ) == key ) add( entry.value );
+				for ( const auto& key : keys ) if ( uf::string::lowercase( entry.key ) == key ) {
+					const auto file = uf::string::lowercase( uf::string::replace( entry.value, "\\", "/" ) );
+					if ( std::find( files.begin(), files.end(), file ) == files.end() ) files.emplace_back( file );
+				}
+			}
+			for ( const auto& file : files ) {
+				// (from its own archive, else any: a manifest of one archive names files of its game's others)
+				text.clear();
+				if ( !::readOf( mount, file, text ) && uf::io::exists( "valve://" + file ) ) text = uf::io::readAsString( "valve://" + file );
+				if ( !text.empty() ) ::readBlocks( text, into );
 			}
 		}
-		for ( const auto& file : fallback ) add( file );
-		return files;
-	}
-	// each top block of each file by its name (the first file that has it)
-	void readBlocks( const uf::stl::vector<uf::stl::string>& files, uf::stl::unordered_map<uf::stl::string, ext::valve::KeyValues>& into ) {
-		for ( const auto& file : files ) {
-			ext::valve::KeyValues root;
-			ext::valve::parseKeyValues( root, uf::io::readAsString( "valve://" + file ) );
-			for ( auto& block : root.children ) {
-				if ( !block.block ) continue;
-				const auto name = uf::string::lowercase( block.key );
-				if ( !into.count( name ) ) into[name] = std::move( block );
-			}
-		}
+		for ( const auto& file : fallback ) if ( uf::io::exists( "valve://" + file ) ) ::readBlocks( uf::io::readAsString( "valve://" + file ), into );
 	}
 	Tables& read() {
 		if ( tables.read ) return tables;
 		tables.read = true;
-		::readBlocks( ::listed( "valve://scripts/surfaceproperties_manifest.txt", { "file" }, { "scripts/surfaceproperties.txt", "scripts/surfaceproperties_hl2.txt" } ), tables.surfaces );
-		::readBlocks( ::listed( "valve://scripts/game_sounds_manifest.txt", { "precache_file", "preload_file" }, {
+		::readGames( "scripts/surfaceproperties_manifest.txt", { "file" }, { "scripts/surfaceproperties.txt", "scripts/surfaceproperties_hl2.txt" }, tables.surfaces );
+		::readGames( "scripts/game_sounds_manifest.txt", { "precache_file", "preload_file" }, {
 			"scripts/game_sounds_physics.txt", "scripts/game_sounds_player.txt", "scripts/game_sounds_world.txt",
 			"scripts/sounds/hl2_game_sounds_player.txt", "scripts/sounds/hl2_game_sounds_physics.txt", "scripts/sounds/hl2_game_sounds_world.txt",
-		} ), tables.scripts );
+		}, tables.scripts );
 		return tables;
 	}
 
@@ -91,6 +109,23 @@ namespace {
 		sound.pitch = ::rangeOf( script.get( "pitch" ), 100.0f, { { "PITCH_NORM", 100.0f }, { "PITCH_LOW", 95.0f }, { "PITCH_HIGH", 120.0f } } ) / 100.0f;
 		return sound;
 	}
+}
+
+namespace {
+	// a SoundRef `script:Name`: the sound script of that name
+	bool script( const uf::stl::string& said, uf::Entity*, uf::sound::Resolved& out ) {
+		std::lock_guard<std::mutex> lock( ::tablesMutex );
+		auto& t = ::read();
+		auto found = t.scripts.find( uf::string::lowercase( uf::string::trim( said ) ) );
+		if ( found == t.scripts.end() ) return false;
+		const auto sound = ::soundOf( found->second );
+		out.name = said;
+		out.waves = sound.waves;
+		out.volume = sound.volume;
+		out.pitch = sound.pitch;
+		return !out.waves.empty();
+	}
+	static uf::StaticInitialization scriptSounds( []{ uf::sound::resolver( "script", &::script ); } );
 }
 
 void impl::describeSurfaces( pod::Graph& graph ) {

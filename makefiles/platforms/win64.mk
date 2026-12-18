@@ -24,7 +24,6 @@ SPV_LINTER 			?= $(VULKAN_SDK_PATH)/Bin/spirv-lint
 # Dependency Overrides
 ifneq (,$(findstring vulkan,$(REQ_DEPS)))
 	DEPS 			+= -lvulkan-1
-	FLAGS 			+= -DVK_USE_PLATFORM_WIN32_KHR
 endif
 
 ifneq (,$(findstring opengl,$(REQ_DEPS)))

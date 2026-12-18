@@ -237,3 +237,23 @@ TEST(Property_AReloadIsAllOfItACopyIsAnothersAPartIsUnderAPrefix, {
 	EXPECT_FLOAT_EQ( read.power, 7.0f ); EXPECT_EQ( read.type, 2 );
 	EXPECT_EQ( uf::property::get( part, &read, "type" ).as<uf::stl::string>( "" ), uf::stl::string( "spot" ) );
 })
+
+// what an entity's description says that nothing claims: not its tables' (its I/O's name and links), nor the engine's own (how it was made, its I/O's ID),
+// nor what is under a whole property; past what is known of a key, its first step (`test Property`)
+#include <uf/engine/property/unclaimed.h>
+#include <uf/engine/io/io.h>
+#include <uf/engine/object/object.h>
+#include <uf/utils/serialize/serializer.h>
+TEST(Property_WhatNothingClaimsIsFound, {
+	uf::Object entity;
+	ext::json::decode( (ext::json::Value&) entity.getComponent<uf::Serializer>(), uf::stl::string( R"({ "system": { "graph": { "index": 3 } }, "io": { "name": "a", "id": 3, "links": [ { "relation": "OnA", "target": "b" } ], "note": 1 },
+		"music": { "songs": { "song02": { "sections": [] } } }, "holdable": true, "gone": null })" ) );
+	entity.getComponent<uf::io::Links>();
+	const auto found = uf::property::unclaimed( entity );
+	EXPECT_EQ( found.size(), (size_t) 3 );
+	if ( found.size() == 3 ) {
+		EXPECT_EQ( found[0], uf::stl::string( "holdable" ) );
+		EXPECT_EQ( found[1], uf::stl::string( "io.note" ) );
+		EXPECT_EQ( found[2], uf::stl::string( "music.*" ) );
+	}
+})

@@ -8,12 +8,14 @@ namespace spec {
 	typedef spec::unknown::Context Context;
 }
 #else
+// (windows.h's handles as it declares them: what includes this does not need it)
+struct HDC__; struct HGLRC__;
 namespace spec {
 	namespace win32 {
 		class UF_API_VAR Context : public spec::uni::Context {
 		public:
-			typedef HDC 	dc_t;
-			typedef HGLRC 	context_t;
+			typedef HDC__* 		dc_t;
+			typedef HGLRC__* 	context_t;
 		protected:
 			Context::dc_t		m_deviceContext;
 			Context::context_t 	m_context;

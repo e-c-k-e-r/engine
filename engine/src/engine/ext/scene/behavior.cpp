@@ -32,11 +32,14 @@
 #include <uf/ext/openvr/openvr.h>
 
 #include "../light/behavior.h"
+#include "../sky/camera.h"
 
 #include <uf/engine/ext.h>
 #include <uf/engine/settings/settings.h>
 #include <uf/engine/scene/settings.h>
 #include <uf/engine/editor/editor.h>
+#include <uf/engine/io/io.h>
+#include <uf/engine/property/unclaimed.h>
 #include <uf/engine/gui/panel.h>
 
 //#include "../../ext.h"
@@ -210,6 +213,9 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 	}
 
 	::skyBox( self, metadata );
+
+	// what its entities' descriptions say that nothing claims, said once it has started (engine.debug.properties.unclaimed)
+	if ( uf::property::reportsUnclaimed() ) uf::io::atStart( self, []( uf::Entity& scene ) { uf::property::reportUnclaimed( scene ); } );
 }
 namespace {
 	// what tick does, a part at a time
@@ -397,19 +403,20 @@ namespace {
 			auto& metadata = entity->getComponent<ext::LightBehavior::Metadata>();
 			// (a light that is off is still in the buffer, with none: a light is the place in the buffer it has, which the masks of the grid are of: when a style turns one off the ones after it are not another)
 			auto flatten = uf::transform::flatten( entity->getComponent<pod::Transform<>>() );
+			const float lit = metadata.power * metadata.level; // (its power as it is lit now: switched, patterned)
 			SceneLight& info = entities.emplace_back(SceneLight{
 				.entity = entity,
 				.position = flatten.position,
 				.range = MAX(metadata.radius.x, metadata.radius.y),
 				.color = metadata.color,
-				.intensity = metadata.power,
+				.intensity = lit,
 				.distance = uf::vector::magnitude( uf::vector::subtract( flatten.position, controllerTransform.position ) ),
 				.bias = metadata.bias,
 				.type = metadata.dynamic ? -metadata.type : metadata.type, // (one that moves: negative)
-				.shadows = metadata.shadows && metadata.map.enabled && metadata.power > 0,
+				.shadows = metadata.shadows && metadata.map.enabled && lit > 0,
 				.global = metadata.global,
 				.map = metadata.map.enabled,
-				.casts = metadata.shadows && metadata.power > 0 && !uf::renderer::caps().shadows,
+				.casts = metadata.shadows && lit > 0 && !uf::renderer::caps().shadows,
 			});
 			// a spot lights a cone about its axis, which is its own forward (the way its shadow map looks); the rest light all around
 			if ( std::abs(metadata.type) == 2 ) {
@@ -719,16 +726,10 @@ namespace {
 		// (all ones for a while after the grid of the static world is made, see uf::gi::warmFrames)
 		if ( uf::gi::warmFrames > 0 ) { --uf::gi::warmFrames; settings.frame = 0xFFFFFFFFu; }
 	#endif
-		// (the scale of a map's 3D skybox, its camera's, for the depth of field: it does not change, so it is looked for now and then)
+		// (the scale of a map's 3D sky, its camera's, for the depth of field)
 		{
-			static uf::stl::unordered_map<size_t, std::pair<size_t, float>> skies;
-			auto& sky = skies[this->getUid()];
-			if ( sky.first == 0 || uf::time::frame - sky.first >= 120 ) {
-				sky.first = std::max<size_t>( uf::time::frame, 1 );
-				auto* entity = this->findByName( "sky_camera" );
-				sky.second = entity ? entity->getComponent<uf::Serializer>()["valve"]["scale"].as<float>( 16.0f ) : 0.0f;
-			}
-			settings.skyScale = sky.second;
+			auto* entity = ext::SkyCameraBehavior::of( *this );
+			settings.skyScale = entity ? entity->getComponent<ext::SkyCameraBehavior::Metadata>().scale : 0.0f;
 		}
 		uf::renderer::setSettings( id, settings );
 	#if !UF_ENV_DREAMCAST

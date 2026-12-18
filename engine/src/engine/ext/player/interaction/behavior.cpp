@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/io/io.h>
 #include "../input/behavior.h"
 
 #include <uf/utils/hook/hook.h>
@@ -54,6 +55,7 @@ void ext::PlayerInteractionBehavior::tick(uf::Object& self) {
 
 		if ( pointer ) {
 			pointer->lazyCallHook("entity:Use.%UID%", payload);
+			uf::io::use( *pointer, this->getUid() ); // (its use's outputs)
 		}
 		this->lazyCallHook("entity:Use.%UID%", payload);
 	}

@@ -1,0 +1,35 @@
+{
+	"type": "Object",
+	"name": "t_hurt",
+	"behaviors": [
+		"TriggerBehavior",
+		"HurtBehavior"
+	],
+	"transform": {
+		"position": [
+			-18,
+			1,
+			14
+		]
+	},
+	"metadata": {
+		"io": {
+			"name": "t_hurt",
+			"links": [
+				{ "relation": "OnHurtPlayer", "target": "t_sink", "data": { "input": "Hit", "parameter": "hurt_player" } }
+			]
+		},
+		"physics": {
+			"type": "bounding box",
+			"extent": [ 1.5, 1, 1.5 ],
+			"mass": 0,
+			"category": "trigger"
+		},
+		"trigger": {
+			"who": 1
+		},
+		"hurt": {
+			"damage": 20
+		}
+	}
+}

@@ -54,6 +54,8 @@ namespace uf {
 		bool UF_API ready( uf::Object& entity );
 		// what the scripts and behaviors are given back from the record, true when it had nothing for them or they have it now
 		bool UF_API settle( uf::Object& entity, const uf::stl::vector<uint8_t>& bytes );
+		// a record with a section more (none: a record of only it), what is kept for one that is not here (its mail)
+		uf::stl::vector<uint8_t> UF_API withSection( const uf::stl::vector<uint8_t>& bytes, uint32_t id, const uf::stl::vector<uint8_t>& section );
 	}
 }
 

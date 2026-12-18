@@ -22,8 +22,7 @@
 	#endif
 	#include <GL/gl.h>
 	#include <GL/glu.h>
-	#include <GL/wglext.h>
-	#include <GL/glext.h>
+	#include <GL/glext.h> // (WGL's, wglext.h, only where it is used: it includes windows.h)
 #elif defined(UF_ENV_LINUX) || defined(UF_ENV_FREEBSD)
 	#include <GL/gl.h>
 	#include <GL/glu.h>

@@ -28,7 +28,10 @@
 #endif
 
 */
-#include UF_ENV_HEADER
+// the platform's own (not Windows': windows.h is only in what uses it, through uf/spec/windows.h, its clashing macros undone there)
+#if !UF_ENV_WINDOWS
+	#include UF_ENV_HEADER
+#endif
 
 // define some universal shit
 // #define UF_USE_SFML 1

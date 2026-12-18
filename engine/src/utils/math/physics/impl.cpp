@@ -839,7 +839,10 @@ void uf::physics::setColliderMask( pod::PhysicsBody& body, const uf::stl::string
 	if ( m == "ALL" ) return uf::physics::setColliderMask( body, pod::Collider::MASK_ALL );
 }
 void uf::physics::setGravity( pod::PhysicsBody& body, const pod::Vector3f& gravity ) {
+	const auto was = uf::physics::getGravity( body );
 	body.gravity = gravity;
+	// (one asleep that now falls another way has to move)
+	if ( body.inverseMass != 0.0f && body.world && !( was == uf::physics::getGravity( body ) ) ) ::activate( body );
 }
 pod::Vector3f uf::physics::getGravity( pod::PhysicsBody& body ) {
 	return uf::vector::isValid( body.gravity ) ? body.gravity : ( body.world ? body.world->gravity : pod::Vector3f{} );
@@ -989,6 +992,14 @@ void uf::physics::setVelocity( pod::PhysicsBody& body, const pod::Vector3f& v ) 
 	::activate( body );
 	body.velocity = v;
 }
+pod::Vector3f uf::physics::groundVelocity( const pod::PhysicsBody& body ) {
+	// (what its last step found it on: a massless body, and that body's velocities, which are its own between steps)
+	const auto* ground = body.activity.referenceFrame;
+	if ( !ground || ground->inverseMass != 0.0f || !ground->transform || !body.transform ) return {};
+	pod::Vector3f velocity = ground->velocity;
+	if ( uf::vector::magnitude( ground->angularVelocity ) > EPS2 ) velocity += uf::vector::cross( ground->angularVelocity, body.transform->position - ground->transform->position );
+	return velocity;
+}
 void uf::physics::freeze( pod::PhysicsBody& body, bool frozen ) {
 	for ( pod::PhysicsBody* each = &body; each; each = each->next ) {
 		if ( frozen ) {
@@ -1024,8 +1035,9 @@ void uf::physics::setAngularVelocity( pod::PhysicsBody& body, const pod::Vector3
 void uf::physics::setAngularVelocity( pod::PhysicsBody& body, const pod::Quaternion<>& q, float dt ) {
 	if ( !dt ) dt = uf::physics::time::delta;
 	auto nq = uf::quaternion::normalize( q );
-	// use |w| so the rotation takes the short way around (w < 0 would give an angle > PI)
-	float angle = 2.0f * std::acos( std::clamp( std::fabs( nq.w ), 0.0f, 1.0f ) );
+	// the short way around: -q is the same turn, its axis the other way (w < 0 would give an angle > PI)
+	if ( nq.w < 0.0f ) nq = nq * -1.0f;
+	float angle = 2.0f * std::acos( std::clamp( nq.w, 0.0f, 1.0f ) );
 	float sinHalfAngle = std::sqrt( std::max( 0.0f, 1.0f - nq.w * nq.w ) );
 
 	pod::Vector3f axis{ 0, 0, 0 };
@@ -1045,8 +1057,9 @@ void uf::physics::applyAngularVelocity( pod::PhysicsBody& body, const pod::Vecto
 void uf::physics::applyAngularVelocity( pod::PhysicsBody& body, const pod::Quaternion<>& q, float dt ) {
 	if ( !dt ) dt = uf::physics::time::delta;
 	auto nq = uf::quaternion::normalize( q );
-	// use |w| so the rotation takes the short way around (w < 0 would give an angle > PI)
-	float angle = 2.0f * std::acos( std::clamp( std::fabs( nq.w ), 0.0f, 1.0f ) );
+	// the short way around: -q is the same turn, its axis the other way (w < 0 would give an angle > PI)
+	if ( nq.w < 0.0f ) nq = nq * -1.0f;
+	float angle = 2.0f * std::acos( std::clamp( nq.w, 0.0f, 1.0f ) );
 	float sinHalfAngle = std::sqrt( std::max( 0.0f, 1.0f - nq.w * nq.w ) );
 
 	pod::Vector3f axis{ 0, 0, 0 };

@@ -1,0 +1,17 @@
+{
+	"type": "Object",
+	"name": "t_corner_c",
+	"behaviors": [ "PathNodeBehavior" ],
+	"transform": {
+		"position": [ 0, 30, -4 ]
+	},
+	"metadata": {
+		"io": {
+			"name": "t_corner_c",
+			"links": [
+				{ "relation": "OnPass", "target": "t_sink", "data": { "input": "Hit", "parameter": "pass_cc" } }
+			]
+		},
+		"pathNode": {}
+	}
+}

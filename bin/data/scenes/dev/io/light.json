@@ -1,9 +1,8 @@
 {
 	"import": "/light.json",
 	"name": "t_light",
-	"assets": [
-		"lua://valve/io.lua",
-		"lua://valve/light.lua"
+	"behaviors": [
+		"LightControlBehavior"
 	],
 	"transform": {
 		"position": [
@@ -13,11 +12,12 @@
 		]
 	},
 	"metadata": {
-		"valve": {
-			"classname": "light",
-			"targetname": "t_light",
-			"style": 0,
-			"spawnflags": 0
+		"io": {
+			"name": "t_light"
+		},
+		"lightControl": {
+			"on": true,
+			"pattern": "m"
 		},
 		"light": {
 			"type": "point",

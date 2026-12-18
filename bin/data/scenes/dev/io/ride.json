@@ -1,0 +1,25 @@
+{
+	"type": "Object",
+	"name": "t_ride",
+	"behaviors": [ "PathFollowerBehavior" ],
+	"transform": {
+		"position": [ -30, 30, -30 ]
+	},
+	"metadata": {
+		"io": {
+			"name": "t_ride"
+		},
+		"physics": {
+			"type": "bounding box",
+			"extent": [ 2, 0.25, 2 ],
+			"mass": 0
+		},
+		"follower": {
+			"mode": "track",
+			"first": "t_ride_a",
+			"speed": 0,
+			"max": 2,
+			"facing": "none"
+		}
+	}
+}

@@ -20,6 +20,7 @@
 #include <uf/utils/math/shapes.h>
 #include <uf/utils/string/base64.h>
 #include <uf/ext/valve/water.h>
+#include <uf/ext/valve/classes.h>
 #include <uf/engine/ext.h>
 #include <uf/utils/memory/unordered_set.h>
 #include <uf/utils/memory/memcpy.h>
@@ -2160,6 +2161,18 @@ namespace impl {
 		}
 	}
 
+	// whether a brush model has a face of a material
+	bool hasMaterial( const pod::Graph& graph, const impl::BspContext& context, int modelID, const char* material ) {
+		const auto& model = context.models[modelID];
+		for ( int i = 0; i < model.numfaces; ++i ) {
+			const auto& face = context.faces[model.firstface + i];
+			if ( face.texinfo < 0 || face.texinfo >= (int) context.texinfos.size() ) continue;
+			const int32_t texData = context.texinfos[face.texinfo].texData;
+			if ( texData < 0 || texData >= (int) context.texdataToMaterial.size() || context.texdataToMaterial[texData] < 0 ) continue;
+			if ( uf::string::lowercase( graph.materials[context.texdataToMaterial[texData]] ) == material ) return true;
+		}
+		return false;
+	}
 	// func_ladder is a climbable volume, its brush's box and the face of the ladder material
 	void attachLadder( const pod::Graph& graph, const impl::BspContext& context, int modelID, ext::json::Value& metadata ) {
 		const auto& model = context.models[modelID];
@@ -2231,7 +2244,6 @@ namespace impl {
 			node.name = classname;
 			if ( classname == "info_ladder" ) impl::attachLadderBox( context, metadata, node.metadata ); // what a compiled map has of a func_ladder
 			node.mesh = -1;
-			metadata["metersPerUnit"] = impl::sourceToMeters;
 			
 			// parse origin
 			auto origin = metadata["origin"].as<uf::stl::string>("");
@@ -2324,92 +2336,24 @@ namespace impl {
 				}
 			}
 
-			// parse door
-			if ( classname.starts_with("func_door") ) {
-				auto& metadataDoor = metadata["door"];
-
-				float scale = impl::sourceToMeters;
-				if ( classname == "func_door" ) {
-					auto movedirStr = metadata["movedir"].as<uf::stl::string>("");
-					if ( movedirStr == "" && metadata["angle"].is<float>() ) { // (0 is east: a direction, not none)
-						float ang = metadata["angle"].as<float>();
-						if ( ang == -1 ) movedirStr = "-90 0 0";
-						else if ( ang == -2 ) movedirStr = "90 0 0";
-						else movedirStr = FMT_FORMAT("0 {} 0", ang);
-					}
-
-					if ( movedirStr != "" ) {
-						auto pyr = impl::str2vec<pod::Vector3f>( movedirStr );
-
-						float pitch = pyr.x * DEG_2_RAD;
-						float yaw   = pyr.y * DEG_2_RAD;
-
-						// Source's forward of the angles (AngleVectors: cp cy, cp sy, -sp), in the engine's axes as a position is (convertPos)
-						pod::Vector3f slideDir;
-						slideDir.x = -(sin(yaw) * cos(pitch));
-						slideDir.y = -sin(pitch);
-						slideDir.z = cos(yaw) * cos(pitch);
-
-						metadataDoor["direction"] = uf::vector::encode( uf::vector::normalize(slideDir) );
-					}
-				} else if ( classname == "func_door_rotating" ) {
-					scale = 1.0f;
-					metadataDoor["distance"] = metadata["distance"].as<float>(90.0f);
-
-					// about Source's z (yaw), else its x (flag 64, roll) or y (flag 128, pitch), in the engine's axes as func_rotating's
-					const int flags = metadata["spawnflags"].as<int>( 0 );
-					pod::Vector3f axis = {0, 0, 1};
-					if ( flags & 64 ) axis = {1, 0, 0};
-					if ( flags & 128 ) axis = {0, 1, 0};
-
-					metadataDoor["axis"] = uf::vector::encode( impl::convertPos( axis, 1.0f ) );
-				}
-				
-				metadataDoor["speed"] = metadata["speed"].as<float>(100.0f) * scale;
-				metadataDoor["wait"] = metadata["wait"].as<float>(4.0f);
-				metadataDoor["lip"] = metadata["lip"].as<float>(8.0f) * scale;
-				metadataDoor["spawnflags"] = metadata["spawnflags"].as<int>(0);
-			}
-			// a model's door (prop_door_rotating), hinged at its origin about the world's up, as the door script reads a brush's: its distance and speed in
-			// degrees, back after `returndelay` (-1: never), one way when its `opendir` says (its flags as a func_door's), opened by use unless locked or deaf to it
-			if ( classname == "prop_door_rotating" ) {
-				auto& metadataDoor = metadata["door"];
-				const int flags = metadata["spawnflags"].as<int>( 0 ), opendir = metadata["opendir"].as<int>( 0 );
-				metadataDoor["axis"] = uf::vector::encode( pod::Vector3f{ 0, 1, 0 } );
-				metadataDoor["distance"] = metadata["distance"].as<float>( 90.0f );
-				metadataDoor["speed"] = metadata["speed"].as<float>( 100.0f );
-				metadataDoor["wait"] = metadata["returndelay"].as<float>( -1.0f );
-				metadataDoor["spawnflags"] = ( opendir != 0 ? 16 : 0 ) | ( opendir == 2 ? 2 : 0 );
-				metadataDoor["use"] = ( flags & ( 2048 | 32768 ) ) == 0;
-			}
-			// a brush moved along a line between two places (func_movelinear): by its inputs (Open, Close), staying where it is sent
-			if ( classname == "func_movelinear" ) {
-				auto& metadataDoor = metadata["door"];
-				const auto pyr = impl::str2vec<pod::Vector3f>( metadata["movedir"].as<uf::stl::string>( "0 0 0" ) );
-				const float pitch = pyr.x * DEG_2_RAD, yaw = pyr.y * DEG_2_RAD;
-				metadataDoor["direction"] = uf::vector::encode( uf::vector::normalize( pod::Vector3f{ -( std::sin( yaw ) * std::cos( pitch ) ), -std::sin( pitch ), std::cos( yaw ) * std::cos( pitch ) } ) ); // (Source's forward in the engine's axes, as convertPos)
-				metadataDoor["travel"] = metadata["movedistance"].as<float>( 100.0f ) * impl::sourceToMeters;
-				metadataDoor["speed"] = metadata["speed"].as<float>( 100.0f ) * impl::sourceToMeters;
-				metadataDoor["wait"] = -1.0f;
-				metadataDoor["spawnflags"] = 0;
-				metadataDoor["use"] = false;
-			}
-			// a brush that spins about its origin (func_rotating): about Source's z, x or y (its flags 4, 8), `maxspeed` degrees a second, on at first (flag 1),
-			// the other way (flag 2)
-			if ( classname == "func_rotating" ) {
-				auto& metadataRotating = metadata["rotating"];
-				const int flags = metadata["spawnflags"].as<int>( 0 );
-				const pod::Vector3f axis = ( flags & 4 ) ? pod::Vector3f{ 1, 0, 0 } : ( flags & 8 ) ? pod::Vector3f{ 0, 1, 0 } : pod::Vector3f{ 0, 0, 1 };
-				metadataRotating["axis"] = uf::vector::encode( impl::convertPos( axis, 1.0f ) );
-				metadataRotating["speed"] = metadata["maxspeed"].as<float>( 100.0f ) * DEG_2_RAD;
-				metadataRotating["on"] = ( flags & 1 ) != 0;
-				metadataRotating["reverse"] = ( flags & 2 ) != 0;
-			}
-
 			// parse parent
 			auto targetname = metadata["targetname"].as<uf::stl::string>("");
 			if ( targetname != "" ) {
 				targets[targetname] = nodeID;
+			}
+
+			// what it is as the engine's classes (a door's Mover, a Button, a relay, a Trigger...): their properties, from its keys, once (last: its metadata is added to, what was had of it is not kept)
+			{
+				pod::AABB bounds; bool bounded = false, touched = false;
+				if ( model.starts_with("*") ) {
+					const int modelID = std::atoi( model.c_str() + 1 );
+					if ( 0 <= modelID && modelID < (int) context.models.size() ) {
+						bounds = { context.models[modelID].mins, context.models[modelID].maxs }; bounded = true;
+						touched = modelID > 0 && impl::hasMaterial( graph, context, modelID, ext::valve::TRIGGER_MATERIAL );
+					}
+				}
+				if ( ext::valve::describesClass( classname ) || touched ) ext::valve::describeClass( node, bounded ? &bounds : NULL, touched );
+				ext::valve::describeEntity( graph, (int32_t) nodeID );
 			}
 
 			// to-do: add additional parsing
@@ -2593,6 +2537,15 @@ namespace impl {
 		PEETAH:
 			image.loadFromBuffer( missing_pixels, { 2, 2 }, 8, 4 );
 		}
+		// what the tools paint (nodraw, clips, triggers, skip...) is not drawn
+		for ( const auto& name : graph.materials ) {
+			if ( !name.starts_with( "tools/" ) ) continue;
+			auto& material = storage.materials[name];
+			material.colorBase.w = 0.0f;
+			material.modeAlpha = pod::Material::AlphaMode::MASK;
+			material.factorAlphaCutoff = 1.0f;
+			material.indexAlbedo = -1;
+		}
 	}
 }
 
@@ -2684,6 +2637,8 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	if ( filename.starts_with("valve://") && graph.exporter.path.empty() ) graph.exporter.enabled = false; // disable exporting if loaded from a VPK (unless to an `exporter.path`)
 	graph.importer.unwrap = pod::Graph::Importer::NONE; // do not unwrap UVs for baking (we already have those)
 	graph.metadata["baking"]["enabled"] = false; // disable lightmap baking (we already have those)
+	// its entities' keys are what they were made of: past import nothing reads them
+	for ( auto& node : graph.nodes ) if ( node.metadata.contains( "valve" ) ) node.metadata.erase( "valve" );
 
 	uf::graph::postprocess( graph );
 }

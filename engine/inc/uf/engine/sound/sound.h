@@ -1,0 +1,45 @@
+#pragma once
+
+#include <uf/config.h>
+#include <uf/utils/memory/string.h>
+#include <uf/utils/memory/vector.h>
+#include <uf/utils/math/vector.h>
+
+#include <cmath>
+
+namespace uf { class Entity; }
+
+// a sound as a class says it (a SoundRef): a file (`valve://sound/doors/x.wav`, `/sounds/x.ogg`), or `scheme:what` that is resolved as it is played: a
+// game's module's (Source's `script:Doors.Move1`, one of its sound scripts), or the schemas its graph's importer made (`schema:cardfail` by name,
+// `tags:Event Activate, ...` the one whose tags the query says best: Dark's)
+namespace uf {
+	namespace sound {
+		struct UF_API Resolved {
+			uf::stl::string name; // what it resolved to (a schema's or a script's name, else its file)
+			uf::stl::vector<uf::stl::string> waves; // one of them is played
+			pod::Vector2f volume = { 1, 1 }, pitch = { 1, 1 }; // (each a range: a pick between)
+			float radius = NAN; // how far it is heard, metres (NaN: as its emitter says)
+			int8_t loop = -1; // whether it loops as it says (a schema's play once: 0; -1: as its file does)
+		};
+		// what a scheme names, for an entity (its file's place, its graph's): false when it names nothing
+		using Resolver = bool (*)( const uf::stl::string& said, uf::Entity* at, Resolved& );
+		void UF_API resolver( const uf::stl::string& scheme, Resolver );
+		bool UF_API resolve( const uf::stl::string& ref, uf::Entity* at, Resolved& );
+
+		struct Play {
+			bool loop = false;
+			bool spatial = true;
+			bool unique = false; // (one of its file at a time)
+			bool fileLoops = false; // it loops where its file says it does (a wave's loop points), not as `loop` says
+			float volume = 1.0f, pitch = 1.0f; // times what it resolved to
+			float radius = NAN; // how far it is heard, metres (NaN: as it resolved, else as its emitter says)
+		};
+		// one of its waves played by the entity's emitter (sound:Emit): its file ("": none)
+		uf::stl::string UF_API play( uf::Entity&, const Resolved&, const Play& = {} );
+		uf::stl::string UF_API play( uf::Entity&, const uf::stl::string& ref, const Play& = {} );
+		// what plays of a file stopped (sound:Stop)
+		void UF_API stop( uf::Entity&, const uf::stl::string& filename );
+		// what plays of a file made as loud (a factor of the sounds' mix) and as high as said
+		void UF_API adjust( uf::Entity&, const uf::stl::string& filename, float volume, float pitch );
+	}
+}

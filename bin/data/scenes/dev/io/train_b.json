@@ -1,0 +1,26 @@
+{
+	"type": "Object",
+	"name": "t_train_b",
+	"behaviors": [ "PathFollowerBehavior" ],
+	"transform": {
+		"position": [ 0, 30, 0 ]
+	},
+	"metadata": {
+		"io": {
+			"name": "t_train_b",
+			"links": [
+				{ "relation": "OnStart", "target": "t_sink", "data": { "input": "Hit", "parameter": "start_b" } }
+			]
+		},
+		"follower": {
+			"mode": "track",
+			"first": "t_track_a",
+			"speed": 0,
+			"max": 4,
+			"offset": [ 0, 0.5, 0 ],
+			"wheels": 1,
+			"facing": "ahead",
+			"driven": false
+		}
+	}
+}

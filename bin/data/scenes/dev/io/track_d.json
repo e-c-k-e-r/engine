@@ -1,41 +1,17 @@
 {
 	"type": "Object",
-	"name": "path_track",
-	"assets": [
-		"lua://valve/io.lua"
-	],
+	"name": "t_track_d",
+	"behaviors": [ "PathNodeBehavior" ],
 	"transform": {
-		"position": [
-			4,
-			32,
-			8
-		]
+		"position": [ 4, 32, 8 ]
 	},
 	"metadata": {
-		"valve": {
-			"classname": "path_track",
-			"targetname": "t_track_d",
-			"speed": 0,
-			"connections": [
-				{
-					"output": "OnPass",
-					"target": "t_sink",
-					"input": "Hit",
-					"parameter": "pass_d",
-					"delay": 0.0,
-					"times": -1
-				}
+		"io": {
+			"name": "t_track_d",
+			"links": [
+				{ "relation": "OnPass", "target": "t_sink", "data": { "input": "Hit", "parameter": "pass_d" } }
 			]
 		},
-		"connections": [
-			{
-				"output": "OnPass",
-				"target": "t_sink",
-				"input": "Hit",
-				"parameter": "pass_d",
-				"delay": 0.0,
-				"times": -1
-			}
-		]
+		"pathNode": {}
 	}
 }

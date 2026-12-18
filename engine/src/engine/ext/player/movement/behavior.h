@@ -43,6 +43,7 @@ namespace ext {
 			pod::Vector3f mountAt = {}, mountOther = {};
 			float release = 0.0f;
 			bool settling = false;
+			struct { size_t uid = 0; pod::Vector3f velocity = {}; } ground; // what it stood on the last tick (its entity's), and the velocity of that it went on top of
 			bool loaded = false; // (its first load tells nothing of a change)
 
 			static const uf::property::Table& properties();

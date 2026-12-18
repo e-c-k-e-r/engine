@@ -272,6 +272,7 @@ const uf::property::Table& ext::LightBehavior::Metadata::properties() {
 		UF_PROPERTY( type, "light.type", "what it is" ).named( { { "point", 1 }, { "spot", 2 }, { "directional", 4 }, { "sun", 4 } } ).effects( MAP ),
 		UF_PROPERTY( color, "light.color", "its colour" ),
 		UF_PROPERTY( power, "light.power", "how bright" ).min( 0 ),
+		UF_PROPERTY( level, "light.level", "what its power is lit at now: 0 off, 1 as it is (a switch's, a pattern's)" ).min( 0 ),
 		UF_PROPERTY( range, "light.range", "how far it reaches (0: as its planes say, when both are bounded)" ).min( 0 ).effects( REACH ),
 		UF_PROPERTY( planes, "light.radius", "its shadow camera's planes (a far of 0: at infinity)" ).effects( MAP | REACH ),
 		UF_PROPERTY( attenuation, "light.attenuation", "its falloff, constant, linear, quadratic (all 0: the engine's own)" ),
@@ -346,6 +347,7 @@ namespace {
 			ext::lua::native::Class<ext::LightBehavior::Metadata>( ext::lua::state.lua_state(), "LightBehavior::Metadata" )
 				.field<&ext::LightBehavior::Metadata::color>( "color" )
 				.field<&ext::LightBehavior::Metadata::power>( "power" )
+				.field<&ext::LightBehavior::Metadata::level>( "level" )
 				.field<&ext::LightBehavior::Metadata::bias>( "bias" )
 				.field<&ext::LightBehavior::Metadata::shadows>( "shadows" )
 				.field<&ext::LightBehavior::Metadata::type>( "type" )

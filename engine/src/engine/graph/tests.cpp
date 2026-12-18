@@ -1,4 +1,5 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/io/io.h>
 #include <uf/utils/renderer/backend.h>
 #include <uf/engine/gi/static.h>
 #include <uf/engine/graph/visibility.h>
@@ -432,6 +433,45 @@ TEST(GraphDeltas_ANodeIsMadeWithItsDeltaByItsIndexAndAnOldTagByItsExactName, {
 		EXPECT_FALSE( ext::json::isObject( wall["physics"] ) ); // (a pattern's: not read)
 	}
 	for ( auto* child : uf::Entity::container_t( parent.getChildren() ) ) { parent.removeChild( *child ); delete (uf::Object*) child; }
+})
+
+// a map's export from before its importer took its entities' keys out: what the load read of them (a name, links, an ID, what links to it, a song's
+// player, an ambient cube) said as the engine's as it is loaded, and the keys taken out; a room's box has no ID (`test GraphDeltas`)
+TEST(GraphDeltas_AnOldMapExportsKeysAreSaidAsTheEnginesAndTakenOut, {
+	pod::Graph graph;
+	graph.name = "old";
+	const auto add = [&]( const char* metadata ) { auto& node = graph.nodes.emplace_back(); node.metadata.deserialize( uf::stl::string( metadata ) ); node.name = "node"; return graph.nodes.size() - 1; };
+	const auto source = add( R"({ "valve": { "classname": "func_wall", "targetname": "wall", "hammerid": 42, "ambient": [ [1,1,1], [1,1,1], [1,1,1], [1,1,1], [1,1,1], [1,1,1] ],
+		"connections": [ { "output": "OnUser1", "target": "door", "input": "Open", "parameter": "", "delay": 0, "times": -1 } ] } })" );
+	const auto object = add( R"({ "dark": { "id": 7, "connections": [ { "flavor": "SwitchLink", "target_node": "Door", "target_id": 8 }, { "flavor": "SwitchLink", "target_node": "Door", "target_id": 8 } ],
+		"incoming_connections": [ { "flavor": "SwitchLink", "source_id": 9 } ] } })" );
+	const auto song = add( R"({ "dark": { "mission song": "song02", "songs": { "song02": { "sections": [] } }, "music markers": [] } })" );
+	const auto room = add( R"({ "dark": { "id": 100, "is_room": true }, "region": { "id": 3 } })" );
+	uf::graph::upgrade( graph );
+	for ( const auto& node : graph.nodes ) EXPECT_FALSE( node.metadata.contains( "valve" ) || node.metadata.contains( "dark" ) );
+	const auto& wall = graph.nodes[source].metadata;
+	EXPECT_EQ( wall["io"]["name"].as<uf::stl::string>( "" ), uf::stl::string( "wall" ) );
+	EXPECT_EQ( wall["io"]["id"].as<int>( 0 ), 42 );
+	const auto outputs = uf::io::linksOf( wall["io"]["links"] );
+	EXPECT_EQ( outputs.size(), (size_t) 1 );
+	if ( !outputs.empty() ) { EXPECT_EQ( outputs[0].relation, uf::stl::string( "OnUser1" ) ); EXPECT_EQ( outputs[0].input, uf::stl::string( "Open" ) ); }
+	EXPECT_EQ( wall["ambient"].size(), (size_t) 6 );
+	EXPECT_EQ( uf::io::idOf( "old", wall, (int32_t) source ), uf::stl::string( "old#42" ) );
+	const auto& dark = graph.nodes[object].metadata;
+	EXPECT_EQ( dark["io"]["id"].as<int>( 0 ), 7 );
+	const auto links = uf::io::linksOf( dark["io"]["links"] );
+	EXPECT_EQ( links.size(), (size_t) 1 ); // (each once)
+	if ( !links.empty() ) EXPECT_EQ( links[0].target, uf::stl::string( "#8" ) );
+	const auto from = uf::io::linksOf( dark["io"]["from"] );
+	EXPECT_EQ( from.size(), (size_t) 1 );
+	if ( !from.empty() ) { EXPECT_EQ( from[0].relation, uf::stl::string( "SwitchLink" ) ); EXPECT_EQ( from[0].target, uf::stl::string( "#9" ) ); }
+	const auto& music = graph.nodes[song].metadata;
+	EXPECT_EQ( music["music"]["song"].as<uf::stl::string>( "" ), uf::stl::string( "song02" ) );
+	EXPECT_TRUE( music["music"]["songs"].contains( "song02" ) );
+	EXPECT_EQ( music["assets"][0].as<uf::stl::string>( "" ), uf::stl::string( "lua://dark/music.lua" ) );
+	EXPECT_EQ( music["behaviors"][0].as<uf::stl::string>( "" ), uf::stl::string( "AudioEmitterBehavior" ) );
+	EXPECT_FALSE( ext::json::isObject( graph.nodes[room].metadata["io"] ) );
+	EXPECT_EQ( uf::io::idOf( "old", graph.nodes[room].metadata, (int32_t) room ), FMT_FORMAT( "old#n{}", room ) ); // (its place)
 })
 
 // what tags said is read as deltas by ID: of the nodes of the name (each), a material, an image, a mesh; what names nothing, a pattern and what is no longer

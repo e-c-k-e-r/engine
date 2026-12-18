@@ -70,6 +70,9 @@ void uf::lightmap::dilate( pod::Image& image, size_t passes ) {
 float uf::lightmap::level( const pod::LightLayers& lights, int32_t id ) {
 	return levelOf( lights, id );
 }
+const char* uf::lightmap::pattern( int32_t style ) {
+	return style < 0 || style > 12 ? "" : PRESETS[style];
+}
 float uf::lightmap::preset( int32_t style, double seconds ) {
 	if ( style < 0 || style > 12 ) return 1.0f;
 	const char* pattern = PRESETS[style];

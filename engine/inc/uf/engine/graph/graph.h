@@ -230,6 +230,10 @@ namespace pod {
 			typedef uf::stl::unordered_map<uf::stl::string, uf::stl::unordered_map<uf::stl::string, Sound>> Sounds; // by surface, by event
 			uf::stl::unordered_map<uf::stl::string, uf::stl::string> surfaces; // `surfaces`: a material's (what it is to walk on and hit), by its name
 			Sounds sounds; // `sounds`
+			// `schemas`: sounds by name and by tags (Dark's schema database: uf::sound's `schema:`, `tags:`), each tag a key and a value ("": any), lowercased;
+			// one of its waves as loud as `volume`, heard to `radius` metres, once or looped
+			struct Schema { uf::stl::string name; uf::stl::vector<std::pair<uf::stl::string, uf::stl::string>> tags; uf::stl::vector<uf::stl::string> waves; float volume = 1, radius = 0; bool once = false; };
+			uf::stl::vector<Schema> schemas;
 			uf::stl::vector<uf::stl::string> cubemaps; // `cubemaps`: its textures that are cube maps
 			// `sky`: its cube map (a texture's key: what the scene shows behind it), the fog of its 3D sky (its colour 0-255, start and end, metres)
 			struct { uf::stl::string image; bool fogged = false; pod::Vector3f color = {}; float start = 0, end = 0; } sky;
@@ -430,6 +434,8 @@ namespace uf {
 		void UF_API saveMade( const pod::Graph::Made&, ext::json::Value& description );
 		// (read from its description, which is left without them)
 		void UF_API loadMade( pod::Graph& );
+		// a schema's or a query's tags ("Event StateChange, DoorType Metal"): each a key and a value ("": the key alone), lowercased
+		uf::stl::vector<std::pair<uf::stl::string, uf::stl::string>> UF_API tagsOf( const uf::stl::string& );
 
 		// what its description says of one of its parts over what its importer made of it, by the part's ID (its place in its graph's list, the same for the
 		// same source) in a block: `nodes` (as its entity's description says it: `metadata`, `transform`, `ignore`, `static`), `materials` (a material's fields),
@@ -647,6 +653,8 @@ namespace uf {
 		float UF_API level( const pod::LightLayers&, int32_t id );
 		// source light styles 1 to 12 (0 is steady), brightness at a time
 		float UF_API preset( int32_t style, double seconds );
+		// their letters, a tenth of a second each ('a' dark, 'm' as baked, 'z' twice and a half that; "": not one of them)
+		const char* UF_API pattern( int32_t style );
 		void UF_API composite( const pod::LightmapTile&, const pod::LightLayers&, uint8_t* out );
 		// layers of the graph's atlases when saved: structure in `json`, pixels in `blob`
 		bool UF_API pack( const pod::LightLayers& lights, const uf::stl::vector<uf::stl::string>& imageKeys, ext::json::Value& json, uf::stl::vector<uint8_t>& blob );

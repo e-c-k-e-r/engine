@@ -1,0 +1,33 @@
+{
+	"type": "Object",
+	"name": "t_once",
+	"behaviors": [
+		"TriggerBehavior"
+	],
+	"transform": {
+		"position": [
+			-12,
+			1,
+			14
+		]
+	},
+	"metadata": {
+		"io": {
+			"name": "t_once",
+			"links": [
+				{ "relation": "OnStartTouch", "target": "t_sink", "data": { "input": "Hit", "parameter": "once_start" } },
+				{ "relation": "OnTrigger", "target": "t_sink", "data": { "input": "Hit", "parameter": "once" } }
+			]
+		},
+		"physics": {
+			"type": "bounding box",
+			"extent": [ 1.5, 1, 1.5 ],
+			"mass": 0,
+			"category": "trigger"
+		},
+		"trigger": {
+			"who": 1,
+			"once": true
+		}
+	}
+}

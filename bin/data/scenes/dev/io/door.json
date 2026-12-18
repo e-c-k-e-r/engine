@@ -1,9 +1,8 @@
 {
 	"type": "Object",
 	"name": "t_door",
-	"assets": [
-		"lua://valve/io.lua",
-		"lua://valve/door.lua"
+	"behaviors": [
+		"MoverBehavior"
 	],
 	"transform": {
 		"position": [
@@ -13,42 +12,22 @@
 		]
 	},
 	"metadata": {
-		"valve": {
-			"classname": "func_movelinear",
-			"targetname": "t_door",
-			"metersPerUnit": 0.5,
-			"connections": [
-				{
-					"output": "OnOpen",
-					"target": "t_sink",
-					"input": "Hit",
-					"parameter": "door_open",
-					"delay": 0.0,
-					"times": -1
-				}
+		"io": {
+			"name": "t_door",
+			"links": [
+				{ "relation": "OnOpen", "target": "t_sink", "data": { "input": "Hit", "parameter": "door_open" } },
+				{ "relation": "OnFullyOpen", "target": "t_sink", "data": { "input": "Hit", "parameter": "door_fully_open" } },
+				{ "relation": "OnClose", "target": "t_sink", "data": { "input": "Hit", "parameter": "door_close" } },
+				{ "relation": "OnFullyClosed", "target": "t_sink", "data": { "input": "Hit", "parameter": "door_fully_closed" } }
 			]
 		},
-		"connections": [
-			{
-				"output": "OnOpen",
-				"target": "t_sink",
-				"input": "Hit",
-				"parameter": "door_open",
-				"delay": 0.0,
-				"times": -1
-			}
-		],
-		"door": {
-			"direction": [
-				1,
-				0,
-				0
-			],
-			"travel": 2,
+		"mover": {
+			"mode": "slide",
+			"direction": [ 1, 0, 0 ],
+			"distance": 2,
 			"speed": 4,
 			"wait": -1,
-			"spawnflags": 0,
-			"use": false
+			"units": 0.5
 		}
 	}
 }

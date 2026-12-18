@@ -341,7 +341,7 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 		}
 	}
 
-	// doors: a node each, a panel hinged at the side of the doorway; `func_door_rotating` that agents open
+	// doors: a node each, a panel hinged at the side of the doorway, a Mover that turns away from what opens it (a use, an agent) and back after a while
 	if ( !doors.empty() ) {
 		Shapes panel;
 		panel.box( DOOR, { 0.0f, 0.0f, -0.04f }, { 2.0f * DOORWAY, DOOR_HEIGHT, 0.04f } );
@@ -349,17 +349,21 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 		for ( auto& door : doors ) {
 			const auto id = graph.nodes.size();
 			auto& node = graph.nodes.emplace_back();
-			node.name = "func_door_rotating";
+			node.name = "door";
 			node.mesh = panelMesh;
 			node.transform.position = door.hinge;
 			node.transform.orientation = uf::quaternion::axisAngle<float>( V{ 0, 1, 0 }, -1.5707963f * door.rotation ); // a quarter turn of a plot takes +x to +z
-			auto& valve = node.metadata["valve"];
-			valve["classname"] = "func_door_rotating";
-			valve["door"]["axis"] = uf::vector::encode( V{ 0, 1, 0 } );
-			valve["door"]["distance"] = 100.0f; // degrees
-			valve["door"]["speed"] = 120.0f;
-			valve["door"]["wait"] = 3.0f;
-			valve["door"]["spawnflags"] = 256; // it is opened by being used
+			auto& mover = node.metadata["mover"];
+			mover["mode"] = "rotate";
+			mover["axis"] = uf::vector::encode( V{ 0, 1, 0 } );
+			mover["angle"] = 100.0f; // degrees
+			mover["turnSpeed"] = 120.0f;
+			mover["wait"] = 3.0f;
+			mover["swing"] = "away";
+			mover["use"] = true;
+			node.metadata["behaviors"].emplace_back( "MoverBehavior" );
+			node.metadata["physics"]["type"] = "bounding box";
+			node.metadata["physics"]["mass"] = 0;
 			graph.root.children.emplace_back( id );
 		}
 	}

@@ -1,9 +1,8 @@
 {
 	"import": "/light.json",
 	"name": "t_light_flicker",
-	"assets": [
-		"lua://valve/io.lua",
-		"lua://valve/light.lua"
+	"behaviors": [
+		"LightControlBehavior"
 	],
 	"transform": {
 		"position": [
@@ -13,11 +12,11 @@
 		]
 	},
 	"metadata": {
-		"valve": {
-			"classname": "light",
-			"targetname": "t_light_flicker",
-			"style": 9,
-			"spawnflags": 0
+		"io": {
+			"name": "t_light_flicker"
+		},
+		"lightControl": {
+			"pattern": "aaaaaaaazzzzzzzz"
 		},
 		"light": {
 			"type": "point",

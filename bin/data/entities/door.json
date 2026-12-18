@@ -1,13 +1,12 @@
 {
-	"assets": ["lua://valve/door.lua"],
 	"behaviors": [
+		"MoverBehavior",
 		"AudioEmitterBehavior"
 	],
 	"metadata": {
 		"physics": {
 			"mass": 0,
 			"type": "bounding box"
-		//	"type": "mesh"
 		}
 	}
 }

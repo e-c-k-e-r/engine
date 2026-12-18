@@ -8,7 +8,7 @@
 		#define WINVER 0x0600
 	#endif
 	#include <winsock2.h>
-	#include <windows.h> // MultiByteToWideChar for the AF_UNIX wide-path bind
+	#include <uf/spec/windows.h> // MultiByteToWideChar for the AF_UNIX wide-path bind (windows.h, its clashing macros undone)
 	#include <io.h>      // _unlink
 #endif
 

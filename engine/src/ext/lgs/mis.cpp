@@ -2,6 +2,8 @@
 #include <uf/engine/asset/asset.h>
 #include "mis_internal.h"
 #include <uf/utils/singletons/pre_main.h>
+#include <uf/utils/string/ext.h>
+#include <cctype>
 
 namespace impl {
 	pod::Atlas::hash_t darkFaceHash(size_t cellIdx, size_t polyIdx) {
@@ -64,7 +66,7 @@ namespace impl {
 	}
 
 	template<>
-	void extractProperty( impl::DarkContext& ctx, const uf::stl::string& propName, uf::stl::unordered_map<int32_t, uf::stl::vector<uf::stl::string>>& map, size_t prefixSkip ) {
+	void extractProperty( impl::DarkContext& ctx, const uf::stl::string& propName, uf::stl::unordered_map<int32_t, impl::DarkScripts>& map, size_t prefixSkip ) {
 		auto fullName = FMT_FORMAT("P${}", propName).substr(0, 11);
 		if (ctx.inventory.count(fullName) == 0) return;
 
@@ -83,13 +85,20 @@ namespace impl {
 			size_t len = entry->size - prefixSkip;
 			const char* data = reader.read< char >(len);
 
-			// four names of 32 bytes each (then a word: don't inherit), any of them empty
+			// four names of 32 bytes each, any of them empty, then a word: its donors' are not taken
 			if ( data ) {
 				constexpr size_t SLOT = 32;
+				auto& scripts = map[entry->objectId];
+				scripts = {};
 				for ( size_t s = 0; s < 4 && ( s + 1 ) * SLOT <= len; ++s ) {
 					const char* slot = data + s * SLOT;
 					const auto script = uf::stl::string( slot, strnlen( slot, SLOT ) );
-					if ( !script.empty() ) map[entry->objectId].emplace_back( script );
+					if ( !script.empty() ) scripts.names.emplace_back( script );
+				}
+				if ( 4 * SLOT + sizeof(uint32_t) <= len ) {
+					uint32_t flag = 0;
+					uf::stl::memcpy( &flag, data + 4 * SLOT, sizeof(uint32_t) );
+					scripts.inherit = flag == 0;
 				}
 			}
 		}
@@ -119,6 +128,20 @@ namespace impl {
 			for ( const auto& l : chunkLinks ) {
 				ctx.links.emplace_back(DarkLinkData{l.src, l.dest, l.flavor, l.id});
 			}
+		}
+	}
+
+	// LD$MetaProp: its data's size (4), then each link's id and priority
+	void parseMetaPropPriorities( impl::DarkContext& ctx, const impl::DarkDBInvItem& item ) {
+		uf::stl::reader reader(ctx.buffer, item.start(), item.len());
+		const auto* size = reader.read<uint32_t>();
+		if ( !size || *size < sizeof(int32_t) ) return;
+		while ( reader.remaining() >= sizeof(uint32_t) + *size ) {
+			const auto* id = reader.read<uint32_t>();
+			const auto* priority = reader.read<int32_t>();
+			if ( !id || !priority ) break;
+			if ( *size > sizeof(int32_t) ) reader.skip( *size - sizeof(int32_t) );
+			ctx.metaPropPriority[*id] = *priority;
 		}
 	}
 
@@ -280,17 +303,19 @@ namespace impl {
 		impl::extractProperty( ctx, "SchPlayParams", 	ctx.properties.schPlayParams );
 		impl::extractProperty( ctx, "SchLoopParams", 	ctx.properties.schLoopParams );
 		impl::extractProperty( ctx, "TripFlags", 		ctx.properties.tripFlags );
+		impl::extractProperty( ctx, "Locked", 			ctx.properties.locked );
+		impl::extractProperty( ctx, "DelayTime", 		ctx.properties.delayTime );
+		impl::extractProperty( ctx, "QBName", 			ctx.properties.qbName, 4 );
+		impl::extractProperty( ctx, "QBVal", 			ctx.properties.qbVal );
+		impl::extractProperty( ctx, "RoomGrav", 		ctx.properties.roomGrav );
+		impl::extractProperty( ctx, "MovingTerrain", 	ctx.properties.movingTerrain );
+		impl::extractProperty( ctx, "UseMsg", 			ctx.properties.useMsg, 4 );
+		impl::extractProperty( ctx, "AI", 				ctx.properties.ai, 0 );
 
 		// the creatures' saved poses
 		if ( inventory.count("CRET_SYSTEM") > 0 ) {
 			impl::parseCreatures( ctx, inventory["CRET_SYSTEM"] );
 		}
-
-		// parse schsamp
-		if ( inventory.count("SchSamp") > 0 ) {
-			impl::parseSchSamp( ctx, inventory["SchSamp"] );
-		}
-		impl::parseSchemas( ctx );
 
 		// parse links
 		if ( inventory.count("Relations") > 0 ) {
@@ -301,8 +326,18 @@ namespace impl {
 				impl::parsePartitionedLinks( ctx, item );
 			} else if ( name == "LD$TPath" ) {
 				impl::parseTerrainPaths( ctx, item );
+			} else if ( name == "LD$MetaProp" ) {
+				impl::parseMetaPropPriorities( ctx, item );
 			}
 		}
+		// what each object takes from (its schemas' too)
+		impl::bindDonors( ctx );
+
+		// parse schsamp
+		if ( inventory.count("SchSamp") > 0 ) {
+			impl::parseSchSamp( ctx, inventory["SchSamp"] );
+		}
+		impl::parseSchemas( ctx );
 
 		// parse tags
 		if ( inventory.count("Speech_DB") > 0 ) {
@@ -324,30 +359,23 @@ namespace impl {
 				}
 			}
 		}
+	}
 
-
-		// bind hierarchy
-		{
-			uf::stl::unordered_map<uint16_t, size_t> flavorCounts;
-			int16_t bestFlavor = -1;
-			size_t maxCount = 0;
-
-			for ( const auto& link : ctx.links ) {
-				if ( link.destId >= 0 ) continue;
-				flavorCounts[link.flavor]++;
-				if ( flavorCounts[link.flavor] <= maxCount ) continue;
-				maxCount = flavorCounts[link.flavor];
-				bestFlavor = link.flavor;
-			}
-
-			if ( bestFlavor != -1 ) {
-				for ( const auto& link : ctx.links ) {
-					if ( link.flavor != bestFlavor ) continue;
-					if ( ctx.parentMap.find(link.sourceId) != ctx.parentMap.end() ) continue;
-					ctx.parentMap[link.sourceId] = link.destId;
-				}
-			}
+	void bindDonors( impl::DarkContext& ctx ) {
+		ctx.donorMap.clear();
+		bool found = false;
+		uint16_t flavor = 0;
+		for ( const auto& [ id, name ] : ctx.linkFlavorNames ) if ( name == "MetaProp" ) { flavor = id; found = true; break; }
+		if ( !found ) return;
+		for ( const auto& link : ctx.links ) {
+			if ( link.flavor != flavor || link.sourceId == link.destId ) continue;
+			auto& list = ctx.donorMap[link.sourceId];
+			if ( std::any_of( list.begin(), list.end(), [&]( const impl::DarkDonor& d ) { return d.id == link.destId; } ) ) continue;
+			auto it = ctx.metaPropPriority.find( link.id );
+			list.emplace_back( impl::DarkDonor{ link.destId, it != ctx.metaPropPriority.end() ? it->second : 0 } );
 		}
+		// (its archetype is 0: last)
+		for ( auto& [ id, list ] : ctx.donorMap ) std::stable_sort( list.begin(), list.end(), []( const impl::DarkDonor& a, const impl::DarkDonor& b ) { return a.priority > b.priority; } );
 	}
 
 	void loadGam( impl::DarkContext& ctx, const uf::stl::string& filename ) {
@@ -374,6 +402,64 @@ namespace impl {
 	}
 }
 
+uf::stl::unordered_map<uf::stl::string, uf::stl::string> impl::parseStrings( const uf::stl::string& text ) {
+	uf::stl::unordered_map<uf::stl::string, uf::stl::string> strings;
+	size_t at = 0;
+	const auto space = [&]{ while ( at < text.size() && std::isspace( (unsigned char) text[at] ) ) ++at; };
+	while ( at < text.size() ) {
+		space();
+		if ( text.compare( at, 2, "//" ) == 0 ) { at = text.find( '\n', at ); if ( at == uf::stl::string::npos ) break; continue; }
+		const size_t colon = text.find( ':', at ), line = text.find( '\n', at );
+		if ( colon == uf::stl::string::npos || ( line != uf::stl::string::npos && line < colon ) ) { at = line == uf::stl::string::npos ? text.size() : line + 1; continue; }
+		const auto name = uf::string::lowercase( uf::string::trim( text.substr( at, colon - at ) ) );
+		at = colon + 1;
+		space();
+		if ( at >= text.size() || text[at] != '"' ) continue;
+		const size_t end = text.find( '"', at + 1 );
+		if ( end == uf::stl::string::npos ) break;
+		if ( !name.empty() ) strings[name] = text.substr( at + 1, end - at - 1 );
+		at = end + 1;
+	}
+	return strings;
+}
+uf::stl::string impl::useMessage( const uf::stl::unordered_map<uf::stl::string, uf::stl::string>& messages, const uf::stl::string& said ) {
+	const auto colon = said.find( ':' );
+	const auto name = uf::string::lowercase( uf::string::trim( said.substr( 0, colon ) ) );
+	if ( auto it = messages.find( name ); it != messages.end() ) return it->second;
+	if ( colon == uf::stl::string::npos ) return "";
+	const auto first = said.find( '"', colon ), last = said.rfind( '"' );
+	return first != uf::stl::string::npos && last > first ? said.substr( first + 1, last - first - 1 ) : "";
+}
+
+int32_t impl::DarkContext::archetypeOf( int32_t objId ) const {
+	const auto& list = donors( objId );
+	for ( auto it = list.rbegin(); it != list.rend(); ++it ) if ( it->priority == 0 ) return it->id;
+	return 0;
+}
+uf::stl::string impl::DarkContext::archetypeName( int32_t objId ) const {
+	int32_t id = archetypeOf( objId );
+	for ( int depth = 0; id != 0 && depth < 64; ++depth, id = archetypeOf( id ) ) {
+		auto it = archetypes.find( id );
+		if ( it != archetypes.end() && !it->second.empty() ) return it->second;
+	}
+	return "";
+}
+uf::stl::vector<uf::stl::string> impl::DarkContext::scriptsOf( int32_t objId ) const {
+	uf::stl::vector<uf::stl::string> scripts;
+	uf::stl::unordered_set<uf::stl::string> seen;
+	const auto gather = [&]( const auto& gather, int32_t id, int depth ) -> void {
+		auto it = properties.script.find( id );
+		if ( it != properties.script.end() ) {
+			for ( const auto& name : it->second.names ) if ( seen.insert( uf::string::lowercase( name ) ).second ) scripts.emplace_back( name );
+			if ( !it->second.inherit ) return;
+		}
+		if ( depth >= 64 ) return; // (a loop)
+		for ( const auto& donor : donors( id ) ) gather( gather, donor.id, depth + 1 );
+	};
+	gather( gather, objId, 0 );
+	return scripts;
+}
+
 namespace {
 	std::mutex darkGameMutex;
 	std::weak_ptr<impl::DarkGame> darkGameKept;
@@ -396,6 +482,13 @@ std::shared_ptr<impl::DarkGame> impl::darkGame() {
 	keep( game->bmp, uf::vfs::mount(ext::zlib::createZipMount("OBJ://", "game://Data/res/BITMAP.CRF", 1000), true) );
 	keep( game->obj, uf::vfs::mount(ext::zlib::createZipMount("OBJ://", "game://Data/res/OBJ.CRF", 1000), true) );
 	keep( game->mot, uf::vfs::mount(ext::zlib::createZipMount("MOT://", "game://Data/res/MOTIONS.CRF", 1000), true) ); // the poses of the creatures
+
+	// the game's messages, what a UseMsg names
+	{
+		auto strings = uf::vfs::mount( ext::zlib::createZipMount( "STR://", "game://Data/res/STRINGS.CRF", 1000 ), true );
+		uf::stl::vector<uint8_t> text;
+		if ( uf::io::exists( "STR://usemsg.str" ) && uf::io::readAsBuffer( text, "STR://usemsg.str" ) ) game->useMessages = impl::parseStrings( uf::stl::string( text.begin(), text.end() ) );
+	}
 
 	auto sndMount = uf::vfs::mount(ext::zlib::createZipMount("SND://", "game://Data/res/SND.CRF", 1000)); // not temp
 	auto snd2Mount = uf::vfs::mount(ext::zlib::createZipMount("SND://", "game://Data/res/SND2.CRF", 1000)); // not temp
@@ -487,6 +580,7 @@ void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, cons
 	// the game's archives and the names in them: mounted with the first mission, kept while a graph of one is (the sounds' stay mounted)
 	auto game = impl::darkGame();
 	ctx.fileDatabase = game->fileDatabase;
+	ctx.useMessages = game->useMessages;
 
 	// load initial data
 	impl::loadGam( ctx, /*metadata["game"].as<uf::stl::string>*/("game://Data/SHOCK2.GAM") ); // to-do: deduce path from metadata
@@ -512,6 +606,8 @@ void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, cons
 		impl::loadMaterials( graph, ctx );
 	}
 	impl::processLinks( graph, ctx );
+	// what its objects are as the engine's classes (a door's Mover, a Button), from what was read of them
+	for ( auto& node : graph.nodes ) ext::lgs::describeClass( node );
 	impl::processSongs( graph, ctx );
 	impl::processSchema( graph, ctx );
 	impl::processMaterials( graph, ctx );
@@ -529,6 +625,13 @@ void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, cons
 	graph.importer.unwrap = pod::Graph::Importer::NONE; // do not unwrap UVs for baking (we already have those)
 	graph.metadata["baking"]["enabled"] = false; // disable lightmap baking (we already have those)
 	graph.importer.parented = false; // disable parenting node transforms
+	// its objects' properties and links are what they were made of: past import nothing reads them
+	for ( auto& node : graph.nodes ) if ( node.metadata.contains( "dark" ) ) node.metadata.erase( "dark" );
+	if ( graph.metadata.contains( "dark" ) && ext::json::isObject( graph.metadata["dark"] ) ) {
+		auto& dark = graph.metadata["dark"];
+		if ( dark.contains( "materials" ) ) dark.erase( "materials" ); // (its models' materials' see-through and glow: its materials are made of them)
+		if ( dark.empty() ) graph.metadata.erase( "dark" );
+	}
 
 	uf::graph::postprocess(graph);
 }

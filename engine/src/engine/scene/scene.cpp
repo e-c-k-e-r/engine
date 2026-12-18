@@ -15,8 +15,10 @@
 #include <uf/engine/asset/pack.h>
 #include <uf/engine/ext.h>
 #include <uf/engine/editor/editor.h>
+#include <uf/engine/io/io.h>
 #include <uf/utils/memory/cow.h>
 #include <uf/utils/debug/profile.h>
+#include "../ext/sky/camera.h"
 
 #include <mutex>
 #include <ranges>
@@ -136,10 +138,9 @@ uf::Camera& uf::Scene::getCamera( uf::Entity& controller ) {
 		cachedCamera.setTransform(transform);
 		lastFrame = uf::time::frame;
 
-		// handle sky_camera
-		if ( auto entity = this->findByName("sky_camera"); entity && ( controllerName == "Player" || &controller == (uf::Entity*) uf::editor::camera() ) ) {
-			auto& metadatavalve = entity->getComponent<uf::Serializer>()["valve"];
-			float scale = metadatavalve["scale"].as<float>(16.0f);
+		// the 3D sky, as its camera sees it
+		if ( auto entity = ext::SkyCameraBehavior::of( *this ); entity && ( controllerName == "Player" || &controller == (uf::Entity*) uf::editor::camera() ) ) {
+			const float scale = std::max( entity->getComponent<ext::SkyCameraBehavior::Metadata>().scale, 0.001f );
 
 			auto cameraTransform = entity->getComponent<pod::Transform<>>();
 			cameraTransform.position += (transform.position / scale);
@@ -287,6 +288,7 @@ uf::Scene& uf::scene::loadScene( const uf::stl::string& name, const uf::Serializ
 void uf::scene::unloadScene() {
 	uf::Scene* current = uf::scene::scenes.back();
 	current->queueDeletion();
+	uf::io::forget( current->getUid() ); // (what its entities sent goes with it)
 	// its view is not drawn from now (the renderer destroys it a frame on): the next scene makes its own, and finds none
 	if ( current->hasComponent<pod::SceneView>() ) {
 		auto& view = current->getComponent<pod::SceneView>();
@@ -413,6 +415,8 @@ void uf::scene::tick() {
 		}
 	}
 	{ UF_PROFILE_ZONE("scene awake"); awake.park( [&]( size_t i ){ return cache->asleep( i ); } ); }
+	// what its entities sent that is due, and what that sends that is due now
+	if ( auto* io = uf::io::stateOf( scene.getUid(), false ) ) { UF_PROFILE_ZONE("io"); uf::io::tick( *io ); }
 	{ UF_PROFILE_ZONE("graph tick"); uf::graph::tick(); }
 
 	uf::debug::draw( uf::time::delta );

@@ -1,0 +1,17 @@
+{
+	"type": "Object",
+	"name": "t_chain_b",
+	"behaviors": [
+		"RelayBehavior"
+	],
+	"metadata": {
+		"io": {
+			"name": "t_chain_b",
+			"links": [
+				{ "relation": "OnTrigger", "target": "t_sink", "data": { "input": "Hit", "parameter": "chain_b" } },
+				{ "relation": "OnTrigger", "target": "!activator", "data": { "input": "Hit", "parameter": "activator" } }
+			]
+		},
+		"relay": {}
+	}
+}

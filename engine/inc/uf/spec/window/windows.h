@@ -4,23 +4,26 @@
 #include "universal.h"
 
 #if UF_ENV_WINDOWS
+#include <cstdint>
+// (windows.h's handles as it declares them: what includes this does not need it)
+struct HWND__; struct HICON__;
 namespace spec {
 	namespace win32 {
 		class UF_API Window : public spec::uni::Window {
 		public:
-			typedef HWND 							handle_t;
+			typedef HWND__* 						handle_t;
 			typedef void* 							context_t;
 
 		/*
 			typedef spec::uni::Window::title_t 		title_t;
 			typedef spec::uni::Window::vector_t 	vector_t;
 		*/
-			LONG_PTR 								m_callback;
+			intptr_t 								m_callback; // (LONG_PTR)
 		protected:
 			spec::win32::Window::handle_t 			m_handle;
 			spec::win32::Window::context_t* 		m_context;
-			HCURSOR									m_cursor;
-			HICON 									m_icon;
+			HICON__*								m_cursor; // (HCURSOR)
+			HICON__* 								m_icon;
 			
 			spec::win32::Window::vector_t 			m_lastSize;
 			bool 									m_keyRepeatEnabled;
@@ -66,7 +69,7 @@ namespace spec {
 			bool UF_API_CALL pollEvents( bool block = false );
 		// 	Win32 specific functions
 			void UF_API_CALL registerWindowClass();
-			void UF_API_CALL processEvent(UINT message, WPARAM wParam, LPARAM lParam);
+			void UF_API_CALL processEvent(unsigned int message, uintptr_t wParam, intptr_t lParam); // (UINT, WPARAM, LPARAM)
 			void UF_API_CALL grabMouse(bool state);
 			
 			void UF_API_CALL setTracking(bool state);
@@ -74,7 +77,7 @@ namespace spec {
 			void UF_API_CALL toggleFullscreen( bool borderless = false );
 			bool UF_API_CALL remake();
 			Native UF_API_CALL native() const;
-			static uf::stl::string UF_API_CALL getKey(WPARAM key, LPARAM flags);
+			static uf::stl::string UF_API_CALL getKey(uintptr_t key, intptr_t flags); // (WPARAM, LPARAM)
 
 			void display();
 			void blit( const uint32_t* argb, const vector_t& size );

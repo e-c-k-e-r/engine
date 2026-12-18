@@ -1,5 +1,6 @@
 #include <uf/engine/editor/editor.h>
 #include <uf/engine/property/property.h>
+#include <uf/engine/io/io.h>
 #include <uf/engine/settings/settings.h>
 #include <uf/utils/singletons/pre_main.h>
 #include <uf/engine/scene/scene.h>
@@ -1655,6 +1656,7 @@ namespace {
 			}
 		}
 		if ( entity.hasComponent<uf::Serializer>() ) ::mix( seed, ::shapeOf( (const ext::json::Value&) entity.getComponent<uf::Serializer>(), true, &declared ) );
+		if ( entity.hasComponent<uf::io::Links>() ) ::mix( seed, uf::io::incoming( entity ).size() ); // (what links to it, listed)
 		return seed;
 	}
 	// what was written to its transform: an edit begun (or gone on with), and made
@@ -1888,6 +1890,124 @@ namespace {
 		else if ( widget->kind != "label" ) widget->on( event, [path, owner]( uf::gui::Panel&, const uf::gui::Event& e ) { if ( auto* entity = ::ownerOf( owner ) ) ::rewritten( *entity, path, e.value ); } );
 		rows->push_back( { widget->id, path, path.size(), name->id, button->id } );
 	}
+	// its I/O (uf::io): its name, its links (each a section: along what, to what, what it delivers, after how long, how often; one added, one taken out), and
+	// what links to it (not changed here). What a link is along is one of its class's outputs, what it delivers one of its target's inputs, where they are
+	// known (free text where they are not); each change a set of its links property, undone and saved as any
+	ext::json::Value itemsOf( const uf::stl::vector<uf::stl::string>& names, const uf::stl::string& current ) {
+		ext::json::Value items = ext::json::array();
+		uf::stl::vector<uf::stl::string> seen;
+		const auto put = [&]( const uf::stl::string& name ) { if ( std::find( seen.begin(), seen.end(), name ) == seen.end() ) { seen.emplace_back( name ); items.emplace_back( name ); } };
+		if ( !current.empty() ) put( current );
+		for ( const auto& name : names ) put( name );
+		return items;
+	}
+	void ioSection( uf::gui::Panel& body, uf::Object& entity, const uf::property::Bound& b ) {
+		const auto& table = *b.binding->table;
+		const auto& links = *(const uf::io::Links*) b.object;
+		const size_t owner = entity.getUid();
+		auto* section = (uf::gui::Section*) ::made( body, R"({ "kind": "section", "padding": [ 4, 4, 0, 4 ], "margin": [ 0, 0, 0, 4 ] })" );
+		section->name = "properties:io";
+		section->title = "I/O";
+		section->open = !::closedTables.count( table.name );
+		const auto key = table.name;
+		section->on( "change", [key]( uf::gui::Panel&, const uf::gui::Event& e ) { if ( e.value.as<bool>( true ) ) ::closedTables.erase( key ); else ::closedTables.insert( key ); } );
+		::propertyRow( *section, table, b.object, *table.find( "io.name" ) );
+		// a change of one of its links: of what its property is now, set whole
+		const auto change = [owner]( const std::function<void( ext::json::Value& )>& edit ) {
+			auto* e = ::ownerOf( owner );
+			if ( !e ) return;
+			auto said = uf::property::get( *e, "io.links" );
+			if ( !ext::json::isArray( said ) ) said = ext::json::array();
+			edit( said );
+			::rewritten( *e, { "io", "links" }, said );
+		};
+		uf::stl::vector<uf::stl::string> outputs;
+		for ( const auto& output : links.outputs ) outputs.emplace_back( output.name );
+		for ( const auto& output : uf::io::engineOutputs() ) outputs.emplace_back( output.name );
+		auto* state = uf::io::stateOf( entity );
+		for ( size_t i = 0; i < links.links.size(); ++i ) {
+			const auto& link = links.links[i];
+			auto* one = (uf::gui::Section*) ::made( *section, R"({ "kind": "section", "padding": [ 12, 3, 0, 3 ], "margin": [ 0, 0, 0, 3 ] })" );
+			one->title = FMT_FORMAT( "{} -> {}{}", link.relation, link.target, link.input.empty() ? uf::stl::string() : ":" + link.input );
+			const auto at = FMT_FORMAT( "/io/links/{}", i );
+			one->open = ::openPaths.count( at ) > 0;
+			one->on( "change", [at]( uf::gui::Panel&, const uf::gui::Event& e ) { if ( e.value.as<bool>( false ) ) ::openPaths.insert( at ); else ::openPaths.erase( at ); } );
+			// what its target takes: the inputs of what it names now, and every entity's
+			uf::stl::vector<uf::stl::string> inputs;
+			if ( state ) for ( auto* target : uf::io::targets( *state, link.target, &entity ) ) if ( target->hasComponent<uf::io::Links>() ) for ( const auto& input : target->getComponent<uf::io::Links>().inputs ) inputs.emplace_back( input.name );
+			const bool knownInputs = !inputs.empty();
+			for ( const auto& input : uf::io::engineInputs() ) inputs.emplace_back( input.name );
+			// a field: its label, and a choice (`items`), a line of text, or a number; set into the link's JSON at `member` (under its data: `data`)
+			const auto field = [&]( const char* label, const char* member, bool data, const ext::json::Value& value, const ext::json::Value* items, int number, const char* tip ) {
+				auto* row = ::made( *one, R"({ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ] })" );
+				row->tooltip = tip;
+				( (uf::gui::Label*) ::made( *row, R"({ "kind": "label", "dock": "left", "width": "38%", "clip": true })" ) )->text = label;
+				uf::gui::Panel* widget = NULL;
+				const char* event = "change";
+				if ( items ) { widget = ::made( *row, R"({ "kind": "dropdown", "dock": "fill" })" ); widget->set( "items", *items ); }
+				else if ( number ) {
+					widget = ::made( *row, R"({ "kind": "number", "dock": "fill" })" );
+					auto* n = (uf::gui::Number*) widget;
+					n->integer = number == 2; n->speed = number == 2 ? 0.25f : 0.05f; n->min = number == 2 ? -1.0 : 0.0; n->max = DBL_MAX;
+				} else { widget = ::made( *row, R"({ "kind": "entry", "dock": "fill" })" ); event = "submit"; }
+				widget->name = FMT_FORMAT( "io:{}:{}", i, member );
+				::tipped( *widget, tip );
+				::display( *widget, value );
+				const uf::stl::string name = member;
+				widget->on( event, [change, i, name, data]( uf::gui::Panel& p, const uf::gui::Event& e ) {
+					ext::json::Value value = e.value;
+					if ( p.kind == "dropdown" ) {
+						const auto& items = ( (uf::gui::Dropdown&) p ).items;
+						const int at = e.value.as<int>( -1 );
+						if ( at < 0 || at >= (int) items.size() ) return;
+						value = items[at];
+					}
+					change( [&]( ext::json::Value& said ) {
+						if ( i >= said.size() ) return;
+						auto& at = said[i];
+						if ( data ) at["data"][name] = value; else at[name] = value;
+					} );
+				} );
+				uf::stl::vector<uf::stl::string> path = { "io", "links", std::to_string( i ) };
+				if ( data ) path.emplace_back( "data" );
+				path.emplace_back( member );
+				::bound.push_back( { widget->id, path, 2 } );
+			};
+			ext::json::Value value;
+			const auto relations = ::itemsOf( outputs, link.relation );
+			value = link.relation; field( "relation", "relation", false, value, links.outputs.empty() ? NULL : &relations, 0, "what it is along: an output of it (OnTrigger), a flavour (SwitchLink)" );
+			value = link.target; field( "target", "target", false, value, NULL, 0, "what it goes to: a name (a trailing * any rest), a class, #an ID, !self, !activator, !caller, !player, !picker" );
+			const auto takes = ::itemsOf( inputs, link.input );
+			value = link.input; field( "input", "input", true, value, knownInputs ? &takes : NULL, 0, "what it delivers: an input of its target (none: the message it is sent)" );
+			value = link.parameter; field( "parameter", "parameter", true, value, NULL, 0, "what it says (none: what its output says)" );
+			value = link.delay; field( "delay", "delay", true, value, NULL, 1, "seconds it waits" );
+			value = link.times; field( "times", "times", true, value, NULL, 2, "how many times it fires (-1: always)" );
+			auto* remove = ::made( *one, R"({ "kind": "button", "text": "Remove", "dock": "top", "margin": [ 0, 0, 0, 3 ] })" );
+			remove->on( "click", [change, i]( uf::gui::Panel&, const uf::gui::Event& ) { change( [&]( ext::json::Value& said ) { if ( i < said.size() ) ( (ext::json::base_value&) said ).erase( i ); } ); } );
+			one->arrange();
+		}
+		auto* add = ::made( *section, R"({ "kind": "button", "text": "Add a link", "dock": "top", "margin": [ 0, 0, 0, 3 ] })" );
+		const auto first = links.outputs.empty() ? uf::stl::string( "OnTrigger" ) : links.outputs.front().name;
+		const size_t count = links.links.size();
+		add->on( "click", [change, first, count]( uf::gui::Panel&, const uf::gui::Event& ) {
+			::openPaths.insert( FMT_FORMAT( "/io/links/{}", count ) );
+			change( [&]( ext::json::Value& said ) { ext::json::Value made; made["relation"] = first; made["target"] = ""; said.emplace_back( made ); } );
+		} );
+		// what links to it (its links' own: to be changed there)
+		const auto from = uf::io::incoming( entity );
+		auto* linked = (uf::gui::Section*) ::made( *section, R"({ "kind": "section", "padding": [ 12, 3, 0, 3 ], "margin": [ 0, 0, 0, 3 ] })" );
+		linked->title = FMT_FORMAT( "Linked from [{}]", from.size() );
+		linked->open = ::openPaths.count( "/io/incoming" ) > 0;
+		linked->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { if ( e.value.as<bool>( false ) ) ::openPaths.insert( "/io/incoming" ); else ::openPaths.erase( "/io/incoming" ); } );
+		for ( const auto& in : from ) {
+			auto* line = (uf::gui::Label*) ::made( *linked, R"({ "kind": "label", "dock": "top", "clip": true, "margin": [ 0, 0, 0, 2 ] })" );
+			const auto who = in.source ? ( in.source->hasComponent<uf::io::Links>() && !in.source->getComponent<uf::io::Links>().name.empty() ? in.source->getComponent<uf::io::Links>().name : in.source->getName() ) : in.from + " (not here)";
+			line->text = FMT_FORMAT( "{}: {}{}{}", who, in.link->relation, in.link->input.empty() ? uf::stl::string() : " -> " + in.link->input, in.link->parameter.empty() ? uf::stl::string() : " (" + in.link->parameter + ")" );
+			line->tooltip = FMT_FORMAT( "{} names it {}", in.from.empty() ? who : in.from, in.link->target );
+		}
+		linked->arrange();
+		section->arrange();
+	}
 	void buildInspector( uf::Object& entity ) {
 		auto* body = ::widget( "chosen" );
 		if ( !body ) return;
@@ -1934,6 +2054,7 @@ namespace {
 		uf::stl::unordered_set<uf::stl::string> declared;
 		for ( const auto& b : tables ) {
 			const auto& table = *b.binding->table;
+			if ( &table == &uf::io::Links::properties() ) { for ( const auto& property : table.properties ) declared.insert( property.name ); ::ioSection( *body, entity, b ); continue; }
 			auto* section = (uf::gui::Section*) ::made( *body, R"({ "kind": "section", "padding": [ 4, 4, 0, 4 ], "margin": [ 0, 0, 0, 4 ] })" );
 			section->name = "properties:" + table.name;
 			section->title = table.name;

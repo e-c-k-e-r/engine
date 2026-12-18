@@ -24,6 +24,7 @@ namespace ext {
 			pod::Vector2f planes = { 0.001f, 32.0f }; // its shadow camera's (`light.radius`, as the projection takes them: a far of 0 is at infinity)
 			float range = 0.0f; // how far it reaches (0: as its planes say)
 			float power = 0.0f;
+			float level = 1.0f; // what its power is lit at now (a switch's, a pattern's: a LightControl's), its power the authored one
 			float bias = 0.0f;
 			bool shadows = false;
 			int32_t type = 1; // 1 point, 2 spot, 4 directional

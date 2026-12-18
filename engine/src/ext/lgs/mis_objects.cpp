@@ -18,15 +18,16 @@ namespace impl {
 			auto& metadata = node.metadata["dark"];
 			metadata["metersPerUnit"] = impl::darkToMeters;
 
-			// bind name
-			uf::stl::string archetype = "Unknown";
-			ctx.findInheritedProperty(objectID, ctx.archetypes, archetype);
-
+			// bind name: its own, else its archetype's
+			const uf::stl::string archetype = ctx.archetypeName( objectID );
+			const auto own = ctx.archetypes.find( objectID );
 			if ( ctx.customNames.count(objectID) ) {
 				node.name = uf::stl::string(ctx.customNames.at(objectID).c_str());
+			} else if ( own != ctx.archetypes.end() && !own->second.empty() ) {
+				node.name = own->second;
+				metadata["name"] = own->second;
 			} else {
-				if ( archetype != "Unknown" ) node.name = uf::stl::string(archetype.c_str());
-				if ( node.name.empty()) node.name = FMT_FORMAT("object #{}", objectID);
+				node.name = !archetype.empty() ? archetype : FMT_FORMAT("object #{}", objectID);
 			}
 			
 			PropertyCretPose cretPose = {};
@@ -140,23 +141,25 @@ namespace impl {
 				metadata["sound"]["schema"] = objSound;
 			}
 
-			// bind ambient sound
+			// bind ambient sound (AmbientHacked): its schema, volume (millibels, 0: none said), radius, flags (1 everywhere, 4 off, 16 music)
 			PropertyAmbient ambient;
 			if ( ctx.findInheritedProperty( objectID, ctx.properties.ambient, ambient ) ) {
 				uf::stl::string schemaName(ambient.schemaName, strnlen(ambient.schemaName, 16));
 
-				metadata["sound"]["schema"] = schemaName;
-				metadata["sound"]["volume"] = ambient.override_volume;
-				metadata["sound"]["radius"] = ambient.radius * impl::darkToMeters;
-				metadata["sound"]["flags"]  = ambient.flags;
+				metadata["ambient"]["schema"] = schemaName;
+				metadata["ambient"]["volume"] = ambient.override_volume;
+				metadata["ambient"]["radius"] = ambient.radius * impl::darkToMeters;
+				metadata["ambient"]["flags"]  = ambient.flags;
 			}
 
-			// bind script
-			uf::stl::vector<uf::stl::string> scripts;
-			if ( ctx.findInheritedProperty( objectID, ctx.properties.script, scripts ) ) {
-				for ( const auto& s : scripts ) {
-					metadata["scripts"].emplace_back(s);
-				}
+			// bind script: its own, then its donors'
+			for ( const auto& script : ctx.scriptsOf( objectID ) ) metadata["scripts"].emplace_back( script );
+
+			// bind its message (UseMsg: the game's text for the name it says, else its own)
+			uf::stl::string useMsg;
+			if ( ctx.findInheritedProperty( objectID, ctx.properties.useMsg, useMsg ) ) {
+				const auto text = impl::useMessage( ctx.useMessages, useMsg );
+				if ( !text.empty() ) metadata["message"] = text;
 			}
 
 			// bind render states
@@ -212,11 +215,33 @@ namespace impl {
 				metadata["render"]["bitmap_animation_flags"] = bmpAnim;
 			}
 
+			// bind lock
+			int32_t locked = 0;
+			if ( ctx.findInheritedProperty( objectID, ctx.properties.locked, locked ) ) metadata["locked"] = locked != 0;
+
+			// bind a trap's delay, a quest bit's name and value
+			float delayTime = 0.0f;
+			if ( ctx.findInheritedProperty( objectID, ctx.properties.delayTime, delayTime ) ) metadata["delay_time"] = delayTime;
+			uf::stl::string qbName;
+			if ( ctx.findInheritedProperty( objectID, ctx.properties.qbName, qbName ) && !qbName.empty() ) metadata["qb_name"] = qbName;
+			int32_t qbVal = 0;
+			if ( ctx.findInheritedProperty( objectID, ctx.properties.qbVal, qbVal ) ) metadata["qb_value"] = qbVal;
+
 			// bind trip f l ags
 			int32_t tripFlags = 0;
 			if ( ctx.findInheritedProperty( objectID, ctx.properties.tripFlags, tripFlags ) ) {
 				metadata["trip_flags"] = tripFlags;
 			}
+			// bind a gravity room's gravity (hundredths)
+			int32_t roomGrav = 0;
+			if ( ctx.findInheritedProperty( objectID, ctx.properties.roomGrav, roomGrav ) ) metadata["room_grav"] = roomGrav;
+			// bind moving terrain (an elevator), and whether it moves from the start
+			PropertyMovingTerrain movingTerrain{};
+			if ( ctx.findInheritedProperty( objectID, ctx.properties.movingTerrain, movingTerrain ) ) metadata["moving_terrain"]["active"] = movingTerrain.active != 0;
+
+			// bind its AI's behaviour set (a creature, a camera, a turret: what has one is an AI)
+			uf::stl::string ai;
+			if ( ctx.findInheritedProperty( objectID, ctx.properties.ai, ai ) && !ai.empty() ) metadata["ai"] = ai;
 
 			// bind frobbage
 			PropertyFrobInfo frob;
@@ -307,7 +332,7 @@ namespace impl {
 			{
 				metadata["id"] = objectID;
 				metadata["cell"] = position.cell;	
-				metadata["archetype"] = archetype;
+				metadata["archetype"] = !archetype.empty() ? archetype : "Unknown";
 			}
 
 			// bind light (at the end because we insert a new node)
@@ -435,6 +460,7 @@ namespace impl {
 			if ( auto path = ctx.terrainPaths.find( link.id ); path != ctx.terrainPaths.end() ) {
 				connection["speed"] = inConnection["speed"] = path->second.speed * impl::darkToMeters;
 				connection["pause"] = inConnection["pause"] = path->second.pause * 0.001f;
+				connection["limit"] = inConnection["limit"] = path->second.path_limit != 0;
 			}
 		}
 	}

@@ -28,7 +28,21 @@
 		{ "filename": "./io/track_d.json", "delay": 2 },
 		{ "filename": "./io/track_e.json", "delay": 2 },
 		{ "filename": "./io/train.json", "delay": 2 },
-		{ "filename": "./io/door.json", "delay": 2 }
+		{ "filename": "./io/train_b.json", "delay": 2 },
+		{ "filename": "./io/corner_a.json", "delay": 2 },
+		{ "filename": "./io/corner_b.json", "delay": 2 },
+		{ "filename": "./io/corner_c.json", "delay": 2 },
+		{ "filename": "./io/ftrain.json", "delay": 2 },
+		{ "filename": "./io/ride_a.json", "delay": 2 },
+		{ "filename": "./io/ride_b.json", "delay": 2 },
+		{ "filename": "./io/ride.json", "delay": 2 },
+		{ "filename": "./io/door.json", "delay": 2 },
+		{ "filename": "./io/chain_a.json", "delay": 2 },
+		{ "filename": "./io/chain_b.json", "delay": 2 },
+		{ "filename": "./io/trigger.json", "delay": 2 },
+		{ "filename": "./io/trigger_once.json", "delay": 2 },
+		{ "filename": "./io/hurt.json", "delay": 2 },
+		{ "filename": "./io/breakable.json", "delay": 2 }
 	],
 	"metadata": {
 		"rt": { "lightClearance": 0.05 },

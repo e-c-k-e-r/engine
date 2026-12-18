@@ -63,6 +63,15 @@ void ext::PlayerMovementBehavior::tick(uf::Object& self) {
 		axes.forward = uf::vector::normalize( axes.forward );
 	}
 
+	// what it stands on carries it (a lift, a train): its velocity here is its own against that, which is given back as it is set. On what it stood on the
+	// tick before, what that did since carries it whole; on something else it is its own against that, which its friction slows as it would on the floor
+	const auto* on = physicsBody.object && !metadata.noclipped ? physicsBody.activity.referenceFrame : nullptr;
+	const size_t onUid = on && on->object ? on->object->getUid() : 0;
+	const pod::Vector3f ground = on ? uf::physics::groundVelocity( physicsBody ) : pod::Vector3f{};
+	physicsBody.velocity -= onUid && onUid == metadata.ground.uid ? metadata.ground.velocity : ground;
+	metadata.ground.uid = onUid;
+	metadata.ground.velocity = ground;
+
 	bool wasFloored = metadata.floored;
 	metadata.deltaCrouch = false;
 	metadata.floored = metadata.noclipped;
@@ -114,7 +123,7 @@ void ext::PlayerMovementBehavior::tick(uf::Object& self) {
 		if ( input.jump && physicsBody.water.depth < 0.35f ) physicsBody.velocity.y = std::max( physicsBody.velocity.y, metadata.settings.swim * 1.8f );
 		metadata.walking = input.movement.x != 0 || input.movement.y != 0;
 		metadata.running = input.run;
-		if ( physicsBody.object ) uf::physics::setVelocity(physicsBody, physicsBody.velocity);
+		if ( physicsBody.object ) uf::physics::setVelocity(physicsBody, physicsBody.velocity + ground);
 		else transform.position += physicsBody.velocity * ONE_OVER_SIXTY;
 		return;
 	}
@@ -187,7 +196,7 @@ void ext::PlayerMovementBehavior::tick(uf::Object& self) {
 			physicsBody.velocity = distance > 0.02f ? uf::vector::normalize( across ) * std::min( 4.0f, distance * 12.0f ) : pod::Vector3f{};
 			physicsBody.velocity.y = distance > 0.15f ? fall : std::clamp( to.y * 12.0f, -4.0f, 4.0f );
 			metadata.walking = false;
-			if ( physicsBody.object ) uf::physics::setVelocity(physicsBody, physicsBody.velocity);
+			if ( physicsBody.object ) uf::physics::setVelocity(physicsBody, physicsBody.velocity + ground);
 			else transform.position += physicsBody.velocity * ONE_OVER_SIXTY;
 			return;
 		}
@@ -226,7 +235,7 @@ void ext::PlayerMovementBehavior::tick(uf::Object& self) {
 			}
 			if ( metadata.climbing || input.jump ) {
 				metadata.walking = false;
-				if ( physicsBody.object ) uf::physics::setVelocity(physicsBody, physicsBody.velocity);
+				if ( physicsBody.object ) uf::physics::setVelocity(physicsBody, physicsBody.velocity + ground);
 				else transform.position += physicsBody.velocity * ONE_OVER_SIXTY;
 				return;
 			}
@@ -432,7 +441,7 @@ void ext::PlayerMovementBehavior::tick(uf::Object& self) {
 		}
 	}
 
-	if ( physicsBody.object ) uf::physics::setVelocity(physicsBody, physicsBody.velocity);
+	if ( physicsBody.object ) uf::physics::setVelocity(physicsBody, physicsBody.velocity + ground);
 	else transform.position += physicsBody.velocity * ONE_OVER_SIXTY;
 }
 

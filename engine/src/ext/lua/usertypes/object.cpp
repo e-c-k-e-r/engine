@@ -1,6 +1,8 @@
 #include <uf/ext/lua/lua.h>
 #include <uf/ext/lua/component.h>
 #include <uf/ext/lua/properties.h>
+#include <uf/ext/lua/io.h>
+#include <uf/ext/lua/payload.h>
 #if UF_USE_LUA
 #include <uf/utils/math/transform.h>
 #include <uf/engine/object/behaviors/lua.h>
@@ -175,11 +177,14 @@ namespace binds {
 		#endif
 		});
 	}
+	// (a hook whose payload is a struct is given one: ext/lua/payload.h)
 	void callHook( uf::Object& self, const uf::stl::string& name, sol::table table = ext::lua::createTable() ) {
+		if ( const auto* typed = ext::lua::payloadOf( name ) ) { typed->call( self, name, table ); return; }
 		ext::json::Value payload = ext::lua::toSerializer(table);
 		self.callHook( name, payload );
 	}
 	void lazyCallHook( uf::Object& self, const uf::stl::string& name, sol::table table = ext::lua::createTable() ) {
+		if ( const auto* typed = ext::lua::payloadOf( name ) ) { if ( uf::Object::deferLazyCalls ) typed->queue( self, name, table, 0.0f ); else typed->call( self, name, table ); return; }
 		ext::json::Value payload = ext::lua::toSerializer(table);
 		self.lazyCallHook( name, payload );
 	}
@@ -192,6 +197,7 @@ namespace binds {
 		return true;
 	}
 	void queueHook( uf::Object& self, const uf::stl::string& name, sol::table table, sol::optional<float> delay ) {
+		if ( const auto* typed = ext::lua::payloadOf( name ) ) { typed->queue( self, name, table, delay.value_or( 0.0f ) ); return; }
 		ext::json::Value payload = ext::lua::toSerializer(table);
 		self.queueHook( name, payload, delay.value_or(0.0f) );
 	}
@@ -273,6 +279,16 @@ namespace {
 				.method<&binds::property>( "property" )
 				.method<&binds::setProperty>( "setProperty" )
 				.closure( "properties", &ext::lua::properties )
+				.closure( "inputs", &ext::lua::io::inputs )
+				.closure( "outputs", &ext::lua::io::outputs )
+				.closure( "fire", &ext::lua::io::fire )
+				.closure( "broadcast", &ext::lua::io::broadcast )
+				.closure( "input", &ext::lua::io::input )
+				.closure( "links", &ext::lua::io::links )
+				.closure( "incoming", &ext::lua::io::incoming )
+				.closure( "link", &ext::lua::io::link )
+				.closure( "unlink", &ext::lua::io::unlink )
+				.closure( "id", &ext::lua::io::id )
 				.method<&binds::panel>( "panel" )
 				.method<&binds::bind>( "bind" )
 				.method<&binds::wake>( "wake" )

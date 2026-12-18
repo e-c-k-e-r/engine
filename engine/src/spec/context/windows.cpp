@@ -1,8 +1,12 @@
+#if UF_ENV_WINDOWS
+	#include <uf/spec/windows.h> // (Win32's: windows.h, its clashing macros undone)
+#endif
 #include <uf/spec/context/context.h>
 
 #include <uf/utils/io/iostream.h>
 
 #if UF_ENV_WINDOWS && UF_USE_OPENGL && !UF_USE_OPENGL_GLDC
+#include <GL/wglext.h> // (WGL's: only here)
 spec::win32::Context::Context( uni::Context* shared, const Context::Settings& settings ) : 
 	uni::Context( NULL, true, settings ),
 	m_deviceContext 	(NULL),

@@ -275,4 +275,539 @@ TEST(Lgs_EveryMissionHasAStartingPointWithAPosition, {
 	}
 	EXPECT_GE( missions, (size_t) 1 );
 })
+// what an object takes what it does not say from (`test Lgs`): its donors by MetaProp links, metaproperties by descending priority and its archetype last,
+// each with its own donors (depth first); its scripts its own, then its donors' up to one that does not inherit, each once. On a database made here
+namespace {
+	// a Dark database (a .gam or a .mis) of the chunks it is given
+	struct Db {
+		uf::stl::vector<std::pair<uf::stl::string, uf::stl::vector<uint8_t>>> chunks;
+		template<typename T> static void put( uf::stl::vector<uint8_t>& out, const T& value ) { const auto* p = (const uint8_t*) &value; out.insert( out.end(), p, p + sizeof(T) ); }
+		uf::stl::vector<uint8_t>& chunk( const uf::stl::string& name ) {
+			for ( auto& [ named, data ] : chunks ) if ( named == name ) return data;
+			return chunks.emplace_back( name, uf::stl::vector<uint8_t>{} ).second;
+		}
+		void property( const char* name, int32_t id, const uf::stl::vector<uint8_t>& data ) {
+			auto& c = chunk( FMT_FORMAT( "P${}", name ).substr( 0, 11 ) );
+			put( c, id ); put( c, (uint32_t) data.size() );
+			c.insert( c.end(), data.begin(), data.end() );
+		}
+		void named( int32_t id, const char* name ) { // (SymName: its length, then it)
+			uf::stl::vector<uint8_t> data; put( data, (uint32_t) strlen( name ) + 1 );
+			data.insert( data.end(), name, name + strlen( name ) + 1 );
+			property( "SymName", id, data );
+		}
+		void scripts( int32_t id, std::initializer_list<const char*> names, bool inherit = true ) { // (four names of 32, then don't inherit)
+			uf::stl::vector<uint8_t> data( 4 * 32, 0 );
+			size_t i = 0; for ( const char* name : names ) { memcpy( data.data() + 32 * i++, name, strlen( name ) ); }
+			put( data, (uint32_t) ( inherit ? 0 : 1 ) );
+			property( "Scripts", id, data );
+		}
+		void sound( int32_t id, const char* name ) { property( "ObjSoundN", id, uf::stl::vector<uint8_t>( name, name + strlen( name ) + 1 ) ); }
+		void placed( int32_t id ) { uf::stl::vector<uint8_t> data( sizeof(impl::PropertyPosition), 0 ); property( "Position", id, data ); }
+		void relations( std::initializer_list<const char*> names ) { auto& c = chunk( "Relations" ); for ( const char* name : names ) { uf::stl::vector<uint8_t> slot( 32, 0 ); memcpy( slot.data(), name, strlen( name ) ); c.insert( c.end(), slot.begin(), slot.end() ); } }
+		void link( const char* chunkName, uint32_t id, int32_t from, int32_t to, uint16_t flavor ) { auto& c = chunk( chunkName ); put( c, id ); put( c, from ); put( c, to ); put( c, flavor ); }
+		void priority( uint32_t id, int32_t priority ) { auto& c = chunk( "LD$MetaProp" ); if ( c.empty() ) put( c, (uint32_t) 4 ); put( c, id ); put( c, priority ); }
+		void live( int32_t max, std::initializer_list<int32_t> ids ) { // (ObjVec: the ids that are)
+			auto& c = chunk( "ObjVec" ); put( c, (int32_t) 0 ); put( c, max );
+			uf::stl::vector<uint8_t> bits( ( max + 7 ) / 8, 0 ); for ( int32_t id : ids ) bits[id >> 3] |= 1 << ( id & 7 );
+			c.insert( c.end(), bits.begin(), bits.end() );
+		}
+		uf::stl::vector<uint8_t> bytes() const {
+			uf::stl::vector<uint8_t> out( sizeof(impl::DarkDBHeader), 0 );
+			uf::stl::vector<impl::DarkDBInvItem> items;
+			for ( const auto& [ name, data ] : chunks ) {
+				impl::DarkDBInvItem item{}; memcpy( item.name, name.c_str(), std::min<size_t>( name.size(), 11 ) );
+				item.offset = (uint32_t) out.size(); item.length = (uint32_t) data.size();
+				impl::DarkDBChunkHeader header{}; memcpy( header.name, item.name, 12 );
+				put( out, header ); out.insert( out.end(), data.begin(), data.end() );
+				items.emplace_back( item );
+			}
+			impl::DarkDBHeader header{}; header.inv_offset = (uint32_t) out.size(); header.one = 1; header.dead_beef = 0xEFBEADDE;
+			memcpy( out.data(), &header, sizeof(header) );
+			put( out, (uint32_t) items.size() ); for ( const auto& item : items ) put( out, item );
+			return out;
+		}
+	};
+	// a game: archetypes Object > Trap > Message Trap > Silent Message Trap (which does not inherit its scripts), metaproperties Loud and Quiet; stims
+	// point at more archetypes than MetaProp does (a count would take them for the hierarchy)
+	Db game() {
+		Db db;
+		db.relations( { "StimSensor", "SwitchLink", "MetaProp" } ); // (MetaProp is the third: found by its name)
+		db.named( -1, "Object" ); db.named( -10, "Trap" ); db.named( -11, "Message Trap" ); db.named( -12, "Silent Message Trap" );
+		db.named( -4, "MetaProperty" ); db.named( -21, "Loud" ); db.named( -22, "Quiet" );
+		db.link( "L$MetaProp", 0x30001, -10, -1, 3 ); db.link( "L$MetaProp", 0x30002, -11, -10, 3 ); db.link( "L$MetaProp", 0x30003, -12, -11, 3 );
+		db.link( "L$MetaProp", 0x30004, -21, -4, 3 ); db.link( "L$MetaProp", 0x30005, -22, -4, 3 );
+		for ( uint32_t id = 0x30001; id <= 0x30005; ++id ) db.priority( id, 0 );
+		for ( int32_t i = 0; i < 8; ++i ) db.link( "L$StimSenso", 0x10001 + i, -11, -100 - i, 1 );
+		db.scripts( -11, { "TrapMessage" } );
+		db.scripts( -12, { "Hush" }, false );
+		db.scripts( -21, { "Alarm" } ); db.sound( -21, "loud" );
+		db.scripts( -22, { "trapmessage" } ); db.sound( -22, "quiet" );
+		db.sound( -10, "trap" );
+		return db;
+	}
+	// a mission: 5 a Message Trap with Loud (1024) and Quiet (1032), its own RelayTrap; 6 a Silent Message Trap; 8 a Message Trap whose own scripts do not
+	// inherit; 7 a Message Trap without a place (no node)
+	Db mission() {
+		Db db;
+		db.relations( { "StimSensor", "SwitchLink", "MetaProp" } );
+		db.live( 16, { 5, 6, 7, 8 } );
+		for ( int32_t id : { 5, 6, 8 } ) db.placed( id );
+		db.named( 8, "Mine Trap" );
+		db.link( "L$MetaProp", 0x31001, 5, -11, 3 ); db.link( "L$MetaProp", 0x31002, 5, -21, 3 ); db.link( "L$MetaProp", 0x31003, 5, -22, 3 );
+		db.link( "L$MetaProp", 0x31004, 6, -12, 3 ); db.link( "L$MetaProp", 0x31005, 7, -11, 3 ); db.link( "L$MetaProp", 0x31006, 8, -11, 3 );
+		db.priority( 0x31001, 0 ); db.priority( 0x31002, 1024 ); db.priority( 0x31003, 1032 );
+		for ( uint32_t id = 0x31004; id <= 0x31006; ++id ) db.priority( id, 0 );
+		db.scripts( 5, { "RelayTrap" } );
+		db.scripts( 8, { "Mine", "", "RelayTrap" }, false );
+		return db;
+	}
+	// read as the importer reads them: its game's, then it (none: a mission alone)
+	void read( impl::DarkContext& ctx, const uf::stl::vector<uint8_t>* gam, const uf::stl::vector<uint8_t>& mis ) {
+		if ( gam ) {
+			ctx.buffer = *gam;
+			impl::readInventory( ctx, *reinterpret_cast<const impl::DarkDBHeader*>( ctx.buffer.data() ) );
+			ctx.inventory.clear();
+		}
+		ctx.buffer = mis;
+		impl::readInventory( ctx, *reinterpret_cast<const impl::DarkDBHeader*>( ctx.buffer.data() ) );
+	}
+	uf::stl::string joined( const uf::stl::vector<uf::stl::string>& list ) { uf::stl::string out; for ( const auto& s : list ) out += ( out.empty() ? "" : "," ) + s; return out; }
+}
+TEST(Lgs_AnObjectsDonorsAreItsMetapropertiesByPriorityThenItsArchetype, {
+	const auto gam = game().bytes(), mis = mission().bytes();
+	impl::DarkContext ctx;
+	read( ctx, &gam, mis );
+	const auto& donors = ctx.donors( 5 );
+	EXPECT_EQ( donors.size(), (size_t) 3 );
+	if ( donors.size() == 3 ) {
+		EXPECT_EQ( donors[0].id, -22 ); EXPECT_EQ( donors[0].priority, 1032 );
+		EXPECT_EQ( donors[1].id, -21 ); EXPECT_EQ( donors[1].priority, 1024 );
+		EXPECT_EQ( donors[2].id, -11 ); EXPECT_EQ( donors[2].priority, 0 );
+	}
+	EXPECT_EQ( ctx.archetypeOf( 5 ), -11 );
+	EXPECT_EQ( ctx.archetypeName( 5 ), uf::stl::string( "Message Trap" ) );
+	EXPECT_EQ( ctx.archetypeName( 6 ), uf::stl::string( "Silent Message Trap" ) );
+	EXPECT_TRUE( ctx.donors( -11 ).size() == 1 && ctx.donors( -11 )[0].id == -10 ); // (not a stim: MetaProp by its name)
+	// the first that says it: Quiet (1032) before Loud, a metaproperty before the archetype's chain
+	uf::stl::string sound;
+	EXPECT_TRUE( ctx.findInheritedProperty( 5, ctx.properties.objSoundName, sound ) );
+	EXPECT_EQ( sound, uf::stl::string( "quiet" ) );
+	EXPECT_TRUE( ctx.findInheritedProperty( 6, ctx.properties.objSoundName, sound ) );
+	EXPECT_EQ( sound, uf::stl::string( "trap" ) ); // (its archetype's archetype's)
+	// its own, then Quiet's (trapmessage), Loud's, its archetype's (TrapMessage again: once, any case)
+	EXPECT_EQ( joined( ctx.scriptsOf( 5 ) ), uf::stl::string( "RelayTrap,trapmessage,Alarm" ) );
+	EXPECT_EQ( joined( ctx.scriptsOf( 6 ) ), uf::stl::string( "Hush" ) ); // (its archetype does not inherit)
+	EXPECT_EQ( joined( ctx.scriptsOf( 8 ) ), uf::stl::string( "Mine,RelayTrap" ) ); // (its own do not, an empty slot between)
+	EXPECT_EQ( joined( ctx.scriptsOf( 7 ) ), uf::stl::string( "TrapMessage" ) );
+})
+// as nodes: named its own name, else its archetype's (its class); its scripts all of them; only what has a place of its own is one (a place is not inherited)
+TEST(Lgs_AnObjectsNodeHasItsArchetypesNameAndAllItsScripts, {
+	const auto gam = game().bytes(), mis = mission().bytes();
+	impl::DarkContext ctx;
+	read( ctx, &gam, mis );
+	pod::Graph graph;
+	impl::parseObjVec( graph, ctx, ctx.inventory["ObjVec"] );
+	impl::loadObjects( graph, ctx );
+	EXPECT_EQ( graph.nodes.size(), (size_t) 3 ); // (5, 6, 8; not 7)
+	const pod::Node* five = nullptr; const pod::Node* eight = nullptr;
+	for ( const auto& node : graph.nodes ) { const auto id = node.metadata["dark"]["id"].as<int32_t>( -1 ); if ( id == 5 ) five = &node; if ( id == 8 ) eight = &node; }
+	EXPECT_TRUE( five && eight );
+	if ( !five || !eight ) return;
+	EXPECT_EQ( five->name, uf::stl::string( "Message Trap" ) );
+	EXPECT_EQ( five->metadata["dark"]["archetype"].as<uf::stl::string>( "" ), uf::stl::string( "Message Trap" ) );
+	EXPECT_EQ( five->metadata["dark"]["scripts"].size(), (size_t) 3 );
+	EXPECT_EQ( five->metadata["dark"]["sound"]["schema"].as<uf::stl::string>( "" ), uf::stl::string( "quiet" ) );
+	EXPECT_EQ( eight->name, uf::stl::string( "Mine Trap" ) ); // (its own)
+	EXPECT_EQ( eight->metadata["dark"]["archetype"].as<uf::stl::string>( "" ), uf::stl::string( "Message Trap" ) ); // (its class)
+	pod::Node node = *five;
+	ext::lgs::describeClass( node );
+	EXPECT_EQ( node.metadata["io"]["kind"].as<uf::stl::string>( "" ), uf::stl::string( "Message Trap" ) );
+	EXPECT_FALSE( node.metadata["io"].contains( "name" ) ); // (none of its own)
+	EXPECT_TRUE( node.metadata.contains( "relay" ) && node.metadata.contains( "textMessage" ) ); // (RelayTrap; trapmessage and TrapMessage are one)
+	pod::Node mine = *eight;
+	ext::lgs::describeClass( mine );
+	EXPECT_EQ( mine.metadata["io"]["name"].as<uf::stl::string>( "" ), uf::stl::string( "Mine Trap" ) );
+	EXPECT_EQ( mine.metadata["io"]["kind"].as<uf::stl::string>( "" ), uf::stl::string( "Message Trap" ) );
+})
+// a mission read without its game: its links to archetypes are there, what they say is not: its own scripts, no archetype's name, a node all the same
+TEST(Lgs_AMissionWithoutItsGameStillReads, {
+	const auto mis = mission().bytes();
+	impl::DarkContext ctx;
+	read( ctx, nullptr, mis );
+	EXPECT_EQ( ctx.donors( 5 ).size(), (size_t) 3 );
+	EXPECT_TRUE( !ctx.donors( 5 ).empty() && ctx.donors( 5 )[0].id == -22 ); // (its priorities are its own)
+	EXPECT_EQ( joined( ctx.scriptsOf( 5 ) ), uf::stl::string( "RelayTrap" ) );
+	EXPECT_EQ( ctx.archetypeName( 5 ), uf::stl::string( "" ) );
+	uf::stl::string sound;
+	EXPECT_FALSE( ctx.findInheritedProperty( 5, ctx.properties.objSoundName, sound ) );
+	pod::Graph graph;
+	impl::parseObjVec( graph, ctx, ctx.inventory["ObjVec"] );
+	impl::loadObjects( graph, ctx );
+	EXPECT_EQ( graph.nodes.size(), (size_t) 3 );
+	if ( !graph.nodes.empty() ) EXPECT_EQ( graph.nodes[0].name, uf::stl::string( "object #5" ) );
+})
+// a loop of donors (a broken file) ends
+TEST(Lgs_ALoopOfDonorsEnds, {
+	impl::DarkContext ctx;
+	ctx.linkFlavorNames[4] = "MetaProp";
+	ctx.links.push_back( { -1, -2, 4, 1 } );
+	ctx.links.push_back( { -2, -1, 4, 2 } );
+	impl::bindDonors( ctx );
+	ctx.properties.script[-1].names = { "A" };
+	ctx.properties.script[-2].names = { "B" };
+	uf::stl::string sound;
+	EXPECT_FALSE( ctx.findInheritedProperty( -1, ctx.properties.objSoundName, sound ) );
+	EXPECT_EQ( joined( ctx.scriptsOf( -1 ) ), uf::stl::string( "A,B" ) );
+	EXPECT_EQ( ctx.archetypeName( -1 ), uf::stl::string( "" ) );
+})
+// a UseMsg's text: the game's for its name (usemsg.str, any case), else what it says in quotes, else none
+TEST(Lgs_AMessagesTextIsTheGamesForItsName, {
+	const auto strings = impl::parseStrings( "// a comment: \"not one\"\nOffline:\"Fluidics Control Offline.\"\r\nLIFTED:\"Security Lockdown Lifted\"\n  ElevQuest : \"Access denied by Xerxes-level security.\"\nexp1:\"\"\n" );
+	EXPECT_EQ( strings.size(), (size_t) 4 );
+	EXPECT_EQ( impl::useMessage( strings, "Offline" ), uf::stl::string( "Fluidics Control Offline." ) );
+	EXPECT_EQ( impl::useMessage( strings, "lifted" ), uf::stl::string( "Security Lockdown Lifted" ) );
+	EXPECT_EQ( impl::useMessage( strings, "ElevQuest: \"Access denied by Xerxes security\"" ), uf::stl::string( "Access denied by Xerxes-level security." ) ); // (the game's wins)
+	EXPECT_EQ( impl::useMessage( strings, "blah: \"you suck\"" ), uf::stl::string( "you suck" ) );
+	EXPECT_EQ( impl::useMessage( strings, "Nothing" ), uf::stl::string( "" ) );
+})
+// medsci1 with its game: 605's donors in order, scripts concatenated (1940) or not inherited (1891), an object whose first MetaProp link was a
+// metaproperty has its archetype (734)
+TEST(Lgs_Medsci1sObjectsHaveTheirDonorsInOrder, {
+	if ( !uf::vfs::exists( "game://Data/MEDSCI1.MIS" ) || !uf::vfs::exists( "game://Data/SHOCK2.GAM" ) ) return;
+	impl::DarkContext ctx;
+	impl::loadGam( ctx, "game://Data/SHOCK2.GAM" );
+	if ( !uf::io::readAsBuffer( ctx.buffer, "game://Data/MEDSCI1.MIS" ) ) return;
+	impl::readInventory( ctx, *reinterpret_cast<const impl::DarkDBHeader*>( ctx.buffer.data() ) );
+	const auto& donors = ctx.donors( 605 );
+	EXPECT_EQ( donors.size(), (size_t) 3 );
+	if ( donors.size() == 3 ) { EXPECT_EQ( donors[0].id, -2656 ); EXPECT_EQ( donors[1].id, -2600 ); EXPECT_EQ( donors[2].id, -1431 ); }
+	EXPECT_EQ( ctx.archetypeName( 605 ), uf::stl::string( "Blue Monkey" ) );
+	EXPECT_EQ( ctx.archetypeName( 734 ), uf::stl::string( "MaleMedsci" ) );
+	EXPECT_EQ( joined( ctx.scriptsOf( 1940 ) ), uf::stl::string( "BaseLight,LightSoundOn" ) );
+	EXPECT_EQ( joined( ctx.scriptsOf( 1891 ) ), uf::stl::string( "TrapGravity,TriggerCollide" ) );
+	EXPECT_EQ( joined( ctx.scriptsOf( 1081 ) ).find( "TransientCorpse" ), (size_t) 0 ); // (its own first)
+	// a schema's waves once each
+	size_t odd = 0; for ( const auto& [ id, schema ] : ctx.schemas ) odd += schema.wavs.size() % 2;
+	EXPECT_GE( odd, (size_t) 1 );
+})
+// a Dark object as the engine's classes, from what its importer read: doors, button scripts, the default frob, and its signals (`test DarkClass`)
+#include <uf/ext/lgs/mis.h>
+#include <cmath>
+namespace {
+	pod::Node object( const char* dark ) { pod::Node node; ext::json::decode( node.metadata["dark"], uf::stl::string( dark ) ); return node; }
+	bool lists( const pod::Node& node, const char* behavior ) {
+		if ( !node.metadata.contains( "behaviors" ) ) return false;
+		const auto& list = node.metadata["behaviors"];
+		for ( size_t i = 0; i < list.size(); ++i ) if ( list[i].as<uf::stl::string>( "" ) == behavior ) return true;
+		return false;
+	}
+}
+TEST(DarkClass_ADoorIsAMoverItsLinksToldBySignals, {
+	auto node = object( R"({ "id": 605, "scripts": [ "StdDoor" ], "class_tags": "DoorType Metal", "locked": true, "door": { "is_rotating": true, "closed": 0, "open": -90, "speed": 1.5707963, "axis": 2, "status": 1 } })" );
+	EXPECT_TRUE( ext::lgs::describeClass( node ) );
+	const auto& mover = node.metadata["mover"];
+	EXPECT_TRUE( lists( node, "MoverBehavior" ) && lists( node, "AudioEmitterBehavior" ) );
+	EXPECT_EQ( mover["mode"].as<uf::stl::string>( "" ), uf::stl::string( "rotate" ) );
+	EXPECT_NEAR( uf::vector::decode( mover["axis"], pod::Vector3f{} ).y, 1.0f, 1.0e-6f );
+	EXPECT_NEAR( mover["angle"].as<float>( 0.0f ), -90.0f, 0.0f );
+	EXPECT_NEAR( mover["turnSpeed"].as<float>( 0.0f ), 90.0f, 1.0e-3f ); // (its radians a second)
+	EXPECT_NEAR( mover["position"].as<float>( 0.0f ), 1.0f, 0.0f ); // (status 1: open)
+	EXPECT_TRUE( mover["use"].as<bool>( false ) ); // (StdDoor: a frob toggles it)
+	EXPECT_TRUE( mover["locked"].as<bool>( false ) );
+	EXPECT_EQ( mover["sounds"]["opening"].as<uf::stl::string>( "" ), uf::stl::string( "tags:DoorType Metal, Event StateChange, OpenState {state}, OldOpenState {old}" ) );
+	const auto& signals = node.metadata["io"]["signals"];
+	EXPECT_EQ( signals.size(), (size_t) 2 );
+	EXPECT_EQ( signals[0].as<uf::stl::string>( "" ), uf::stl::string( "SwitchLink" ) );
+	EXPECT_FALSE( ext::lgs::describeClass( node ) ); // (once)
+	// one that slides: its distance, the way it opens
+	auto slider = object( R"({ "id": 7, "door": { "is_rotating": false, "closed": 0, "open": -2, "speed": 1, "axis": 0, "status": 0 } })" );
+	EXPECT_TRUE( ext::lgs::describeClass( slider ) );
+	EXPECT_NEAR( uf::vector::decode( slider.metadata["mover"]["direction"], pod::Vector3f{} ).x, -1.0f, 1.0e-6f );
+	EXPECT_NEAR( slider.metadata["mover"]["distance"].as<float>( 0.0f ), 2.0f, 0.0f );
+	EXPECT_FALSE( slider.metadata["mover"]["use"].as<bool>( true ) ); // (no StdDoor)
+	EXPECT_EQ( slider.metadata["mover"]["sounds"]["closed"].as<uf::stl::string>( "" ), uf::stl::string( "tags:Event StateChange, OpenState {state}, OldOpenState {old}" ) );
+})
+TEST(DarkClass_ButtonScriptsAndTheDefaultFrobAreButtons, {
+	auto momentary = object( R"({ "id": 1, "scripts": [ "basebutton" ], "class_tags": "Button Panel", "frob": { "world": 2 } })" );
+	EXPECT_TRUE( ext::lgs::describeClass( momentary ) );
+	EXPECT_EQ( momentary.metadata["button"]["mode"].as<uf::stl::string>( "" ), uf::stl::string( "momentary" ) );
+	EXPECT_TRUE( momentary.metadata["button"]["use"].as<bool>( false ) );
+	EXPECT_EQ( momentary.metadata["button"]["sounds"]["press"].as<uf::stl::string>( "" ), uf::stl::string( "tags:Button Panel, Event Activate" ) );
+	EXPECT_FALSE( lists( momentary, "MoverBehavior" ) );
+	auto toggle = object( R"({ "id": 2, "scripts": [ "TrapTweq" ], "frob": { "world": 0 } })" );
+	EXPECT_TRUE( ext::lgs::describeClass( toggle ) );
+	EXPECT_EQ( toggle.metadata["button"]["mode"].as<uf::stl::string>( "" ), uf::stl::string( "toggle" ) );
+	EXPECT_FALSE( toggle.metadata["button"]["use"].as<bool>( true ) ); // (its frob runs no script)
+	auto card = object( R"({ "id": 3, "scripts": [ "TweqLockedButton" ], "frob": { "world": 2 } })" );
+	EXPECT_TRUE( ext::lgs::describeClass( card ) );
+	EXPECT_TRUE( card.metadata["button"]["locked"].as<bool>( false ) ); // (no Locked said: a card's)
+	EXPECT_EQ( card.metadata["button"]["sounds"]["locked"].as<uf::stl::string>( "" ), uf::stl::string( "schema:cardfail" ) );
+	auto frob = object( R"({ "id": 4, "scripts": [ "TrapSpawn" ], "frob": { "world": 2 } })" );
+	EXPECT_TRUE( ext::lgs::describeClass( frob ) );
+	EXPECT_EQ( frob.metadata["button"]["sounds"]["press"].as<uf::stl::string>( "" ), uf::stl::string( "tags:Event StateChange" ) );
+	auto light = object( R"({ "id": 5, "scripts": [ "BaseLight" ], "frob": { "world": 2 } })" ); // (its script takes its frob)
+	EXPECT_TRUE( ext::lgs::describeClass( light ) ); // (its signals)
+	EXPECT_FALSE( light.metadata.contains( "button" ) );
+	auto room = object( R"({ "id": 620, "is_room": true })" );
+	EXPECT_FALSE( ext::lgs::describeClass( room ) );
+	EXPECT_FALSE( room.metadata.contains( "io" ) );
+})
+// the relay traps are one Relay of what they say (forwarding, at once again), a quest bit's scripts a QuestBit of its QBName and QBVal (`test DarkClass`)
+TEST(DarkClass_RelayTrapsAreRelaysAndQuestBitScriptsQuestBits, {
+	auto delay = object( R"({ "id": 1189, "scripts": [ "trapdelay", "TrapInverter" ], "delay_time": 2.5 })" );
+	EXPECT_TRUE( ext::lgs::describeClass( delay ) );
+	const auto& relay = delay.metadata["relay"];
+	EXPECT_TRUE( lists( delay, "RelayBehavior" ) );
+	EXPECT_NEAR( relay["delay"].as<float>( 0.0f ), 2.5f, 0.0f );
+	EXPECT_TRUE( relay["invert"].as<bool>( false ) );
+	EXPECT_TRUE( relay["forward"].as<bool>( false ) );
+	EXPECT_EQ( relay["refire"].as<uf::stl::string>( "" ), uf::stl::string( "fast" ) );
+	EXPECT_FALSE( relay.contains( "once" ) );
+	EXPECT_FALSE( ext::lgs::describeClass( delay ) ); // (once)
+	auto plain = object( R"({ "id": 2, "scripts": [ "TrapDelay" ] })" );
+	ext::lgs::describeClass( plain );
+	EXPECT_NEAR( plain.metadata["relay"]["delay"].as<float>( -1.0f ), 0.0f, 0.0f ); // (no DelayTime: none)
+	auto once = object( R"({ "id": 3, "scripts": [ "OnceRouter" ] })" );
+	ext::lgs::describeClass( once );
+	EXPECT_TRUE( once.metadata["relay"]["once"].as<bool>( false ) );
+	auto all = object( R"({ "id": 4, "scripts": [ "RequireAllTrap" ] })" );
+	ext::lgs::describeClass( all );
+	EXPECT_EQ( all.metadata["relay"]["require"].as<uf::stl::string>( "" ), uf::stl::string( "all" ) );
+	auto filter = object( R"({ "id": 5, "scripts": [ "TrapQBNegFilter" ], "qb_name": "CorePower" })" );
+	ext::lgs::describeClass( filter );
+	EXPECT_EQ( filter.metadata["relay"]["require"].as<uf::stl::string>( "" ), uf::stl::string( "notQuest" ) );
+	EXPECT_EQ( filter.metadata["relay"]["quest"].as<uf::stl::string>( "" ), uf::stl::string( "CorePower" ) );
+	EXPECT_FALSE( lists( filter, "QuestBitBehavior" ) );
+	// TrapQBSet: a QuestBit (set before it passes on) and a Relay
+	auto set = object( R"({ "id": 6, "scripts": [ "TrapQBSet" ], "qb_name": "note_2_3", "qb_value": 2 })" );
+	EXPECT_TRUE( ext::lgs::describeClass( set ) );
+	EXPECT_TRUE( lists( set, "QuestBitBehavior" ) && lists( set, "RelayBehavior" ) );
+	EXPECT_EQ( set.metadata["quest"]["name"].as<uf::stl::string>( "" ), uf::stl::string( "note_2_3" ) );
+	EXPECT_EQ( set.metadata["quest"]["value"].as<int>( 0 ), 2 );
+	EXPECT_FALSE( set.metadata["quest"]["use"].as<bool>( true ) );
+	EXPECT_EQ( set.metadata["behaviors"][0].as<uf::stl::string>( "" ), uf::stl::string( "QuestBitBehavior" ) );
+	// FrobQB: a Button and a QuestBit a frob sets
+	auto frob = object( R"({ "id": 7, "scripts": [ "FrobQB" ], "qb_name": "wattsy", "frob": { "world": 2 } })" );
+	EXPECT_TRUE( ext::lgs::describeClass( frob ) );
+	EXPECT_TRUE( lists( frob, "QuestBitBehavior" ) && lists( frob, "ButtonBehavior" ) );
+	EXPECT_FALSE( lists( frob, "RelayBehavior" ) );
+	EXPECT_TRUE( frob.metadata["quest"]["use"].as<bool>( false ) );
+	EXPECT_EQ( frob.metadata["quest"]["value"].as<int>( 0 ), 1 ); // (no QBVal: 1)
+	EXPECT_EQ( frob.metadata["button"]["mode"].as<uf::stl::string>( "" ), uf::stl::string( "momentary" ) );
+	// one exported with a Button before its relay was said: the relay is added, the Button left as it is
+	auto button = object( R"({ "id": 8, "scripts": [ "ElevatorButton" ], "frob": { "world": 2 } })" );
+	button.metadata["button"]["mode"] = "toggle";
+	button.metadata["behaviors"].emplace_back( "ButtonBehavior" );
+	EXPECT_TRUE( ext::lgs::describeClass( button ) );
+	EXPECT_TRUE( lists( button, "RelayBehavior" ) );
+	EXPECT_EQ( button.metadata["button"]["mode"].as<uf::stl::string>( "" ), uf::stl::string( "toggle" ) );
+	EXPECT_EQ( button.metadata["behaviors"].size(), (size_t) 2 );
+})
+// a tripwire (an edge trigger's body) is a Trigger of its TripFlags; destroying and teleporting traps take out or move what their links point at (`test DarkClass`)
+TEST(DarkClass_TripwiresAreTriggersAndTrapsRemoveOrTeleportWhatTheyLinkTo, {
+	const auto tripwire = []( int flags, const char* scripts = "[ \"TrapNewTripwire\" ]" ) {
+		pod::Node node = object( FMT_FORMAT( R"({{ "id": 435, "scripts": {}, "trip_flags": {} }})", scripts, flags ).c_str() );
+		node.metadata["physics"]["category"] = "trigger";
+		return node;
+	};
+	auto both = tripwire( 35 ); // (enter, exit, the player)
+	EXPECT_TRUE( ext::lgs::describeClass( both ) );
+	EXPECT_TRUE( lists( both, "TriggerBehavior" ) );
+	const auto& trigger = both.metadata["trigger"];
+	EXPECT_EQ( trigger["who"].as<int>( 0 ), 1 );
+	EXPECT_EQ( trigger["enter"].as<uf::stl::string>( "" ), uf::stl::string( "on" ) );
+	EXPECT_EQ( trigger["exit"].as<uf::stl::string>( "" ), uf::stl::string( "on" ) ); // (as the glue did: on as it leaves too)
+	EXPECT_FALSE( trigger["once"].as<bool>( true ) );
+	EXPECT_FALSE( ext::lgs::describeClass( both ) ); // (once)
+	auto once = tripwire( 41 ); // (enter, once, the player)
+	ext::lgs::describeClass( once );
+	EXPECT_EQ( once.metadata["trigger"]["exit"].as<uf::stl::string>( "" ), uf::stl::string( "off" ) );
+	EXPECT_TRUE( once.metadata["trigger"]["once"].as<bool>( false ) );
+	auto mono = tripwire( 45 );
+	ext::lgs::describeClass( mono );
+	EXPECT_TRUE( mono.metadata["trigger"]["mono"].as<bool>( false ) );
+	auto anything = tripwire( 17 ); // (enter, inverted, anything that moves)
+	ext::lgs::describeClass( anything );
+	EXPECT_EQ( anything.metadata["trigger"]["who"].as<int>( 0 ), 1 | 2 | 8 );
+	EXPECT_TRUE( anything.metadata["trigger"]["invert"].as<bool>( false ) );
+	auto unsaid = tripwire( 0 );
+	ext::lgs::describeClass( unsaid );
+	EXPECT_EQ( unsaid.metadata["trigger"]["enter"].as<uf::stl::string>( "" ), uf::stl::string( "on" ) ); // (none: enter)
+	auto exits = tripwire( 2 );
+	ext::lgs::describeClass( exits );
+	EXPECT_EQ( exits.metadata["trigger"]["enter"].as<uf::stl::string>( "" ), uf::stl::string( "none" ) );
+	EXPECT_EQ( exits.metadata["trigger"]["exit"].as<uf::stl::string>( "" ), uf::stl::string( "on" ) );
+	auto room = tripwire( 0, "[ \"ZeroGravRoom\" ]" );
+	room.metadata["dark"]["room_grav"] = 25;
+	ext::lgs::describeClass( room );
+	EXPECT_TRUE( lists( room, "GravityBehavior" ) );
+	EXPECT_EQ( room.metadata["trigger"]["who"].as<int>( 0 ), 64 );
+	EXPECT_NEAR( room.metadata["gravity"]["scale"].as<float>( 1.0f ), 0.25f, 1.0e-6f );
+	auto box = object( R"({ "id": 619, "is_room": true })" ); // (a room's box: no Trigger)
+	box.metadata["physics"]["category"] = "trigger";
+	EXPECT_FALSE( ext::lgs::describeClass( box ) );
+	EXPECT_FALSE( box.metadata.contains( "trigger" ) );
+	auto duct = object( R"({ "id": 1891, "scripts": [ "TrapGravity", "TriggerCollide" ] })" ); // (its own gravity as it is turned on: no volume)
+	ext::lgs::describeClass( duct );
+	EXPECT_FALSE( lists( duct, "TriggerBehavior" ) || lists( duct, "GravityBehavior" ) );
+	// traps
+	auto destroyer = object( R"({ "id": 366, "scripts": [ "TrapDestroyer" ], "connections": [ { "flavor": "SwitchLink", "target_node": "New Tripwire", "target_id": 316 } ] })" );
+	EXPECT_TRUE( ext::lgs::describeClass( destroyer ) );
+	EXPECT_TRUE( lists( destroyer, "RemoveBehavior" ) );
+	EXPECT_TRUE( destroyer.metadata["remove"]["linked"].as<bool>( false ) );
+	EXPECT_FALSE( destroyer.metadata["remove"]["dynamic"].as<bool>( true ) );
+	auto terminator = object( R"({ "id": 1163, "scripts": [ "Trapterminator" ] })" );
+	ext::lgs::describeClass( terminator );
+	EXPECT_TRUE( terminator.metadata["remove"]["linked"].as<bool>( false ) );
+	auto byName = object( R"({ "id": 9, "scripts": [ "DestroyAllByName" ], "connections": [ { "flavor": "SwitchLink", "target_node": "Cylinder Light", "target_id": 1323 } ] })" );
+	ext::lgs::describeClass( byName );
+	EXPECT_EQ( byName.metadata["remove"]["targets"].as<uf::stl::string>( "" ), uf::stl::string( "Cylinder Light" ) );
+	EXPECT_FALSE( byName.metadata["remove"].contains( "linked" ) );
+	auto teleport = object( R"({ "id": 1245, "scripts": [ "TrapTeleport" ] })" );
+	EXPECT_TRUE( ext::lgs::describeClass( teleport ) );
+	EXPECT_TRUE( lists( teleport, "TeleportBehavior" ) );
+	EXPECT_EQ( teleport.metadata["teleport"]["who"].as<uf::stl::string>( "" ), uf::stl::string( "linked" ) );
+	auto slayer = object( R"({ "id": 610, "scripts": [ "turret", "TriggerDestroy" ] })" ); // (its links told as it is destroyed: not a volume)
+	ext::lgs::describeClass( slayer );
+	EXPECT_FALSE( lists( slayer, "RemoveBehavior" ) || lists( slayer, "TriggerBehavior" ) );
+})
+// moving terrain is a lift (by its MovingTerrain, or a TPathInit link: an export from before that was read), from its TPathInit a leg at a time to where
+// its TPathNext points, moving from the start where it is active; its TerrPts are nodes whose TPath link on says the speed of the leg from them, their
+// pause and their path limit (`test DarkClass`)
+TEST(DarkClass_MovingTerrainIsALiftAndItsTerrPtsItsNodes, {
+	auto lift = object( R"({ "id": 1853, "moving_terrain": { "active": true }, "scripts": [ "BaseElevator" ], "connections": [ { "flavor": "TPathInit", "target_id": 1859 }, { "flavor": "TPathNext", "target_id": 1860 } ] })" );
+	EXPECT_TRUE( ext::lgs::describeClass( lift ) );
+	EXPECT_TRUE( lists( lift, "PathFollowerBehavior" ) );
+	const auto& follower = lift.metadata["follower"];
+	EXPECT_EQ( follower["mode"].as<uf::stl::string>( "" ), uf::stl::string( "elevator" ) );
+	EXPECT_EQ( follower["first"].as<uf::stl::string>( "" ), uf::stl::string( "#1859" ) );
+	EXPECT_EQ( follower["target"].as<uf::stl::string>( "" ), uf::stl::string( "TPathNext" ) );
+	EXPECT_NEAR( follower["speed"].as<float>( 0.0f ), 2.0f, 0.0f ); // (active: it goes from the start)
+	EXPECT_EQ( follower["facing"].as<uf::stl::string>( "" ), uf::stl::string( "none" ) );
+	auto still = object( R"({ "id": 548, "moving_terrain": { "active": false }, "connections": [ { "flavor": "TPathInit", "target_id": 552 } ] })" );
+	ext::lgs::describeClass( still );
+	EXPECT_NEAR( still.metadata["follower"]["speed"].as<float>( 1.0f ), 0.0f, 0.0f );
+	auto older = object( R"({ "id": 601, "connections": [ { "flavor": "TPathInit", "target_id": 262 }, { "flavor": "TPathNext", "target_id": 263 } ] })" );
+	ext::lgs::describeClass( older );
+	EXPECT_TRUE( lists( older, "PathFollowerBehavior" ) );
+	auto walls = object( R"({ "id": 1852, "moving_terrain": { "active": false }, "scripts": [ "BaseElevator" ] })" ); // (moving terrain with no path: a lift's walls)
+	ext::lgs::describeClass( walls );
+	EXPECT_FALSE( lists( walls, "PathFollowerBehavior" ) );
+	auto point = object( R"({ "id": 1859, "connections": [ { "flavor": "TPath", "target_id": 1860, "speed": 1.8288, "pause": 0.25, "limit": true } ], "incoming_connections": [ { "flavor": "TPathInit", "source_id": 1853 } ] })" );
+	EXPECT_TRUE( ext::lgs::describeClass( point ) );
+	EXPECT_TRUE( lists( point, "PathNodeBehavior" ) );
+	const auto& node = point.metadata["pathNode"];
+	EXPECT_EQ( node["next"].as<uf::stl::string>( "" ), uf::stl::string( "TPath" ) );
+	EXPECT_EQ( node["alternate"].as<uf::stl::string>( "x" ), uf::stl::string( "" ) );
+	EXPECT_NEAR( node["speed"].as<float>( 0.0f ), 1.8288f, 1.0e-6f );
+	EXPECT_NEAR( node["wait"].as<float>( 0.0f ), 0.25f, 1.0e-6f );
+	EXPECT_TRUE( node["stop"].as<bool>( false ) );
+	auto on = object( R"({ "id": 389, "connections": [ { "flavor": "TPath", "target_id": 396, "speed": 2.4384, "pause": 0, "limit": false } ] })" );
+	ext::lgs::describeClass( on );
+	EXPECT_FALSE( on.metadata["pathNode"]["stop"].as<bool>( true ) ); // (no path limit: on past it)
+	auto end = object( R"({ "id": 396, "incoming_connections": [ { "flavor": "TPath", "source_id": 389 }, { "flavor": "TPathNext", "source_id": 1889 } ] })" );
+	EXPECT_TRUE( ext::lgs::describeClass( end ) );
+	EXPECT_TRUE( lists( end, "PathNodeBehavior" ) );
+	EXPECT_FALSE( end.metadata["pathNode"].contains( "speed" ) );
+	auto unsaid = object( R"({ "id": 263, "connections": [ { "flavor": "TPath", "target_id": 262, "speed": 1.8288, "pause": 0 } ] })" ); // (an export from before its limit was read)
+	ext::lgs::describeClass( unsaid );
+	EXPECT_TRUE( unsaid.metadata["pathNode"]["stop"].as<bool>( false ) ); // (a leg at a time, as the glue went)
+})
+// a switched light is a LightControl of its children's lights and its own layer, used where its frob runs a script, sounding its kind's Activate; LightSoundOn
+// hums too, its ObjSoundName's schema (`test DarkClass`)
+TEST(DarkClass_ASwitchedLightIsALightControlAndOneThatHumsAnAmbientSoundToo, {
+	auto light = object( R"({ "id": 1940, "scripts": [ "BaseLight", "LightSoundOn" ], "class_tags": "Light Lamp", "frob": { "world": 2 }, "sound": { "schema": "lamp_hum" } })" );
+	EXPECT_TRUE( ext::lgs::describeClass( light ) );
+	EXPECT_TRUE( lists( light, "LightControlBehavior" ) && lists( light, "AmbientSoundBehavior" ) && lists( light, "AudioEmitterBehavior" ) );
+	const auto& control = light.metadata["lightControl"];
+	EXPECT_EQ( control["lights"].as<uf::stl::string>( "" ), uf::stl::string( "children" ) );
+	EXPECT_EQ( control["layer"].as<int>( -1 ), 1940 );
+	EXPECT_TRUE( control["use"].as<bool>( false ) );
+	EXPECT_EQ( control["sound"].as<uf::stl::string>( "" ), uf::stl::string( "tags:Light Lamp, Event Activate" ) );
+	EXPECT_EQ( light.metadata["ambientSound"]["sound"].as<uf::stl::string>( "" ), uf::stl::string( "schema:lamp_hum" ) );
+	EXPECT_EQ( light.metadata["ambientSound"]["loop"].as<uf::stl::string>( "" ), uf::stl::string( "yes" ) );
+	EXPECT_FALSE( light.metadata.contains( "button" ) );
+	auto plain = object( R"({ "id": 7, "scripts": [ "BaseLight" ], "frob": { "world": 0 } })" );
+	EXPECT_TRUE( ext::lgs::describeClass( plain ) );
+	EXPECT_FALSE( plain.metadata["lightControl"]["use"].as<bool>( true ) ); // (its frob runs no script)
+	EXPECT_FALSE( plain.metadata.contains( "ambientSound" ) );
+})
+// an ambient (AmbientHacked) is an AmbientSound of its schema: its volume (millibels; none: a fifth), its radius (none: the game's rule for its volume), flags
+// 1 everywhere, 4 off, 16 a song's (none); a sound trap plays once, everywhere, what its SoundDescription link or its ObjSoundName says; ObjSoundName alone is none
+TEST(DarkClass_AmbientsAndSoundTrapsAreAmbientSounds, {
+	auto ambient = object( R"({ "id": 10, "ambient": { "schema": "amb_hum", "volume": -1000, "radius": 6.096, "flags": 4 } })" );
+	EXPECT_TRUE( ext::lgs::describeClass( ambient ) );
+	const auto& said = ambient.metadata["ambientSound"];
+	EXPECT_EQ( said["sound"].as<uf::stl::string>( "" ), uf::stl::string( "schema:amb_hum" ) );
+	EXPECT_FALSE( said["on"].as<bool>( true ) );
+	EXPECT_TRUE( said["spatial"].as<bool>( false ) );
+	EXPECT_NEAR( said["volume"].as<float>( 0.0f ), std::pow( 10.0f, -0.5f ), 1.0e-5f );
+	EXPECT_NEAR( said["radius"].as<float>( 0.0f ), 6.096f, 1.0e-5f );
+	auto quiet = object( R"({ "id": 11, "sound": { "schema": "amb_wind", "volume": 0, "radius": 0, "flags": 1 } })" ); // (an export from before: its sound's)
+	EXPECT_TRUE( ext::lgs::describeClass( quiet ) );
+	EXPECT_NEAR( quiet.metadata["ambientSound"]["volume"].as<float>( 0.0f ), 0.2f, 1.0e-6f );
+	EXPECT_FALSE( quiet.metadata["ambientSound"]["spatial"].as<bool>( true ) );
+	EXPECT_FALSE( quiet.metadata["ambientSound"].contains( "radius" ) );
+	auto song = object( R"({ "id": 12, "ambient": { "schema": "m_song", "flags": 16 } })" );
+	ext::lgs::describeClass( song );
+	EXPECT_FALSE( song.metadata.contains( "ambientSound" ) );
+	auto trap = object( R"({ "id": 13, "scripts": [ "TrapSound" ], "sound": { "schema": "alarm" }, "connections": [ { "flavor": "SoundDescription", "target_node": "UnknownSchema" } ] })" );
+	EXPECT_TRUE( ext::lgs::describeClass( trap ) );
+	EXPECT_EQ( trap.metadata["ambientSound"]["sound"].as<uf::stl::string>( "" ), uf::stl::string( "schema:alarm" ) );
+	EXPECT_FALSE( trap.metadata["ambientSound"]["on"].as<bool>( true ) );
+	EXPECT_EQ( trap.metadata["ambientSound"]["loop"].as<uf::stl::string>( "" ), uf::stl::string( "no" ) );
+	EXPECT_FALSE( trap.metadata["ambientSound"]["spatial"].as<bool>( true ) );
+	auto described = object( R"({ "id": 14, "scripts": [ "TrapSoundAmb" ], "connections": [ { "flavor": "SoundDescription", "target_node": "klaxon" } ] })" );
+	ext::lgs::describeClass( described );
+	EXPECT_EQ( described.metadata["ambientSound"]["sound"].as<uf::stl::string>( "" ), uf::stl::string( "schema:klaxon" ) );
+	auto named = object( R"({ "id": 15, "sound": { "schema": "crate_hit" } })" );
+	ext::lgs::describeClass( named );
+	EXPECT_FALSE( named.metadata.contains( "ambientSound" ) );
+})
+// a message trap is a TextMessage of its UseMsg, used where its frob runs a script; stacked with a delay (ENG2's Trigger Delay) it is a Relay too, scripts
+// of one class are one of it, and its class is its archetype's name (`test DarkClass`)
+TEST(DarkClass_StackedScriptsAreEachTheirClassesOnce, {
+	auto message = object( R"({ "id": 284, "archetype": "Message Trap", "scripts": [ "TrapMessage" ], "message": "Fluidics Control Offline.", "frob": { "world": 2 } })" );
+	EXPECT_TRUE( ext::lgs::describeClass( message ) );
+	EXPECT_TRUE( lists( message, "TextMessageBehavior" ) );
+	EXPECT_EQ( message.metadata["textMessage"]["text"].as<uf::stl::string>( "" ), uf::stl::string( "Fluidics Control Offline." ) );
+	EXPECT_TRUE( message.metadata["textMessage"]["use"].as<bool>( false ) );
+	EXPECT_FALSE( message.metadata.contains( "button" ) ); // (its frob is its own)
+	EXPECT_EQ( message.metadata["io"]["kind"].as<uf::stl::string>( "" ), uf::stl::string( "Message Trap" ) );
+	EXPECT_FALSE( ext::lgs::describeClass( message ) ); // (once)
+	auto delayed = object( R"({ "id": 393, "archetype": "Trigger Delay", "scripts": [ "TrapDelay", "trapmessage", "TRAPMESSAGE" ], "delay_time": 2, "message": "This lift is malfunctioning." })" );
+	EXPECT_TRUE( ext::lgs::describeClass( delayed ) );
+	EXPECT_EQ( delayed.metadata["behaviors"].size(), (size_t) 2 );
+	EXPECT_EQ( delayed.metadata["behaviors"][0].as<uf::stl::string>( "" ), uf::stl::string( "RelayBehavior" ) ); // (told first)
+	EXPECT_EQ( delayed.metadata["behaviors"][1].as<uf::stl::string>( "" ), uf::stl::string( "TextMessageBehavior" ) );
+	EXPECT_NEAR( delayed.metadata["relay"]["delay"].as<float>( 0.0f ), 2.0f, 0.0f );
+	EXPECT_FALSE( delayed.metadata["textMessage"]["use"].as<bool>( true ) );
+	auto unknown = object( R"({ "id": 9, "archetype": "Unknown" })" );
+	ext::lgs::describeClass( unknown );
+	EXPECT_FALSE( unknown.metadata["io"].contains( "kind" ) );
+	// one class of two scripts: one Button; one LightControl and one AmbientSound
+	auto button = object( R"({ "id": 10, "scripts": [ "TweqDepressable", "BaseButton" ], "frob": { "world": 2 } })" );
+	ext::lgs::describeClass( button );
+	EXPECT_EQ( button.metadata["button"]["mode"].as<uf::stl::string>( "" ), uf::stl::string( "momentary" ) );
+	EXPECT_EQ( button.metadata["behaviors"].size(), (size_t) 2 ); // (ButtonBehavior, AudioEmitterBehavior)
+	auto light = object( R"({ "id": 11, "scripts": [ "LightSoundOn", "BaseLight" ] })" );
+	ext::lgs::describeClass( light );
+	EXPECT_TRUE( lists( light, "LightControlBehavior" ) && lists( light, "AmbientSoundBehavior" ) );
+	EXPECT_EQ( light.metadata["behaviors"].size(), (size_t) 3 );
+})
+// an AI's frob (a creature's, a camera's, a turret's) is its AI's: no Button of none; nor is a door's, which is a Mover with the classes of its other scripts
+TEST(DarkClass_AnAIsOrADoorsFrobIsNoButton, {
+	auto camera = object( R"({ "id": 68, "ai": "camera", "scripts": [ "basemonster", "cameradeath", "cameraalert" ], "frob": { "world": 2 } })" );
+	ext::lgs::describeClass( camera );
+	EXPECT_FALSE( camera.metadata.contains( "button" ) );
+	auto searched = object( R"({ "id": 70, "scripts": [ "ContainerScript" ], "frob": { "world": 2 } })" ); // (no AI: as before)
+	ext::lgs::describeClass( searched );
+	EXPECT_TRUE( searched.metadata.contains( "button" ) );
+	auto door = object( R"({ "id": 71, "scripts": [ "TrapMessage" ], "message": "Access Denied.", "frob": { "world": 2 }, "door": { "is_rotating": false, "closed": 0, "open": 2, "speed": 1, "axis": 0, "status": 0 } })" );
+	EXPECT_TRUE( ext::lgs::describeClass( door ) );
+	EXPECT_TRUE( lists( door, "MoverBehavior" ) && lists( door, "TextMessageBehavior" ) );
+	EXPECT_FALSE( door.metadata.contains( "button" ) );
+	EXPECT_FALSE( door.metadata["mover"]["use"].as<bool>( true ) );
+})
 #endif

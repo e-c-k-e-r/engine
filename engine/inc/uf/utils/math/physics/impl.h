@@ -69,7 +69,10 @@ namespace uf {
 
 		void UF_API setVelocity( pod::PhysicsBody& body, const pod::Vector3f& velocity );
 		void UF_API applyVelocity( pod::PhysicsBody& body, const pod::Vector3f& velocity );
-		
+		// the velocity of what it stands on where it stands (a massless body its velocities move: a lift, a train, a door), none on what is still: what a
+		// controller that sets its own velocity goes on top of, so what it stands on carries it
+		pod::Vector3f UF_API groundVelocity( const pod::PhysicsBody& body );
+
 		void UF_API setAngularVelocity( pod::PhysicsBody& body, const pod::Vector3f& velocity );
 		void UF_API setAngularVelocity( pod::PhysicsBody& body, const pod::Quaternion<>& q, float dt = 0 );
 		void UF_API applyAngularVelocity( pod::PhysicsBody& body, const pod::Vector3f& velocity );

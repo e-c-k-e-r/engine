@@ -1,10 +1,12 @@
 #include <uf/config.h>
+#include <uf/engine/io/io.h>
 #include <uf/engine/ext.h>
 #include "behavior.h"
 #include <uf/utils/string/ext.h>
 #include <uf/utils/io/inputs.h>
 #include <uf/engine/gui/gui.h>
 #include "../behavior.h"
+#include "../../mover/behavior.h"
 
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/io/console.h>
@@ -59,15 +61,15 @@ namespace {
 		}
 		return push * radius;
 	}
-	// doors found from time to time, not every frame
+	// doors (Movers that let agents open them) found from time to time, not every frame
 	const uf::stl::vector<uf::Object*>& doors( double now ) {
 		static uf::stl::vector<uf::Object*> list; static double found = -1.0e9; static void* scene = NULL;
 		void* current = &uf::scene::getCurrentScene();
 		if ( now - found < 3.0 && scene == current ) return list;
 		found = now; scene = current; list.clear();
 		for ( auto* entity : uf::scene::getCurrentScene().getGraph() ) {
-			if ( !entity->hasComponent<uf::Serializer>() || !entity->hasComponent<pod::Transform<>>() ) continue;
-			if ( !entity->getComponent<uf::Serializer>().contains( "door" ) ) continue;
+			if ( !entity->hasComponent<ext::MoverBehavior::Metadata>() || !entity->hasComponent<pod::Transform<>>() ) continue;
+			if ( !entity->getComponent<ext::MoverBehavior::Metadata>().npcs ) continue;
 			list.emplace_back( (uf::Object*) entity );
 		}
 		return list;
@@ -82,8 +84,10 @@ namespace {
 			auto& when = metadata.opened[door->getUid()];
 			if ( now - when < metadata.settings.doors.cooldown ) continue;
 			when = now;
-			ext::json::Value payload; payload["input"] = "Open"; payload["caller"] = self.getUid(); payload["user"] = self.getUid(); payload["uid"] = door->getUid();
-			door->lazyCallHook( "io:Input.%UID%", payload );
+			uf::io::Message message;
+			message.input = "Open";
+			message.caller = message.activator = self.getUid();
+			uf::io::input( *door, message );
 		}
 	}
 	uf::stl::vector<uf::Object*>& instances() {

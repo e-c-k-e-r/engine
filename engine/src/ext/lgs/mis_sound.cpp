@@ -1,5 +1,9 @@
 #if UF_USE_LGS
 #include "mis_internal.h"
+#include <uf/utils/string/ext.h>
+
+#include <algorithm>
+#include <cmath>
 
 namespace impl {
 	void parseEnvSoundTree(
@@ -101,6 +105,7 @@ namespace impl {
 			std::transform(schemaName.begin(), schemaName.end(), schemaName.begin(), ::tolower);
 
 			auto& schema = ctx.schemas[objId];
+			schema = {}; // (a mission's read after its game's: made again, not added to)
 			schema.name = schemaName;
 
 			ctx.findInheritedProperty(objId, ctx.properties.classTag, schema.classTag);
@@ -241,23 +246,26 @@ namespace impl {
 				missionSong = uf::stl::string(songData, strnlen(songData, readLen));
 			}
 		}
-		node.metadata["dark"]["mission song"] = missionSong;
+		// what the song player (scripts/dark/music.lua) is given: the mission's song, the places that change its theme, the songs
+		auto& music = node.metadata["music"];
+		music["song"] = missionSong;
 
-		auto& musicMarkersMeta = node.metadata["dark"]["music markers"];
-		for ( auto& node : graph.nodes) {
-			auto& soundMeta = node.metadata["dark"]["sound"];
-			if ( !soundMeta.isObject() ) continue;
+		auto& musicMarkersMeta = music["markers"];
+		for ( const auto& other : graph.nodes ) {
+			const auto* dark = other.metadata.contains( "dark" ) ? &other.metadata["dark"] : nullptr;
+			if ( !dark || !ext::json::isObject( *dark ) || !dark->contains( "sound" ) || !ext::json::isObject( (*dark)["sound"] ) ) continue;
+			auto soundMeta = (*dark)["sound"]; // (a copy: what it does not say is read as nothing)
 			int flags = soundMeta["flags"].as<int>(0);
 			if ((flags & 16) != 0) {
 				auto& marker = musicMarkersMeta.emplace_back();
 
-				marker["position"] = uf::vector::encode(node.transform.position);
+				marker["position"] = uf::vector::encode(other.transform.position);
 				marker["radius"] = soundMeta["radius"].as<float>();
 				marker["theme"] = soundMeta["schema"].as<uf::stl::string>();
 			}
 		}
 
-		auto& songMeta = node.metadata["dark"]["songs"];
+		auto& songMeta = music["songs"];
 		for ( const auto& sncPath : songFiles ) {
 			uf::stl::vector<uint8_t> sncBuf;
 			impl::Song song;
@@ -309,41 +317,30 @@ namespace impl {
 				}
 			}
 		}
+		// what plays them
+		if ( ext::json::isObject( songMeta ) ) {
+			node.metadata["assets"].emplace_back( "lua://dark/music.lua" );
+			node.metadata["behaviors"].emplace_back( "AudioEmitterBehavior" );
+		}
 	}
+	// the mission's schemas as its graph's (pod::Graph::Made::schemas, what uf::sound's `schema:` and `tags:` find): a schema's volume (millibels) a factor,
+	// heard to the game's rule for it (gone at (5000 + its volume) / 55 feet), once where it says it plays once
 	void processSchema( pod::Graph& graph, impl::DarkContext& ctx ) {
-		auto nodeID = graph.nodes.size();
-		auto& node = graph.nodes.emplace_back();
-		
-		graph.root.children.emplace_back( nodeID );
-		node.name = "Schema DB";
-
-		auto& schemaDbMeta = node.metadata["dark"]["schema_db"];
+		auto& schemas = graph.made.schemas;
 		for ( const auto& [id, schema] : ctx.schemas ) {
 			if ( schema.wavs.empty() ) continue;
-
-			auto& entry = schemaDbMeta.emplace_back();
-			entry["name"] = schema.name;
-			entry["tags"] = schema.classTag;
-			entry["msg"]  = schema.msg;
-			entry["action"] = schema.action;
-
-			for (const auto& wav : schema.wavs) {
-				entry["wavs"].emplace_back(wav.name);
-			}
-
-			if ( schema.hasPlayParams ) {
-				entry["schema_volume"] = schema.playParams.volume;
-				entry["play_once"] = (schema.playParams.flags & impl::PropertySchPlayParams::SCH_PLAY_ONCE) != 0;
-				entry["stream"] = (schema.playParams.flags & impl::PropertySchPlayParams::SCH_STREAM) != 0;
-			}
-
-			if ( schema.hasLoopParams ) {
-				entry["interval_min"] = schema.loopParams.intervalMin;
-				entry["interval_max"] = schema.loopParams.intervalMax;
-			}
+			auto& made = schemas.emplace_back();
+			made.name = uf::string::lowercase( schema.name );
+			made.tags = uf::graph::tagsOf( schema.classTag );
+			for ( const auto& wav : schema.wavs ) made.waves.emplace_back( wav.name );
+			const float volume = schema.hasPlayParams ? (float) schema.playParams.volume : 0.0f;
+			made.volume = std::pow( 10.0f, volume / 2000.0f );
+			made.radius = std::max( 0.0f, 5000.0f + volume ) / 55.0f * impl::darkToMeters;
+			made.once = schema.hasPlayParams && ( schema.playParams.flags & impl::PropertySchPlayParams::SCH_PLAY_ONCE ) != 0;
 		}
-
-		UF_MSG_DEBUG_IN(Asset, "Processed schema: {}", schemaDbMeta.size());
+		// (in the order of their names: what the game's tie-break was is not known, this one is the same each time)
+		std::sort( schemas.begin(), schemas.end(), []( const pod::Graph::Made::Schema& a, const pod::Graph::Made::Schema& b ) { return a.name < b.name; } );
+		UF_MSG_DEBUG_IN(Asset, "Processed schema: {}", schemas.size());
 	}
 }
 

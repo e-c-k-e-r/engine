@@ -1,6 +1,7 @@
 // what a graph's importer made of its source beside its parts (pod::Graph::Made): read from its description (an export's) by its keys, written into an
 // export's the same
 #include <uf/engine/graph/graph.h>
+#include <uf/utils/string/ext.h>
 
 #include <algorithm>
 
@@ -15,7 +16,19 @@ namespace {
 	}
 	ext::json::Value pairOf( float a, float b ) { ext::json::Value json = ext::json::array(); json.emplace_back( a ); json.emplace_back( b ); return json; }
 	// the keys it is said by: taken out of a description it was read from
-	const char* const KEYS[] = { "surfaces", "sounds", "cubemaps", "fog", "lightmaps", "regions", "chunks", "town" };
+	const char* const KEYS[] = { "surfaces", "sounds", "schemas", "cubemaps", "fog", "lightmaps", "regions", "chunks", "town" };
+}
+
+uf::stl::vector<std::pair<uf::stl::string, uf::stl::string>> uf::graph::tagsOf( const uf::stl::string& text ) {
+	uf::stl::vector<std::pair<uf::stl::string, uf::stl::string>> tags;
+	for ( auto part : uf::string::split( text, "," ) ) {
+		part = uf::string::lowercase( uf::string::trim( part ) );
+		if ( part.empty() ) continue;
+		const auto space = part.find_first_of( " \t" );
+		if ( space == uf::stl::string::npos ) tags.emplace_back( part, "" );
+		else tags.emplace_back( part.substr( 0, space ), uf::string::trim( part.substr( space + 1 ) ) );
+	}
+	return tags;
 }
 
 void uf::graph::loadMade( pod::Graph::Made& made, const ext::json::Value& description ) {
@@ -30,6 +43,16 @@ void uf::graph::loadMade( pod::Graph::Made& made, const ext::json::Value& descri
 			sound.volume = ::rangeOf( ::at( said, "volume" ), { 1, 1 } );
 			sound.pitch = ::rangeOf( ::at( said, "pitch" ), { 1, 1 } );
 		});
+	});
+	ext::json::forEach( ::at( description, "schemas" ), [&]( const ext::json::Value& said ) {
+		if ( !ext::json::isObject( said ) ) return;
+		auto& schema = made.schemas.emplace_back();
+		schema.name = uf::string::lowercase( ::at( said, "name" ).as<uf::stl::string>( "" ) );
+		schema.tags = uf::graph::tagsOf( ::at( said, "tags" ).as<uf::stl::string>( "" ) );
+		ext::json::forEach( ::at( said, "waves" ), [&]( const ext::json::Value& wave ) { if ( wave.is<uf::stl::string>() ) schema.waves.emplace_back( wave.as<uf::stl::string>() ); } );
+		schema.volume = ::at( said, "volume" ).as<float>( 1.0f );
+		schema.radius = ::at( said, "radius" ).as<float>( 0.0f );
+		schema.once = ::at( said, "once" ).as<bool>( false );
 	});
 	ext::json::forEach( ::at( description, "cubemaps" ), [&]( const ext::json::Value& name ) {
 		if ( name.is<uf::stl::string>() && std::find( made.cubemaps.begin(), made.cubemaps.end(), name.as<uf::stl::string>() ) == made.cubemaps.end() ) made.cubemaps.emplace_back( name.as<uf::stl::string>() );
@@ -109,6 +132,18 @@ void uf::graph::saveMade( const pod::Graph::Made& made, ext::json::Value& descri
 		for ( const auto& wave : sound.waves ) said["waves"].emplace_back( wave );
 		said["volume"] = ::pairOf( sound.volume.x, sound.volume.y );
 		said["pitch"] = ::pairOf( sound.pitch.x, sound.pitch.y );
+	}
+	for ( const auto& schema : made.schemas ) {
+		auto& said = description["schemas"].emplace_back();
+		said["name"] = schema.name;
+		uf::stl::string tags;
+		for ( const auto& [ key, value ] : schema.tags ) tags += ( tags.empty() ? "" : ", " ) + key + ( value.empty() ? "" : " " + value );
+		said["tags"] = tags;
+		said["waves"] = ext::json::array();
+		for ( const auto& wave : schema.waves ) said["waves"].emplace_back( wave );
+		said["volume"] = schema.volume;
+		if ( schema.radius > 0.0f ) said["radius"] = schema.radius;
+		if ( schema.once ) said["once"] = true;
 	}
 	for ( const auto& name : made.cubemaps ) description["cubemaps"].emplace_back( name );
 	if ( !made.sky.image.empty() ) description["sky"]["image"] = made.sky.image;

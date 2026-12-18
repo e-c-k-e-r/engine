@@ -9,6 +9,7 @@
 #include <uf/engine/object/behaviors/graph.h>
 #include <uf/utils/singletons/pre_main.h>
 #include <uf/engine/property/entity.h>
+#include <uf/engine/io/io.h>
 
 namespace {
 	ext::json::Value upgraded( const ext::json::Value& );
@@ -101,6 +102,9 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 
 	// a box of no size given on what loads a model of its own waits for it (GraphBehavior fits it to it)
 	if ( !uf::ObjectBehavior::fitsItsModel( self ) ) uf::ObjectBehavior::body( self );
+
+	// its name, links and ID in its scene's (uf::io)
+	uf::io::attach( self );
 }
 // what the entity is a volume of: water that holds a body up and slows it, or a ladder (see pod::Medium), in the world
 void uf::ObjectBehavior::media( uf::Object& self ) {
@@ -221,6 +225,7 @@ bool uf::ObjectBehavior::fitsItsModel( uf::Object& self ) {
 }
 void uf::ObjectBehavior::destroy( uf::Object& self ) {
 	// (its hooks are gone already: Behaviors::destroy, uid or not)
+	uf::io::detach( self );
 	if ( this->hasComponent<pod::AudioSource>() ) {
 		auto& audio = this->getComponent<pod::AudioSource>();
 		uf::audio::destroy( audio );

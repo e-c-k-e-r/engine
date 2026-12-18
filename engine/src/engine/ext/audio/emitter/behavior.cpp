@@ -8,6 +8,7 @@
 #include <mutex>
 #include <uf/utils/singletons/pre_main.h>
 #include <uf/engine/property/entity.h>
+#include <uf/ext/lua/payload.h>
 
 UF_BEHAVIOR_REGISTER_CPP(ext::AudioEmitterBehavior)
 // TICK IS NOW TRUE!
@@ -16,6 +17,61 @@ UF_BEHAVIOR_TRAITS_CPP(ext::AudioEmitterBehavior, ticks = true, renders = false,
 
 namespace {
 	struct Spoken { pod::AudioClip clip; };
+	// (hooks are told apart by their payload's size: an Emit is neither JSON nor a waveform)
+	static_assert( sizeof( ext::AudioEmitterBehavior::Emit ) != sizeof( ext::json::Value ) && sizeof( ext::AudioEmitterBehavior::Emit ) != sizeof( pod::PCM ) );
+
+	// a sound by its file played as it is said; what it does not say, its emitter's own `audio` says
+	void emitted( ext::AudioEmitterBehavior::Metadata& metadata, uf::SoundEmitter& emitter, ext::AudioEmitterBehavior::Emit emit ) {
+		using uf::property::unsaid;
+		const auto& audio = metadata.audio;
+		const auto number = []( float& into, const ext::json::Value& from ) { if ( unsaid( into ) && from.is<double>() ) into = from.as<float>(); };
+		const auto toggle = []( int8_t& into, const ext::json::Value& from ) { if ( into < 0 && from.is<bool>() ) into = from.as<bool>(); };
+		if ( unsaid( emit.volume.value ) && emit.volume.mix.empty() ) uf::property::codecOf<ext::AudioEmitterBehavior::Volume>().read( &emit.volume, audio.volume );
+		number( emit.pitch, audio.pitch );
+		if ( unsaid( emit.gain ) ) emit.gain = audio.gain;
+		number( emit.rolloffFactor, audio.rolloffFactor );
+		number( emit.maxDistance, audio.maxDistance );
+		number( emit.referenceDistance, audio.referenceDistance );
+		toggle( emit.loop, audio.loop );
+		toggle( emit.spatial, audio.spatial );
+		if ( emit.unique < 0 ) emit.unique = audio.unique;
+		if ( emit.streamed < 0 ) emit.streamed = audio.streamed;
+
+		uf::stl::string filename = emit.filename;
+		if ( !uf::asset::has( filename ) ) {
+			auto payload = uf::asset::resolveToPayload(filename, "");
+			payload.type = uf::asset::Type::AUDIO;
+			payload.metadata["streamed"] = false; // emit.streamed
+			filename = uf::asset::load( payload );
+		}
+		if ( filename.empty() ) return;
+
+		pod::AudioClip* clip = &uf::asset::get<pod::AudioClip>( filename );
+		pod::AudioSource& source = emitter.emit( filename, clip, emit.unique > 0 );
+
+		if ( !unsaid( emit.pitch ) ) uf::audio::pitch( source, emit.pitch );
+		if ( !unsaid( emit.rolloffFactor ) ) uf::audio::rolloff( source, emit.rolloffFactor );
+		if ( !unsaid( emit.maxDistance ) ) uf::audio::maxDistance( source, emit.maxDistance );
+		if ( !unsaid( emit.referenceDistance ) ) uf::audio::referenceDistance( source, emit.referenceDistance );
+		if ( emit.spatial >= 0 ) uf::audio::spatial( source, emit.spatial > 0 );
+		if ( emit.loop >= 0 ) uf::audio::loop( source, emit.loop > 0 ); // explicitly set it
+		else if ( emit.wantsLoop >= 0 ) uf::audio::loop( source, emit.wantsLoop > 0 && clip && clip->info.loop.has ); // requests looping, but only if the audio file has it (for Valve-sourced WAVs)
+
+		float volume = 1.0f;
+		if ( !unsaid( emit.volume.value ) ) volume = emit.volume.value;
+		else if ( !emit.volume.mix.empty() ) {
+			const auto& key = emit.volume.mix;
+		#if UF_AUDIO_MAPPED_VOLUMES
+			if ( uf::audio::volumes.count(key) > 0 ) volume = uf::audio::volumes.at(key);
+		#else
+			if ( key == "bgm" ) volume = uf::audio::volumes::bgm;
+			else if ( key == "sfx" ) volume = uf::audio::volumes::sfx;
+			else if ( key == "voice" ) volume = uf::audio::volumes::voice;
+		#endif
+		}
+		uf::audio::gain( source, volume * ( unsaid( emit.gain ) ? 1.0f : emit.gain ) );
+		uf::audio::play( source );
+	}
 }
 
 void ext::AudioEmitterBehavior::initialize( uf::Object& self ) {
@@ -51,67 +107,16 @@ void ext::AudioEmitterBehavior::initialize( uf::Object& self ) {
 		uf::audio::play( source );
 	});
 
-	this->addHook( "sound:Emit.%UID%", [&](ext::json::Value& json){
+	// a sound by its file: as a script says it (an Emit, ext/lua/payload.h), or as JSON says it
+	this->addHook( "sound:Emit.%UID%", [&]( ext::AudioEmitterBehavior::Emit& emit ){
 		this->wake();
-		//if ( uf::audio::muted ) return;
-
-		// what it does not say is what its own `audio` says
-		const auto& audio = metadata.audio;
-		if ( ext::json::isNull(json["volume"]) ) json["volume"] = audio.volume;
-		if ( ext::json::isNull(json["pitch"]) ) json["pitch"] = audio.pitch;
-		if ( ext::json::isNull(json["gain"]) ) json["gain"] = audio.gain;
-		if ( ext::json::isNull(json["rolloffFactor"]) ) json["rolloffFactor"] = audio.rolloffFactor;
-		if ( ext::json::isNull(json["maxDistance"]) ) json["maxDistance"] = audio.maxDistance;
-		if ( ext::json::isNull(json["referenceDistance"]) ) json["referenceDistance"] = audio.referenceDistance;
-		if ( ext::json::isNull(json["epsilon"]) ) json["epsilon"] = audio.epsilon;
-		if ( ext::json::isNull(json["loop"]) ) json["loop"] = audio.loop;
-		if ( ext::json::isNull(json["streamed"]) ) json["streamed"] = audio.streamed;
-		if ( ext::json::isNull(json["unique"]) ) json["unique"] = audio.unique;
-		if ( ext::json::isNull(json["spatial"]) ) json["spatial"] = audio.spatial;
-
-		uf::stl::string filename = json["filename"].as<uf::stl::string>();
-		bool unique = json["unique"].as<bool>();
-
-		if ( !uf::asset::has( filename ) ) {
-			auto payload = uf::asset::resolveToPayload(filename, "");
-			payload.type = uf::asset::Type::AUDIO;
-			payload.metadata["streamed"] = false; // json["streamed"];
-			filename = uf::asset::load( payload );
-		}
-		if ( filename.empty() ) {
-			return;
-		}
-
-		pod::AudioClip* clip = &uf::asset::get<pod::AudioClip>( filename );
-		pod::AudioSource& source = emitter.emit( filename, clip, unique );
-
-		if ( json["pitch"].is<double>() ) uf::audio::pitch(source, json["pitch"].as<float>());
-		if ( json["gain"].is<double>() ) uf::audio::gain(source, json["gain"].as<float>());
-		if ( json["rolloffFactor"].is<double>() ) uf::audio::rolloff(source, json["rolloffFactor"].as<float>());
-		if ( json["maxDistance"].is<double>() ) uf::audio::maxDistance(source, json["maxDistance"].as<float>());
-		if ( json["referenceDistance"].is<double>() ) uf::audio::referenceDistance(source, json["referenceDistance"].as<float>());
-		if ( json["spatial"].is<bool>() ) uf::audio::spatial( source, json["spatial"].as<bool>() );
-		if ( json["loop"].is<bool>() ) uf::audio::loop(source, json["loop"].as<bool>()); // explicitly set it
-		else if ( json["wants loop"].is<bool>() ) { // requests looping, but only if the audio file has it (for Valve-sourced WAVs)
-			auto wants = json["wants loop"].as<bool>(true);
-			uf::audio::loop(source, wants && clip && clip->info.loop.has);
-		}
-
-		float volume = 1.0f;
-		if ( json["volume"].is<double>() ) volume = json["volume"].as<float>();
-		else if ( json["volume"].is<uf::stl::string>() ) {
-			uf::stl::string key = json["volume"].as<uf::stl::string>();
-		#if UF_AUDIO_MAPPED_VOLUMES
-			if ( uf::audio::volumes.count(key) > 0 ) volume = uf::audio::volumes.at(key);
-		#else
-			if ( key == "bgm" ) volume = uf::audio::volumes::bgm;
-			else if ( key == "sfx" ) volume = uf::audio::volumes::sfx;
-			else if ( key == "voice" ) volume = uf::audio::volumes::voice;
-		#endif
-		}
-
-		uf::audio::gain(source, volume * json["gain"].as<float>(1.0f));
-		uf::audio::play(source);
+		::emitted( metadata, emitter, emit );
+	});
+	this->addHook( "sound:Emit.%UID%", [&]( ext::json::Value& json ){
+		this->wake();
+		ext::AudioEmitterBehavior::Emit emit;
+		uf::property::load( ext::AudioEmitterBehavior::Emit::properties(), &emit, json );
+		::emitted( metadata, emitter, emit );
 	});
 
 	this->addHook( "sound:QueueTrack.%UID%", [&](ext::json::Value& payload){
@@ -374,3 +379,25 @@ void ext::AudioEmitterBehavior::Metadata::deserialize( uf::Object& self, uf::Ser
 	} else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
 	loaded = true;
 }
+
+const uf::property::Table& ext::AudioEmitterBehavior::Emit::properties() {
+	using Self = ext::AudioEmitterBehavior::Emit;
+	static const auto table = uf::property::table<Self>( "emit", {
+		UF_PROPERTY( filename, "filename", "its file" ),
+		UF_PROPERTY( volume, "volume", "how loud: a number, or a mix's (sfx, bgm, voice)" ),
+		UF_PROPERTY( pitch, "pitch", "how high" ),
+		UF_PROPERTY( gain, "gain", "how loud, times its volume" ),
+		UF_PROPERTY( rolloffFactor, "rolloffFactor", "how fast it fades with distance" ),
+		UF_PROPERTY( maxDistance, "maxDistance", "where it is heard no more, metres" ),
+		UF_PROPERTY( referenceDistance, "referenceDistance", "where it starts to fade, metres" ),
+		UF_PROPERTY( loop, "loop", "it plays again and again" ),
+		UF_PROPERTY( wantsLoop, "wants loop", "it loops if its file says it loops" ),
+		UF_PROPERTY( spatial, "spatial", "it is heard from where its emitter is" ),
+		UF_PROPERTY( unique, "unique", "one of its file plays at a time" ),
+		UF_PROPERTY( streamed, "streamed", "it is read as it plays" ),
+	} );
+	return table;
+}
+#if UF_USE_LUA
+static uf::StaticInitialization emitPayload( []{ ext::lua::payload<ext::AudioEmitterBehavior::Emit>( "sound:Emit" ); } );
+#endif

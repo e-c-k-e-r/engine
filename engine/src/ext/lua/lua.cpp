@@ -21,6 +21,7 @@ uf::stl::unordered_map<uf::stl::string, uf::stl::string> ext::lua::modules;
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/io/vfs.h>
 #include <uf/engine/settings/settings.h>
+#include <uf/ext/lua/io.h>
 #include <algorithm>
 #include <cmath>
 
@@ -468,6 +469,11 @@ void ext::lua::initialize() {
 		ext::lua::native::set<&::binds::entities::controller>( entities, "controller" );
 		ext::lua::native::set<&::binds::entities::destroy>( entities, "destroy" );
 		ext::lua::native::set<&::binds::entities::all>( entities, "all" );
+		// by name, class and place; by persistent ID (uf::io)
+		entities.push();
+		lua_pushcfunction( state.lua_state(), &ext::lua::io::find ); lua_setfield( state.lua_state(), -2, "find" );
+		lua_pushcfunction( state.lua_state(), &ext::lua::io::byId ); lua_setfield( state.lua_state(), -2, "byId" );
+		lua_pop( state.lua_state(), 1 );
 	}
 	// `string` table
 	{

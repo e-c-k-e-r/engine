@@ -23,7 +23,6 @@ SPV_LINTER 			?= spirv-lint
 # Dependency Overrides
 ifneq (,$(findstring vulkan,$(REQ_DEPS)))
 	DEPS 			+= -lvulkan
-	FLAGS 			+= -DVK_USE_PLATFORM_XLIB_KHR
 endif
 
 ifneq (,$(findstring opengl,$(REQ_DEPS)))

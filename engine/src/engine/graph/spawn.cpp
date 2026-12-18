@@ -5,6 +5,7 @@
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/matrix.h>
 #include <uf/engine/scene/scene.h>
+#include <uf/engine/io/io.h>
 
 #include <mutex>
 #include <unordered_set>
@@ -63,6 +64,8 @@ size_t uf::graph::despawn( pod::Graph& graph, int32_t index ) {
 		}
 	}
 
+	// what is sent to them while they are away is kept for them (uf::io)
+	for ( int32_t node : nodes ) if ( auto* entity = graph.nodes[node].entity ) uf::io::away( *entity );
 	// the entities that are not below another that goes (the ones below go with it)
 	for ( int32_t node : nodes ) {
 		auto* entity = graph.nodes[node].entity;

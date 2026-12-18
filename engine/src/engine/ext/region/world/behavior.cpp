@@ -13,6 +13,7 @@
 #include <uf/engine/graph/spawn.h>
 #include <uf/engine/record/entity.h>
 #include <uf/engine/record/archive.h>
+#include <uf/engine/io/io.h>
 #include <uf/utils/io/file.h>
 #include <uf/utils/memory/unordered_set.h>
 #include "../../audio/emitter/behavior.h"
@@ -336,7 +337,12 @@ namespace {
 				if ( capture.kind == uf::record::Kind::PRISTINE ) continue;
 				entry.bytes = std::move( capture.bytes );
 			} else if ( kept != metadata.records.end() ) entry.bytes = kept->second;
-			else continue;
+			// what was sent to it while it is away, beside what it holds
+			if ( !graph.nodes[node].entity && graph.root.entity ) if ( auto* state = uf::io::stateOf( *graph.root.entity ) ) {
+				uf::record::Writer mail;
+				if ( uf::io::packMail( *state, uf::io::idOf( graph.name, graph.nodes[node].metadata, node ), mail ) ) entry.bytes = uf::record::withSection( entry.bytes, uf::io::section(), mail.data() );
+			}
+			if ( entry.bytes.empty() ) continue;
 			entries.emplace_back( std::move( entry ) );
 		}
 		return entries;

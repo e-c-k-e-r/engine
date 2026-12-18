@@ -1,4 +1,5 @@
 #include <uf/engine/record/entity.h>
+#include <uf/engine/io/io.h>
 #include <uf/engine/object/behavior.h>
 #include <uf/engine/object/behaviors/lua.h>
 #include <uf/ext/lua/record.h>
@@ -120,6 +121,8 @@ uf::record::Capture uf::record::capture( uf::Object& entity, const pod::Transfor
 	{
 		Payload payload;
 		payload.writer = &sections;
+		// what of its links has changed, what it sent that waits (uf::io)
+		if ( uf::io::dirty( entity ) ) payload.write( uf::io::section(), [&]( Writer& writer ){ uf::io::pack( entity, writer ); } );
 		entity.callHook( "record:Pack.%UID%", payload );
 		if ( payload.refused ) return complex( "a behavior that holds what a record cannot" );
 		if ( payload.written > 0 ) flags |= SECTIONS;
@@ -189,7 +192,38 @@ bool uf::record::settle( uf::Object& entity, const uf::stl::vector<uint8_t>& byt
 			const uint32_t id = parsed.sections.u32();
 			payload.sections.emplace_back( id, parsed.sections.window( (size_t) parsed.sections.varint() ) );
 		}
+		// (each of its I/O's: its own, and what was sent to it while it was away)
+		for ( auto& [ id, reader ] : payload.sections ) if ( id == uf::io::section() ) { Reader copy = reader; uf::io::unpack( entity, copy ); }
 		entity.callHook( "record:Unpack.%UID%", payload );
 	}
 	return true;
+}
+
+uf::stl::vector<uint8_t> uf::record::withSection( const uf::stl::vector<uint8_t>& bytes, uint32_t id, const uf::stl::vector<uint8_t>& section ) {
+	Writer added;
+	added.u32( id ); added.varint( section.size() ); added.bytes( section.data(), section.size() );
+	Writer out;
+	out.u8( VERSION );
+	if ( bytes.empty() ) {
+		out.u8( SECTIONS ); out.varint( added.size() ); out.bytes( added.data().data(), added.size() );
+		return out.data();
+	}
+	// (its sections are last: what is before them is kept as it is)
+	Reader reader( bytes );
+	if ( reader.u8() != VERSION ) return bytes;
+	const uint8_t flags = reader.u8();
+	if ( flags & POSE ) { reader.vec3(); reader.quat(); }
+	if ( flags & SCALE ) reader.vec3();
+	if ( flags & BODY ) { for ( size_t i = 0; i < 6; ++i ) reader.zigzag(); reader.u8(); }
+	if ( flags & SCRIPTS ) reader.skip( (size_t) reader.varint() );
+	const size_t head = reader.offset();
+	uf::stl::vector<uint8_t> sections;
+	if ( flags & SECTIONS ) { sections.resize( (size_t) reader.varint() ); reader.bytes( sections.data(), sections.size() ); }
+	if ( !reader.ok() ) return bytes;
+	out.u8( flags | SECTIONS );
+	out.bytes( bytes.data() + 2, head - 2 );
+	out.varint( sections.size() + added.size() );
+	out.bytes( sections.data(), sections.size() );
+	out.bytes( added.data().data(), added.size() );
+	return out.data();
 }

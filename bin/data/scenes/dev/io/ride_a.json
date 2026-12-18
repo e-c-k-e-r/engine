@@ -1,0 +1,17 @@
+{
+	"type": "Object",
+	"name": "t_ride_a",
+	"behaviors": [ "PathNodeBehavior" ],
+	"transform": {
+		"position": [ -30, 30, -30 ]
+	},
+	"metadata": {
+		"io": {
+			"name": "t_ride_a",
+			"links": [
+				{ "relation": "next", "target": "t_ride_b" }
+			]
+		},
+		"pathNode": {}
+	}
+}

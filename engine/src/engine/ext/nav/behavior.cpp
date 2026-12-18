@@ -15,6 +15,7 @@
 #include <uf/utils/singletons/pre_main.h>
 #include <uf/engine/property/entity.h>
 #include "agent/behavior.h"
+#include "../mover/behavior.h"
 #if UF_USE_VALVE
 #include <uf/ext/valve/nav.h>
 #endif
@@ -117,8 +118,9 @@ namespace {
 		return out.str();
 	}
 	// what `nav build` asks of physics: standable floors at a place, and whether one point reaches another
+	// (a door agents open is passed through: a Mover that lets them)
 	bool isDoor( const pod::PhysicsBody* body ) {
-		return body && body->object && body->object->hasComponent<uf::Serializer>() && body->object->getComponent<uf::Serializer>().contains( "door" );
+		return body && body->object && body->object->hasComponent<ext::MoverBehavior::Metadata>() && body->object->getComponent<ext::MoverBehavior::Metadata>().npcs;
 	}
 	bool rayHits( const pod::Vector3f& at, const pod::Vector3f& direction, float distance ) {
 		const auto hit = uf::physics::rayCast( pod::Ray{ at, direction }, uf::physics::getWorld(), NULL, distance, pod::Collider::CATEGORY_STATIC );

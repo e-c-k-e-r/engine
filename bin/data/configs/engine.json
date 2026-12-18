@@ -56,6 +56,9 @@
 			},
 			"scene": {
 				"print task calls": false
+			},
+			"properties": {
+				"unclaimed": false // what a scene's entities' descriptions say that nothing claims (no table, nor the engine), said as it starts (dev builds)
 			}
 		}
 	}

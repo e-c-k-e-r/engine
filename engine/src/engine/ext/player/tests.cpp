@@ -1,15 +1,20 @@
 // What a player is told by its file (`test Player`)
 #include "./movement/behavior.h"
+#include "./input/behavior.h"
 #include "./camera/behavior.h"
 #include "./model/behavior.h"
 #include "./interaction/behavior.h"
 #include <uf/utils/tests/tests.h>
 #include <uf/engine/property/property.h>
 #include <uf/engine/property/entity.h>
+#include <uf/engine/object/behavior.h>
+#include <uf/utils/math/physics.h>
 
 #include <cmath>
 
 namespace {
+	// a body of a shape and mass in a world of its own
+	template<typename T> pod::PhysicsBody& shaped( pod::World& world, uf::Object& object, const T& shape, float mass ) { return uf::physics::initialize( uf::physics::create( world, object, mass ), shape ); }
 	uf::Serializer parsed( const char* text ) { uf::Serializer json; json.deserialize( uf::stl::string( text ) ); return json; }
 }
 
@@ -92,4 +97,30 @@ TEST(Player_AModelsAndAUsesSettingsAreRead, {
 	uf::Serializer saved;
 	use.serialize( self, saved );
 	EXPECT_NEAR( saved["use"]["length"].as<float>( 0.0f ), 2.5f, 1.0e-6f );
+})
+
+// standing on what moves (a lift, a train: a massless body its velocities move), it goes with it: its movement is its own against its ground's (`test Player`)
+TEST(Player_OnWhatMovesItIsCarried, {
+	pod::World world;
+	uf::Object platformObj, playerObj;
+	platformObj.setUid(); playerObj.setUid();
+	auto& platform = ::shaped( world, platformObj, pod::AABB{ { -3, -0.25f, -3 }, { 3, 0.25f, 3 } }, 0.0f );
+	uf::physics::update( platform );
+	playerObj.getComponent<ext::PlayerInputBehavior::Metadata>(); // (told nothing)
+	playerObj.getComponent<ext::PlayerMovementBehavior::Metadata>();
+	playerObj.getComponent<uf::ObjectBehavior::Metadata>().physics.friction = 0.9f; // (the player's)
+	auto& body = ::shaped( world, playerObj, pod::Capsule{ 0.4f, { 0, 0.5f, 0 } }, 80.0f );
+	body.transform->position = { 0, 1.2f, 0 };
+	uf::physics::update( body );
+	const float dt = uf::physics::settings.timestep;
+	for ( int i = 0; i < 30; ++i ) { ext::PlayerMovementBehavior::tick( playerObj ); uf::physics::step( world, dt ); } // (standing on it)
+	const float start = body.transform->position.x;
+	for ( int i = 0; i < 120; ++i ) {
+		uf::physics::setVelocity( platform, { 2, 0, 0 } );
+		ext::PlayerMovementBehavior::tick( playerObj );
+		uf::physics::step( world, dt );
+	}
+	EXPECT_NEAR( platform.transform->position.x, 4.0f, 0.05f );
+	EXPECT_NEAR( body.transform->position.x - start, platform.transform->position.x, 0.1f );
+	EXPECT_NEAR( uf::physics::groundVelocity( body ).x, 2.0f, 1.0e-4f );
 })
