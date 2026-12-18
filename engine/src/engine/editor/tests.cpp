@@ -88,6 +88,7 @@ TEST(Editor_AnArrayIsAddedToAndTakenFrom, {
 #include <uf/utils/io/console.h>
 #include <uf/utils/io/vfs.h>
 #include <uf/utils/io/fmt.h>
+#include <uf/engine/mapper/geom.h>
 #include <filesystem>
 #include <cmath>
 
@@ -97,7 +98,7 @@ namespace {
 	struct Bench {
 		const uf::stl::string folder = "user://tmp/editor_test/";
 		uf::Object* owner = NULL;
-		uf::stl::string sceneFile;
+		uf::stl::string sceneFile, sceneRoot;
 		bool opened = false;
 		Bench() {
 			std::filesystem::remove_all( uf::vfs::resolveBase( folder ).c_str() );
@@ -106,7 +107,9 @@ namespace {
 			auto& scene = uf::scene::getCurrentScene();
 			auto& system = scene.getComponent<uf::ObjectBehavior::Metadata>().system;
 			sceneFile = system.filename;
+			sceneRoot = system.root;
 			system.filename = folder + "scene.json";
+			system.root = folder; // (what its entities' files are read from: what is made beside it is made there)
 
 			owner = new uf::Object;
 			scene.addChild( *owner );
@@ -139,6 +142,7 @@ namespace {
 		~Bench() {
 			if ( opened ) uf::console::execute( "editor off" );
 			uf::scene::getCurrentScene().getComponent<uf::ObjectBehavior::Metadata>().system.filename = sceneFile;
+			uf::scene::getCurrentScene().getComponent<uf::ObjectBehavior::Metadata>().system.root = sceneRoot;
 			owner->queueDeletion();
 			std::filesystem::remove_all( uf::vfs::resolveBase( folder ).c_str() );
 		}
@@ -482,3 +486,69 @@ TEST(Editor_AnExportedPrefabMakesTheSameEntity, {
 })
 
 #endif
+
+// the mapper: the first block makes the scene's map (map.geom beside its file, and one of its entities that loads it); what is mapped is undone and done
+// again as the map was, a face painted, an object moved and taken out; a save writes the map as it is, read from its file again (`test Editor`)
+TEST(Editor_TheMapperMapsIntoTheScenesMap, {
+	Bench bench;
+	const auto scene = ownScene( bench, "{\n\t\"name\": \"bench scene\"\n}\n" );
+	const auto map = bench.folder + "map.geom";
+	const auto has = [&]( const uf::stl::string& said, const char* what ) { const bool found = said.find( what ) != uf::stl::string::npos; if ( !found ) UF_MSG_ERROR( "{} has no {}", said, what ); return found; };
+	EXPECT_TRUE( has( bench.run( "mesh box -2 0 -2 2 3 2" ), "block 1 mapped" ) );
+	EXPECT_TRUE( has( bench.run( "mesh" ), "objects=1 unsaved=true" ) );
+	EXPECT_TRUE( uf::vfs::exists( map ) );
+	EXPECT_TRUE( uf::geom::held( map ) );
+	EXPECT_TRUE( has( bench.run( "mesh room -8 0 -8 8 4 8" ), "room 2 mapped" ) );
+	EXPECT_TRUE( has( bench.run( "mesh paint 2 all tex://missing.png" ), "6 faces of 2 painted" ) );
+	EXPECT_TRUE( has( bench.run( "mesh paint 2 9" ), "has no face 9" ) );
+	bench.run( "undo" ); // (the paint)
+	bench.run( "undo" ); // (the room)
+	EXPECT_TRUE( has( bench.run( "mesh" ), "objects=1 " ) );
+	bench.run( "redo" );
+	bench.run( "redo" );
+	EXPECT_TRUE( has( bench.run( "mesh" ), "objects=2 " ) );
+	bench.run( "mesh move 1 1 0 0" );
+	bench.run( "mesh delete 2" );
+	EXPECT_TRUE( has( bench.run( "mesh" ), "objects=1 " ) );
+	bench.run( "undo" );
+	EXPECT_TRUE( has( bench.run( "save" ), "map.geom" ) );
+	EXPECT_FALSE( bench.unsaved() );
+	EXPECT_FALSE( uf::geom::held( map ) );
+	pod::Geom saved;
+	EXPECT_TRUE( uf::geom::read( map, saved ) );
+	EXPECT_EQ( saved.objects.size(), (size_t) 2 );
+	if ( saved.objects.size() == 2 ) {
+		EXPECT_EQ( saved.objects[0].transform.position.x, 1.0f );
+		const auto& room = saved.objects[1].mesh;
+		EXPECT_EQ( room.materials.size(), (size_t) 1 );
+		for ( const auto& face : room.faces ) EXPECT_EQ( face.material, 0 );
+		EXPECT_GT( uf::vector::dot( uf::polymesh::normal( room, 0 ), pod::Vector3f{ 0, 1, 0 } ), 0.0f ); // (a room's floor faces up, into it)
+	}
+	auto file = bench.read( scene );
+	EXPECT_TRUE( file["entities"].contains( "1" ) );
+	EXPECT_EQ( file["entities"]["1"]["assets"][0].as<uf::stl::string>( "" ), uf::stl::string( "./map.geom" ) );
+	uf::scene::getCurrentScene().process( [&]( uf::Entity* e ) { if ( e->getName() == "map" && uf::description::idOf( e->as<uf::Object>() ) == bench.folder + scene + "#1" ) e->queueDeletion(); } );
+})
+
+// a block's textures are the world's where it is mapped, wherever its origin is (blocks side by side line up) (`test Editor`)
+TEST(Editor_ABlocksTexturesAreTheWorlds, {
+	Bench bench;
+	ownScene( bench, "{\n\t\"name\": \"bench scene\"\n}\n" );
+	bench.run( "mesh box 0.5 0 0.5 1.5 1.25 2.5" ); // (its origin, its base's middle: 1, 0, 1.5)
+	bench.run( "save" );
+	pod::Geom saved;
+	EXPECT_TRUE( uf::geom::read( bench.folder + "map.geom", saved ) );
+	EXPECT_EQ( saved.objects.size(), (size_t) 1 );
+	if ( saved.objects.size() == 1 ) {
+		const auto& object = saved.objects[0];
+		const auto& mesh = object.mesh;
+		EXPECT_EQ( object.transform.position.x, 1.0f );
+		for ( size_t f = 0; f < mesh.faces.size(); ++f ) for ( const auto v : uf::polymesh::verticesOf( mesh, (int32_t) f ) ) {
+			const auto& local = mesh.vertices[v].position;
+			const auto uv = uf::polymesh::uvOf( mesh.faces[f].mapping, local );
+			const auto world = uf::polymesh::uvOf( uf::polymesh::mappingOf( uf::polymesh::normal( mesh, (int32_t) f ) ), local + object.transform.position );
+			EXPECT_NEAR( uv.x, world.x, 1.0e-5f ); EXPECT_NEAR( uv.y, world.y, 1.0e-5f );
+		}
+	}
+	uf::scene::getCurrentScene().process( [&]( uf::Entity* e ) { if ( e->getName() == "map" ) e->queueDeletion(); } );
+})
