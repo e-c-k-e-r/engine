@@ -1,4 +1,5 @@
 #include <uf/config.h>
+#include <uf/engine/description/description.h>
 #include "behavior.h"
 
 #include <uf/utils/window/window.h>
@@ -14,6 +15,10 @@
 #include <uf/engine/property/entity.h>
 #include <limits>
 
+namespace {
+	const uf::property::Table& graphTable();
+}
+
 #define UF_BAKER_SAVE_MULTITHREAD 0 // really slow
 
 // a graph's lightmaps baked: the renderer draws them (uf::renderer::bake), with the scene's shadows limited to what it is lit by meanwhile; when they are drawn (and the trigger says), they are written as images and the scene goes on (or quits)
@@ -21,7 +26,6 @@ UF_BEHAVIOR_REGISTER_CPP(ext::BakingBehavior)
 UF_BEHAVIOR_TRAITS_CPP(ext::BakingBehavior, ticks = true, renders = false, thread = "")
 #define this (&self)
 void ext::BakingBehavior::initialize( uf::Object& self ) {
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 	auto& metadata = this->getComponent<ext::BakingBehavior::Metadata>();
 	if ( !uf::renderer::caps().bake ) {
 		UF_MSG_WARNING( "lightmap baking: the renderer cannot bake" );
@@ -40,7 +44,9 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 	sceneMetadata.shadow.world.covers = true; // (its box: the scene's models', as they come in, see the start)
 	UF_MSG_DEBUG_IN(Scene, "Temporarily altering shadow limits...");
 
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson); // (read after the scene's limits are set: those are its defaults', not what its `shadows` says)
+	// (read after the scene's limits are set: those are its defaults', not what its `shadows` says; its own `baking`, else its graph's)
+	if ( !uf::description::load( self, metadata ) ) uf::description::load( self, ::graphTable(), &metadata );
+	metadata.loaded();
 
 	this->addHook( "entity:PostInitialization.%UID%", [&](){
 		auto& scene = uf::scene::getCurrentScene();
@@ -76,7 +82,7 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 			auto& light = entity->getComponent<ext::LightBehavior::Metadata>();
 			if ( light.dynamic || light.type <= 0 || light.power * light.level <= 0 ) continue; // (dynamic or dark: not baked)
 			++lights;
-			if ( light.shadows && light.map.enabled && light.drawn.frame == 0 ) drawn = false; // (asked for at least once: drawn that frame or the next, before the bake's pass, which is made a frame before it draws)
+			if ( light.cast && light.map.enabled && light.drawn.frame == 0 ) drawn = false; // (asked for at least once: drawn that frame or the next, before the bake's pass, which is made a frame before it draws)
 		}
 		if ( lights != metadata.start.lights ) { metadata.start.lights = lights; metadata.start.changed = uf::time::current; }
 		// (the world's box, for a sun's map while it goes on: the scene's models' bounds as they are now; one that grew is settled again)
@@ -200,7 +206,7 @@ const uf::property::Table& ext::BakingBehavior::Metadata::properties() {
 		UF_PROPERTY( max.shadows, "baking.shadows", "the most shadows it is lit by" ),
 		UF_PROPERTY( trigger.mode, "baking.trigger.mode", "when its lightmaps are written: once they are rendered, or at a key" ).among( { "rendered", "key" } ),
 		UF_PROPERTY( trigger.value, "baking.trigger.value", "the key" ),
-		UF_PROPERTY( trigger.quits, "baking.trigger.quits", "the engine quits once they are written" ),
+		UF_PROPERTY( trigger.quits, "baking.trigger.quits", "the engine quits once they are written" ).was( "baking.trigger.quit" ),
 		UF_PROPERTY( start.settle, "baking.settle", "seconds its lights stay as they are before it starts" ).min( 0 ),
 		UF_PROPERTY( start.wait, "baking.wait", "seconds it waits for them at most" ).min( 0 ),
 		UF_PROPERTY( cull, "baking.cull", "what is not seen is not baked" ),
@@ -208,28 +214,39 @@ const uf::property::Table& ext::BakingBehavior::Metadata::properties() {
 	return table;
 }
 namespace {
-	// what an older file says, as the table reads it: a number for a square page, `trigger.quit` for its quits
-	ext::json::Value upgraded( const ext::json::Value& json ) {
-		ext::json::Value out;
-		if ( !json.is_object() || !json.contains( "baking" ) || !json["baking"].is_object() ) return out;
-		out["baking"] = json["baking"];
-		auto& baking = out["baking"];
-		if ( baking.contains( "resolution" ) && baking["resolution"].is_number() ) {
-			const auto r = baking["resolution"].as<uint32_t>();
-			baking["resolution"] = ext::json::Value();
-			baking["resolution"].emplace_back( r );
-			baking["resolution"].emplace_back( r );
-		}
-		if ( baking.contains( "trigger" ) && baking["trigger"].is_object() && baking["trigger"].contains( "quit" ) && !baking["trigger"].contains( "quits" ) ) baking["trigger"]["quits"] = baking["trigger"]["quit"];
-		return out;
+	// what an older file says, as the table reads it: a number for a square page (its own baker's, its graph's)
+	void upgradeOf( ext::json::Value& baking ) {
+		if ( !baking.is_object() || !baking.contains( "resolution" ) || !baking["resolution"].is_number() ) return;
+		const auto r = baking["resolution"].as<uint32_t>();
+		baking["resolution"] = ext::json::Value();
+		baking["resolution"].emplace_back( r );
+		baking["resolution"].emplace_back( r );
 	}
-	static uf::StaticInitialization bakingProperties( []{ uf::property::bind<ext::BakingBehavior::Metadata>(); } );
+	void upgrade( ext::json::Value& json ) {
+		if ( !json.is_object() ) return;
+		if ( json.contains( "baking" ) ) ::upgradeOf( json["baking"] );
+		if ( json.contains( "graph" ) && json["graph"].is_object() && json["graph"].contains( "baking" ) ) ::upgradeOf( json["graph"]["baking"] );
+	}
+	// a graph's baker (on its graph's root entity) is its graph's description's: its entity's `graph.baking` (kept whether it bakes or not: uf::graph::initialize);
+	// another's its own `baking`
+	const uf::property::Table& graphTable() { static const auto table = uf::property::prefixed( ext::BakingBehavior::Metadata::properties(), "graph", "graph.baking" ); return table; }
+	static uf::StaticInitialization bakingProperties( []{
+		using Metadata = ext::BakingBehavior::Metadata;
+		// (a baker's settings: not what a record keeps)
+		uf::property::Binding own{ &Metadata::properties(), []( uf::Entity& e ) -> void* { return e.hasComponent<Metadata>() && !e.hasComponent<pod::Graph>() ? (void*) &e.getComponent<Metadata>() : nullptr; }, nullptr, ::upgrade };
+		own.recorded = false;
+		uf::property::bind( own );
+		uf::property::Binding graphs{ &::graphTable(), []( uf::Entity& e ) -> void* {
+			if ( !e.hasComponent<pod::Graph>() ) return nullptr;
+			auto* root = e.getComponent<pod::Graph>().root.entity;
+			return root && root->hasComponent<Metadata>() ? (void*) &root->getComponent<Metadata>() : nullptr;
+		}, nullptr };
+		graphs.recorded = false;
+		uf::property::bind( graphs );
+	} );
 }
-// written out as its table says (all of it), read in from what is said (an older file's keys made as the table reads them); what it is is taken as it starts
-void ext::BakingBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::BakingBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, ::upgraded( serializer ) );
+
+// at least one layer
+void ext::BakingBehavior::Metadata::loaded() {
 	max.layers = std::max<size_t>( max.layers, 1 );
 }

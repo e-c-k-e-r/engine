@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include "../volume/behavior.h"
 
 #include <uf/engine/io/io.h>
@@ -88,8 +89,7 @@ bool ext::BreakableBehavior::hit( uf::Object& self, uf::Entity& other, float app
 
 void ext::BreakableBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	uf::io::attach( self );
 	// (what its health says: at none it breaks)
@@ -131,13 +131,6 @@ const uf::property::Table& ext::BreakableBehavior::Metadata::properties() {
 		UF_PROPERTY( sound, "breakable.sound", "a sound as it breaks (a file, script:, schema:, tags:)" ),
 	} );
 	return table;
-}
-void ext::BreakableBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::BreakableBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
 }
 // what a record keeps: that it is broken (made again so: gone, without its OnBreak or its sound)
 void ext::BreakableBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {

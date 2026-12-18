@@ -25,7 +25,6 @@
 		"track": true,
 		"hide": true,
 		"graph": {
-			"lightmap": false,
 			"exporter": {
 				"enabled": false,
 				"unwrap": false,

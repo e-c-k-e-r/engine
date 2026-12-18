@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include <uf/engine/settings/settings.h>
 #include "../input/behavior.h"
 #include "../movement/behavior.h"
@@ -77,14 +78,14 @@ UF_BEHAVIOR_TRAITS_CPP(ext::PlayerCameraBehavior, ticks = true, renders = false,
 void ext::PlayerCameraBehavior::initialize( uf::Object& self ) {
 	auto& transform = this->getComponent<pod::Transform<>>();
 	auto& metadata = this->getComponent<ext::PlayerCameraBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 
 	auto& camera = this->getComponent<uf::Camera>();
 	auto& cameraTransform = camera.getTransform();
 
 	camera.setStereoscopic(true);
 
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	uf::description::load( self, metadata );
+
 
 	cameraTransform.position = metadata.eye.position;
 	cameraTransform.scale = metadata.eye.scale;
@@ -260,15 +261,6 @@ namespace {
 		if ( property.changes & ext::PlayerCameraBehavior::LENS ) ::projected( self.as<uf::Object>() );
 	}
 	static uf::StaticInitialization playerCameraProperties( []{ uf::property::bind<ext::PlayerCameraBehavior::Metadata>( ::changed ); } );
-}
-// written out as its table says (all of it), read in from what is said; after its first load, what changed makes again what it is made into
-void ext::PlayerCameraBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::PlayerCameraBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	if ( !loaded ) uf::property::load( properties(), this, serializer );
-	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
 }
 
 #include <uf/ext/lua/component.h>

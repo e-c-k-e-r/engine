@@ -420,7 +420,7 @@ namespace {
 	// name the scene was loaded under (`game:Scene.Load`), not its entity's name
 	uf::stl::string sceneName() {
 		auto& scene = uf::scene::getCurrentScene();
-		uf::stl::string name = scene.hasComponent<uf::Serializer>() ? scene.getComponent<uf::Serializer>()["system"]["scene"].as<uf::stl::string>( "" ) : uf::stl::string( "" );
+		uf::stl::string name = scene.hasComponent<uf::SceneBehavior::Metadata>() ? scene.getComponent<uf::SceneBehavior::Metadata>().name : uf::stl::string( "" );
 		return name.empty() ? scene.getName() : name;
 	}
 

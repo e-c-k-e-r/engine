@@ -57,7 +57,6 @@ namespace ext {
 			bool wasFloored = true;
 			float stairOffset = 0.0f;
 			float previousStairOffset = 0.0f;
-			bool loaded = false; // (its first load tells nothing of a change)
 
 			static const uf::property::Table& properties();
 		);

@@ -2,7 +2,6 @@ local ent = ent
 local scene = entities.currentScene()
 local graph = scene:getComponent("Graph")
 local physicsBody = ent:getComponent("PhysicsBody")
-local metadataJson = ent:getComponent("Metadata")
 local camera = ent:getComponent("Camera")
 local cameraMetadata = ent:getComponent("PlayerCameraBehavior::Metadata")
 local moveStates = ent:getComponent("PlayerMovementBehavior::Metadata")
@@ -116,92 +115,12 @@ end
 -- Source's own sounds for what the player does at a ladder and in water, by the names the game gives them (a sound script: `Ladder.StepLeft`, `Player.Swim`, in the game's archives' scripts/sounds/*.txt, which say the
 -- waves to choose from, how loud and how high). What plays when is what Source's movement does (the SDK's CGameMovement and CBasePlayer::UpdateStepSound, in baseplayer_shared.cpp): the units here are metres, a
 -- Source unit is 0.0254 of one
-local soundScriptFiles = nil
-local soundScriptTexts = {}
-local soundScriptEntries = {}
-local soundScriptLast = {}
 
-local function soundScriptText( file )
-	local text = soundScriptTexts[file]
-	if text == nil then
-		text = "\n" .. io.read( "valve://" .. file )
-		soundScriptTexts[file] = text
-	end
-	return text
-end
-
-local function soundScriptRange( body, key, default, names )
-	local value = string.match( body, '"' .. key .. '"%s+"([^"]+)"' )
-	if not value then return { default, default } end
-	for word, number in pairs( names ) do if string.find( value, word, 1, true ) then return { number, number } end end
-	local low, high = string.match( value, "(-?[%d%.]+)%s*,%s*(-?[%d%.]+)" )
-	if low then return { tonumber( low ), tonumber( high ) } end
-	local one = tonumber( value )
-	return { one or default, one or default }
-end
-
--- the entry of a sound script by its name, in the first of the game's script files that has it: its waves, volume (0 to 1) and pitch (100 is as it was recorded)
-local function findSoundScript( name )
-	if soundScriptEntries[name] ~= nil then return soundScriptEntries[name] or nil end
-	if not soundScriptFiles then
-		-- (the game's own manifest names its script files, and which one it is is the game's that is mounted: the HL2 ones are named too, for a game that has none of the sounds of its own, and what is not there is left out)
-		local candidates = { "scripts/game_sounds_physics.txt", "scripts/game_sounds_player.txt", "scripts/game_sounds_world.txt", "scripts/sounds/hl2_game_sounds_player.txt", "scripts/sounds/hl2_game_sounds_physics.txt", "scripts/sounds/hl2_game_sounds_world.txt" }
-		if io.exists( "valve://scripts/game_sounds_manifest.txt" ) then
-			for file in string.gmatch( io.read( "valve://scripts/game_sounds_manifest.txt" ), '"precache_file"%s+"([^"]+)"' ) do
-				if string.find( file, "game_sounds", 1, true ) then candidates[#candidates + 1] = file end
-			end
-		end
-		soundScriptFiles = {}
-		local seen = {}
-		for _, file in ipairs( candidates ) do
-			if not seen[file] and io.exists( "valve://" .. file ) then soundScriptFiles[#soundScriptFiles + 1] = file end
-			seen[file] = true
-		end
-	end
-	for _, file in ipairs( soundScriptFiles ) do
-		local text = soundScriptText( file )
-		local first, open = string.find( text, '[\r\n]"' .. string.gsub( name, "%p", "%%%0" ) .. '"%s*{' )
-		if first then
-			-- (a rndwave has braces of its own: the entry ends at the one that closes the first)
-			local depth, at = 0, open
-			while at <= #text do
-				local c = string.sub( text, at, at )
-				if c == "{" then depth = depth + 1 elseif c == "}" then depth = depth - 1; if depth == 0 then break end end
-				at = at + 1
-			end
-			local body = string.sub( text, open, at )
-			local entry = { waves = {} }
-			for wave in string.gmatch( body, '"wave"%s+"([^"]+)"' ) do
-				entry.waves[#entry.waves + 1] = string.gsub( wave, "^[%*#@<>%^%)%(%$%?!~%%]+", "" ) -- (what a script puts before a name to say how it is played)
-			end
-			entry.volume = soundScriptRange( body, "volume", 1.0, { VOL_NORM = 1.0 } )
-			entry.pitch = soundScriptRange( body, "pitch", 100, { PITCH_NORM = 100, PITCH_LOW = 95, PITCH_HIGH = 120 } )
-			soundScriptEntries[name] = entry
-			return entry
-		end
-	end
-	soundScriptEntries[name] = false
-	return nil
-end
-
--- plays a sound of a script (one of its waves, not the one that played last, at a pitch and a volume in the ranges that it says: `volume` is what the caller says when it is not the script's, as a footstep's is)
+-- plays a sound of a script (one of its waves, at a pitch and a volume in the ranges it says, resolved by the engine: `script:`; `volume` is what the caller says when it is
+-- not the script's, as a footstep's is): its file, nil when the game has none
 local function playSoundScript( name, volume, loop )
-	local entry = findSoundScript( name )
-	if not entry or #entry.waves == 0 then return nil end
-	local index = math.random( #entry.waves )
-	if #entry.waves > 1 and index == soundScriptLast[name] then index = index % #entry.waves + 1 end
-	soundScriptLast[name] = index
-	local filename = string.resolveURI( "valve://sound/" .. entry.waves[index], metadataJson["system"]["root"] )
-	ent:callHook("sound:Emit.%UID%", {
-		filename = filename,
-		spatial = not loop,
-		streamed = false,
-		unique = loop or false,
-		volume = volume or ( entry.volume[1] + math.random() * ( entry.volume[2] - entry.volume[1] ) ),
-		pitch = ( entry.pitch[1] + math.random() * ( entry.pitch[2] - entry.pitch[1] ) ) / 100,
-		loop = loop or false
-	}, 0)
-	return filename
+	local filename = ent:playSound( "script:" .. name, { spatial = not loop, unique = loop or false, loop = loop or false, volume = volume } )
+	return filename ~= "" and filename or nil
 end
 
 -- a ladder: Ladder.StepRight as it is taken hold of (CFuncLadder::PlayerGotOn), and while it moves along it, faster than 60 units a second, a step each 350 ms and 100 more on a ladder, alternating
@@ -260,7 +179,7 @@ local function tickWater( inputState )
 			airTime = airTime + dt
 			if not underwaterSound then underwaterSound = playSoundScript( "Player.AmbientUnderWater", nil, true ) or false end
 		elseif waterLevel == 3 then
-			if underwaterSound then ent:callHook("sound:Stop.%UID%", { filename = underwaterSound }, 0) end
+			if underwaterSound then ent:stopSound( underwaterSound ) end
 			underwaterSound = nil
 			if airTime > 12.0 then playSoundScript( "Player.DrownStart" ) end
 			airTime = 0.0
@@ -389,7 +308,7 @@ ent:addHook( "entity:Use.%UID%", function( payload )
 	local validUse = false
 	if heldObject.uid == 0 and payload.depth > 0 then
 		local prop = entities.get( payload.uid )
-		if prop:getComponent("Metadata")["holdable"] then
+		if prop:property("holdable") then
 			validUse = true
 			heldObject.uid = payload.uid
 			heldObject.distance = (ent:getComponent("Transform").position - prop:getComponent("Transform"):flatten().position):norm()

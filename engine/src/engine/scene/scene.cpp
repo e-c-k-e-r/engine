@@ -267,8 +267,7 @@ uf::Scene& uf::scene::loadScene( const uf::stl::string& name, const uf::stl::str
 		metadata.mount.hash = mount.hash;
 	}
 
-	auto& metadataJson = scene->getComponent<uf::Serializer>();
-	metadataJson["system"]["scene"] = name;
+	scene->getComponent<uf::SceneBehavior::Metadata>().name = name;
 
 	scene->initialize();
 
@@ -279,8 +278,7 @@ uf::Scene& uf::scene::loadScene( const uf::stl::string& name, const uf::Serializ
 	uf::scene::scenes.emplace_back( scene );
 	if ( data != "" ) scene->load(data);
 
-	auto& metadataJson = scene->getComponent<uf::Serializer>();
-	metadataJson["system"]["scene"] = name;
+	scene->getComponent<uf::SceneBehavior::Metadata>().name = name;
 	scene->initialize();
 
 	return *scene;

@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/utils/hook/hook.h>
 #include <uf/utils/time/time.h>
@@ -58,9 +59,7 @@ namespace {
 			pod::Vector4f indices;
 		};
 
-		auto& metadataJson = this->getComponent<uf::Serializer>();
-		//auto root = metadataJson["system"]["root"].as<uf::stl::string>();
-		auto root = json["root"].as(metadataJson["system"]["root"].as<uf::stl::string>());
+		auto root = json["root"].as( this->getComponent<uf::ObjectBehavior::Metadata>().system.root );
 
 		auto ib_buffer = uf::io::readAsBuffer( root + "/" + json["ib_buffer"].as<uf::stl::string>() );
 		auto ib_buffer_start = (uint32_t*) ib_buffer.data();
@@ -134,12 +133,11 @@ void ext::CraetureBehavior::initialize( uf::Object& self ) {
 */
 
 	auto& metadata = this->getComponent<ext::CraetureBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
-
-	if ( !ext::json::isNull( metadataJson["migoto"] ) ) {
-		::load_migoto( self, metadataJson["migoto"] );
+	// (what its description says that nothing claims: its script's, and this)
+	uf::Serializer said = uf::description::pendingOf( self );
+	if ( !ext::json::isNull( said["migoto"] ) ) {
+		::load_migoto( self, said["migoto"] );
 	}
 }
 void ext::CraetureBehavior::tick( uf::Object& self ) {
@@ -155,6 +153,4 @@ void ext::CraetureBehavior::tick( uf::Object& self ) {
 }
 void ext::CraetureBehavior::render( uf::Object& self ){}
 void ext::CraetureBehavior::destroy( uf::Object& self ){}
-void ext::CraetureBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){}
-void ext::CraetureBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){}
 #undef this

@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/record/record.h>
@@ -58,8 +59,7 @@ int32_t ext::CaseBehavior::shuffle( Metadata& m, const uf::stl::vector<uint8_t>&
 
 void ext::CaseBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	if ( m.cases.size() > CASES ) m.cases.resize( CASES );
 	uf::io::attach( self );
@@ -92,13 +92,6 @@ const uf::property::Table& ext::CaseBehavior::Metadata::properties() {
 		UF_PROPERTY( cases, "case.cases", "its values, the first OnCase01's, up to 16 (\"\": none)" ),
 	} );
 	return table;
-}
-void ext::CaseBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::CaseBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
 }
 // what a record keeps: a shuffle's rest and its last pick
 void ext::CaseBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {

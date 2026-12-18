@@ -214,7 +214,11 @@ bool uf::graph::release( uf::Object& entity ) {
 	bool gone = false;
 	if ( entity.hasComponent<pod::Graph>() ) gone = uf::graph::release( entity.getComponent<pod::Graph>() );
 	pod::Graph* graph = NULL; pod::Node* node = NULL;
-	if ( ::nodeOf( &entity, graph, node ) ) gone = uf::graph::release( *graph, *node ) || gone;
+	if ( ::nodeOf( &entity, graph, node ) ) {
+		gone = uf::graph::release( *graph, *node ) || gone;
+		node->entity = NULL; // (it goes: what reads its node, a despawn, an update, reads none, not one freed a frame later)
+		if ( !node->despawned && !graph->released ) node->gone = true; // (not its region let go of: the game took it out, and it stays out)
+	}
 	return gone;
 }
 

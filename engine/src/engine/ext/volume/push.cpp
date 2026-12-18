@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/record/record.h>
@@ -42,8 +43,7 @@ void ext::PushBehavior::during( uf::Object& self ) {
 
 void ext::PushBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 }
 void ext::PushBehavior::tick( uf::Object& self ) {}
@@ -58,13 +58,6 @@ const uf::property::Table& ext::PushBehavior::Metadata::properties() {
 		UF_PROPERTY( speed, "push.speed", "metres a second along it, the least what is in it goes" ).min( 0 ),
 	} );
 	return table;
-}
-void ext::PushBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::PushBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
 }
 // what a record keeps: nothing
 void ext::PushBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {}

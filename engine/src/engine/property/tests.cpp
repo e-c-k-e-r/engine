@@ -238,22 +238,66 @@ TEST(Property_AReloadIsAllOfItACopyIsAnothersAPartIsUnderAPrefix, {
 	EXPECT_EQ( uf::property::get( part, &read, "type" ).as<uf::stl::string>( "" ), uf::stl::string( "spot" ) );
 })
 
-// what an entity's description says that nothing claims: not its tables' (its I/O's name and links), nor the engine's own (how it was made, its I/O's ID),
-// nor what is under a whole property; past what is known of a key, its first step (`test Property`)
+// what an entity's description says that nothing claims: not a table's (its I/O's name, links, class and what links to it, a body's holdable), nor the
+// engine's own (its I/O's ID), nor what is under a whole property; past what is known of a key, its first step (`test Property`)
+#include <uf/engine/description/description.h>
 #include <uf/engine/property/unclaimed.h>
-#include <uf/engine/io/io.h>
-#include <uf/engine/object/object.h>
-#include <uf/utils/serialize/serializer.h>
+#include <algorithm>
 TEST(Property_WhatNothingClaimsIsFound, {
-	uf::Object entity;
-	ext::json::decode( (ext::json::Value&) entity.getComponent<uf::Serializer>(), uf::stl::string( R"({ "system": { "graph": { "index": 3 } }, "io": { "name": "a", "id": 3, "links": [ { "relation": "OnA", "target": "b" } ], "note": 1 },
-		"music": { "songs": { "song02": { "sections": [] } } }, "holdable": true, "gone": null })" ) );
-	entity.getComponent<uf::io::Links>();
-	const auto found = uf::property::unclaimed( entity );
-	EXPECT_EQ( found.size(), (size_t) 3 );
-	if ( found.size() == 3 ) {
-		EXPECT_EQ( found[0], uf::stl::string( "holdable" ) );
-		EXPECT_EQ( found[1], uf::stl::string( "io.note" ) );
-		EXPECT_EQ( found[2], uf::stl::string( "music.*" ) );
+	uf::description::Report report;
+	uf::description::fromJson( parsed( R"({ "metadata": { "io": { "name": "a", "id": 3, "kind": "door", "links": [ { "relation": "OnA", "target": "b" } ], "note": 1,
+		"from": [ { "relation": "SwitchLink", "target": "#9" } ] },
+		"zz unknown": { "songs": { "song02": { "sections": [] } } }, "holdable": true, "gone": null } })" ), "", "", &report );
+	auto found = report.unclaimed;
+	std::sort( found.begin(), found.end() );
+	EXPECT_EQ( found.size(), (size_t) 2 );
+	if ( found.size() == 2 ) {
+		EXPECT_EQ( found[0], uf::stl::string( "io.note" ) );
+		EXPECT_EQ( found[1], uf::stl::string( "zz unknown.*" ) );
 	}
+})
+
+// each scene that started in this run said nothing that nothing claims, as it started: every key of its entities' descriptions has an owner (`test Unclaimed`;
+// a scene's is kept as it starts, in dev builds)
+TEST_WHEN(Unclaimed_NoneInTheShippedScenes, !uf::property::unclaimedOfScenes().empty(), {
+	for ( const auto& report : uf::property::unclaimedOfScenes() ) {
+		uf::stl::string keys;
+		for ( const auto& [ key, seen ] : report.keys ) keys += FMT_FORMAT( " {} ({}: {})", key, seen.count, seen.example );
+		UF_EXPECT_( report.keys.empty(), "EXPECT", "{} ({} entities) says what nothing claims:{}", report.scene, report.entities, keys );
+	}
+})
+
+// what is kept by name is an object of them, as many as it says (a scene's menus, a song's songs), each read as its value is (`test Property`)
+TEST(Property_AMapIsAnObjectOfItsValues, {
+	struct Mock {
+		uf::stl::map<uf::stl::string, uf::stl::string> menus;
+		uf::stl::map<uf::stl::string, pod::Vector2f> fades;
+		static const uf::property::Table& properties() {
+			using Self = Mock;
+			static const auto table = uf::property::table<Self>( "mock", {
+				UF_PROPERTY( menus, "menus", "" ),
+				UF_PROPERTY( fades, "fades", "" ),
+			} );
+			return table;
+		}
+	} mock;
+	ext::json::Value json;
+	ext::json::decode( json, uf::stl::string( R"({ "menus": { "pause": "/gui/pause.json", "dialogue": "/gui/dialogue.json" }, "fades": { "a": [ 1, 2 ] } })" ) );
+	uf::property::load( mock, json );
+	EXPECT_EQ( mock.menus.size(), (size_t) 2 );
+	EXPECT_EQ( mock.menus["pause"], uf::stl::string( "/gui/pause.json" ) );
+	EXPECT_NEAR( mock.fades["a"].y, 2.0f, 1.0e-6f );
+	ext::json::Value saved;
+	uf::property::save( mock, saved );
+	EXPECT_EQ( saved["menus"]["dialogue"].as<uf::stl::string>( "" ), uf::stl::string( "/gui/dialogue.json" ) );
+	EXPECT_EQ( uf::property::set( mock, "menus", ext::json::Value() ), uf::stl::string( "" ) ); // (its default: none)
+	EXPECT_TRUE( mock.menus.empty() );
+	EXPECT_FALSE( uf::property::set( mock, "fades", ext::json::Value( 1 ) ).empty() ); // (not an object)
+	// put under a prefix, the same fields
+	const auto prefixed = uf::property::prefixed( Mock::properties(), "graph", "graph" );
+	EXPECT_TRUE( prefixed.find( "graph.menus" ) != NULL && prefixed.find( "menus" ) == NULL );
+	ext::json::Value under; under["graph"] = json;
+	Mock again;
+	uf::property::load( prefixed, &again, under );
+	EXPECT_EQ( again.menus.size(), (size_t) 2 );
 })

@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include "../behavior.h"
 
 #include <uf/utils/hook/hook.h>
@@ -24,7 +25,6 @@ UF_BEHAVIOR_TRAITS_CPP(ext::RegionChunkBehavior, ticks = true, renders = false, 
 namespace {
 	void load( uf::Object& self, const uf::Image& image ) {
 		auto& metadata = this->getComponent<ext::RegionChunkBehavior::Metadata>();
-		auto& metadataJson = this->getComponent<uf::Serializer>();
 
 		auto& mesh = this->getComponent<uf::Mesh>();
 		
@@ -64,7 +64,6 @@ namespace {
 }
 void ext::RegionChunkBehavior::initialize( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::RegionChunkBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 	auto& transform = this->getComponent<pod::Transform<>>();
 	
 	this->addHook( "asset:Load.%UID%", [&](pod::payloads::assetLoad& payload){
@@ -79,7 +78,7 @@ void ext::RegionChunkBehavior::initialize( uf::Object& self ) {
 
 	// probably add logic to ensure the position is properly set here
 
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	uf::description::load( self, metadata );
 }
 void ext::RegionChunkBehavior::tick( uf::Object& self ) {}
 void ext::RegionChunkBehavior::render( uf::Object& self ){}
@@ -94,10 +93,4 @@ const uf::property::Table& ext::RegionChunkBehavior::Metadata::properties() {
 }
 namespace {
 	static uf::StaticInitialization regionChunkProperties( []{ uf::property::bind<ext::RegionChunkBehavior::Metadata>(); } );
-}
-void ext::RegionChunkBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::RegionChunkBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::load( properties(), this, serializer );
 }

@@ -42,7 +42,6 @@ namespace ext {
 			uf::stl::string error = "";
 			size_t host = 0;
 			uf::nav::Path shown;
-			bool deserialized = false; // (its first load tells nothing of a change)
 
 			static const uf::property::Table& properties();
 		);

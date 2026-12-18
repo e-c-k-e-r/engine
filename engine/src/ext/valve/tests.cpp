@@ -1140,6 +1140,8 @@ TEST(SourceClass_WhatElseAnEntityIsIsSaidAtImport, {
 	EXPECT_NEAR( said( sky )["physics"]["mass"].as<float>( 1.0f ), 0.0f, 0.0f );
 	EXPECT_TRUE( said( sky )["sky"].as<bool>( false ) );
 	EXPECT_EQ( said( stand )["physics"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "mesh" ) );
+	EXPECT_FALSE( said( stand )["holdable"].as<bool>( true ) ); // (what does not move is not held)
+	EXPECT_FALSE( said( sky )["holdable"].as<bool>( true ) );
 	// models of their own: a dynamic prop's sequence (of its body and skin), a hostage (one of four by its place)
 	const auto anim = add( R"({ "classname": "prop_dynamic", "model": "models/fan.mdl", "DefaultAnim": "spin", "body": 1, "skin": 2 })" );
 	const auto hostage = add( R"({ "classname": "hostage_entity" })" );

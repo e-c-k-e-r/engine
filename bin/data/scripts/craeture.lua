@@ -1,6 +1,5 @@
 local ent = ent
 local scene = entities.currentScene()
-local metadata = ent:getComponent("Metadata")
 local transform = ent:getComponent("Transform")
 local physicsBody = ent:getComponent("PhysicsBody")
 local camera = ent:getComponent("Camera")
@@ -89,7 +88,7 @@ ent:addHook( "entity:Use.%UID%", function( payload )
 		name = "dialogue",
 		metadata = {
 			dialogue = {
-				name = metadata["name"],
+				name = ent:name(),
 				text = text
 			}
 		}

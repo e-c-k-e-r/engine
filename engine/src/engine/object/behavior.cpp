@@ -1,4 +1,5 @@
 #include <uf/engine/asset/asset.h>
+#include <uf/engine/description/description.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/time/time.h>
 #include <uf/utils/audio/audio.h>
@@ -12,7 +13,7 @@
 #include <uf/engine/io/io.h>
 
 namespace {
-	ext::json::Value upgraded( const ext::json::Value& );
+	void upgrade( ext::json::Value& );
 	const uf::property::Table& bodyTable();
 	void remade( uf::Object&, uint32_t changes );
 }
@@ -26,12 +27,13 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 	auto& scene = uf::scene::getCurrentScene();
 //	auto& assetLoader = scene.getComponent<uf::asset>();
 	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 	auto& transform = this->getComponent<pod::Transform<>>();
+	uf::description::load( self, metadata );
 
-	// 
+	// what it loads: its description's assets and children (its prefabs' too)
 	{
-		size_t assets = metadataJson["system"]["assets"].size();
+		size_t assets = 0;
+		if ( const auto* made = uf::description::madeOf( self ); made && made->description ) for ( const auto* link : made->description->chain() ) assets += link->assets.size() + link->children.size();
 		
 		if ( metadata.system.load.ignore ) assets = 0;
 
@@ -57,10 +59,6 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 			transform.reference = &controller.getComponent<pod::Transform<>>();
 		}
 	});
-	// its file changed: what it says now, read by each of its behaviors (uf::Object::reload)
-	this->addHook( "object:Reload.%UID%", [&](ext::json::Value& json){
-		this->callHook("object:Deserialize.%UID%", json);
-	});
 	this->addHook( "asset:QueueLoad.%UID%", [&](pod::payloads::assetLoad& payload){
 		auto callback = this->formatHookName("asset:FinishedLoad.%UID%");
 		payload.object = this->resolvable<>();
@@ -77,13 +75,9 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 	this->addHook( "asset:Load.%UID%", [&](pod::payloads::assetLoad& payload){
 		if ( !uf::asset::isExpected( payload, uf::asset::Type::JSON ) ) return;
 
-		uf::Serializer json;
-		if ( !json.readFromFile(payload.filename) ) return;
-
-		json["root"] = uf::io::directory(payload.filename);
-		json["source"] = payload.filename;
-
-		if ( this->loadChildUid(json, payload.initialize) == -1 ) return;
+		auto& child = this->loadChild( payload.filename, false );
+		if ( payload.placed ) child.getComponent<uf::description::Made>().placed = true; // (before it starts: its I/O, its ID)
+		if ( payload.initialize ) child.initialize();
 	});
 	this->addHook( "asset:Parsed.%UID%", [&](pod::payloads::assetLoad& payload){	
 		int portion = 1;
@@ -96,7 +90,12 @@ void uf::ObjectBehavior::initialize( uf::Object& self ) {
 		}
 	});
 
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	if ( !metadata.transform.trackParent ) metadata.transform.initial = transform;
+#if UF_ENV_DREAMCAST
+	metadata.system.hotReload.enabled = false;
+#endif
+	metadata.deserialized = true;
+	self.wake();
 
 	uf::ObjectBehavior::media( self );
 
@@ -211,7 +210,7 @@ void uf::ObjectBehavior::configure( pod::PhysicsBody& body, const uf::ObjectBeha
 // its body's description, as its first load would read it while it has not had one
 const uf::ObjectBehavior::Metadata::Physics& uf::ObjectBehavior::physicsOf( uf::Object& self ) {
 	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
-	if ( !metadata.deserialized && this->hasComponent<uf::Serializer>() ) uf::property::load( ::bodyTable(), &metadata, ::upgraded( this->getComponent<uf::Serializer>() ) );
+	if ( !metadata.deserialized ) uf::description::load( self, ::bodyTable(), &metadata );
 	return metadata.physics;
 }
 // a box (or an AABB) of no size given, on what loads a model of its own and has no body yet: fitted to the model once it is in
@@ -370,17 +369,17 @@ const uf::property::Table& uf::ObjectBehavior::Metadata::properties() {
 		UF_PROPERTY( physics.modelMass, "physics.model mass", "its model's own mass, when its model says one" ),
 		UF_PROPERTY( physics.recenter, "physics.recenter", "a box about its origin, whatever its centre says" ).effects( BODY ),
 		UF_PROPERTY( physics.offset, "physics.offset", "where its body is from it" ).effects( BODY ),
-		UF_PROPERTY( physics.center, "physics.center", "an OBB's centre (not said: its model's)" ).effects( BODY ),
-		UF_PROPERTY( physics.extent, "physics.extent", "an OBB's half size (not said: its model's)" ).effects( BODY ),
-		UF_PROPERTY( physics.min, "physics.min", "an AABB's least corner (not said: its model's)" ).effects( BODY ),
-		UF_PROPERTY( physics.max, "physics.max", "an AABB's greatest corner (not said: its model's)" ).effects( BODY ),
+		UF_PROPERTY( physics.center, "physics.center", "an OBB's centre (not said: its model's)" ).effects( BODY ).derive(),
+		UF_PROPERTY( physics.extent, "physics.extent", "an OBB's half size (not said: its model's)" ).effects( BODY ).derive(),
+		UF_PROPERTY( physics.min, "physics.min", "an AABB's least corner (not said: its model's)" ).effects( BODY ).derive(),
+		UF_PROPERTY( physics.max, "physics.max", "an AABB's greatest corner (not said: its model's)" ).effects( BODY ).derive(),
 		UF_PROPERTY( physics.direction, "physics.direction", "a plane's normal" ).effects( BODY ),
 		UF_PROPERTY( physics.distance, "physics.distance", "a plane's distance along its normal" ).effects( BODY ),
 		UF_PROPERTY( physics.radius, "physics.radius", "a sphere's or a capsule's radius" ).min( 0 ).effects( BODY ),
 		UF_PROPERTY( physics.up, "physics.up", "a capsule's axis" ).effects( BODY ),
 		UF_PROPERTY( physics.height, "physics.height", "a capsule's length between its ends' centres (0: its axis's)" ).min( 0 ).effects( BODY ),
 		UF_PROPERTY( physics.gravity, "physics.gravity", "its gravity (not said: the world's)" ).effects( BODY ),
-		UF_PROPERTY( physics.category, "physics.category", "what it is to what collides (static, dynamic, player, trigger, ...; not said: as its mass says)" ).effects( BODY ),
+		UF_PROPERTY( physics.category, "physics.category", "what it is to what collides (static, dynamic, player, trigger, ...; not said: as its mass says)" ).was( "physics.static" ).effects( BODY ),
 		UF_PROPERTY( physics.mask, "physics.mask", "what it collides with (not said: as its mass says)" ).effects( BODY ),
 		UF_PROPERTY( physics.velocity, "physics.velocity", "how it moves as it is made" ).effects( BODY ),
 		UF_PROPERTY( physics.angularVelocity, "physics.angularVelocity", "how it turns as it is made" ).effects( BODY ),
@@ -398,8 +397,14 @@ const uf::property::Table& uf::ObjectBehavior::Metadata::properties() {
 		UF_PROPERTY( physics.linearDamping, "physics.linearDamping", "how it slows, a second" ).min( 0 ).effects( BODY ),
 		UF_PROPERTY( physics.angularDamping, "physics.angularDamping", "how its turning slows, a second" ).min( 0 ).effects( BODY ),
 		UF_PROPERTY( medium, "medium", "the volumes it is, in the world: water, or a ladder" ).effects( MEDIA ),
+		UF_PROPERTY( holdable, "holdable", "the player picks it up and carries it (a prop that moves, light enough)" ),
+		UF_PROPERTY( region.persist, "region.persist", "it stays when its region is let go" ),
+	#if !UF_ENV_DREAMCAST
+		UF_PROPERTY( gi.albedo, "gi.albedo", "its colour to the GI as a body that moves (not said: grey)" ),
+	#endif
 		UF_PROPERTY( transform.trackParent, "system.transform.track", "it follows its parent where it was from it" ).effects( WAKE ),
 		UF_PROPERTY( system.hotReload.enabled, "system.hot reload.enabled", "its file is read again when it changes" ).effects( WAKE ),
+		UF_PROPERTY( system.load.ignore, "system.load.ignore", "what loads it does not wait for it (nor for what it loads)" ),
 	} );
 	return table;
 }
@@ -431,16 +436,20 @@ namespace {
 		}();
 		return table;
 	}
-	// what an older file says, as the table reads it: a plane's offset as a number (its distance), its inertia as a vector (none: all zero), the one
-	// volume it is as an object, and what it follows as a name ("parent")
-	ext::json::Value upgraded( const ext::json::Value& json ) {
-		ext::json::Value out = json;
-		if ( !out.is_object() ) return out;
+	// what an older file says, as the table reads it: a plane's offset as a number (its distance), a body that is `static` (its category), its inertia as a
+	// vector (none: all zero), the one volume it is as an object, and what it follows as a name ("parent")
+	void upgrade( ext::json::Value& out ) {
+		if ( !out.is_object() ) return;
 		if ( out.contains( "physics" ) && out["physics"].is_object() ) {
 			auto& physics = out["physics"];
 			if ( physics.contains( "offset" ) && physics["offset"].is_number() ) {
 				physics["distance"] = physics["offset"].as<float>( 0.0f );
 				( (ext::json::base_value&) physics ).erase( "offset" );
+			}
+			// (a body that does not move whatever its mass: its category, static)
+			if ( physics.contains( "static" ) && physics["static"].is_boolean() ) {
+				if ( physics["static"].get<bool>() && !physics.contains( "category" ) ) physics["category"] = "static";
+				( (ext::json::base_value&) physics ).erase( "static" );
 			}
 			if ( physics.contains( "inertia" ) && physics["inertia"].is_array() ) {
 				bool turns = false;
@@ -456,7 +465,6 @@ namespace {
 		if ( out.contains( "system" ) && out["system"].is_object() && out["system"].contains( "transform" ) && out["system"]["transform"].is_object() && out["system"]["transform"].contains( "track" ) && out["system"]["transform"]["track"].is_string() ) {
 			out["system"]["transform"]["track"] = out["system"]["transform"]["track"].as<uf::stl::string>( "" ) == "parent";
 		}
-		return out;
 	}
 	// what a change of its properties makes again: its body, its volumes, its tick
 	void remade( uf::Object& self, uint32_t changes ) {
@@ -470,42 +478,7 @@ namespace {
 		if ( metadata.transform.trackParent && &property == uf::ObjectBehavior::Metadata::properties().find( "system.transform.track" ) ) metadata.transform.initial = self.getComponent<pod::Transform<>>();
 		::remade( self.as<uf::Object>(), property.changes );
 	}
-	static uf::StaticInitialization objectProperties( []{ uf::property::bind<uf::ObjectBehavior::Metadata>( ::changed ); } );
-}
-// written out as its table says (all of it, but what has no body or volume says nothing of one), read in from what is said (an older file's keys as the
-// table reads them; no `physics` is no body, no `medium` no volume); after its first load, what changed makes again what it is made into
-void uf::ObjectBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-	if ( physics.type == NONE ) uf::property::save( ::bodyTable(), this, serializer );
-	if ( medium.empty() && serializer.contains( "medium" ) ) ( (ext::json::base_value&) serializer ).erase( "medium" );
-}
-void uf::ObjectBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	const auto json = ::upgraded( serializer );
-	if ( !transform.trackParent ) transform.initial = self.getComponent<pod::Transform<>>();
-	uint32_t changes = 0;
-	const bool says = json.is_object(); // (what is not one says nothing)
-	if ( says && ( !json.contains( "physics" ) || !json["physics"].is_object() ) ) {
-		if ( physics.type != NONE ) changes |= BODY;
-		physics = {};
-	} else if ( says && json["physics"].contains( "type" ) && json["physics"]["type"].is_string() ) {
-		// (a shape it does not know is not taken: said)
-		const auto type = uf::string::lowercase( json["physics"]["type"].as<uf::stl::string>( "" ) );
-		bool known = false;
-		for ( const auto& name : properties().find( "physics.type" )->names ) known = known || type == name.name;
-		if ( !known ) UF_MSG_ERROR( "unregistered physics type '{}' of {}", type, self.getName() );
-	}
-	if ( says && !json.contains( "medium" ) && !medium.empty() ) {
-		medium.clear();
-		changes |= MEDIA;
-	}
-	if ( !deserialized ) uf::property::load( properties(), this, json );
-	else uf::property::load( properties(), this, json, [&]( const uf::property::Property& property ){ changes |= property.changes; } );
-#if UF_ENV_DREAMCAST
-	system.hotReload.enabled = false;
-#endif
-	if ( deserialized && changes ) ::remade( self, changes );
-	deserialized = true;
-	self.wake();
+	static uf::StaticInitialization objectProperties( []{ uf::property::bind<uf::ObjectBehavior::Metadata>( ::changed, ::upgrade ); } );
 }
 UF_BEHAVIOR_ENTITY_CPP_END(Object)
 // the scene skips this tick while it is asleep (uf::scene::registerSleeper)

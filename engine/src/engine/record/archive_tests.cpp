@@ -1,17 +1,18 @@
 // The file of records (`test Record`)
 #include <uf/engine/record/archive.h>
 #include <uf/utils/tests/tests.h>
+#include <uf/utils/io/fmt.h>
 
 namespace {
 	uf::record::Entry entry( int32_t node, const char* name, size_t size, uint8_t seed ) {
 		uf::record::Entry made;
-		made.node = node; made.name = name;
+		made.id = FMT_FORMAT( "{}", node ); made.name = name;
 		for ( size_t i = 0; i < size; ++i ) made.bytes.push_back( (uint8_t) ( seed + i * 31 ) );
 		return made;
 	}
 	bool same( const uf::stl::vector<uf::record::Entry>& a, const uf::stl::vector<uf::record::Entry>& b ) {
 		if ( a.size() != b.size() ) return false;
-		for ( size_t i = 0; i < a.size(); ++i ) if ( a[i].node != b[i].node || a[i].name != b[i].name || a[i].bytes != b[i].bytes ) return false;
+		for ( size_t i = 0; i < a.size(); ++i ) if ( a[i].id != b[i].id || a[i].name != b[i].name || a[i].bytes != b[i].bytes ) return false;
 		return true;
 	}
 	uf::stl::vector<uf::record::Entry> some() {

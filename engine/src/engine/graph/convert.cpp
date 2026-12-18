@@ -1,3 +1,4 @@
+#include <uf/engine/description/description.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/thread/thread.h>
@@ -177,7 +178,8 @@ static pod::Graph* convertWith( uf::Object& object, bool process, const uf::Seri
 	graph.released = false;
 
 	graph.name = object.getName();
-	graph.metadata = object.getComponent<uf::Serializer>()["graph"];
+	const auto* made = uf::description::madeOf( object );
+	graph.metadata = made ? uf::description::under( made->layers(), "graph" ) : ext::json::Value(); // (what its entity's description says of its graph)
 	if ( !options.isNull() ) graph.metadata.import( options );
 	uf::graph::loadSettings( graph );
 	object.wake();

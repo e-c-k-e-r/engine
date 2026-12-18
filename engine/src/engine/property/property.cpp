@@ -2,6 +2,7 @@
 #include <uf/engine/property/declared.h>
 #include <uf/utils/string/ext.h>
 #include <uf/utils/io/fmt.h>
+#include <uf/utils/math/hash.h>
 
 #include <cctype>
 #include <cstring>
@@ -152,6 +153,10 @@ uf::property::Table uf::property::under( const uf::property::Table& table, const
 	Table part;
 	part.name = name;
 	part.defaults = table.defaults;
+	part.size = table.size;
+	part.align = table.align;
+	part.construct = table.construct;
+	part.destroy = table.destroy;
 	const auto start = prefix + ".";
 	const auto past = [&]( const uf::stl::string& n ) { return n.size() > start.size() && n.compare( 0, start.size(), start ) == 0; };
 	for ( const auto& property : table.properties ) {
@@ -166,9 +171,24 @@ uf::property::Table uf::property::under( const uf::property::Table& table, const
 	return part;
 }
 
+uf::property::Table uf::property::prefixed( const uf::property::Table& table, const uf::stl::string& prefix, const uf::stl::string& name ) {
+	Table whole = table;
+	whole.name = name;
+	for ( auto& property : whole.properties ) {
+		property.name = prefix + "." + property.name;
+		property.path = uf::string::split( property.name, "." );
+		for ( auto& older : property.formerly ) older = prefix + "." + older;
+	}
+	return whole;
+}
+void uf::property::erase( ext::json::Value& json, const uf::stl::string& path ) { ::erased( json, uf::string::split( path, "." ) ); }
+
 namespace {
 	uf::stl::vector<uf::property::Binding>& bindings() { static uf::stl::vector<uf::property::Binding> list; return list; }
 }
+const uf::stl::vector<uf::property::Binding>& uf::property::bindings() { return ::bindings(); }
+bool uf::property::read( const uf::property::Property& property, void* object, const ext::json::Value& json ) { return ::readInto( property, object, json ); }
+ext::json::Value uf::property::write( const uf::property::Property& property, const void* object ) { return ::written( property, object ); }
 void uf::property::bind( const uf::property::Binding& binding ) {
 	for ( auto& b : ::bindings() ) if ( b.table == binding.table ) { b = binding; return; }
 	::bindings().emplace_back( binding );
@@ -236,4 +256,51 @@ uf::stl::string uf::property::set( const uf::property::Table& table, void* objec
 	if ( !::readInto( *property, object, value, table.defaults ) ) return FMT_FORMAT( "{} is not a {} ({})", ext::json::encode( value ), property->codec->type, property->name );
 	if ( which ) *which = property;
 	return "";
+}
+
+void uf::property::bytes::put( uf::stl::writer& w, const ext::json::Value& json ) {
+	uf::stl::string encoded;
+	ext::json::EncodingSettings settings;
+	settings.encoding = "msgpack";
+	ext::json::encode( json, encoded, settings );
+	w.string( encoded );
+}
+bool uf::property::bytes::get( uf::stl::reader& r, ext::json::Value& json ) {
+	const auto encoded = r.string();
+	if ( !r.ok() ) return false;
+	ext::json::DecodingSettings settings;
+	settings.encoding = "msgpack";
+	json = ext::json::Value();
+	if ( !encoded.empty() ) ext::json::decode( json, encoded, settings );
+	return true;
+}
+void uf::property::packAll( const uf::property::Table& table, const void* object, uf::stl::writer& w ) {
+	w.varint( table.properties.size() );
+	for ( const auto& property : table.properties ) {
+		w.pad( 4 );
+		w.u32( uf::algo::fnv1a<uint32_t>( property.name ) );
+		const uint32_t at = w.offset();
+		w.u32( 0 );
+		property.codec->pack( property.in( object ), w );
+		const uint32_t end = w.offset();
+		w.seek( at );
+		w.u32( end - at - 4 );
+		w.seek( end );
+	}
+}
+bool uf::property::unpackAll( const uf::property::Table& table, void* object, uf::stl::reader& r ) {
+	const size_t count = (size_t) r.varint();
+	for ( size_t i = 0; i < count && r.ok(); ++i ) {
+		r.pad( 4 );
+		const uint32_t hash = r.u32();
+		const uint32_t length = r.u32();
+		auto inside = r.window( length );
+		if ( !r.ok() ) return false;
+		for ( const auto& property : table.properties ) {
+			if ( uf::algo::fnv1a<uint32_t>( property.name ) != hash ) continue;
+			if ( !property.codec->unpack( property.in( object ), inside ) ) return false;
+			break;
+		}
+	}
+	return r.ok();
 }

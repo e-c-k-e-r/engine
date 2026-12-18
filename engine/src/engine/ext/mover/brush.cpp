@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/object/behavior.h>
@@ -52,16 +53,14 @@ namespace {
 
 void ext::BrushBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
-	m.run.began = m.enabled;
 
 	const auto in = [&]( const char* name, const char* description, uf::io::Handler handler ) { uf::io::declare( self, uf::io::Input{ name, Kind::NONE, description, handler } ); };
 	in( "Enable", "it is drawn and solid", []( uf::Entity& e, const uf::io::Message& ) { ::set( e.as<uf::Object>(), true ); } );
 	in( "Disable", "it is not drawn, and not solid (unless it is always)", []( uf::Entity& e, const uf::io::Message& ) { ::set( e.as<uf::Object>(), false ); } );
 	in( "Toggle", "enabled if it is not, else disabled", []( uf::Entity& e, const uf::io::Message& ) { ::set( e.as<uf::Object>(), !e.getComponent<Metadata>().enabled ); } );
-	if ( json.contains( "io" ) && json["io"].is_object() && json["io"].contains( "signals" ) && !json["io"]["signals"].empty() ) {
+	if ( !uf::description::said( self, "io.signals" ).empty() ) {
 		in( "TurnOn", "as Enable", []( uf::Entity& e, const uf::io::Message& ) { ::set( e.as<uf::Object>(), true ); } );
 		in( "TurnOff", "as Disable", []( uf::Entity& e, const uf::io::Message& ) { ::set( e.as<uf::Object>(), false ); } );
 	}
@@ -83,19 +82,8 @@ const uf::property::Table& ext::BrushBehavior::Metadata::properties() {
 	} );
 	return table;
 }
-void ext::BrushBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::BrushBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
-}
-// what a record keeps: whether it is on, when that is not what it began as
-void ext::BrushBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {
-	if ( enabled == run.began ) return;
-	writer.u8( 1 );
-	writer.u8( enabled );
-}
+// what a record keeps of it: nothing of its own (whether it is there: its record's properties); an older record's, whether it was
+void ext::BrushBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {}
 void ext::BrushBehavior::Metadata::unpack( uf::Object& self, uf::record::Reader& reader ) {
 	if ( reader.u8() != 1 ) return;
 	const bool on = reader.u8() != 0;

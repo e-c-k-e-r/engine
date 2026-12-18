@@ -6,6 +6,7 @@
 #include "./interaction/behavior.h"
 #include <uf/utils/tests/tests.h>
 #include <uf/engine/property/property.h>
+#include <uf/engine/description/description.h>
 #include <uf/engine/property/entity.h>
 #include <uf/engine/object/behavior.h>
 #include <uf/utils/math/physics.h>
@@ -25,7 +26,7 @@ TEST(Player_ACamerasLimitsAndInvertAreReadAndWrittenBackAsTheyWereSaid, {
 	auto json = ::parsed( R"({ "camera": { "position": [ 0, 0.75, 0 ], "invert": [ true, false, false ],
 		"limit": { "minima": [ null, -1.0, null ], "maxima": [ null, 1.0, null ], "current": [ null, 0, null ] },
 		"settings": { "fixed": true, "fov": 90.0, "clip": [ 0.1, 0 ], "size": [ 0, 0 ] } } })" );
-	camera.deserialize( self, json );
+	uf::description::read( json, camera );
 	EXPECT_TRUE( std::isnan( camera.limit.min.x ) ); EXPECT_NEAR( camera.limit.min.y, -1.0f, 1.0e-6f ); EXPECT_TRUE( std::isnan( camera.limit.min.z ) );
 	EXPECT_NEAR( camera.limit.max.y, 1.0f, 1.0e-6f ); EXPECT_TRUE( std::isnan( camera.limit.max.x ) );
 	EXPECT_NEAR( camera.limit.current.y, 0.0f, 1.0e-6f ); EXPECT_TRUE( std::isnan( camera.limit.current.x ) );
@@ -35,12 +36,12 @@ TEST(Player_ACamerasLimitsAndInvertAreReadAndWrittenBackAsTheyWereSaid, {
 	EXPECT_NEAR( camera.lens.fov, 90.0f, 1.0e-6f ); EXPECT_NEAR( camera.lens.clip.y, 0.0f, 1.0e-6f ); EXPECT_FALSE( camera.lens.ortho );
 
 	uf::Serializer saved;
-	camera.serialize( self, saved );
+	uf::property::save( camera, saved, true );
 	auto back = ::parsed( ext::json::encode( saved ).c_str() ); // (as a file has it)
 	EXPECT_TRUE( back["camera"]["limit"]["minima"][0].is_null() );
 	EXPECT_TRUE( back["camera"]["invert"][0].is_boolean() );
 	ext::PlayerCameraBehavior::Metadata again;
-	again.deserialize( self, back );
+	uf::description::read( back, again );
 	EXPECT_TRUE( std::isnan( again.limit.min.x ) ); EXPECT_NEAR( again.limit.min.y, -1.0f, 1.0e-6f );
 	EXPECT_TRUE( again.invert.x ); EXPECT_FALSE( again.invert.z );
 	EXPECT_NEAR( again.lens.fov, 90.0f, 1.0e-6f );
@@ -65,22 +66,22 @@ TEST(Player_AMovementsSettingsAreReadAndItsFrictionIsItsBodys, {
 	ext::PlayerMovementBehavior::Metadata movement;
 	auto json = ::parsed( R"({ "movement": { "move": 6, "run": 9, "air": 0.1, "crouch": 0.9, "jump": [ 0, 5.5, 0 ], "step": 0.4, "strafe": false },
 		"physics": { "friction": 0.9, "mass": 80 }, "system": { "noclipped": true, "crouching": true } })" );
-	movement.deserialize( self, json );
+	uf::description::read( json, movement );
 	EXPECT_NEAR( movement.settings.move, 6.0f, 1.0e-6f ); EXPECT_NEAR( movement.settings.run, 9.0f, 1.0e-6f ); EXPECT_NEAR( movement.settings.walk, 1.0f, 1.0e-6f );
 	EXPECT_NEAR( movement.settings.jump.y, 5.5f, 1.0e-6f ); EXPECT_NEAR( movement.settings.stepHeight, 0.4f, 1.0e-6f ); EXPECT_FALSE( movement.settings.strafe );
 	EXPECT_TRUE( movement.noclipped ); EXPECT_FALSE( movement.crouching );
 	uf::ObjectBehavior::Metadata object;
-	object.deserialize( self, json );
+	uf::description::read( json, object );
 	EXPECT_NEAR( object.physics.friction, 0.9f, 1.0e-6f );
 
 	uf::Serializer saved;
-	movement.serialize( self, saved );
+	uf::property::save( movement, saved, true );
 	EXPECT_FALSE( saved.contains( "physics" ) );
 	EXPECT_NEAR( saved["movement"]["step"].as<float>( 0.0f ), 0.4f, 1.0e-6f );
 	EXPECT_TRUE( saved["system"]["noclipped"].as<bool>( false ) );
 	EXPECT_FALSE( saved["system"].contains( "crouching" ) );
 	ext::PlayerMovementBehavior::Metadata again;
-	again.deserialize( self, saved );
+	uf::description::read( saved, again );
 	for ( const auto& property : ext::PlayerMovementBehavior::Metadata::properties().properties ) EXPECT_TRUE( property.codec->equal( property.in( &movement ), property.in( &again ) ) );
 })
 
@@ -89,13 +90,13 @@ TEST(Player_AModelsAndAUsesSettingsAreRead, {
 	uf::Object self;
 	ext::PlayerModelBehavior::Metadata model;
 	auto json = ::parsed( R"({ "track": false, "hide": true, "use": { "length": 2.5 } })" );
-	model.deserialize( self, json );
+	uf::description::read( json, model );
 	EXPECT_FALSE( model.track ); EXPECT_TRUE( model.hide ); EXPECT_FALSE( model.set );
 	ext::PlayerInteractionBehavior::Metadata use;
-	use.deserialize( self, json );
+	uf::description::read( json, use );
 	EXPECT_NEAR( use.length, 2.5f, 1.0e-6f );
 	uf::Serializer saved;
-	use.serialize( self, saved );
+	uf::property::save( use, saved, true );
 	EXPECT_NEAR( saved["use"]["length"].as<float>( 0.0f ), 2.5f, 1.0e-6f );
 })
 

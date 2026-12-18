@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include "../input/behavior.h"
 #include "../camera/behavior.h"
 
@@ -33,8 +34,7 @@ UF_BEHAVIOR_TRAITS_CPP(ext::PlayerMovementBehavior, ticks = true, renders = fals
 
 void ext::PlayerMovementBehavior::initialize(uf::Object& self) {
 	auto& metadata = this->getComponent<ext::PlayerMovementBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	uf::description::load( self, metadata );
 
 	if ( metadata.noclipped ) ::noclip( this->getComponent<pod::PhysicsBody>(), true );
 }
@@ -473,16 +473,6 @@ namespace {
 		if ( ( property.changes & ext::PlayerMovementBehavior::NOCLIP ) && self.hasComponent<pod::PhysicsBody>() ) ::noclip( self.getComponent<pod::PhysicsBody>(), metadata.noclipped );
 	}
 	static uf::StaticInitialization playerMovementProperties( []{ uf::property::bind<ext::PlayerMovementBehavior::Metadata>( ::changed ); } );
-}
-// written out as its table says (all of it), read in from what is said; after its first load, what changed makes again what it is made into. Its friction
-// is its body's (`physics.friction`, uf::ObjectBehavior's)
-void ext::PlayerMovementBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::PlayerMovementBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	if ( !loaded ) uf::property::load( properties(), this, serializer );
-	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
 }
 
 #include <uf/ext/lua/component.h>

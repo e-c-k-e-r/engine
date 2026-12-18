@@ -30,11 +30,6 @@
 			"crouch": 0.9,
 			"jump": [ 0, 5.5, 0 ],
 			"step": 0.45,
-			"look": 1,
-			"floored": {
-				"feet": [ 0, -1, 0 ],
-				"floor": [ 0, -1, 0 ]
-			},
 			"strafe": true
 		},
 		"physics": {	

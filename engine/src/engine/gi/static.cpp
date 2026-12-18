@@ -10,6 +10,7 @@
 #include <uf/engine/ext.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/math/physics.h>
+#include <uf/engine/object/behavior.h>
 #include <cstring>
 #include <climits>
 #include <cmath>
@@ -683,9 +684,9 @@ uint32_t uf::gi::gatherProxies( pod::Vector4f* center, pod::Vector4f* extent, po
 			} break;
 		}
 		p.albedo = { 0.5f, 0.5f, 0.5f, 1.0f };
-		if ( body->object ) {
-			auto& json = body->object->getComponent<uf::Serializer>();
-			if ( ext::json::isArray( json["gi"]["albedo"] ) ) p.albedo = { json["gi"]["albedo"][0].as<float>( 0.5f ), json["gi"]["albedo"][1].as<float>( 0.5f ), json["gi"]["albedo"][2].as<float>( 0.5f ), 1.0f };
+		if ( body->object && body->object->hasComponent<uf::ObjectBehavior::Metadata>() ) {
+			const auto& said = body->object->getComponent<uf::ObjectBehavior::Metadata>().gi.albedo; // (each not said: grey)
+			for ( size_t i = 0; i < 3; ++i ) if ( !uf::property::unsaid( said[i] ) ) p.albedo[i] = said[i];
 		}
 		const pod::Vector3f d = { p.center.x - eye.x, p.center.y - eye.y, p.center.z - eye.z };
 		p.distance = d.x * d.x + d.y * d.y + d.z * d.z;

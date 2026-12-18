@@ -1,7 +1,15 @@
 -- the settings menu: a row for each setting main.json's tabs name (and the rest in Advanced), its control made by what the setting may be; a change is the setting's at once, or waits for Apply when it makes the renderer again
 -- Graphics' Quality sets a preset's settings (configs/presets.json); Controls lists the actions with their keys (input.binds.<key>: a click, then the key); Defaults puts the tab's back
 local ent = ent
-local spec = ent:getComponent( "Metadata" ).settings or {}
+local spec = ent:properties( "settings", {
+	display = { nil, "the Display tab's rows: each a setting by its name, its label, its choices (or a preset)", kind = "json" },
+	graphics = { nil, "the Graphics tab's rows", kind = "json" },
+	audio = { nil, "the Audio tab's rows", kind = "json" },
+	controls = { nil, "the Controls tab's rows", kind = "json" },
+	keys = { nil, "the actions Controls lists with their keys: each { action, label }", kind = "json" },
+	interface = { nil, "the Interface tab's rows", kind = "json" },
+	advanced = { nil, "the Advanced tab's rows (the rest follow, by name)", kind = "json" },
+} )
 local menu, window, tabs = ent:panel(), ent:panel( "window" ), ent:panel( "tabs" )
 local apply, note = ent:panel( "apply" ), ent:panel( "note" )
 local pages = { "display", "graphics", "audio", "controls", "interface", "advanced" }

@@ -2,6 +2,8 @@
 #include <uf/engine/io/io.h>
 #include <uf/engine/object/behavior.h>
 #include <uf/engine/object/behaviors/lua.h>
+#include <uf/engine/description/description.h>
+#include <uf/engine/property/entity.h>
 #include <uf/ext/lua/record.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/quaternion.h>
@@ -9,11 +11,12 @@
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <new>
 #include <uf/utils/memory/unordered_set.h>
 
 namespace {
-	constexpr uint8_t VERSION = 1;
-	enum : uint8_t { POSE = 1, SCALE = 2, BODY = 4, SCRIPTS = 8, SECTIONS = 16 };
+	constexpr uint8_t VERSION = 2; // (1: no properties)
+	enum : uint8_t { POSE = 1, SCALE = 2, BODY = 4, SCRIPTS = 8, SECTIONS = 16, PROPERTIES = 32, GONE = 64 };
 
 	// how far from where the map put it counts as a difference (metres, radians, per second)
 	constexpr float MOVED = 0.002f, TURNED = 1.0e-4f, SCALED = 1.0e-4f, MOVING = 0.02f, SPINNING = 0.02f;
@@ -41,13 +44,14 @@ namespace {
 		pod::Vector3f position = {}, scale = { 1, 1, 1 }, velocity = {}, spin = {};
 		pod::Quaternion<float> orientation = { 0, 0, 0, 1 };
 		bool awake = true;
-		uf::record::Reader scripts, sections;
+		uf::record::Reader scripts, properties, sections;
 		bool ok = false;
 	};
 	Parsed parse( const uf::stl::vector<uint8_t>& bytes ) {
 		Parsed parsed;
 		uf::record::Reader reader( bytes );
-		if ( reader.u8() != VERSION ) return parsed;
+		const uint8_t version = reader.u8();
+		if ( version != VERSION && version != 1 ) return parsed;
 		parsed.flags = reader.u8();
 		if ( parsed.flags & POSE ) { parsed.position = reader.vec3(); parsed.orientation = reader.quat(); }
 		if ( parsed.flags & SCALE ) parsed.scale = reader.vec3();
@@ -57,6 +61,7 @@ namespace {
 			parsed.awake = reader.u8() != 0;
 		}
 		if ( parsed.flags & SCRIPTS ) parsed.scripts = reader.window( (size_t) reader.varint() );
+		if ( parsed.flags & PROPERTIES ) parsed.properties = reader.window( (size_t) reader.varint() );
 		if ( parsed.flags & SECTIONS ) parsed.sections = reader.window( (size_t) reader.varint() );
 		parsed.ok = reader.ok();
 		return parsed;
@@ -67,6 +72,57 @@ void uf::record::allow( TYPE_HASH_T type ) { std::lock_guard<std::mutex> lock( a
 void uf::record::disallow( TYPE_HASH_T type ) { std::lock_guard<std::mutex> lock( allowedMutex() ); allowedSet().erase( type ); }
 bool uf::record::allowed( TYPE_HASH_T type ) { std::lock_guard<std::mutex> lock( allowedMutex() ); return allowedSet().count( type ) > 0; }
 uint32_t uf::record::sectionOf( TYPE_HASH_T type ) { return (uint32_t) ( (uint64_t) type ^ ( (uint64_t) type >> 32 ) ); }
+
+namespace {
+	// what of its properties is not what it was made with (its description's layers over its tables' defaults): each table's (but what has a record
+	// of its own: its I/O's), each property's value as a description says it (uf::description::Values), what is derived aside
+	uf::description::Values propertiesOf( uf::Object& entity ) {
+		uf::description::Values values;
+		const auto* made = uf::description::madeOf( entity );
+		const auto layers = made ? made->layers() : uf::stl::vector<const uf::description::Description*>{};
+		for ( const auto& bound : uf::property::of( entity ) ) {
+			const auto& table = *bound.binding->table;
+			if ( !table.construct || !bound.binding->recorded || &table == &uf::io::Links::properties() ) continue;
+			const size_t align = std::max<size_t>( table.align, alignof( std::max_align_t ) );
+			void* as = ::operator new( table.size, std::align_val_t( align ) );
+			table.construct( as );
+			uf::description::load( layers, table, as );
+			for ( const auto& property : table.properties ) {
+				if ( property.derived || property.codec->equal( property.in( bound.object ), property.in( as ) ) ) continue;
+				if ( const auto* path = uf::description::path( property.name ) ) uf::description::put( values, *path, property.in( bound.object ) );
+			}
+			table.destroy( as );
+			::operator delete( as, std::align_val_t( align ) );
+		}
+		return values;
+	}
+}
+void uf::record::taken( uf::Object& entity ) {
+	const auto* made = uf::description::madeOf( entity );
+	if ( !made || !made->placed || !entity.hasParent() ) return; // (a graph's node: its node; one a script made: nothing to keep)
+	const auto id = uf::description::idOf( entity );
+	if ( id.empty() ) return;
+	uf::Entity* scene = &entity;
+	while ( scene->hasParent() ) scene = &scene->getParent();
+	mark( *scene, id );
+}
+void uf::record::mark( uf::Entity& scene, const uf::stl::string& id ) { scene.getComponent<Gone>().ids.insert( id ); }
+void uf::record::unmark( uf::Entity& scene, const uf::stl::string& id ) { if ( scene.hasComponent<Gone>() ) scene.getComponent<Gone>().ids.erase( id ); }
+const uf::stl::unordered_set<uf::stl::string>& uf::record::goneOf( uf::Entity& scene ) {
+	static const uf::stl::unordered_set<uf::stl::string> none;
+	return scene.hasComponent<Gone>() ? scene.getComponent<Gone>().ids : none;
+}
+uf::stl::vector<uint8_t> uf::record::gone() { Writer out; out.u8( VERSION ); out.u8( GONE ); return out.data(); }
+bool uf::record::isGone( const uf::stl::vector<uint8_t>& bytes ) { return bytes.size() >= 2 && bytes[0] == VERSION && ( bytes[1] & GONE ); }
+uf::stl::vector<uf::stl::string> uf::record::changedOf( uf::Object& entity ) {
+	uf::stl::vector<uf::stl::string> names;
+	const auto values = ::propertiesOf( entity );
+	for ( const auto& value : uf::description::valuesOf( values ) ) {
+		const auto paths = uf::description::paths( value.hash );
+		if ( !paths.empty() ) names.emplace_back( paths.front()->property->name );
+	}
+	return names;
+}
 
 uf::record::Capture uf::record::capture( uf::Object& entity, const pod::Transform<>& baseline ) {
 	// what runs on it: a behavior that is not said to hold nothing is one that may
@@ -118,6 +174,9 @@ uf::record::Capture uf::record::capture( uf::Object& entity, const pod::Transfor
 		if ( any ) { flags |= SCRIPTS; scripts.varint( lua.packs.size() ); scripts.bytes( values.data().data(), values.size() ); }
 	}
 #endif
+	// what of what it is said to be is otherwise now (a light switched off, a counter's value)
+	Writer properties;
+	if ( const auto values = ::propertiesOf( entity ); !values.empty() ) { flags |= PROPERTIES; properties.bytes( values.bytes.data(), values.bytes.size() ); }
 	{
 		Payload payload;
 		payload.writer = &sections;
@@ -137,6 +196,7 @@ uf::record::Capture uf::record::capture( uf::Object& entity, const pod::Transfor
 	if ( flags & SCALE ) out.vec3( entity.getComponent<pod::Transform<>>().scale );
 	if ( flags & BODY ) out.bytes( motion.data().data(), motion.size() );
 	if ( flags & SCRIPTS ) { out.varint( scripts.size() ); out.bytes( scripts.data().data(), scripts.size() ); }
+	if ( flags & PROPERTIES ) { out.varint( properties.size() ); out.bytes( properties.data().data(), properties.size() ); }
 	if ( flags & SECTIONS ) { out.varint( sections.size() ); out.bytes( sections.data().data(), sections.size() ); }
 	capture.bytes = out.data();
 	return capture;
@@ -186,6 +246,18 @@ bool uf::record::settle( uf::Object& entity, const uf::stl::vector<uint8_t>& byt
 		}
 	}
 #endif
+	// its properties as they were (what changes then is made again: its changed), before what its classes hold besides
+	if ( parsed.flags & PROPERTIES ) {
+		uf::description::Values values;
+		values.bytes.resize( parsed.properties.remaining() );
+		parsed.properties.bytes( values.bytes.data(), values.bytes.size() );
+		for ( const auto& value : uf::description::valuesOf( values ) ) {
+			const auto paths = uf::description::paths( value.hash );
+			if ( paths.empty() ) continue; // (a property this build lost)
+			const auto& name = paths.front()->property->name;
+			if ( const auto why = uf::property::set( entity, name, uf::description::json( values, name ) ); !why.empty() ) UF_MSG_WARNING( "{}: its record's {} not given back: {}", entity.getName(), name, why );
+		}
+	}
 	if ( parsed.flags & SECTIONS ) {
 		Payload payload;
 		while ( parsed.sections.remaining() > 0 && parsed.sections.ok() ) {
@@ -210,12 +282,13 @@ uf::stl::vector<uint8_t> uf::record::withSection( const uf::stl::vector<uint8_t>
 	}
 	// (its sections are last: what is before them is kept as it is)
 	Reader reader( bytes );
-	if ( reader.u8() != VERSION ) return bytes;
+	if ( const uint8_t version = reader.u8(); version != VERSION && version != 1 ) return bytes; // (1's is 2's without properties)
 	const uint8_t flags = reader.u8();
 	if ( flags & POSE ) { reader.vec3(); reader.quat(); }
 	if ( flags & SCALE ) reader.vec3();
 	if ( flags & BODY ) { for ( size_t i = 0; i < 6; ++i ) reader.zigzag(); reader.u8(); }
 	if ( flags & SCRIPTS ) reader.skip( (size_t) reader.varint() );
+	if ( flags & PROPERTIES ) reader.skip( (size_t) reader.varint() );
 	const size_t head = reader.offset();
 	uf::stl::vector<uint8_t> sections;
 	if ( flags & SECTIONS ) { sections.resize( (size_t) reader.varint() ); reader.bytes( sections.data(), sections.size() ); }

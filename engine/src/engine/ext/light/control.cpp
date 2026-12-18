@@ -1,4 +1,5 @@
 #include "control.h"
+#include <uf/engine/description/description.h>
 #include "behavior.h"
 #include "../audio/ambient/behavior.h"
 
@@ -103,11 +104,9 @@ void ext::LightControlBehavior::set( uf::Object& self, bool on, size_t activator
 
 void ext::LightControlBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	m.pattern = ::patternOf( m.pattern );
-	m.run.began = { m.on, m.pattern };
 	uf::io::attach( self );
 
 	const auto in = [&]( const char* name, Kind kind, const char* description, uf::io::Handler handler ) { uf::io::declare( self, uf::io::Input{ name, kind, description, handler } ); };
@@ -169,21 +168,9 @@ const uf::property::Table& ext::LightControlBehavior::Metadata::properties() {
 	} );
 	return table;
 }
-void ext::LightControlBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::LightControlBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	if ( !loaded ) uf::property::load( properties(), this, serializer );
-	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
-}
-// what a record keeps: nothing while it is as it was made; else whether it is lit and its pattern (a fade is over)
-void ext::LightControlBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {
-	if ( on == run.began.on && pattern == run.began.pattern ) return;
-	writer.u8( 1 );
-	writer.u8( on );
-	writer.string( pattern );
-}
+// what a record keeps of it: nothing of its own (whether it is lit, its pattern: its record's properties; a fade is over)
+void ext::LightControlBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {}
+// (an older record's: whether it was lit and its pattern)
 void ext::LightControlBehavior::Metadata::unpack( uf::Object& self, uf::record::Reader& reader ) {
 	if ( reader.u8() != 1 ) return;
 	const bool lit = reader.u8() != 0;

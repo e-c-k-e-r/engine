@@ -39,7 +39,7 @@
 			"dialogue": "/gui/dialogue/main.json"
 		},
 		"light": {
-			"0-enabled": true,
+		//	"0-enabled": true,
 
 			"ambient": [ 0.1, 0.1, 0.1 ],
 
@@ -50,10 +50,10 @@
 				"threshold": 1.0,
 				"size": 8,
 				"smoothness": 0.5
-			},
-			"0-shadows": {
-				"enabled": true
 			}
+		//	"0-shadows": {
+		//		"enabled": true
+		//	}
 		},
 		"noise": {
 			"size": [ 32, 32, 32 ]

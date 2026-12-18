@@ -1,4 +1,5 @@
 #include <uf/engine/property/entity.h>
+#include <uf/engine/description/description.h>
 #include <uf/engine/scene/view.h>
 #include "behavior.h"
 #include <optional>
@@ -50,6 +51,10 @@ UF_BEHAVIOR_TRAITS_CPP(ext::ExtSceneBehavior, ticks = true, renders = false, thr
 #define this ((uf::Scene*) &self)
 
 namespace {
+	ext::ExtSceneBehavior::Metadata& lights();
+	const uf::property::Table& lightsTable();
+}
+namespace {
 	uf::stl::vector<pod::Component::userdata_t> detachedAudios;
 	// last cursor-visibility we broadcast; hooks are state-change signals, not per-frame pulses
 	bool lastCursorVisible = false;
@@ -93,10 +98,24 @@ namespace {
 	}
 }
 
+namespace {
+	// its post passes as the renderer's view is told them (what each says)
+	ext::json::Value postOf( const uf::stl::vector<ext::ExtSceneBehavior::Metadata::Post>& passes ) {
+		ext::json::Value list;
+		for ( const auto& pass : passes ) {
+			auto& said = list.emplace_back();
+			said["name"] = pass.name;
+			if ( !pass.shader.empty() ) said["shader"] = pass.shader;
+			if ( !pass.stage.empty() ) said["stage"] = pass.stage;
+			if ( pass.enabled != uf::property::Toggle::AUTO ) said["enabled"] = pass.enabled == uf::property::Toggle::ON;
+			for ( const auto& [ key, values ] : pass.params ) uf::property::codecOf<uf::stl::vector<float>>().write( &values, said["params"][key] );
+		}
+		return list;
+	}
+}
 void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 //	auto& assetLoader = this->getComponent<uf::asset>();
 	auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 
 	this->addHook( "system:Quit.%UID%", [&](ext::json::Value& payload){
 		uf::renderer::settings::experimental::dedicatedThread = false;
@@ -117,10 +136,13 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 		if ( at == opened.end() || now - at->second >= 2.0 ) {
 			opened[payload.name] = now;
 			uf::stl::string key = payload.name;
-			uf::Object& gui = this->loadChild(metadataJson["menus"][key].as<uf::stl::string>("/gui/"+key+"/main.json"), false);
-			if ( ext::json::isObject( payload.metadata ) ) {
-				uf::Serializer& metadataJson = gui.getComponent<uf::Serializer>();
-				metadataJson.import( payload.metadata );
+			const auto said = metadata.menus.find( key );
+			uf::Object& gui = this->loadChild( said != metadata.menus.end() ? said->second : "/gui/" + key + "/main.json", false );
+			// (what it is opened with, over what its file says: a dialogue's line)
+			if ( ext::json::isObject( payload.metadata ) ) if ( auto* made = uf::description::madeOf( gui ) ) {
+				auto layer = uf::description::ofMetadata( payload.metadata, true );
+				made->over.emplace_back( layer.get() );
+				made->own.emplace_back( std::move( layer ) );
 			}
 			gui.initialize();
 
@@ -192,14 +214,33 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 		auto& view = this->getComponent<pod::SceneView>();
 		if ( !view.id ) {
 			uf::renderer::ViewDesc desc;
-			desc.noise = metadata.noise; desc.post = metadata.post; desc.pvr = metadata.pvr;
+			desc.noise = metadata.noise; desc.post = ::postOf( metadata.post ); desc.pvr = metadata.pvr;
 			view.id = uf::renderer::createView( desc );
 		}
 		uf::renderer::states::rebuild = true;
 	});
 
 
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	// read over the settings' (engine.scenes.lights and .rt: what it does not say)
+	uf::description::load( self, uf::graph::Exporter::properties(), &metadata.exporter );
+	uf::property::copy( ::lightsTable(), &metadata, &::lights() );
+	metadata.rt = uf::scene::settings.rt;
+	uf::description::load( self, metadata );
+	metadata.light.max = std::min<uint32_t>( metadata.light.max, 256u ); // (what the deferred shading lists for a tile of the frame: TILE_LIGHTS_MAX of common/lighttiles.slangh; the lights after it would not be lit)
+	// its volumes are the audio's (a volume the user set is theirs: a scene's does not change it)
+	for ( const auto& [ key, volume ] : metadata.volumes ) {
+		if ( uf::settings::changed( "engine.audio.volumes." + key ) ) continue;
+	#if UF_AUDIO_MAPPED_VOLUMES
+		uf::audio::volumes[key] = volume;
+	#else
+		if ( key == "bgm" ) uf::audio::volumes::bgm = volume;
+		else if ( key == "sfx" ) uf::audio::volumes::sfx = volume;
+		else if ( key == "voice" ) uf::audio::volumes::voice = volume;
+	#endif
+	}
+	if ( 0 <= metadata.shader.time && metadata.shader.time < 4 ) metadata.shader.parameters[metadata.shader.time] = uf::physics::time::current;
+	// what the view is drawn at (an upscaler's preset over it is the backend's)
+	if ( self.hasComponent<pod::SceneView>() && self.getComponent<pod::SceneView>().id ) uf::renderer::setScale( self.getComponent<pod::SceneView>().id, metadata.framebuffer.scale );
 
 	if ( metadata.shader.init3D ) this->callHook("engine:Init3D.%UID%");
 
@@ -214,8 +255,9 @@ void ext::ExtSceneBehavior::initialize( uf::Object& self ) {
 
 	::skyBox( self, metadata );
 
-	// what its entities' descriptions say that nothing claims, said once it has started (engine.debug.properties.unclaimed)
-	if ( uf::property::reportsUnclaimed() ) uf::io::atStart( self, []( uf::Entity& scene ) { uf::property::reportUnclaimed( scene ); } );
+	// what its entities' descriptions say that nothing claims, kept once it has started (dev builds) and said when engine.debug.properties.unclaimed says;
+	// what they hold as JSON, said when engine.debug.properties.heap says
+	uf::io::atStart( self, []( uf::Entity& scene ) { uf::property::reportUnclaimed( scene ); } );
 }
 namespace {
 	// what tick does, a part at a time
@@ -413,10 +455,10 @@ namespace {
 				.distance = uf::vector::magnitude( uf::vector::subtract( flatten.position, controllerTransform.position ) ),
 				.bias = metadata.bias,
 				.type = metadata.dynamic ? -metadata.type : metadata.type, // (one that moves: negative)
-				.shadows = metadata.shadows && metadata.map.enabled && lit > 0,
+				.shadows = metadata.cast && metadata.map.enabled && lit > 0,
 				.global = metadata.global,
 				.map = metadata.map.enabled,
-				.casts = metadata.shadows && lit > 0 && !uf::renderer::caps().shadows,
+				.casts = metadata.cast && lit > 0 && !uf::renderer::caps().shadows,
 			});
 			// a spot lights a cone about its axis, which is its own forward (the way its shadow map looks); the rest light all around
 			if ( std::abs(metadata.type) == 2 ) {
@@ -758,7 +800,6 @@ void ext::ExtSceneBehavior::tick( uf::Object& self ) {
 	uf::asset::processIO();
 	
 	auto& metadata = this->getComponent<ext::ExtSceneBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 	uf::hooks.call("game:Frame.Start");
 
 	accumulateFrames( metadata );
@@ -865,13 +906,26 @@ const uf::property::Table& ext::ExtSceneBehavior::Metadata::properties() {
 		UF_PROPERTY( noise.amplitude, "noise.amplitude", "its fog's noise's amplitude" ).effects( VIEW ),
 		UF_PROPERTY( noise.size, "noise.size", "its fog's noise's size" ).effects( VIEW ),
 		UF_PROPERTY( noise.coefficients, "noise.coefficients", "its fog's noise's coefficients" ).effects( VIEW ),
-		UF_PROPERTY( post, "post", "its post passes (Vulkan)" ).effects( VIEW ),
+		UF_PROPERTY( post, "post", "its post passes (Vulkan's: over the renderer's of the same name): name, shader, stage (lit, final), enabled, params (its shader's, by name)" ).effects( VIEW ),
+		UF_PROPERTY( menus, "menus", "the Gui a menu of a name opens (one not said: /gui/<name>/main.json)" ),
+		UF_PROPERTY( volumes, "volumes", "the audio's volumes it sets, by name: bgm, sfx, voice (one the user set stays theirs)" ),
 		UF_PROPERTY( pvr.lighting, "pvr.lighting", "the PVR's lighting, over its settings" ).effects( VIEW ),
 		UF_PROPERTY( pvr.shadows, "pvr.shadows", "the PVR's shadows, over its settings" ).effects( VIEW ),
 		UF_PROPERTY( bake.resolution, "bake.resolution", "a baked lightmap's size, texels (the editor's Bake)" ).range( 64, 8192 ),
 		UF_PROPERTY( bake.samples, "bake.samples", "paths a texel of a bake, where the device traces rays" ).min( 1 ),
 		UF_PROPERTY( bake.bounces, "bake.bounces", "places a bake's path goes (0: the lights alone)" ).min( 0 ),
 		UF_PROPERTY( bake.lights, "bake.lights", "the most lights (and their shadows) a bake is lit by" ).range( 1, 8192 ),
+	} );
+	return table;
+}
+const uf::property::Table& ext::ExtSceneBehavior::Metadata::Post::properties() {
+	using Self = ext::ExtSceneBehavior::Metadata::Post;
+	static const auto table = uf::property::table<Self>( "post", {
+		UF_PROPERTY( name, "name", "what it is called (the renderer's of the name is changed by what it says)" ),
+		UF_PROPERTY( shader, "shader", "its compute shader (none: the renderer's)" ),
+		UF_PROPERTY( stage, "stage", "where it runs: lit (before the tonemap), final (none: the renderer's)" ),
+		UF_PROPERTY( enabled, "enabled", "it runs (auto: as the renderer's says)" ),
+		UF_PROPERTY( params, "params", "its shader's parameters by name: a number, or a list of them (a vector)" ),
 	} );
 	return table;
 }
@@ -882,10 +936,10 @@ namespace {
 		if ( ( property.changes & ext::ExtSceneBehavior::SCALE ) && self.hasComponent<pod::SceneView>() && self.getComponent<pod::SceneView>().id ) uf::renderer::setScale( self.getComponent<pod::SceneView>().id, metadata.framebuffer.scale );
 		if ( property.changes & ext::ExtSceneBehavior::SKY ) ::skyBox( self, metadata );
 	}
-	// an older file's, as the table reads it: the parameter that says "time" is the time's, a fog by distance that does not say its most is all of it
-	ext::json::Value upgraded( const ext::json::Value& json ) {
-		ext::json::Value out = json;
-		if ( !out.is_object() ) return out;
+	// an older file's, as the table reads it: the parameter that says "time" is the time's, a fog by distance that does not say its most is all of it; a post
+	// pass's parameter of one number (or true or false) a list of it
+	void upgrade( ext::json::Value& out ) {
+		if ( !out.is_object() ) return;
 		if ( out.contains( "system" ) && out["system"].contains( "renderer" ) && out["system"]["renderer"].contains( "shader" ) && out["system"]["renderer"]["shader"].contains( "parameters" ) ) {
 			auto& shader = out["system"]["renderer"]["shader"];
 			auto& parameters = shader["parameters"];
@@ -898,51 +952,18 @@ namespace {
 			auto& distance = out["light"]["fog"]["distance"];
 			if ( distance.is_object() && !distance.contains( "most" ) ) distance["most"] = 1.0f;
 		}
-		return out;
+		if ( out.contains( "post" ) && out["post"].is_array() ) for ( auto& pass : (ext::json::base_value&) out["post"] ) {
+			if ( !pass.is_object() || !pass.contains( "params" ) || !pass["params"].is_object() ) continue;
+			for ( auto& [ key, value ] : pass["params"].items() ) if ( value.is_number() || value.is_boolean() ) value = ext::json::base_value::array( { value.is_boolean() ? ( value.get<bool>() ? 1.0 : 0.0 ) : value.get<double>() } );
+		}
 	}
 	// the scenes' lights as the settings say (engine.scenes.lights): a scene's `light.*` properties, what each is unless it says its own
 	ext::ExtSceneBehavior::Metadata& lights() { static ext::ExtSceneBehavior::Metadata metadata; return metadata; }
 	const uf::property::Table& lightsTable() { static const auto table = uf::property::under( ext::ExtSceneBehavior::Metadata::properties(), "light", "lights" ); return table; }
 	static uf::StaticInitialization sceneProperties( []{
 		uf::settings::add( { "engine.scenes.lights", &::lightsTable(), &::lights(), "", {} } );
-		uf::property::bind<ext::ExtSceneBehavior::Metadata>( ::changed );
+		uf::property::bind<ext::ExtSceneBehavior::Metadata>( ::changed, ::upgrade );
 		// (how its models are exported: the same table a graph's description is read by, at its `exporter`)
 		uf::property::bind( uf::property::Binding{ &uf::graph::Exporter::properties(), []( uf::Entity& entity ) -> void* { return entity.hasComponent<ext::ExtSceneBehavior::Metadata>() ? (void*) &entity.getComponent<ext::ExtSceneBehavior::Metadata>().exporter : nullptr; }, nullptr } );
 	} );
-}
-// written out as its table says (all of it), read in over the settings' (engine.scenes.lights and .rt: what it does not say); after its first load, what changed makes again what it is made into
-void ext::ExtSceneBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-	uf::property::save( uf::graph::Exporter::properties(), &exporter, serializer, true );
-}
-void ext::ExtSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	const auto json = ::upgraded( serializer );
-	uf::property::load( uf::graph::Exporter::properties(), &exporter, json );
-	const auto told = [&]( const uf::property::Property& property ){ ::changed( self, property ); };
-	const std::function<void(const uf::property::Property&)> tell = loaded ? told : std::function<void(const uf::property::Property&)>();
-	uf::property::copy( ::lightsTable(), this, &::lights(), tell );
-	rt = uf::scene::settings.rt;
-	uf::property::load( properties(), this, json, tell );
-	loaded = true;
-	light.max = std::min<uint32_t>( light.max, 256u ); // (what the deferred shading lists for a tile of the frame: TILE_LIGHTS_MAX of common/lighttiles.slangh; the lights after it would not be lit)
-
-	// its volumes are the audio's (a volume the user set is theirs: a scene's does not change it)
-	const auto& volumes = json.contains( "volumes" ) ? json["volumes"] : ext::json::Value();
-#if UF_AUDIO_MAPPED_VOLUMES
-	if ( volumes.is_object() ) ext::json::forEach( volumes, []( const uf::stl::string& key, const ext::json::Value& value ){
-		if ( uf::settings::changed( "engine.audio.volumes." + key ) ) return;
-		float volume; volume = value.as(volume);
-		uf::audio::volumes[key] = volume;
-	});
-#else
-	if ( volumes.is_object() ) {
-		if ( !uf::settings::changed( "engine.audio.volumes.bgm" ) && volumes.contains( "bgm" ) ) uf::audio::volumes::bgm = volumes["bgm"].as(uf::audio::volumes::bgm);
-		if ( !uf::settings::changed( "engine.audio.volumes.sfx" ) && volumes.contains( "sfx" ) ) uf::audio::volumes::sfx = volumes["sfx"].as(uf::audio::volumes::sfx);
-		if ( !uf::settings::changed( "engine.audio.volumes.voice" ) && volumes.contains( "voice" ) ) uf::audio::volumes::voice = volumes["voice"].as(uf::audio::volumes::voice);
-	}
-#endif
-
-	if ( 0 <= shader.time && shader.time < 4 ) shader.parameters[shader.time] = uf::physics::time::current;
-	// what the view is drawn at (an upscaler's preset over it is the backend's)
-	if ( self.hasComponent<pod::SceneView>() && self.getComponent<pod::SceneView>().id ) uf::renderer::setScale( self.getComponent<pod::SceneView>().id, framebuffer.scale );
 }

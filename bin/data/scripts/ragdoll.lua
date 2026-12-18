@@ -9,7 +9,6 @@ end
 
 local transform = ent:getComponent("Transform")
 local physicsBody = ent:getComponent("PhysicsBody")
-local metadata = ent:getComponent("Metadata")
 
 
 --transform.scale = Vector3f( 5, 5, 5 )

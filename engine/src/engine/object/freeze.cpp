@@ -1,6 +1,7 @@
 #include <uf/engine/object/freeze.h>
 
 #include <uf/utils/math/physics.h>
+#include <uf/engine/object/behavior.h>
 
 void uf::object::freeze( uf::Object& entity, bool frozen ) {
 	if ( entity.frozen() == frozen ) return;
@@ -9,7 +10,5 @@ void uf::object::freeze( uf::Object& entity, bool frozen ) {
 }
 
 bool uf::object::persists( uf::Object& entity ) {
-	if ( !entity.hasComponent<uf::Serializer>() ) return false;
-	auto& json = entity.getComponent<uf::Serializer>()["region"];
-	return ext::json::isObject( json ) && json["persist"].as<bool>( false );
+	return entity.hasComponent<uf::ObjectBehavior::Metadata>() && entity.getComponent<uf::ObjectBehavior::Metadata>().region.persist;
 }

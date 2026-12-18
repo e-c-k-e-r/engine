@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include <uf/engine/io/io.h>
 #include "../input/behavior.h"
 
@@ -21,9 +22,8 @@ UF_BEHAVIOR_TRAITS_CPP(ext::PlayerInteractionBehavior, ticks = true, renders = f
 
 void ext::PlayerInteractionBehavior::initialize(uf::Object& self) {
 	auto& metadata = this->getComponent<ext::PlayerInteractionBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 	
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( metadata, metadataJson );
+	uf::description::load( self, metadata );
 }
 
 void ext::PlayerInteractionBehavior::tick(uf::Object& self) {
@@ -74,11 +74,4 @@ const uf::property::Table& ext::PlayerInteractionBehavior::Metadata::properties(
 }
 namespace {
 	static uf::StaticInitialization playerInteractionProperties( []{ uf::property::bind<ext::PlayerInteractionBehavior::Metadata>(); } );
-}
-// written out as its table says (all of it), read in from what is said
-void ext::PlayerInteractionBehavior::Metadata::serialize(uf::Object& self, uf::Serializer& serializer) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::PlayerInteractionBehavior::Metadata::deserialize(uf::Object& self, uf::Serializer& serializer) {
-	uf::property::load( properties(), this, serializer );
 }

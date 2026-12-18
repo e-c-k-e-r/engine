@@ -1012,7 +1012,7 @@ void uf::console::initialize() {
 		return res;
 	});
 
-	uf::console::registerCommand("entity", "Modifies the gamestate by setting a JSON value for an entity", [&]( const uf::stl::string& arguments )->uf::stl::string{
+	uf::console::registerCommand("entity", "An entity's properties: all of them, one (`entity <uid> light.power`), or one set (`entity <uid> light.power = 6`)", [&]( const uf::stl::string& arguments )->uf::stl::string{
 		size_t firstSpace = arguments.find(' ');
 		uf::stl::string IDstring = arguments.substr(0, firstSpace);
 		if ( IDstring.empty() ) return "invalid invocation";
@@ -1021,40 +1021,37 @@ void uf::console::initialize() {
 		uf::Object* entity = (uf::Object*) uf::Entity::globalFindByUid( ID );
 		if ( !entity ) return "entity not found: " + IDstring;
 
-		entity->callHook( "object:Serialize.%UID%" );
-		auto& metadata = entity->getComponent<uf::Serializer>();
-
-		// only ID provided
-		if ( firstSpace == uf::stl::string::npos ) {
-			uf::Serializer target = metadata;
-			return ext::json::encode( target, { .pretty = true } );
-		}
+		// what its tables hold, at their paths
+		const auto all = [&]{
+			ext::json::Value out;
+			for ( const auto& bound : uf::property::of( *entity ) ) uf::property::save( *bound.binding->table, bound.object, out, true );
+			return out;
+		};
+		if ( firstSpace == uf::stl::string::npos ) return ext::json::encode( all(), { .pretty = true } );
 
 		uf::stl::string remainder = arguments.substr(firstSpace + 1);
 		remainder.erase(0, remainder.find_first_not_of(" \t"));
-
 		size_t eqPos = remainder.find('=');
 
 		// query mode
 		if ( eqPos == uf::stl::string::npos ) {
-			uf::Serializer target = metadata;
 			remainder.erase(remainder.find_last_not_of(" \t") + 1);
-			return ext::json::encode( remainder != "" ? target.path( remainder ) : target, { .pretty = true } );
+			if ( remainder.empty() ) return ext::json::encode( all(), { .pretty = true } );
+			if ( uf::property::find( *entity, remainder ).binding ) return ext::json::encode( uf::property::get( *entity, remainder ), { .pretty = true } );
+			uf::Serializer target = all();
+			return ext::json::encode( target.path( remainder ), { .pretty = true } );
 		}
 
 		// set mode
 		uf::stl::string keyString = remainder.substr(0, eqPos);
 		keyString.erase(keyString.find_last_not_of(" \t") + 1);
-
 		uf::stl::string valueString = remainder.substr(eqPos + 1);
 		valueString.erase(0, valueString.find_first_not_of(" \t"));
 
 		uf::Serializer value;
 		value.deserialize(valueString);
-
-		metadata.path(keyString) = value;
-		entity->callHook( "object:Deserialize.%UID%" );
-
+		const auto why = uf::property::set( *entity, keyString, value );
+		if ( !why.empty() ) return why;
 		return "Value `" + keyString + "` set to `" + ext::json::encode( value ) + "`";
 	});
 

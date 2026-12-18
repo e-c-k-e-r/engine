@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/gui/panel.h>
 #include <uf/engine/object/behavior.h>
@@ -28,11 +29,11 @@ namespace {
 
 void ext::PanelBehavior::initialize( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::PanelBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	uf::description::load( self, metadata );
 
 	auto& root = this->getComponent<uf::gui::Root>();
-	ext::json::Value definition = metadataJson.contains( "panel" ) ? (ext::json::Value) metadataJson["panel"] : ext::json::Value();
+	ext::json::Value definition = std::move( metadata.panel );
+	metadata.panel = ext::json::Value(); // (its panels are what it is from here)
 	::resolve( definition, this->getComponent<uf::ObjectBehavior::Metadata>().system.root );
 	root.panel = definition.is_object() ? uf::gui::make( definition ) : NULL;
 	if ( !root.panel ) root.panel = uf::gui::make( "panel" );
@@ -74,6 +75,7 @@ const uf::property::Table& ext::PanelBehavior::Metadata::properties() {
 	static const auto table = uf::property::table<Self>( "panel", {
 		UF_PROPERTY( layer, "layer", "it is drawn over the Guis of a lower one" ),
 		UF_PROPERTY( modal, "modal", "it takes Up, Down, Enter and Escape (and a pad's) while it is shown" ),
+		UF_PROPERTY( panel, "panel", "its panels' definition (uf::gui::make): made into them as it starts, then let go" ).derive(),
 	} );
 	return table;
 }
@@ -89,12 +91,4 @@ namespace {
 	// what a change of one of its properties makes again: its Gui's
 	void changed( uf::Entity& self, const uf::property::Property& ) { ::given( self ); }
 	static uf::StaticInitialization panelProperties( []{ uf::property::bind<ext::PanelBehavior::Metadata>( ::changed ); } );
-}
-// written out as its table says (all of it), read in from what is said, and given to its Gui
-void ext::PanelBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::PanelBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	::given( self );
 }

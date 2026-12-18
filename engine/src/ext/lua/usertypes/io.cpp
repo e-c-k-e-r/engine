@@ -1,6 +1,7 @@
 #include <uf/ext/lua/io.h>
 #if UF_USE_LUA
 #include <uf/engine/io/io.h>
+#include <uf/engine/description/description.h>
 #include <uf/engine/object/object.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/io/fmt.h>
@@ -245,7 +246,7 @@ int ext::lua::io::byId( lua_State* L ) {
 	auto* state = currentState();
 	auto* near = to<uf::Object>( L, 2 ); // ("#key": in its file, else any file's)
 	const auto id = near ? uf::io::idOf( *near ) : uf::stl::string();
-	auto* found = state ? uf::io::byId( *state, stringAt( L, 1 ), id.substr( 0, id.find( '#' ) ) ) : nullptr;
+	auto* found = state ? uf::io::byId( *state, stringAt( L, 1 ), uf::description::split( id ).first ) : nullptr;
 	if ( found ) pushRef<uf::Entity>( L, found ); else lua_pushnil( L );
 	return 1;
 }

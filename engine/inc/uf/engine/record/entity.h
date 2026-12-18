@@ -6,6 +6,7 @@
 #include <uf/engine/record/record.h>
 #include <uf/engine/object/object.h>
 #include <uf/utils/math/transform.h>
+#include <uf/utils/memory/unordered_set.h>
 
 namespace uf {
 	namespace record {
@@ -50,6 +51,18 @@ namespace uf {
 
 		// what differs from `baseline` and rest; doesn't change the entity
 		Capture UF_API capture( uf::Object& entity, const pod::Transform<>& baseline );
+		// the properties a record of it keeps: what is not what it was made with
+		uf::stl::vector<uf::stl::string> UF_API changedOf( uf::Object& entity );
+		// a record of one the game took out (killed, broken): it is not made again
+		uf::stl::vector<uint8_t> UF_API gone();
+		bool UF_API isGone( const uf::stl::vector<uint8_t>& bytes );
+		// the placed entities the game took out of a scene (killed, removed), by their IDs: kept by the scene (a graph's node's by its node, uf::graph::release),
+		// what a save says of them. `taken`: as one goes (uf::Object::queueDeletion); `unmark`: one the editor took out (saved as its file says) or made again
+		struct Gone { uf::stl::unordered_set<uf::stl::string> ids; };
+		void UF_API taken( uf::Object& entity );
+		void UF_API mark( uf::Entity& scene, const uf::stl::string& id );
+		void UF_API unmark( uf::Entity& scene, const uf::stl::string& id );
+		const uf::stl::unordered_set<uf::stl::string>& UF_API goneOf( uf::Entity& scene );
 		bool UF_API apply( uf::Object& entity, const uf::stl::vector<uint8_t>& bytes );
 		bool UF_API ready( uf::Object& entity );
 		// what the scripts and behaviors are given back from the record, true when it had nothing for them or they have it now

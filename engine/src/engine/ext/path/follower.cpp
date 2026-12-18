@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/sound/sound.h>
@@ -463,8 +464,7 @@ void ext::PathFollowerBehavior::advance( uf::Object& self, float dt ) {
 
 void ext::PathFollowerBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	uf::io::attach( self );
 
@@ -534,7 +534,7 @@ void ext::PathFollowerBehavior::initialize( uf::Object& self ) {
 		in( "TeleportToPathTrack", Kind::STRING, "it is put on the node this names", [=]( uf::Entity& e, const uf::io::Message& msg ) { if ( auto* node = ::found( e.as<uf::Object>(), msg.parameter.text ) ) teleport( e.as<uf::Object>(), *node ); } );
 	}
 	// (Dark's: what its links send it; a lift goes its next leg)
-	if ( json.contains( "io" ) && json["io"].is_object() && json["io"].contains( "signals" ) && !json["io"]["signals"].empty() ) {
+	if ( !uf::description::said( self, "io.signals" ).empty() ) {
 		in( "TurnOn", Kind::NONE, "it goes (a lift: its next leg)", [=]( uf::Entity& e, const uf::io::Message& msg ) { go( e.as<uf::Object>(), by( msg ) ); } );
 		in( "TurnOff", Kind::NONE, "a lift goes its next leg; else it stops", [=]( uf::Entity& e, const uf::io::Message& msg ) { if ( meta( e ).mode == Mode::ELEVATOR ) go( e.as<uf::Object>(), by( msg ) ); else stop( e ); } );
 	}
@@ -581,13 +581,6 @@ const uf::property::Table& ext::PathFollowerBehavior::Metadata::properties() {
 		UF_PROPERTY( sounds.stop, "follower.sounds.stop", "a sound as it stops" ),
 	} );
 	return table;
-}
-void ext::PathFollowerBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::PathFollowerBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
 }
 // what a record keeps (uf/engine/record/entity.h): nothing until it is put on its path or told something; else the nodes it is between (by what names
 // them), the point it is at, the way it faces, its speeds, what it waits for and how long, whether it is driven (where it is is its entity's)

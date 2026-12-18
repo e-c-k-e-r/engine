@@ -67,7 +67,7 @@ DC_STAGE_EXCLUDE 	= *.pdb *.glb *.bsp *.ztmp *.msgpack.lz4
 ISO_IGNORE 			= $(foreach e,$(DC_STAGE_EXCLUDE),--ignore "$(subst *,,$(e))")
 # the disc: bin/data without what only the PC reads or writes, with only these of its scenes, then bin/dreamcast/data over it (a file of the same name replaces one)
 # of cache/ only what the PC converted for it (textures, sounds); no JSON caches (*.msgpack.lz4): the PC's are of its files (named by the path asked for: the Dreamcast's own configs have the same names), and on a disc every file has one time, so a stale one wins
-DC_STAGE_CACHE 		= *.dtex *.adp
+DC_STAGE_CACHE 		= *.dtex *.adp *.desc
 DC_SCENES 			?= startmenu dctest dev
 DC_STAGE 			= ./bin/dreamcast/stage
 DC_STAGE_SKIP 		= ./demos ./shaders ./scenes ./configs/openvr

@@ -1,5 +1,6 @@
 // a graph's settings: its description's keys as properties (uf::property), read as it is loaded, written back into what an export reads it again with
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/description/description.h>
 
 namespace {
 	// what a toggle may be
@@ -61,6 +62,7 @@ const uf::property::Table& pod::Graph::Settings::properties() {
 		UF_PROPERTY( ambientFollow, "ambient.follow", "each of its meshed nodes is given the light of its place as it moves (as they are made)" ),
 		UF_PROPERTY( grid.size, "grid.size", "the grid it is cut by, cells along x, y and z: each a lightmap and a draw of its own as it is imported, and a region (0: none; as it is loaded)" ),
 		UF_PROPERTY( key, "key", "what the names it puts in its storage begin with" ),
+		UF_PROPERTY( player, "player", "the player's file it puts at its info_player_start when the scene has none (none: the scene's player.json, else the stock one)" ),
 		UF_PROPERTY( stream.said.enabled, "stream.enabled", "its meshes and images streamed in as they are near (auto: where the renderer streams; as it is loaded)" ).among( ::toggles() ),
 		UF_PROPERTY( stream.said.textures, "stream.textures", "its images streamed" ),
 		UF_PROPERTY( stream.said.texturesPerReload, "stream.textures per reload", "how many images a reload starts reading (0: all)" ).min( 0 ),
@@ -84,6 +86,7 @@ void uf::graph::loadSettings( pod::Graph& graph ) {
 		settings.grid.size = { d, d, d };
 	}
 	settings.root = graph.metadata.contains( "root" ) && graph.metadata["root"].is<uf::stl::string>() ? graph.metadata["root"].as<uf::stl::string>() : uf::stl::string();
+	settings.placed = graph.metadata.contains( "placed" ) && graph.metadata["placed"].is<uf::stl::string>() ? graph.metadata["placed"].as<uf::stl::string>() : uf::stl::string();
 	settings.baking.active = false; // (until it is processed: what it has may say otherwise, uf::graph::process)
 	settings.lights.lightmapped = false;
 	graph.rig.stale = true;
@@ -96,10 +99,7 @@ void uf::graph::saveSettings( const pod::Graph& graph, ext::json::Value& into, c
 }
 ext::json::Value uf::graph::descriptionOf( uf::Object& entity ) {
 	ext::json::Value out = ext::json::object();
-	if ( entity.hasComponent<uf::Serializer>() ) {
-		const ext::json::Value& metadata = entity.getComponent<uf::Serializer>();
-		if ( metadata.contains( "graph" ) && ext::json::isObject( metadata["graph"] ) ) out = metadata["graph"];
-	}
+	if ( const auto* made = uf::description::madeOf( entity ) ) out = uf::description::under( made->layers(), "graph" );
 	if ( entity.hasComponent<pod::Graph>() ) {
 		const auto& graph = entity.getComponent<pod::Graph>();
 		uf::graph::saveSettings( graph, out, graph.metadata );
@@ -125,6 +125,20 @@ const uf::property::Table& uf::graph::Exporter::properties() {
 	} );
 	return table;
 }
+const uf::property::Table& uf::graph::Exporter::ofGraph() {
+	using Self = uf::graph::Exporter;
+	static const auto table = []{
+		auto t = properties();
+		t.name = "exporter";
+		for ( auto&& property : {
+			UF_PROPERTY( enabled, "exporter.enabled", "it is exported as its import ends" ),
+			UF_PROPERTY( path, "exporter.path", "where it is exported (none: beside its source)" ),
+			UF_PROPERTY( into, "exporter.into", "a folder in a pack being made it is exported into (a scene's one file)" ),
+		} ) t.properties.emplace_back( property );
+		return t;
+	}();
+	return table;
+}
 uf::graph::Exporter uf::graph::exporterOf( const ext::json::Value& description ) {
 	uf::graph::Exporter exporter;
 	if ( !ext::json::isObject( description ) || !description.contains( "exporter" ) || !ext::json::isObject( description["exporter"] ) ) return exporter;
@@ -132,86 +146,82 @@ uf::graph::Exporter uf::graph::exporterOf( const ext::json::Value& description )
 	if ( said.contains( "compression" ) && said["compression"].is<bool>() ) {
 		ext::json::Value upgraded; upgraded["exporter"] = said; // (a compression of true or false: the engine's, or none)
 		upgraded["exporter"]["compression"] = said["compression"].as<bool>() ? "auto" : "none";
-		uf::property::load( uf::graph::Exporter::properties(), &exporter, upgraded );
-	} else uf::property::load( uf::graph::Exporter::properties(), &exporter, description );
-	if ( said.contains( "enabled" ) ) exporter.enabled = said["enabled"].as<bool>( false );
-	if ( said.contains( "path" ) && said["path"].is<uf::stl::string>() ) exporter.path = said["path"].as<uf::stl::string>();
-	if ( said.contains( "into" ) && said["into"].is<uf::stl::string>() ) exporter.into = said["into"].as<uf::stl::string>();
+		uf::property::load( uf::graph::Exporter::ofGraph(), &exporter, upgraded );
+	} else uf::property::load( uf::graph::Exporter::ofGraph(), &exporter, description );
 	if ( said.contains( "given" ) ) exporter.given = said["given"];
 	return exporter;
+}
+const uf::property::Table& pod::Graph::Importer::properties() {
+	using Self = pod::Graph::Importer;
+	static const auto table = uf::property::table<Self>( "importer", {
+		UF_PROPERTY( unwrap, "exporter.unwrap", "its meshes laid out for its lightmaps: all (true), none (false), or those its meshes.<id>.unwrap says" ).named( { { "none", NONE }, { "all", ALL }, { "meshes", MESHES }, { "tagged", MESHES } } ),
+		UF_PROPERTY( optimize.enabled, "exporter.optimize.enabled", "its meshes are optimized (meshopt; each mesh's meshes.<id>.optimize over it)" ).was( "exporter.optimize" ),
+		UF_PROPERTY( optimize.level, "exporter.optimize.level", "how far its meshes are optimized" ),
+		UF_PROPERTY( optimize.simplify, "exporter.optimize.simplify", "what a simplified mesh keeps of its triangles (1: all)" ).range( 0, 1 ),
+		UF_PROPERTY( optimize.print, "exporter.optimize.print", "what it made of them is printed" ),
+		UF_PROPERTY( optimize.indicesOnly, "exporter.optimize.indicesOnly", "only their indices are optimized" ),
+		UF_PROPERTY( optimize.lods, "exporter.optimize.lods", "their levels of detail are made" ),
+		UF_PROPERTY( unwrapper, "baking.unwrapper", "what lays its lightmaps out: xatlas (where it is built), else the engine's" ),
+		UF_PROPERTY( page, "baking.resolution", "a lightmap page's texels a side as it is laid out (0: 2048, xatlas's own)" ),
+		UF_PROPERTY( unwrapping.padding, "baking.unwrap.padding", "texels between its charts (the engine's)" ),
+		UF_PROPERTY( unwrapping.texelsPerUnit, "baking.unwrap.texelsPerUnit", "texels a unit (0: the most that fit the page)" ),
+		UF_PROPERTY( unwrapping.angle, "baking.unwrap.angle", "the crease a chart ends at, degrees" ),
+		UF_PROPERTY( xatlas.useInputMeshUvs, "baking.settings.useInputMeshUvs", "xatlas's" ),
+		UF_PROPERTY( xatlas.maxIterations, "baking.settings.maxIterations", "xatlas's" ),
+		UF_PROPERTY( xatlas.maxChartSize, "baking.settings.maxChartSize", "xatlas's" ),
+		UF_PROPERTY( xatlas.padding, "baking.settings.padding", "xatlas's" ),
+		UF_PROPERTY( xatlas.texelsPerUnit, "baking.settings.texelsPerUnit", "xatlas's" ),
+		UF_PROPERTY( xatlas.bilinear, "baking.settings.bilinear", "xatlas's" ),
+		UF_PROPERTY( xatlas.blockAlign, "baking.settings.blockAlign", "xatlas's" ),
+		UF_PROPERTY( xatlas.bruteForce, "baking.settings.bruteForce", "xatlas's" ),
+		UF_PROPERTY( xatlas.createImage, "baking.settings.createImage", "xatlas's" ),
+		UF_PROPERTY( xatlas.rotateChartsToAxis, "baking.settings.rotateChartsToAxis", "xatlas's" ),
+		UF_PROPERTY( xatlas.rotateCharts, "baking.settings.rotateCharts", "xatlas's" ),
+		UF_PROPERTY( sanitizer.windingOrder, "sanitizer.winding order", "its faces' winding is made one (glTF)" ),
+		UF_PROPERTY( sanitizer.normals, "sanitizer.normals", "its normals are made again (glTF)" ),
+		UF_PROPERTY( sanitizer.tangents, "sanitizer.tangents", "its tangents are made again (glTF)" ),
+		UF_PROPERTY( grid.epsilon, "grid.epsilon", "how near a vertex is to a cell's side to be on it, as its meshes are cut by its grid" ),
+		UF_PROPERTY( grid.print, "grid.print", "what its grid cut is printed" ),
+		UF_PROPERTY( grid.clip, "grid.clip", "its triangles are clipped to its cells" ),
+		UF_PROPERTY( grid.cleanup, "grid.cleanup", "what its cut leaves empty is taken out" ),
+		UF_PROPERTY( print.images, "debug.print.images", "its images are printed as they are read (glTF)" ),
+		UF_PROPERTY( print.samplers, "debug.print.samplers", "its samplers are printed" ),
+		UF_PROPERTY( print.textures, "debug.print.textures", "its textures are printed" ),
+		UF_PROPERTY( print.materials, "debug.print.materials", "its materials are printed" ),
+		UF_PROPERTY( print.meshes, "debug.print.meshes", "its meshes are printed" ),
+		UF_PROPERTY( print.skins, "debug.print.skins", "its skins are printed" ),
+		UF_PROPERTY( print.animations, "debug.print.animations", "its animations are printed" ),
+		UF_PROPERTY( print.lights, "debug.print.lights", "its lights are printed" ),
+		UF_PROPERTY( parented, "debug.parent node transforms", "a mesh is laid out where its node's parents put it" ),
+		UF_PROPERTY( parts.materials, "materials", "what it says of its materials over what its importer made, by ID" ),
+		UF_PROPERTY( parts.meshes, "meshes", "what it says of its meshes (unwrap, optimize, lightmap scale, grid), by ID" ),
+		UF_PROPERTY( parts.images, "images", "what it says of its images (filter), by ID" ),
+		UF_PROPERTY( parts.tags, "tags", "an older description's, by name: read as its parts' deltas by ID once it is loaded" ),
+		UF_PROPERTY( valve.lod, "valve.lod", "a model's level of detail" ),
+		UF_PROPERTY( valve.scale, "valve.scale", "a model's scale (not said: the game's)" ),
+		UF_PROPERTY( valve.body, "valve.body", "a model's body group" ),
+		UF_PROPERTY( valve.skin, "valve.skin", "a model's skin" ),
+		UF_PROPERTY( valve.animations, "valve.animations", "a model's sequences are its animations: all (true), or a name or a list of them" ),
+		UF_PROPERTY( valve.sequences, "valve.sequences", "the sequences of a model that are its animations (as valve.animations names them; a ragdoll's own too)" ),
+		UF_PROPERTY( valve.chunkTriangles, "valve.chunks.triangles", "a map's world chunk's triangles at most" ),
+		UF_PROPERTY( valve.chunkMetres, "valve.chunks.metres", "a map's world chunk's size at most, metres" ),
+		UF_PROPERTY( dark.idle, "dark.creatures.idle", "a creature stands as its idle motion has it" ),
+	} );
+	return table;
 }
 pod::Graph::Importer uf::graph::importerOf( const ext::json::Value& description ) {
 	pod::Graph::Importer importer;
 	if ( !ext::json::isObject( description ) ) return importer;
-	// (a const index of a key that is not there asserts: none when it is not)
+	uf::property::load( pod::Graph::Importer::properties(), &importer, description );
+	// what may be said more than one way, as the table holds it: an `exporter.optimize` of how (an object) is on; a page's size as the baker's [ width, height ];
+	// `valve.animations` as a name or a list of them (its sequences)
 	static const ext::json::Value none;
 	const auto at = []( const ext::json::Value& json, const char* key ) -> const ext::json::Value& { return ext::json::isObject( json ) && json.contains( key ) ? json[key] : none; };
-	const auto& exporter = at( description, "exporter" );
-	// `unwrap`: true all of its meshes, false none, else those its `meshes.<id>.unwrap` says ("meshes", "tagged", or not said)
-	if ( const auto& unwrap = at( exporter, "unwrap" ); unwrap.is<bool>() ) importer.unwrap = unwrap.as<bool>() ? pod::Graph::Importer::ALL : pod::Graph::Importer::NONE;
-	// `optimize`: true, or how (an object); false or a string ("tagged"): only those its `meshes.<id>.optimize` says
-	if ( const auto& optimize = at( exporter, "optimize" ); ext::json::isObject( optimize ) || ( optimize.is<bool>() && optimize.as<bool>() ) ) {
-		auto& o = importer.optimize;
-		o.enabled = true;
-		if ( ext::json::isObject( optimize ) ) {
-			o.level = at( optimize, "level" ).as( o.level );
-			o.simplify = at( optimize, "simplify" ).as( o.simplify );
-			o.print = at( optimize, "print" ).as( o.print );
-			o.indicesOnly = at( optimize, "indicesOnly" ).as( o.indicesOnly );
-			o.lods = at( optimize, "lods" ).as( o.lods );
-		}
-	}
-	const auto& baking = at( description, "baking" );
-	importer.unwrapper = at( baking, "unwrapper" ).as<uf::stl::string>( "" );
-	// (a page's size: a number, or the baker's [ width, height ])
-	if ( const auto& resolution = at( baking, "resolution" ); ext::json::isArray( resolution ) && !resolution.empty() ) importer.page = resolution[0].as<uint32_t>( 0 );
-	else importer.page = resolution.as<uint32_t>( 0 );
-	const auto& unwrap = at( baking, "unwrap" );
-	importer.unwrapping.padding = at( unwrap, "padding" ).as( importer.unwrapping.padding );
-	importer.unwrapping.texelsPerUnit = at( unwrap, "texelsPerUnit" ).as( importer.unwrapping.texelsPerUnit );
-	importer.unwrapping.angle = at( unwrap, "angle" ).as( importer.unwrapping.angle );
-	auto& x = importer.xatlas;
-	const auto& xatlas = at( baking, "settings" );
-	x.useInputMeshUvs = at( xatlas, "useInputMeshUvs" ).as( x.useInputMeshUvs );
-	x.maxIterations = at( xatlas, "maxIterations" ).as( x.maxIterations );
-	x.maxChartSize = at( xatlas, "maxChartSize" ).as( x.maxChartSize );
-	x.padding = at( xatlas, "padding" ).as( x.padding );
-	x.texelsPerUnit = at( xatlas, "texelsPerUnit" ).as( x.texelsPerUnit );
-	x.bilinear = at( xatlas, "bilinear" ).as( x.bilinear );
-	x.blockAlign = at( xatlas, "blockAlign" ).as( x.blockAlign );
-	x.bruteForce = at( xatlas, "bruteForce" ).as( x.bruteForce );
-	x.createImage = at( xatlas, "createImage" ).as( x.createImage );
-	x.rotateChartsToAxis = at( xatlas, "rotateChartsToAxis" ).as( x.rotateChartsToAxis );
-	x.rotateCharts = at( xatlas, "rotateCharts" ).as( x.rotateCharts );
-	const auto& sanitizer = at( description, "sanitizer" );
-	importer.sanitizer.windingOrder = at( sanitizer, "winding order" ).as( importer.sanitizer.windingOrder );
-	importer.sanitizer.normals = at( sanitizer, "normals" ).as( importer.sanitizer.normals );
-	importer.sanitizer.tangents = at( sanitizer, "tangents" ).as( importer.sanitizer.tangents );
-	const auto& grid = at( description, "grid" );
-	importer.grid.epsilon = at( grid, "epsilon" ).as( importer.grid.epsilon );
-	importer.grid.print = at( grid, "print" ).as( importer.grid.print );
-	importer.grid.clip = at( grid, "clip" ).as( importer.grid.clip );
-	importer.grid.cleanup = at( grid, "cleanup" ).as( importer.grid.cleanup );
-	const auto& debug = at( description, "debug" );
-	const auto& print = at( debug, "print" );
-	auto& p = importer.print;
-	p.images = at( print, "images" ).as( p.images ); p.samplers = at( print, "samplers" ).as( p.samplers ); p.textures = at( print, "textures" ).as( p.textures );
-	p.materials = at( print, "materials" ).as( p.materials ); p.meshes = at( print, "meshes" ).as( p.meshes ); p.skins = at( print, "skins" ).as( p.skins );
-	p.animations = at( print, "animations" ).as( p.animations ); p.lights = at( print, "lights" ).as( p.lights );
-	importer.parented = at( debug, "parent node transforms" ).as( importer.parented );
-	const auto& valve = at( description, "valve" );
-	auto& v = importer.valve;
-	v.lod = at( valve, "lod" ).as( v.lod );
-	v.scale = at( valve, "scale" ).as( v.scale );
-	v.body = at( valve, "body" ).as( v.body );
-	v.skin = at( valve, "skin" ).as( v.skin );
-	// (its sequences: true all, a name, or a list of them)
-	if ( const auto& animations = at( valve, "animations" ); animations.is<bool>() ) v.animations = animations.as<bool>();
-	else if ( animations.is<uf::stl::string>() ) v.sequences.emplace_back( animations.as<uf::stl::string>() );
-	else if ( ext::json::isArray( animations ) ) ext::json::forEach( animations, [&]( const ext::json::Value& name ) { if ( name.is<uf::stl::string>() ) v.sequences.emplace_back( name.as<uf::stl::string>() ); } );
-	const auto& chunks = at( valve, "chunks" );
-	v.chunkTriangles = at( chunks, "triangles" ).as( v.chunkTriangles );
-	v.chunkMetres = at( chunks, "metres" ).as( v.chunkMetres );
-	importer.dark.idle = at( at( at( description, "dark" ), "creatures" ), "idle" ).as( importer.dark.idle );
+	const auto& optimize = at( at( description, "exporter" ), "optimize" );
+	if ( ext::json::isObject( optimize ) && !optimize.contains( "enabled" ) ) importer.optimize.enabled = true;
+	if ( const auto& resolution = at( at( description, "baking" ), "resolution" ); ext::json::isArray( resolution ) && !resolution.empty() ) importer.page = resolution[0].as<uint32_t>( 0 );
+	const auto& animations = at( at( description, "valve" ), "animations" );
+	if ( animations.is<uf::stl::string>() ) importer.valve.sequences = { animations.as<uf::stl::string>() };
+	else if ( ext::json::isArray( animations ) ) ext::json::forEach( animations, [&]( const ext::json::Value& name ) { if ( name.is<uf::stl::string>() ) importer.valve.sequences.emplace_back( name.as<uf::stl::string>() ); } );
 	return importer;
 }

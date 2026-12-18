@@ -1,5 +1,6 @@
 // What a shadow map is drawn again for (`test Shadows`)
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/math/quaternion.h>
 #include <uf/utils/tests/tests.h>
@@ -107,7 +108,8 @@ TEST(Shadows_ALightReachesAsItsRangeOrItsBoundedPlanesSay, {
 		ext::LightBehavior::Metadata metadata;
 		uf::Serializer json;
 		json.deserialize( uf::stl::string( text ) );
-		metadata.deserialize( self, json );
+		uf::description::read( json, metadata );
+		metadata.reached();
 		return std::max( metadata.radius.x, metadata.radius.y );
 	};
 	EXPECT_NEAR( reach( R"({ "light": { "radius": [ 0.5, 0 ] } })" ), 32.0f, 1.0e-4f ); // (unbounded: the default)
@@ -124,7 +126,8 @@ TEST(Shadows_ALightsPropertiesReadAnOlderFileAndSaveWhatDiffers, {
 	uf::Serializer json;
 	json.deserialize( uf::stl::string( R"({ "light": { "type": "sun", "fov": 60, "dynamic": true, "bias": 0.5, "resolution": 512, "color": [ 1, 0, 0 ], "power": 3 },
 		"system": { "renderer": { "mode": "once" } } })" ) );
-	metadata.deserialize( self, json );
+	uf::description::read( json, metadata );
+	metadata.reached();
 	EXPECT_EQ( metadata.type, 4 ); EXPECT_TRUE( metadata.dynamic );
 	EXPECT_NEAR( metadata.coneOuter, 30.0f, 1.0e-4f ); EXPECT_NEAR( metadata.coneInner, 22.5f, 1.0e-4f );
 	EXPECT_EQ( metadata.resolution.x, 512u ); EXPECT_EQ( metadata.resolution.y, 512u );
@@ -138,13 +141,15 @@ TEST(Shadows_ALightsPropertiesReadAnOlderFileAndSaveWhatDiffers, {
 	EXPECT_FALSE( saved["light"].contains( "attenuation" ) );
 	ext::LightBehavior::Metadata again;
 	uf::Serializer back; (ext::json::Value&) back = saved;
-	again.deserialize( self, back );
+	uf::description::read( back, again );
+	again.reached();
 	for ( const auto& property : ext::LightBehavior::Metadata::properties().properties ) EXPECT_TRUE( property.codec->equal( property.in( &metadata ), property.in( &again ) ) );
 
 	// its shadow camera's planes are as written (a far of 0: at infinity, the template's), whatever its reach is
 	ext::LightBehavior::Metadata planes;
 	uf::Serializer infinite; infinite.deserialize( uf::stl::string( R"({ "light": { "radius": [ 0.5, 0 ] } })" ) );
-	planes.deserialize( self, infinite );
+	uf::description::read( infinite, planes );
+	planes.reached();
 	EXPECT_NEAR( planes.planes.x, 0.5f, 1.0e-6f ); EXPECT_NEAR( planes.planes.y, 0.0f, 1.0e-6f );
 	EXPECT_NEAR( std::max( planes.radius.x, planes.radius.y ), 32.0f, 1.0e-4f );
 })

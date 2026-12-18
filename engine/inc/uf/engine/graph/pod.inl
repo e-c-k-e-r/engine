@@ -134,7 +134,13 @@ namespace pod {
 
 		uf::Object* entity = NULL;
 		pod::Transform<> transform;
-		uf::Serializer metadata;
+		uf::Serializer metadata; // what its importer said of it; once its graph is loaded (uf::graph::describe), what its graph reads of it itself
+		// what its entity is made from: what its importer said of it as a description, read once as its graph is loaded (and again by nothing: its
+		// entity made again is made from it), and whether that loads a graph of its own (its `graph.*` that graph's)
+		std::shared_ptr<const uf::description::Description> description;
+		bool graphed = false;
+		bool despawned = false; // (taken out of the scene: uf::graph::despawn)
+		bool gone = false; // (taken out by the game: killed, broken; not made again as its region comes back, and saved so)
 
 		// a skin's joint and its entity agree: the entity is given where the bone is each update, and one moved by someone else since (the editor, a script) holds the bone there, over the animation and the rig, until let go
 		pod::Transform<> given;

@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/sound/sound.h>
@@ -100,8 +101,7 @@ void ext::ButtonBehavior::pressOut( uf::Object& self, size_t activator ) {
 
 void ext::ButtonBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 
 	// its Mover's ends are its own: in at open, out at shut
@@ -129,7 +129,7 @@ void ext::ButtonBehavior::initialize( uf::Object& self ) {
 	in( "Lock", Kind::NONE, "a press does nothing but OnUseLocked", [=]( uf::Entity& e, const uf::io::Message& ) { meta( e ).locked = true; } );
 	in( "Unlock", Kind::NONE, "undoes Lock", [=]( uf::Entity& e, const uf::io::Message& ) { auto& m = meta( e ); if ( m.locked ) ::once( e.as<uf::Object>(), m.sounds.unlocked ); m.locked = false; } );
 	// (Dark's toggles: what their links send them is passed on as well)
-	if ( m.mode == Mode::TOGGLE && json.contains( "io" ) && json["io"].is_object() && json["io"].contains( "signals" ) && !json["io"]["signals"].empty() ) {
+	if ( m.mode == Mode::TOGGLE && !uf::description::said( self, "io.signals" ).empty() ) {
 		const auto set = []( uf::Entity& e, bool on, size_t activator ) {
 			auto& self = e.as<uf::Object>();
 			auto& m = self.getComponent<Metadata>();
@@ -166,13 +166,6 @@ const uf::property::Table& ext::ButtonBehavior::Metadata::properties() {
 		UF_PROPERTY( sounds.unlocked, "button.sounds.unlocked", "a sound as it is unlocked" ),
 	} );
 	return table;
-}
-void ext::ButtonBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::ButtonBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
 }
 // what a record keeps: nothing while it is out; else where it is and its wait's rest
 void ext::ButtonBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {

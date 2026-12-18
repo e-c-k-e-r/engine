@@ -1,4 +1,5 @@
 #include <uf/engine/property/property.h>
+#include <uf/engine/description/description.h>
 #include <uf/engine/scene/settings.h>
 #include <uf/engine/io/io.h>
 #include <uf/engine/graph/graph.h>
@@ -37,6 +38,90 @@ using namespace graphdetail;
 namespace {
 	// a member of an object, none when it is not there (a lookup that does not make what it looks for)
 	const ext::json::Value& member( const ext::json::Value& json, const char* key ) { static const ext::json::Value none; return ext::json::isObject( json ) && json.contains( key ) ? json[key] : none; }
+	// how a node's mesh is drawn over its graph, as its description says (its importer's, its delta's): into its drawable, and out of its entity's
+	// description (its `graph` is a graph's of its own when it loads one)
+	void drawnAs( uf::Object& entity, const pod::Node& node, ext::json::Value& json, bool graphed ) {
+		if ( node.mesh >= 0 ) {
+			auto& said = entity.getComponent<pod::Drawable>().said;
+			said.sky = ::member( json, "sky" ).as<bool>( false );
+			said.still = ::member( ::member( json, "gi" ), "static" ).as<bool>( false );
+			static const ext::json::Value none;
+			const auto& own = graphed ? none : ::member( json, "graph" );
+			if ( const auto& face = ::member( ::member( own, "renderer" ), "front face" ); face.is<uf::stl::string>() ) {
+				const auto mode = uf::string::lowercase( face.as<uf::stl::string>() );
+				if ( mode == "cw" ) said.face = pod::Graph::Settings::CW;
+				else if ( mode == "ccw" ) said.face = pod::Graph::Settings::CCW;
+				else if ( mode == "auto" ) said.face = pod::Graph::Settings::AUTO;
+				else UF_MSG_WARNING("Invalid Face enum string specified: {}", mode);
+			}
+			if ( const auto& cull = ::member( ::member( own, "renderer" ), "cull mode" ); cull.is<uf::stl::string>() ) {
+				const auto mode = uf::string::lowercase( cull.as<uf::stl::string>() );
+				if ( mode == "back" ) said.cull = (int8_t) uf::renderer::Cull::BACK;
+				else if ( mode == "front" ) said.cull = (int8_t) uf::renderer::Cull::FRONT;
+				else if ( mode == "none" ) said.cull = (int8_t) uf::renderer::Cull::NONE;
+				else if ( mode == "both" ) said.cull = (int8_t) uf::renderer::Cull::BOTH;
+				else UF_MSG_WARNING("Invalid CullMode enum string specified: {}", mode);
+			}
+		#if !UF_ENV_DREAMCAST
+			said.fragment = ::member( ::member( own, "shaders" ), "fragment" ).as<uf::stl::string>( "" );
+		#endif
+		}
+	}
+	// what its graph reads of a node itself (how its mesh is drawn, the region it is or is in, whether it is laid out under its parent, how it is lit), not its entity
+	const char* const OWN[] = { "sky", "gi.static", "region.id", "region.bounds", "region.anchor", "region.portals", "region_in", "debug.parent node transforms", "ambient", "system" };
+	// (a node that loads no graph of its own: how its mesh is drawn)
+	const char* const DRAWN[] = { "graph.renderer.front face", "graph.renderer.cull mode", "graph.shaders.fragment" };
+}
+
+void uf::graph::describe( pod::Graph& graph ) {
+	// its IDs, each once: the first node to say one is it (what says it again has none: its deltas, its records and its mail are not its)
+	uf::stl::unordered_map<uint64_t, int32_t> ids;
+	const auto keyOf = []( const uf::description::Id& id ) { return ( (uint64_t) id.kind << 32 ) | id.value; };
+	for ( size_t index = 0; index < graph.nodes.size(); ++index ) if ( const auto& d = graph.nodes[index].description; d && d->id.said() ) ids.emplace( keyOf( d->id ), (int32_t) index );
+	size_t again = 0;
+	uf::stl::string example;
+	for ( size_t index = 0; index < graph.nodes.size(); ++index ) {
+		auto& node = graph.nodes[index];
+		if ( node.description ) continue;
+		ext::json::Value own = node.metadata;
+		if ( node.name != "worldspawn" && graph.settings.debug.simple ) for ( const char* key : { "behaviors", "imports", "assets" } ) uf::property::erase( own, key );
+		// what it is made with, as an entity's file says it: the classes it is (their properties are in its metadata), files it is made of, its assets (a model,
+		// a script), and the description of a graph of its own
+		ext::json::Value file;
+		if ( !ext::json::isNull( ::member( own, "id" ) ) ) file["id"] = own["id"]; // (its importer's: else its I/O's, `io.id`)
+		uf::property::erase( own, "id" );
+		for ( const char* key : { "behaviors", "imports", "assets" } ) {
+			if ( ext::json::isArray( ::member( own, key ) ) ) ext::json::forEach( own[key], [&]( const ext::json::Value& name ){ if ( name.is<uf::stl::string>() ) file[key].emplace_back( name ); } );
+			uf::property::erase( own, key );
+		}
+		node.graphed = ext::json::isArray( ::member( file, "assets" ) ) && ext::json::isObject( ::member( own, "graph" ) );
+		// a light (its importer's) is the light entity's file under what else it is
+		const auto nameID = FMT_FORMAT( "{}_{}", node.name, index );
+		if ( graph.lights.count( nameID ) > 0 || graph.lights.count( node.name ) > 0 ) file["imports"].emplace_back( "/light.json" );
+		// (what its graph reads of it itself kept in its metadata)
+		ext::json::Value kept;
+		const auto keep = [&]( const char* path ) {
+			const auto parts = uf::string::split( path, "." );
+			const ext::json::Value* at = &own;
+			for ( const auto& part : parts ) { if ( !ext::json::isObject( *at ) || !at->contains( part ) ) return; at = &(*at)[part]; }
+			ext::json::Value* into = &kept;
+			for ( const auto& part : parts ) into = &(*into)[part];
+			*into = *at;
+			uf::property::erase( own, path );
+		};
+		for ( const char* path : ::OWN ) keep( path );
+		if ( !node.graphed ) for ( const char* path : ::DRAWN ) keep( path );
+		if ( ext::json::isObject( own ) && !own.empty() ) file["metadata"] = own;
+		auto description = uf::description::fromJson( file, "", graph.settings.root ); // (what nothing claims: its scene's report)
+		if ( !description.id.said() ) description.id = { uf::description::Id::NODE, (uint32_t) index };
+		if ( !ids.emplace( keyOf( description.id ), (int32_t) index ).second ) {
+			if ( !again++ ) example = FMT_FORMAT( "{} ({}, as {} said first)", description.id.text(), node.name, graph.nodes[ids[keyOf( description.id )]].name );
+			description.id = {};
+		}
+		node.description = std::make_shared<const uf::description::Description>( std::move( description ) );
+		node.metadata = kept;
+	}
+	if ( again ) UF_MSG_WARNING( "{}: {} of its nodes say an ID another said first, and have none (the first: {})", graph.name, again, example );
 }
 
 size_t uf::graph::redraw( pod::Graph& graph ) {
@@ -61,35 +146,20 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 	auto& storage = uf::graph::getStorage( graph );
 	const auto& settings = graph.settings;
 	auto& entityName = entity.getName();
-	auto& metadataJson = entity.getComponent<uf::Serializer>();
+	const auto& said = entity.getComponent<pod::Drawable>().said; // (as its node says: uf::graph::process)
 
 	// how it is drawn: faces, culling, the sky's (the 3D sky's room: its importer's `sky`), blended (the forward pass), part of the static GI
 	uf::renderer::DrawState state;
 	state.clockwise = settings.renderer.invert;
 	state.cull = settings.renderer.cull;
-	state.sky = entityName == "skybox" || ::member( metadataJson, "sky" ).as<bool>(false);
-	state.giStatic = entityName == "worldspawn" || ::member( ::member( metadataJson, "gi" ), "static" ).as<bool>(false);
+	state.sky = entityName == "skybox" || said.sky;
+	state.giStatic = entityName == "worldspawn" || said.still;
 
-	// its graph's, or what its own `graph` says over it (its importer's: a water node's shader; its delta's `metadata.graph`)
-	uint8_t face = settings.renderer.frontFace;
-	const auto& own = ::member( metadataJson, "graph" );
-	if ( const auto& said = ::member( ::member( own, "renderer" ), "front face" ); said.is<uf::stl::string>() ) {
-		const auto mode = uf::string::lowercase( said.as<uf::stl::string>() );
-		if ( mode == "cw" ) face = pod::Graph::Settings::CW;
-		else if ( mode == "ccw" ) face = pod::Graph::Settings::CCW;
-		else if ( mode == "auto" ) face = pod::Graph::Settings::AUTO;
-		else UF_MSG_WARNING("Invalid Face enum string specified: {}", mode);
-	}
+	// its graph's, or what its node says over it (its importer's: a water node's; its delta's `metadata.graph`)
+	const uint8_t face = said.face != 0xFF ? said.face : settings.renderer.frontFace;
 	if ( face == pod::Graph::Settings::CW ) state.clockwise = true;
 	else if ( face == pod::Graph::Settings::CCW ) state.clockwise = false;
-	if ( const auto& said = ::member( ::member( own, "renderer" ), "cull mode" ); said.is<uf::stl::string>() ) {
-		const auto mode = uf::string::lowercase( said.as<uf::stl::string>() );
-		if ( mode == "back" ) state.cull = uf::renderer::Cull::BACK;
-		else if ( mode == "front" ) state.cull = uf::renderer::Cull::FRONT;
-		else if ( mode == "none" ) state.cull = uf::renderer::Cull::NONE;
-		else if ( mode == "both" ) state.cull = uf::renderer::Cull::BOTH;
-		else UF_MSG_WARNING("Invalid CullMode enum string specified: {}", mode);
-	}
+	if ( said.cull >= 0 ) state.cull = (uf::renderer::Cull) said.cull;
 	// query materials if culling needs to be disabled
 	if ( entityName != "worldspawn" ) {
 		for ( auto& primitive : primitives ) {
@@ -118,7 +188,11 @@ void uf::graph::initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::M
 		if ( settings.shaders.geometry != "" ) state.geometry = entity.resolveURI( settings.shaders.geometry, root );
 		const uf::stl::string dir = state.forward ? "/base/graph/" : "/graph/base/";
 		const uf::stl::string fragment = settings.shaders.fragment.empty() ? FMT_FORMAT( "{}/{}", dir, "frag.spv" ) : settings.shaders.fragment;
-		state.fragment = entity.resolveURI( ::member( ::member( own, "shaders" ), "fragment" ).as<uf::stl::string>( fragment ), root );
+	#if !UF_ENV_DREAMCAST
+		state.fragment = entity.resolveURI( said.fragment.empty() ? fragment : said.fragment, root );
+	#else
+		state.fragment = entity.resolveURI( fragment, root );
+	#endif
 		state.depth = entity.resolveURI( settings.shaders.depth, root );
 		// (none named: the backend's own)
 		if ( !settings.shaders.culling.empty() ) state.culling = entity.resolveURI( settings.shaders.culling, root );
@@ -149,7 +223,6 @@ void uf::graph::process( pod::Graph& graph ) {
 	
 	// copy lighting settings from graph
 	auto& scene = uf::scene::getCurrentScene();
-	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
 	auto& graphMetadataJson = graph.metadata;
 	const auto& made = graph.made;
 	auto& storage = uf::graph::getStorage( graph );
@@ -160,6 +233,7 @@ void uf::graph::process( pod::Graph& graph ) {
 	std::lock_guard<std::mutex> lock(*storage.mutex);
 	uf::graph::initialize( storage );
 	uf::graph::upgrade( graph ); // (a description from before: its tags as deltas by ID)
+	uf::graph::describe( graph );
 
 	// a map's light settings (its graph's `light`) are the scene's, under what the scene's own file says of them
 	if ( graphMetadataJson.contains( "light" ) && graphMetadataJson["light"].is_object() ) {
@@ -172,7 +246,7 @@ void uf::graph::process( pod::Graph& graph ) {
 				else ( (ext::json::base_value&) from ).erase( key );
 			}
 		};
-		if ( sceneMetadataJson.contains( "light" ) ) without( said["light"], sceneMetadataJson["light"] );
+		if ( const auto* made = uf::description::madeOf( scene ) ) without( said["light"], uf::description::under( made->layers(), "light" ) ); // (what the scene's file says)
 		if ( const auto bound = uf::property::find( scene, "light.exposure" ); bound.binding ) uf::property::load( *bound.binding->table, bound.object, said );
 	}
 	const bool sceneLightmaps = uf::property::get( scene, "light.lightmaps" ).as<bool>( true ); // (its graphs' lightmaps are drawn)
@@ -394,8 +468,8 @@ void uf::graph::process( pod::Graph& graph ) {
 		auto& node = spawnID == -1 ? graph.root : graph.nodes[spawnID];
 		// graph's `player`, else the one next to the scene, else stock (a bare path hits every mount's cache)
 		uf::stl::string playerFilename = "ent://player.json";
-		if ( graph.metadata["player"].is<uf::stl::string>() ) {
-			playerFilename = graph.metadata["player"].as<uf::stl::string>();
+		if ( !graph.settings.player.empty() ) {
+			playerFilename = graph.settings.player;
 		} else {
 			const uf::stl::string sceneRoot = scene.getComponent<uf::ObjectBehavior::Metadata>().system.root;
 			const uf::stl::string own = sceneRoot.empty() ? uf::stl::string() : uf::io::resolveURI( "./player.json", sceneRoot );
@@ -578,16 +652,18 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 
 	auto& node = graph.nodes[index];
 	node.index = index;
+	if ( !node.description ) uf::graph::describe( graph ); // (a graph made into entities without being processed: a test's)
 
 	// 
 	bool ignore = false;
 	// ignore pesky light_Orientation nodes
 	if ( uf::string::split( node.name, "_" ).back() == "Orientation" ) ignore = true;
 
-	// what its description says of it over what its importer made (`nodes.<index>`): as its entity's description says it
+	// what its description says of it over what its importer made (`nodes.<id>`): as its entity's description says it
 	const ext::json::Value delta = uf::graph::deltaOf( graph, "nodes", index ); // (a copy: what makes it may add to its graph's description)
 	const auto said = [&]( const char* key ) -> const ext::json::Value& { static const ext::json::Value none; return ext::json::isObject( delta ) && delta.contains( key ) ? delta[key] : none; };
 	if ( said( "ignore" ).as<bool>( false ) ) ignore = true;
+	if ( node.gone ) ignore = true; // (the game took it out)
 
 	if ( ignore ) return;
 		
@@ -601,121 +677,99 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 	auto nameID = FMT_FORMAT( "{}_{}", node.name, index );
 	bool setName = entity.getName() == "Entity";
 	auto& metadata = entity.getComponent<uf::ObjectBehavior::Metadata>();
-	auto& metadataJson = entity.getComponent<uf::Serializer>();
-	metadataJson["system"]["graph"]["name"] = node.name;
-	metadataJson["system"]["graph"]["index"] = index;
 
-	uf::Serializer loadJson;
-	
 	// worldspawn
-	if ( node.name == "worldspawn" ) {
-		graph.settings.stream.world = node.index;
-	} else if ( graph.settings.debug.simple ) {
-		for ( const char* key : { "behaviors", "imports", "assets" } ) if ( node.metadata.contains( key ) ) node.metadata.erase( key );
-	}
+	if ( node.name == "worldspawn" ) graph.settings.stream.world = node.index;
 
-	// what its importer says its entity is made with, as an entity's file says it: the classes it is (a Mover, a Button...: their properties are in its
-	// metadata), files it is made of (an animated model's, a character's), its assets (a model, a script) and the description of a graph of its own
-	// (what loading one reads as it starts)
-	for ( const char* key : { "behaviors", "imports", "assets" } ) {
-		if ( !node.metadata.contains( key ) || !ext::json::isArray( node.metadata[key] ) ) continue;
-		ext::json::forEach( node.metadata[key], [&]( ext::json::Value& name ){ if ( name.is<uf::stl::string>() ) loadJson[key].emplace_back( name ); } );
-	}
-	if ( ext::json::isArray( loadJson["assets"] ) && node.metadata.contains( "graph" ) && ext::json::isObject( node.metadata["graph"] ) ) loadJson["metadata"]["graph"] = node.metadata["graph"];
+	// what its description says it is (its importer's), under its delta (the editor's changes to a node, by its index) and the light its graph makes of it
+	uf::description::Placement placement;
+	placement.transform = false; // (its node's, below)
+	placement.root = graph.settings.root;
+	if ( ext::json::isObject( delta ) ) placement.over.emplace_back( std::make_shared<const uf::description::Description>( uf::description::fromJson( delta, "", graph.settings.root ) ) );
 
-	// a light (its importer's): the light entity's file under what else it is, in the one load (a second would bind the first's behaviors again, not its own,
-	// and put its metadata in place of what the node says: its name, its classes')
+	if ( said( "static" ).is<bool>() ) metadata.system.ignoreGraph = said( "static" ).as<bool>(); // (a light's is its graph's, below)
+
+	// as a light (its importer's): as bright as its graph says its importer's lights are (a sun: its own scale), out to where it is too dim to see (unless it
+	// says), its own falloff; a spot's cone, a sun's shadows (its cascades, as wide as it says it looks) and light everywhere
 	const auto lightName = graph.lights.count( nameID ) > 0 ? nameID : node.name;
 	const bool lit = graph.lights.count( lightName ) > 0;
-	if ( lit ) loadJson["imports"].emplace_back( "/light.json" );
-
-	ext::json::Value root; // (where its entity's file is, what its entity's files are from: none, null)
-	if ( !graph.settings.root.empty() ) root = graph.settings.root;
-	if ( ext::json::isObject( loadJson ) ) {
-		loadJson["root"] = root;
-		entity.load( loadJson );
-	}
-	if ( said( "static" ).is<bool>() ) metadata.system.ignoreGraph = said( "static" ).as<bool>();
-
-	// import metadata
-	metadataJson.import( node.metadata );
-	// (what it is made with, and what its graph took of it as it was processed: its ambient cube or how it is lit, not its metadata)
-	for ( const char* key : { "behaviors", "imports", "assets", "ambient" } ) if ( metadataJson.contains( key ) ) metadataJson.erase( key );
-	// what its delta says of its metadata (the editor's changes to a node, by its index), over what it was made with, member by member
-	ext::json::overlay( metadataJson, said( "metadata" ) );
-
-	// create as light: as bright as its graph says its importer's lights are (a sun: its own scale), out to where it is too dim to see (unless it says), its
-	// own falloff; a spot's cone, a sun's shadows (its cascades, as wide as it says it looks) and light everywhere
-	{
-		if ( lit ) {
-			auto& l = graph.lights[lightName];
-			
-			const auto& lights = graph.settings.lights;
-			metadata.system.ignoreGraph = !uf::renderer::caps().lights || graph.settings.debug.still; // (a renderer that lights with none leaves its lights alone)
-			constexpr int32_t SPOT = 2, DIRECTIONAL = 4; // (pod::Light's type, the light's own)
-			constexpr float DEGREES = 180.0f / 3.14159265358979f;
-			const float LIGHT_POWER_CUTOFF = 0.005f;
-			float power = l.intensity * ( l.type == DIRECTIONAL ? lights.sun.scale : lights.scale );
-			float range = l.range;
-			if ( range <= 0.0f ) {
-				if ( power > LIGHT_POWER_CUTOFF ) {
-					range = std::sqrt( (power / LIGHT_POWER_CUTOFF) - 1.0f );
-				} else {
-					range = 0.001f;
-				}
+	if ( lit ) {
+		auto& l = graph.lights[lightName];
+		
+		const auto& lights = graph.settings.lights;
+		metadata.system.ignoreGraph = !uf::renderer::caps().lights || graph.settings.debug.still; // (a renderer that lights with none leaves its lights alone)
+		constexpr int32_t SPOT = 2, DIRECTIONAL = 4; // (pod::Light's type, the light's own)
+		constexpr float DEGREES = 180.0f / 3.14159265358979f;
+		const float LIGHT_POWER_CUTOFF = 0.005f;
+		float power = l.intensity * ( l.type == DIRECTIONAL ? lights.sun.scale : lights.scale );
+		float range = l.range;
+		if ( range <= 0.0f ) {
+			if ( power > LIGHT_POWER_CUTOFF ) {
+				range = std::sqrt( (power / LIGHT_POWER_CUTOFF) - 1.0f );
+			} else {
+				range = 0.001f;
 			}
-			
-			uf::Serializer metadataLight;
-			metadataLight["radius"][0] = range;
-			metadataLight["radius"][1] = 0.001;
-			metadataLight["power"] = power;
-
-			// a source light's own falloff: the importer made its power the one at distance 0 and its range where it ends
-			if ( l.attenuation[0] + l.attenuation[1] + l.attenuation[2] > 0.0f ) for ( size_t i = 0; i < 3; ++i ) metadataLight["attenuation"][i] = l.attenuation[i];
-
-			metadataLight["color"][0] = l.color.x;
-			metadataLight["color"][1] = l.color.y;
-			metadataLight["color"][2] = l.color.z;
-
-			metadataLight["shadows"] = lights.shadows;
-			metadataLight["dynamic"] = false;
-
-			if ( l.type == SPOT && l.cosOuter > -1.0f ) {
-				const auto degrees = []( float cosine ) { return std::round( std::acos( std::clamp( cosine, -1.0f, 1.0f ) ) * DEGREES * 1000.0f ) / 1000.0f; };
-				const float outer = degrees( l.cosOuter );
-				metadataLight["type"] = "spot";
-				metadataLight["cone"]["outer"] = outer;
-				metadataLight["cone"]["inner"] = std::min( degrees( l.cosInner ), outer );
-				metadataLight["cone"]["exponent"] = l.exponent;
-				// a shadow map is a frustum, not a hemisphere
-				metadataLight["fov"] = std::clamp( outer * 2.0f, 10.0f, 170.0f );
-			}
-			else if ( l.type == DIRECTIONAL ) {
-				const auto& sun = lights.sun;
-				metadataLight["type"] = "directional";
-				// cascade reach and biases are in the shader and behavior, a scene's graph's `lights.sun` may say otherwise
-				metadataLight["shadows"] = sun.shadows;
-				metadataLight["resolution"] = sun.resolution;
-				if ( !sun.cascades.empty() ) for ( const auto cascade : sun.cascades ) metadataLight["cascades"].emplace_back( cascade );
-				metadataLight["bias"]["constant"] = 0.0f;
-				metadataLight["bias"]["slope"] = 0.0f;
-				metadataLight["bias"]["shader"] = 0.0f;
-				metadataLight["global"] = true;
-				metadataLight["spread"] = l.spread;
-			}
-			if ( !uf::property::unsaid( lights.bias ) ) {
-				metadataLight["bias"] = lights.bias;
-			}
-			// what its delta says of its light, over the one made
-			if ( const auto& over = said( "metadata" ); ext::json::isObject( over ) && over.contains( "light" ) ) ext::json::forEach( over["light"], [&]( const uf::stl::string& key, const ext::json::Value& value ){
-				if ( key == "transform" ) return;
-				metadataLight[key] = value;
-			});
-
-			ext::json::forEach( metadataLight, [&]( const uf::stl::string& key, ext::json::Value& value ) {
-				metadataJson["light"][key] = value;
-			});
 		}
+		
+		uf::Serializer metadataLight;
+		metadataLight["radius"][0] = range;
+		metadataLight["radius"][1] = 0.001;
+		metadataLight["power"] = power;
+
+		// a source light's own falloff: the importer made its power the one at distance 0 and its range where it ends
+		if ( l.attenuation[0] + l.attenuation[1] + l.attenuation[2] > 0.0f ) for ( size_t i = 0; i < 3; ++i ) metadataLight["attenuation"][i] = l.attenuation[i];
+
+		metadataLight["color"][0] = l.color.x;
+		metadataLight["color"][1] = l.color.y;
+		metadataLight["color"][2] = l.color.z;
+
+		metadataLight["shadows"] = lights.shadows;
+		metadataLight["dynamic"] = false;
+
+		if ( l.type == SPOT && l.cosOuter > -1.0f ) {
+			const auto degrees = []( float cosine ) { return std::round( std::acos( std::clamp( cosine, -1.0f, 1.0f ) ) * DEGREES * 1000.0f ) / 1000.0f; };
+			const float outer = degrees( l.cosOuter );
+			metadataLight["type"] = "spot";
+			metadataLight["cone"]["outer"] = outer;
+			metadataLight["cone"]["inner"] = std::min( degrees( l.cosInner ), outer );
+			metadataLight["cone"]["exponent"] = l.exponent;
+			// a shadow map is a frustum, not a hemisphere
+			metadataLight["fov"] = std::clamp( outer * 2.0f, 10.0f, 170.0f );
+		}
+		else if ( l.type == DIRECTIONAL ) {
+			const auto& sun = lights.sun;
+			metadataLight["type"] = "directional";
+			// cascade reach and biases are in the shader and behavior, a scene's graph's `lights.sun` may say otherwise
+			metadataLight["shadows"] = sun.shadows;
+			metadataLight["resolution"] = sun.resolution;
+			if ( !sun.cascades.empty() ) for ( const auto cascade : sun.cascades ) metadataLight["cascades"].emplace_back( cascade );
+			metadataLight["bias"]["constant"] = 0.0f;
+			metadataLight["bias"]["slope"] = 0.0f;
+			metadataLight["bias"]["shader"] = 0.0f;
+			metadataLight["global"] = true;
+			metadataLight["spread"] = l.spread;
+		}
+		if ( !uf::property::unsaid( lights.bias ) ) {
+			metadataLight["bias"] = lights.bias;
+		}
+		// what its delta says of its light, over the one made
+		if ( const auto& over = said( "metadata" ); ext::json::isObject( over ) && over.contains( "light" ) ) ext::json::forEach( over["light"], [&]( const uf::stl::string& key, const ext::json::Value& value ){
+			if ( key == "transform" ) return;
+			metadataLight[key] = value;
+		});
+		ext::json::Value made;
+		made["light"] = metadataLight;
+		placement.over.emplace_back( uf::description::ofMetadata( made ) );
+	}
+
+	static const auto nothing = std::make_shared<const uf::description::Description>();
+	uf::description::make( entity, node.description ? node.description : nothing, std::move( placement ) );
+
+	// what its graph reads of its node itself, not its entity: how its mesh is drawn (into its drawable), with what its delta says of it over it
+	{
+		ext::json::Value own = node.metadata;
+		ext::json::overlay( own, said( "metadata" ) );
+		::drawnAs( entity, node, own, node.graphed );
 	}
 
 	// set name
@@ -777,7 +831,7 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		};
 		uf::graph::ambientFromMetadata( node.metadata, storage.objects[objectKeyName] );
 	#if !UF_ENV_DREAMCAST
-		if ( node.name == "skybox" || ::member( node.metadata, "sky" ).as<bool>( false ) ) {
+		if ( node.name == "skybox" || entity.getComponent<pod::Drawable>().said.sky ) {
 			auto& object = storage.objects[objectKeyName];
 			object.sky = 1;
 			const auto& sky = graph.made.sky;
@@ -790,10 +844,9 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		}
 	#endif
 		// moving things get the light of where they are (a body with mass, as it is made: its own with its delta's over it; a skinned one), and `ambient: "probe"` or `ambient.follow`
-		const ext::json::Value& moving = metadataJson["physics"];
-		const uf::stl::string category = ext::json::isObject( moving ) && moving.contains( "category" ) ? moving["category"].as<uf::stl::string>( "" ) : "";
-		const bool massive = ext::json::isObject( moving ) && moving.contains( "mass" ) && moving["mass"].as<float>( 0.0f ) > 0.0f && !( moving.contains( "static" ) && moving["static"].as<bool>( false ) );
-		if ( category == "dynamic" || ( category.empty() && massive ) || node.skin >= 0 ||
+		const auto& body = uf::ObjectBehavior::physicsOf( entity );
+		const bool massive = body.type != uf::ObjectBehavior::NONE && body.mass > 0.0f;
+		if ( body.category == "dynamic" || ( body.category.empty() && massive ) || node.skin >= 0 ||
 			 ::member( node.metadata, "ambient" ).as<uf::stl::string>( "" ) == "probe" || graph.settings.ambientFollow ) {
 			storage.ambientFollowers.insert( objectKeyName );
 		}
@@ -831,18 +884,13 @@ void uf::graph::process( pod::Graph& graph, int32_t index, uf::Object& parent ) 
 		
 		// its body (its own, its delta's over it): a shape's size, unless said, its mesh's
 		{
-			auto& phyziks = metadataJson["physics"];
-			node.meshBody = false;
-			if ( ext::json::isObject( phyziks ) ) {
-				uf::stl::string type = phyziks["type"].as<uf::stl::string>();
-				bool isMesh = type == "mesh" || type == "hull";
-				node.meshBody = isMesh; // (its mesh is kept for it: uf::graph::evictable)
-				if ( !isMesh ) {
-					if ( ext::json::isNull( metadataJson["physics"]["center"] ) ) metadataJson["physics"]["center"] = uf::vector::encode( bounds.center );
-					if ( ext::json::isNull( metadataJson["physics"]["extent"] ) ) metadataJson["physics"]["extent"] = uf::vector::encode( bounds.extent );
-					if ( ext::json::isNull( metadataJson["physics"]["min"] ) ) metadataJson["physics"]["min"] = uf::vector::encode( bounds.min );
-					if ( ext::json::isNull( metadataJson["physics"]["max"] ) ) metadataJson["physics"]["max"] = uf::vector::encode( bounds.max );
-				}
+			auto& physics = entity.getComponent<uf::ObjectBehavior::Metadata>().physics; // (as physicsOf read it)
+			node.meshBody = physics.ofItsMesh(); // (its mesh is kept for it: uf::graph::evictable)
+			if ( physics.type != uf::ObjectBehavior::NONE && !physics.ofItsMesh() ) {
+				if ( !uf::vector::isValid( physics.center ) ) physics.center = bounds.center;
+				if ( !uf::vector::isValid( physics.extent ) ) physics.extent = bounds.extent;
+				if ( !uf::vector::isValid( physics.min ) ) physics.min = bounds.min;
+				if ( !uf::vector::isValid( physics.max ) ) physics.max = bounds.max;
 			}
 		}
 	}

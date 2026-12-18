@@ -1,5 +1,6 @@
 // What a character that walks the navigation mesh is told by its file (`test Agent`)
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include <uf/utils/tests/tests.h>
 #include <uf/engine/property/property.h>
 
@@ -11,7 +12,8 @@ TEST(Agent_ACharactersFileIsReadAndWrittenBackAsItWasSaid, {
 	uf::Serializer json; json.deserialize( uf::stl::string( R"({ "agent": { "speed": 1.2, "idles": [ "a", "b" ], "start": "home", "home": "House 1",
 		"wander": { "enabled": true, "pause": [ 3, 9 ], "places": [ "Plaza" ], "routine": [ "@home", { "place": "Shop", "from": 9, "to": 17 }, { "place": "Bar", "to": 2 } ] },
 		"personality": { "sociable": 1.5, "persona": "grumpy" } } })" ) );
-	metadata.deserialize( self, json );
+	uf::description::read( json, metadata );
+	metadata.loaded();
 	const auto& settings = metadata.settings;
 	EXPECT_NEAR( settings.speed, 1.2f, 1.0e-6f ); EXPECT_NEAR( settings.turn, 6.0f, 1.0e-6f );
 	EXPECT_EQ( settings.idles.size(), size_t( 2 ) );
@@ -40,7 +42,8 @@ TEST(Agent_ACharactersFileIsReadAndWrittenBackAsItWasSaid, {
 	EXPECT_EQ( saved["agent"]["personality"]["persona"].as<uf::stl::string>( "" ), uf::stl::string( "grumpy" ) );
 	ext::NavAgentBehavior::Metadata again;
 	uf::Serializer back; (ext::json::Value&) back = saved;
-	again.deserialize( self, back );
+	uf::description::read( back, again );
+	again.loaded();
 	for ( const auto& property : ext::NavAgentBehavior::Metadata::properties().properties ) EXPECT_TRUE( property.codec->equal( property.in( &metadata ), property.in( &again ) ) );
 
 	// a shorter list over what a longer one was written into is all there is of it
@@ -53,7 +56,8 @@ TEST(Agent_ACharactersFileIsReadAndWrittenBackAsItWasSaid, {
 	// "random": made of its name as it first thinks
 	ext::NavAgentBehavior::Metadata random;
 	uf::Serializer said; said.deserialize( uf::stl::string( R"({ "agent": { "personality": "random" } })" ) );
-	random.deserialize( self, said );
+	uf::description::read( said, random );
+	random.loaded();
 	EXPECT_TRUE( random.settings.brain.traits ); EXPECT_TRUE( random.settings.brain.randomTraits );
 	ext::json::Value written;
 	uf::property::save( random, written );

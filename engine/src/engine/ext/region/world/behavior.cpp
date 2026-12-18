@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/graph/visibility.h>
@@ -13,6 +14,7 @@
 #include <uf/engine/graph/spawn.h>
 #include <uf/engine/record/entity.h>
 #include <uf/engine/record/archive.h>
+#include <uf/utils/memory/map.h>
 #include <uf/engine/io/io.h>
 #include <uf/utils/io/file.h>
 #include <uf/utils/memory/unordered_set.h>
@@ -31,6 +33,10 @@
 #include <iomanip>
 #include <limits>
 #include <sstream>
+
+namespace {
+	void streamed( ext::WorldRegionBehavior::Metadata& );
+}
 
 UF_BEHAVIOR_REGISTER_CPP(ext::WorldRegionBehavior)
 UF_BEHAVIOR_TRAITS_CPP(ext::WorldRegionBehavior, ticks = true, renders = false, thread = "")
@@ -326,10 +332,13 @@ namespace {
 		for ( auto& members : metadata.regions.members ) for ( int32_t node : members ) {
 			if ( node < 0 || node >= (int32_t) graph.nodes.size() || !seen.insert( node ).second ) continue;
 			uf::record::Entry entry;
+			entry.id = uf::graph::idOf( graph, node );
+			if ( entry.id.empty() ) continue; // (it says another's ID: nothing to give it back by)
 			entry.node = node;
 			entry.name = graph.nodes[node].name;
 			auto waiting = metadata.waiting.find( node );
 			auto kept = metadata.records.find( node );
+			if ( graph.nodes[node].gone ) { entry.bytes = uf::record::gone(); entries.emplace_back( std::move( entry ) ); continue; } // (the game took it out)
 			if ( waiting != metadata.waiting.end() ) entry.bytes = waiting->second.bytes;
 			else if ( graph.nodes[node].entity ) {
 				auto capture = captureOf( metadata, graph, node );
@@ -340,7 +349,7 @@ namespace {
 			// what was sent to it while it is away, beside what it holds
 			if ( !graph.nodes[node].entity && graph.root.entity ) if ( auto* state = uf::io::stateOf( *graph.root.entity ) ) {
 				uf::record::Writer mail;
-				if ( uf::io::packMail( *state, uf::io::idOf( graph.name, graph.nodes[node].metadata, node ), mail ) ) entry.bytes = uf::record::withSection( entry.bytes, uf::io::section(), mail.data() );
+				if ( uf::io::packMail( *state, uf::io::idOf( graph, node ), mail ) ) entry.bytes = uf::record::withSection( entry.bytes, uf::io::section(), mail.data() );
 			}
 			if ( entry.bytes.empty() ) continue;
 			entries.emplace_back( std::move( entry ) );
@@ -348,24 +357,96 @@ namespace {
 		return entries;
 	}
 
+	// the scene's placed entities that are not a graph's nodes (its file's, the files it lists, their entities), by their IDs: each what it is made at, as
+	// its description says
+	uf::stl::vector<std::pair<uf::stl::string, uf::Object*>> placedOf() {
+		uf::stl::vector<std::pair<uf::stl::string, uf::Object*>> out;
+		uf::scene::getCurrentScene().process( [&]( uf::Entity* entity ) {
+			auto& object = entity->as<uf::Object>();
+			if ( uf::graph::nodeOf( object ) ) return;
+			if ( auto id = uf::description::idOf( object ); !id.empty() && id.find( '#' ) != uf::stl::string::npos ) out.emplace_back( std::move( id ), &object );
+		});
+		return out;
+	}
+	pod::Transform<> madeAt( uf::Object& entity ) {
+		pod::Transform<> at = {};
+		const auto* made = uf::description::madeOf( entity );
+		if ( !made || !made->description ) return at;
+		const auto chain = made->description->chain();
+		const auto first = [&]( uint8_t bit ) -> const uf::description::Description* { for ( const auto* link : chain ) if ( link->said & bit ) return link; return nullptr; };
+		if ( const auto* d = first( uf::description::Description::POSITION ) ) at.position = d->transform.position;
+		if ( const auto* d = first( uf::description::Description::ORIENTATION ) ) at.orientation = d->transform.orientation;
+		if ( const auto* d = first( uf::description::Description::SCALE ) ) at.scale = d->transform.scale;
+		return at;
+	}
+	void gatherPlaced( uf::stl::vector<uf::record::Entry>& entries, size_t& complex ) {
+		// (those the game took out: gone)
+		for ( const auto& id : uf::record::goneOf( uf::scene::getCurrentScene() ) ) {
+			uf::record::Entry entry;
+			entry.id = id;
+			entry.bytes = uf::record::gone();
+			entries.emplace_back( std::move( entry ) );
+		}
+		for ( auto& [ id, entity ] : ::placedOf() ) {
+			auto capture = uf::record::capture( *entity, ::madeAt( *entity ) );
+			if ( capture.kind == uf::record::Kind::COMPLEX ) { ++complex; continue; }
+			if ( capture.kind == uf::record::Kind::PRISTINE ) continue;
+			uf::record::Entry entry;
+			entry.id = id;
+			entry.name = entity->getName();
+			entry.bytes = std::move( capture.bytes );
+			entries.emplace_back( std::move( entry ) );
+		}
+	}
 	void placeRecords( ext::WorldRegionBehavior::Metadata& metadata, pod::Graph& graph, const uf::stl::vector<uf::record::Entry>& entries, size_t& toScene, size_t& toRecords, size_t& refused ) {
+		uf::stl::vector<std::pair<uf::stl::string, uf::Object*>> placed;
+		bool listed = false;
 		for ( auto& entry : entries ) {
-			if ( entry.node < 0 || entry.node >= (int32_t) graph.nodes.size() || graph.nodes[entry.node].name != entry.name ) { ++refused; continue; }
-			if ( graph.nodes[entry.node].entity ) {
-				auto& waiting = metadata.waiting[entry.node];
+			// one of the scene's placed entities (its whole ID: a node's has none of a file's): given back now
+			if ( entry.id.find( ':' ) != uf::stl::string::npos || entry.id.find( '#' ) != uf::stl::string::npos ) {
+				if ( !listed ) { placed = ::placedOf(); listed = true; }
+				uf::Object* entity = nullptr;
+				for ( auto& [ id, e ] : placed ) if ( id == entry.id ) { entity = e; break; }
+				// (one the game took out: out, and kept so)
+				if ( uf::record::isGone( entry.bytes ) ) {
+					if ( entity ) entity->queueDeletion();
+					uf::record::mark( uf::scene::getCurrentScene(), entry.id );
+					++toRecords;
+					continue;
+				}
+				if ( !entity ) { ++refused; continue; }
+				uf::record::apply( *entity, entry.bytes );
+				uf::record::settle( *entity, entry.bytes );
+				++toScene;
+				continue;
+			}
+			// by its ID, wherever its node is now (an older file's: by its place, if its name is still there)
+			const int32_t node = !entry.id.empty() ? uf::graph::nodeOf( graph, entry.id ) : entry.node;
+			if ( node < 0 || node >= (int32_t) graph.nodes.size() || ( entry.id.empty() && graph.nodes[node].name != entry.name ) ) { ++refused; continue; }
+			// one the game took out: out, and not made again
+			if ( uf::record::isGone( entry.bytes ) ) {
+				if ( graph.nodes[node].entity ) uf::graph::despawn( graph, node );
+				graph.nodes[node].gone = true;
+				metadata.records.erase( node ); metadata.waiting.erase( node );
+				++toRecords;
+				continue;
+			}
+			if ( graph.nodes[node].entity ) {
+				auto& waiting = metadata.waiting[node];
 				waiting.bytes = entry.bytes;
 				waiting.since = uf::time::current;
 				++toScene;
 			} else {
-				metadata.records[entry.node] = entry.bytes;
+				metadata.records[node] = entry.bytes;
 				++toRecords;
 			}
 		}
 	}
 
 	// Where a graph's records are kept when no path is said
+	// (by the URI it is placed by: the same whichever form of it is read)
 	uf::stl::string savePathOf( const pod::Graph& graph ) {
-		uf::stl::string name = graph.name;
+		uf::stl::string name = graph.settings.placed.empty() ? graph.name : graph.settings.placed;
 		for ( auto& c : name ) if ( !( ( c >= 'a' && c <= 'z' ) || ( c >= 'A' && c <= 'Z' ) || ( c >= '0' && c <= '9' ) || c == '.' || c == '-' ) ) c = '_';
 		return "user://saves/" + name + ".records";
 	}
@@ -672,6 +753,20 @@ namespace {
 			std::sort( list.begin(), list.end() );
 			for ( auto key : list ) out << " " << key;
 		};
+		if ( !arguments.empty() && arguments[0] == "kept" ) {
+			// `regions kept`: what of the properties of the scene's entities a record of them would keep (what is not what they were made with), by name
+			uf::stl::map<uf::stl::string, std::pair<size_t, uf::stl::string>> names;
+			size_t entities = 0, keeping = 0;
+			uf::scene::getCurrentScene().process( [&]( uf::Entity* entity ) {
+				++entities;
+				const auto changed = uf::record::changedOf( entity->as<uf::Object>() );
+				keeping += !changed.empty();
+				for ( const auto& name : changed ) { auto& seen = names[name]; if ( !seen.first++ ) seen.second = entity->getName(); }
+			});
+			uf::stl::string out = FMT_FORMAT( "kept entities={} of={}", keeping, entities );
+			for ( const auto& [ name, seen ] : names ) out += FMT_FORMAT( "\n  {} ({}: {})", name, seen.first, seen.second );
+			return out;
+		}
 		if ( !metadata.built ) return "no regions: no graph in the scene has any";
 		const auto at = viewerOf( metadata );
 		const auto viewer = metadata.regions.map.locate( at, metadata.settings.slack );
@@ -774,16 +869,20 @@ namespace {
 			return std::string( "stream=" ) + ( metadata.settings.stream ? "on" : "off" ) + " asked=" + std::to_string( resident );
 		}
 		if ( !arguments.empty() && ( arguments[0] == "despawn" || arguments[0] == "spawn" ) ) {
-			// `regions despawn|spawn <room|all>`
+			// `regions despawn|spawn <room|all>`: as its streaming does (what is not as it was made kept in a record and given back as it comes again; a region
+			// one of whose entities can't say what it holds kept)
 			auto* graph = graphOf( metadata );
 			if ( !graph || arguments.size() < 2 ) return "usage: regions despawn|spawn <region key|all>";
 			const bool gone = arguments[0] == "despawn";
-			size_t nodes = 0, entities = 0;
+			if ( metadata.baselines.empty() ) takeBaselines( metadata, *graph );
+			const auto here = [&]{ size_t n = 0; for ( const auto& node : graph->nodes ) n += node.entity != NULL; return n; };
+			const size_t before = here();
+			size_t nodes = 0, kept = 0;
 			auto each = [&]( uf::region::Id id ) {
-				for ( int32_t node : metadata.regions.members[id] ) {
-					++nodes;
-					entities += gone ? uf::graph::despawn( *graph, node ) : uf::graph::spawn( *graph, node );
-				}
+				nodes += metadata.regions.members[id].size();
+				if ( gone ) { kept += takeMembers( metadata, *graph, id ) != 1; return; }
+				size_t cursor = 0, budget = std::numeric_limits<size_t>::max();
+				bringMembers( metadata, *graph, id, cursor, budget, std::chrono::steady_clock::time_point::max() );
 			};
 			if ( arguments[1] == "all" ) { for ( uf::region::Id id = 0; id < metadata.regions.map.size(); ++id ) each( id ); }
 			else {
@@ -792,7 +891,9 @@ namespace {
 				each( id );
 			}
 			auto& storage = uf::graph::getStorage( *graph );
-			return arguments[0] + "ed nodes=" + std::to_string( nodes ) + " entities=" + std::to_string( entities ) + " objects_live=" + std::to_string( storage.entities.live() ) + " object_places=" + std::to_string( storage.entities.keys.size() ) + "\n";
+			const size_t after = here();
+			const size_t entities = gone ? before - std::min( before, after ) : after - std::min( after, before );
+			return arguments[0] + "ed nodes=" + std::to_string( nodes ) + " entities=" + std::to_string( entities ) + ( gone ? " regions_kept=" + std::to_string( kept ) : uf::stl::string() ) + " objects_live=" + std::to_string( storage.entities.live() ) + " object_places=" + std::to_string( storage.entities.keys.size() ) + "\n";
 		}
 		if ( !arguments.empty() && ( arguments[0] == "save" || arguments[0] == "load" ) ) {
 			// `regions save|load [path]`: records of the regions' entities in a file (uf/engine/record/archive.h), given back once their scripts have run
@@ -801,8 +902,9 @@ namespace {
 			const uf::stl::string path = arguments.size() > 1 ? arguments[1] : savePathOf( *graph );
 			if ( arguments[0] == "save" ) {
 				size_t complex = 0;
-				const auto entries = gatherRecords( metadata, *graph, complex );
-				const auto data = uf::record::archive( graph->name, entries );
+				auto entries = gatherRecords( metadata, *graph, complex );
+				::gatherPlaced( entries, complex );
+				const auto data = uf::record::archive( graph->settings.placed.empty() ? graph->name : graph->settings.placed, entries );
 				uf::io::mkdir( uf::io::directory( path ) );
 				if ( uf::io::write( path, data ) != data.size() ) return "could not write " + path;
 				return "saved records=" + std::to_string( entries.size() ) + " bytes=" + std::to_string( data.size() ) + " not_said=" + std::to_string( complex ) + " to " + path;
@@ -811,7 +913,7 @@ namespace {
 			if ( !uf::io::readAsBuffer( data, path ) || data.empty() ) return "could not read " + path;
 			uf::stl::vector<uf::record::Entry> entries;
 			uf::stl::string why;
-			if ( !uf::record::unarchive( data, graph->name, entries, &why ) ) return path + " is not usable: " + why;
+			if ( !uf::record::unarchive( data, graph->settings.placed.empty() ? graph->name : graph->settings.placed, entries, &why, graph->name ) ) return path + " is not usable: " + why;
 			size_t toScene = 0, toRecords = 0, refused = 0;
 			placeRecords( metadata, *graph, entries, toScene, toRecords, refused );
 			metadata.pending = true;
@@ -1096,9 +1198,10 @@ namespace {
 
 void ext::WorldRegionBehavior::initialize( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::WorldRegionBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	uf::description::load( self, metadata );
+
+	metadata.loaded();
 
 	// behaviors of a map's entity that hold nothing the map doesn't remake: what it plays starts again, what it lights is lit again
 	uf::record::allow( TYPE_HASH( ext::AudioEmitterBehavior::Metadata ) );
@@ -1108,7 +1211,7 @@ void ext::WorldRegionBehavior::initialize( uf::Object& self ) {
 	static bool commanded = false;
 	if ( !commanded ) {
 		commanded = true;
-		uf::console::registerCommand( "regions", "The world regions kept resident: `regions` (what is resident), `regions compare [metres] [portals] [view] [walked]` (the policies, at where the viewer is), `regions list`, `regions check`, `regions truth [rays] [range]` (what rays see), `regions policy <distance|hops|path|view|pvs|path+view> [load] [keep]`, `regions hide [on|off]`, `regions evict [on|off]`, `regions geometry <policy|same> [load] [keep]`, `regions stream [on|off]`, `regions world <policy|same> [load] [keep] [lod]`, `regions draws [metres]`, `regions arrival [metres]`, `regions members`, `regions despawn|spawn <region key|all>`, `regions entities [on|off|ring ...]`, `regions freeze [on|off]`, `regions activity <policy|same> [load] [keep]`", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+		uf::console::registerCommand( "regions", "The world regions kept resident: `regions` (what is resident), `regions compare [metres] [portals] [view] [walked]` (the policies, at where the viewer is), `regions list`, `regions check`, `regions truth [rays] [range]` (what rays see), `regions policy <distance|hops|path|view|pvs|path+view> [load] [keep]`, `regions hide [on|off]`, `regions evict [on|off]`, `regions geometry <policy|same> [load] [keep]`, `regions stream [on|off]`, `regions world <policy|same> [load] [keep] [lod]`, `regions draws [metres]`, `regions arrival [metres]`, `regions members`, `regions kept` (what records of the scene's entities would keep of their properties), `regions despawn|spawn <region key|all>`, `regions entities [on|off|ring ...]`, `regions freeze [on|off]`, `regions activity <policy|same> [load] [keep]`", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 			if ( instances().empty() ) return "no world region behavior in the scene";
 			auto& metadata = instances().front()->getComponent<ext::WorldRegionBehavior::Metadata>();
 			return describe( metadata, arguments );
@@ -1128,6 +1231,8 @@ void ext::WorldRegionBehavior::tick( uf::Object& self ) {
 		return;
 	}
 	metadata.checkTime = now + ( metadata.pending ? 0.0 : metadata.settings.cooldown );
+	// records given to what is here (a save loaded), whatever it keeps
+	if ( !metadata.waiting.empty() ) if ( auto* graph = graphOf( metadata ) ) { giveRecords( metadata, *graph ); if ( !metadata.waiting.empty() ) metadata.checkTime = now; }
 	// (nothing it keeps: every scene has it, this renderer streams nothing unless told)
 	const auto& on = metadata.settings;
 	if ( !( on.stream || on.hide || on.evict || on.freeze || on.despawn ) && !on.debug.draw ) return;
@@ -1194,13 +1299,7 @@ namespace {
 	static uf::StaticInitialization worldRegionProperties( []{ uf::property::bind<ext::WorldRegionBehavior::Metadata>( ::changed ); } );
 }
 #undef this
-// written out as its table says (all of it), read in from what is said ("auto" streams as the renderer does); after its first load, what changed makes again what it is made into
-void ext::WorldRegionBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::WorldRegionBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	if ( !loaded ) uf::property::load( properties(), this, serializer );
-	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
+
+void ext::WorldRegionBehavior::Metadata::loaded() {
 	::streamed( *this );
 }

@@ -1,5 +1,6 @@
 // ambient sounds on a clock of their own (`test AmbientSound`): what they play and how, as they are told, at their scene's start, and from a record
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include "../emitter/behavior.h"
 #include <uf/engine/io/io.h>
 #include <uf/engine/object/object.h>
@@ -29,8 +30,8 @@ namespace {
 			auto& e = *made.emplace_back( std::make_unique<uf::Object>() );
 			e.setUid();
 			e.setName( name );
-			(ext::json::Value&) e.getComponent<uf::Serializer>() = json( description );
-			e.getComponent<uf::io::Links>().file = "test://ambient";
+			uf::description::describe( e, json( description ) );
+			e.getComponent<uf::io::Links>().scope = uf::io::scopeOf( "test://ambient" );
 			uf::io::attach( e, key );
 			e.addHook( "sound:Emit.%UID%", [this]( ext::AudioEmitterBehavior::Emit& emit ) { emitted.emplace_back( emit ); } );
 			e.addHook( "sound:Stop.%UID%", [this]( ext::json::Value& payload ) { stopped.emplace_back( payload["filename"].as<uf::stl::string>( "" ) ); } );

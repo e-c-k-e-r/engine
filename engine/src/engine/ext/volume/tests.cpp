@@ -1,5 +1,6 @@
 // triggers, filters, health and the volume effects on a clock of their own (`test Volume`): who comes and goes, what they say, what is done to them
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include <uf/engine/io/io.h>
 #include <uf/engine/damage/damage.h>
 #include <uf/engine/object/object.h>
@@ -49,8 +50,8 @@ namespace {
 			auto& e = *made.emplace_back( std::make_unique<uf::Object>() );
 			e.setUid();
 			e.setName( name );
-			(ext::json::Value&) e.getComponent<uf::Serializer>() = json( description );
-			e.getComponent<uf::io::Links>().file = "test://volume";
+			uf::description::describe( e, json( description ) );
+			e.getComponent<uf::io::Links>().scope = uf::io::scopeOf( "test://volume" );
 			uf::io::attach( e, key );
 			for ( const char* behavior : behaviors ) uf::instantiator::bind( behavior, e );
 			static const std::pair<const char*, void (*)( uf::Object& )> classes[] = {

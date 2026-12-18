@@ -1,5 +1,6 @@
 // Movers and Buttons on a clock of their own (`test Mover`, `test Button`): what they are told, where they go, what they say
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include <uf/engine/io/io.h>
 #include <uf/engine/object/object.h>
 #include <uf/engine/instantiator/instantiator.h>
@@ -39,8 +40,8 @@ namespace {
 			auto& e = *made.emplace_back( std::make_unique<uf::Object>() );
 			e.setUid();
 			e.setName( name );
-			(ext::json::Value&) e.getComponent<uf::Serializer>() = json( description );
-			e.getComponent<uf::io::Links>().file = "test://mover";
+			uf::description::describe( e, json( description ) );
+			e.getComponent<uf::io::Links>().scope = uf::io::scopeOf( "test://mover" );
 			uf::io::attach( e, key );
 			for ( const char* behavior : behaviors ) uf::instantiator::bind( behavior, e );
 			for ( const char* behavior : behaviors ) {

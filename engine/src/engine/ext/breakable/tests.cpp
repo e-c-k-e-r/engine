@@ -1,5 +1,6 @@
 // breakables on a clock of their own (`test Breakable`): hurt by impacts, broken by their health or by Break, once, and so from a record; the engine's Kill is not theirs
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include "../volume/behavior.h"
 #include <uf/engine/io/io.h>
 #include <uf/engine/object/object.h>
@@ -37,8 +38,8 @@ namespace {
 			auto& e = *made.emplace_back( std::make_unique<uf::Object>() );
 			e.setUid();
 			e.setName( name );
-			(ext::json::Value&) e.getComponent<uf::Serializer>() = json( description );
-			e.getComponent<uf::io::Links>().file = "test://breakable";
+			uf::description::describe( e, json( description ) );
+			e.getComponent<uf::io::Links>().scope = uf::io::scopeOf( "test://breakable" );
 			uf::io::attach( e, key );
 			for ( const char* behavior : behaviors ) uf::instantiator::bind( behavior, e );
 			for ( const char* behavior : behaviors ) {

@@ -41,7 +41,6 @@ namespace ext {
 				uint32_t generation = 0; // (of its fades: a step of another is dropped)
 				struct { bool on = true; float volume = 1.0f, pitch = 1.0f; } began;
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );

@@ -1,4 +1,5 @@
 #include <uf/engine/io/io.h>
+#include <uf/engine/description/description.h>
 #include <uf/engine/object/object.h>
 #include <uf/engine/record/record.h>
 #include <uf/engine/record/entity.h>
@@ -27,8 +28,8 @@ namespace {
 			auto& e = *made.emplace_back( std::make_unique<uf::Object>() );
 			e.setUid();
 			e.setName( name );
-			(ext::json::Value&) e.getComponent<uf::Serializer>() = json( description );
-			e.getComponent<uf::io::Links>().file = "test://io";
+			uf::description::describe( e, json( description ) );
+			e.getComponent<uf::io::Links>().scope = uf::io::scopeOf( "test://io" );
 			if ( attach ) uf::io::attach( e, key );
 			return e;
 		}

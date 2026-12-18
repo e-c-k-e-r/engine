@@ -12,8 +12,10 @@
 #include <uf/utils/memory/pool.h>
 
 #include <functional>
+#include <memory>
 
 namespace uf {
+	namespace description { struct Description; }
 	class Serializer;
 
 	class UF_API Entity : public uf::Behaviors {
@@ -97,8 +99,6 @@ namespace uf {
 		bool load( const uf::stl::string&, bool = false );
 		bool load( const uf::Serializer& );
 
-		void loadAssets( const uf::Serializer& );
-
 		uf::Entity& createChild( bool = true );
 
 		uf::Entity& loadChild( const uf::Serializer&, bool = true );
@@ -108,6 +108,10 @@ namespace uf {
 		uf::Entity& loadChild( const uf::stl::string&, bool = true );
 		uf::Entity* loadChildPointer( const uf::stl::string&, bool = true );
 		std::size_t loadChildUid( const uf::stl::string&, bool = true );
+
+		// one made as a description says (the cache's, which it does not own; or one of its own)
+		uf::Entity& makeChild( const uf::description::Description&, bool = true );
+		uf::Entity& makeChild( std::shared_ptr<const uf::description::Description>, bool = true );
 		
 		template<typename T> T loadChild( const uf::Serializer&, bool = true );
 		template<typename T> T loadChild( const uf::stl::string&, bool = true );

@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/record/record.h>
@@ -34,8 +35,7 @@ namespace {
 
 void ext::AutoBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	uf::io::attach( self );
 	for ( const auto& [ name, description ] : std::initializer_list<std::pair<const char*, const char*>>{
@@ -55,13 +55,6 @@ const uf::property::Table& ext::AutoBehavior::Metadata::properties() {
 		UF_PROPERTY( globalState, "auto.globalState", "a global state that is to be on for it to fire (there are none yet: not read)" ),
 	} );
 	return table;
-}
-void ext::AutoBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::AutoBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
 }
 // what a record keeps: that it has fired (it is not fired again: a map starts once)
 void ext::AutoBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {

@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/utils/hook/hook.h>
 #include <uf/utils/time/time.h>
@@ -137,9 +138,6 @@ void ext::PlayerInputBehavior::tick(uf::Object& self) {
 
 void ext::PlayerInputBehavior::render(uf::Object& self) {}
 void ext::PlayerInputBehavior::destroy(uf::Object& self) {}
-// none of it is on disk: what it is in control of and the menu it has open are what its tick, its menus and its hooks make them
-void ext::PlayerInputBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){}
-void ext::PlayerInputBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){}
 #undef this
 
 #include <uf/ext/lua/component.h>

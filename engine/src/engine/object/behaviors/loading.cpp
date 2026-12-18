@@ -1,4 +1,5 @@
 #include <uf/engine/object/behaviors/loading.h>
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/time/time.h>
@@ -45,7 +46,6 @@ void uf::LoadingBehavior::initialize( uf::Object& self ) {
 }
 void uf::LoadingBehavior::tick( uf::Object& self ) {
 	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 
 	if ( metadata.system.loaded ) return;
 
@@ -71,6 +71,4 @@ void uf::LoadingBehavior::tick( uf::Object& self ) {
 }
 void uf::LoadingBehavior::render( uf::Object& self ) {}
 void uf::LoadingBehavior::destroy( uf::Object& self ) {}
-void uf::LoadingBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {}
-void uf::LoadingBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {}
 #undef this

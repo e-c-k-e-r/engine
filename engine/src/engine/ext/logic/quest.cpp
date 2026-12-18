@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/record/record.h>
@@ -26,8 +27,7 @@ namespace {
 
 void ext::QuestBitBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	uf::io::attach( self );
 
@@ -50,13 +50,6 @@ const uf::property::Table& ext::QuestBitBehavior::Metadata::properties() {
 		UF_PROPERTY( use, "quest.use", "a use sets it" ),
 	} );
 	return table;
-}
-void ext::QuestBitBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::QuestBitBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
 }
 // what a record keeps: nothing (the bit is its scene's)
 void ext::QuestBitBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {}

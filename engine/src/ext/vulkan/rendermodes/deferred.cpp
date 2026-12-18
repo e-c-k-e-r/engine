@@ -707,7 +707,6 @@ void ext::vulkan::DeferredRenderMode::build( bool resized ) {
 	auto mips = uf::vector::mips( pod::Vector2ui{ width, height } );
 
 	auto& scene = uf::scene::getCurrentScene();
-	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
 	auto& storage = uf::graph::getStorage( scene );
 
 	// if resized (or initialized)
@@ -1185,7 +1184,6 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 	uf::stl::vector<RenderMode*> layers = ext::vulkan::getRenderModes(uf::stl::vector<uf::stl::string>{"RenderTarget", "Compute"}, false);
 	
 	auto& scene = uf::scene::getCurrentScene();
-	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
 	auto& storage = uf::graph::getStorage( scene );
 
 	auto& commands = getCommands();

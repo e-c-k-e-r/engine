@@ -233,7 +233,6 @@ void ext::vulkan::RenderTargetRenderMode::build( bool resized ) {
 	auto mips = uf::vector::mips( pod::Vector2ui{ width, height } );
 	
 	auto& scene = uf::scene::getCurrentScene();
-	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
 	auto& storage = uf::graph::getStorage( scene );
 
 	// (re)initialize pipelines
@@ -312,7 +311,6 @@ void ext::vulkan::RenderTargetRenderMode::createCommandBuffers( const uf::stl::v
 	cmdBufInfo.flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
 
 	auto& scene = uf::scene::getCurrentScene();
-	auto& sceneMetadataJson = scene.getComponent<uf::Serializer>();
 
 	uf::stl::vector<VkClearValue> clearValues;
 	float depthClear = uf::matrix::reverseInfiniteProjection ? 0.0f : 1.0f;

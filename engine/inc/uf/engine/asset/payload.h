@@ -29,6 +29,7 @@ namespace uf {
 			bool initialize = true;
 			bool async = true;
 			bool asComponent = false;
+			bool placed = false; // (a file its entity's description lists as a child: what it makes has an identity, its file)
 
 			uf::Serializer metadata;
 

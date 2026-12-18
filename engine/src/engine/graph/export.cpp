@@ -1,5 +1,6 @@
 // a graph exported on request (the editor's Export): read again from its source with the exporter on, into a graph of its own
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/description/description.h>
 #include <uf/engine/asset/asset.h>
 #include <uf/utils/io/file.h>
 #include <uf/utils/io/vfs.h>
@@ -9,18 +10,16 @@
 
 uf::stl::vector<uf::stl::string> uf::graph::sourcesOf( uf::Object& entity ) {
 	uf::stl::vector<uf::stl::string> sources;
-	if ( !entity.hasComponent<uf::Serializer>() ) return sources;
-	auto& metadata = entity.getComponent<uf::Serializer>();
-	ext::json::forEach( metadata["system"]["assets"], [&]( const ext::json::Value& asset ) {
-		const auto filename = ext::json::isObject( asset ) ? asset["filename"].as<uf::stl::string>( "" ) : asset.as<uf::stl::string>( "" );
-		if ( filename.empty() ) return;
-		const auto uri = entity.resolveURI( filename );
+	const auto* made = uf::description::madeOf( entity );
+	if ( !made || !made->description ) return sources;
+	for ( const auto* link : made->description->chain() ) for ( const auto& asset : link->assets ) {
+		const auto& uri = asset.uri;
 		const auto extension = uf::string::lowercase( uf::io::extension( uri, -1 ) );
-		if ( extension == "pack" || uf::io::filename( uri ).starts_with( "graph." ) ) return; // (an export already)
+		if ( extension == "pack" || uf::io::filename( uri ).starts_with( "graph." ) ) continue; // (an export already)
 		const auto* loader = uf::asset::loaderOf( uri );
-		if ( !loader || loader->type != uf::asset::Type::GRAPH ) return;
+		if ( !loader || loader->type != uf::asset::Type::GRAPH ) continue;
 		if ( std::find( sources.begin(), sources.end(), uri ) == sources.end() ) sources.emplace_back( uri );
-	});
+	}
 	return sources;
 }
 

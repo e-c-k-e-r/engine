@@ -12,7 +12,6 @@
 		"graph": {
 			"debug": {
 			//	"simple": true,
-				"no cleanup": false,
 				"print": {
 					"tree": false,
 					"stats": false,
@@ -33,10 +32,7 @@
 				"quantize": false,
 				"precision": 4,
 				"combined": false,
-				"encode buffers": true,
 				"unwrap": "meshes", // (true: all of its meshes laid out for its lightmaps; else those its `meshes.<id>.unwrap` says)
-				"conversion": "",
-				"quit": true,
 				"pack": false, // (true: written as one file, <name>.pack beside its source, read as a folder of that name or loaded by its manifest)
 				"materials": "inside" // ("apart": each material a pack of its own under tex://, by its name, which the graph refers to)
 			},
@@ -87,8 +83,6 @@
 				"shadows": true
 			},
 			"stream": {
-				"tag": "worldspawn",
-				"player": "info_player_start",
 				"enabled": "auto",
 				"radius": 50,
 				"every": 1

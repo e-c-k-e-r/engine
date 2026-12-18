@@ -1,6 +1,7 @@
 // switched and patterned lights on a clock of their own (`test LightControl`): the level each letter says, on and off, a fade, a power edit under a pattern,
 // a Dark host's lights and its use, what a record keeps
 #include "control.h"
+#include <uf/engine/description/description.h>
 #include "behavior.h"
 #include <uf/engine/io/io.h>
 #include <uf/engine/object/object.h>
@@ -32,8 +33,10 @@ namespace {
 			auto& e = *made.emplace_back( std::make_unique<uf::Object>() );
 			e.setUid();
 			e.setName( name );
-			(ext::json::Value&) e.getComponent<uf::Serializer>() = json( description );
-			e.getComponent<uf::io::Links>().file = "test://light";
+			auto said = json( description );
+			if ( power > 0.0f ) said["light"]["power"] = power; // (what it is said to be: a record keeps what is not)
+			uf::description::describe( e, said );
+			e.getComponent<uf::io::Links>().scope = uf::io::scopeOf( "test://light" );
 			uf::io::attach( e, key );
 			if ( power > 0.0f ) e.getComponent<ext::LightBehavior::Metadata>().power = power;
 			if ( controls ) { uf::instantiator::bind( "LightControlBehavior", e ); ext::LightControlBehavior::initialize( e ); }

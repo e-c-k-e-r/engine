@@ -39,9 +39,7 @@ namespace ext {
 				uf::stl::vector<size_t> touching; // (uids, in the order they came)
 				double next = -1.0; // when it may say OnTrigger again (the I/O clock)
 				bool spent = false;
-				bool began = true; // (enabled, as it was made)
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
@@ -71,7 +69,6 @@ namespace ext {
 			bool any = false; // one of its members passing is enough
 			bool negate = false;
 
-			bool loaded = false;
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
 			void unpack( uf::Object&, uf::record::Reader& );
@@ -91,11 +88,9 @@ namespace ext {
 			float max = 0.0f; // the most it has (0: what it starts with)
 
 			struct {
-				float began = 0.0f;
 				bool dead = false;
 				std::function<void( uf::Object&, size_t )> died; // told as it dies, and by whom (a Breakable of it)
 			} run;
-			bool loaded = false;
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
 			void unpack( uf::Object&, uf::record::Reader& );
@@ -119,9 +114,7 @@ namespace ext {
 			struct {
 				double next = -1.0; // when it hurts next
 				uf::stl::vector<size_t> hurt; // (those it hurt the last time)
-				float began = 10.0f;
 			} run;
-			bool loaded = false;
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
 			void unpack( uf::Object&, uf::record::Reader& );
@@ -139,7 +132,6 @@ namespace ext {
 			pod::Vector3f direction = { 0, 1, 0 };
 			float speed = 2.54f; // metres a second
 
-			bool loaded = false;
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
 			void unpack( uf::Object&, uf::record::Reader& );
@@ -159,7 +151,6 @@ namespace ext {
 			bool keep = false; // what it gives stays as it leaves (Source's trigger_gravity)
 
 			struct { uf::stl::unordered_map<size_t, pod::Vector3f> had; } run; // (each one's own gravity as it came in, by uid)
-			bool loaded = false;
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
 			void unpack( uf::Object&, uf::record::Reader& );
@@ -181,7 +172,6 @@ namespace ext {
 			Who who = Who::TOUCHERS;
 			bool orient = true; // it faces as its destination does
 
-			bool loaded = false;
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
 			void unpack( uf::Object&, uf::record::Reader& );
@@ -203,7 +193,6 @@ namespace ext {
 			bool dynamic = true;
 			bool player = false;
 
-			bool loaded = false;
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
 			void unpack( uf::Object&, uf::record::Reader& );

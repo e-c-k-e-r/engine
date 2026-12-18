@@ -9,6 +9,7 @@
 #include <uf/utils/renderer/backend.h>
 #include <uf/engine/property/property.h>
 #include <uf/engine/graph/exporter.h>
+#include <uf/utils/memory/map.h>
 
 namespace ext {
 	namespace ExtSceneBehavior {
@@ -96,14 +97,22 @@ namespace ext {
 			} framebuffer;
 			uf::renderer::RtSettings rt; // the path tracer's (over the settings' engine.scenes.rt)
 			decltype( uf::renderer::ViewDesc::noise ) noise; // what its view is made with
-			ext::json::Value post;
+			// a post pass of its view (Vulkan's: over the renderer's of the same name, what it says), each parameter of its shader by name (a number or a list of them)
+			struct Post {
+				uf::stl::string name, shader, stage; // (none: as the renderer's says)
+				uf::property::Toggle enabled = uf::property::Toggle::AUTO; // (auto: as the renderer's says)
+				uf::stl::map<uf::stl::string, uf::stl::vector<float>> params;
+				static const uf::property::Table& properties();
+			};
+			uf::stl::vector<Post> post;
+			uf::stl::map<uf::stl::string, uf::stl::string> menus; // the Gui a menu of a name opens (one not said: /gui/<name>/main.json)
+			uf::stl::map<uf::stl::string, float> volumes; // the audio's volumes it sets, by name (bgm, sfx, voice: one the user set stays theirs)
 			decltype( uf::renderer::ViewDesc::pvr ) pvr;
 			uf::stl::vector<pod::Vector4f> clearValues; // a render target's attachments', in order (none: black)
 			// how its models are exported (the editor's Export tab): its `exporter`, its own table (uf::graph::Exporter), put over each model's; as one file unless it says not
 			uf::graph::Exporter exporter = []{ uf::graph::Exporter e; e.pack = true; return e; }();
 			// what a model of it is baked with (the editor's Bake tab): its lightmaps' size, paths a texel, bounces, the lights (and their shadows) at most
 			struct { uint32_t resolution = 512; uint32_t samples = 64; uint32_t bounces = 3; uint32_t lights = 16; } bake;
-			bool loaded = false; // (its first load tells nothing of a change)
 
 			static const uf::property::Table& properties();
 		);

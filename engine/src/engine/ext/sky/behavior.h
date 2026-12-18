@@ -22,7 +22,6 @@ namespace ext {
 			} settings;
 			int64_t stepped = -1;
 			float hour = 0.0f; // the hour that it was made for
-			bool loaded = false; // (its first load tells nothing of a change)
 
 			static const uf::property::Table& properties();
 		);

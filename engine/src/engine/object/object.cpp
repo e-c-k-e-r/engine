@@ -1,10 +1,12 @@
 #include <uf/engine/object/object.h>
+#include <uf/engine/record/entity.h>
 #include <uf/engine/object/behavior.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/asset/asset.h>
 #include <uf/engine/asset/pack.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/property/property.h>
+#include <uf/engine/description/description.h>
 #include <uf/utils/thread/thread.h>
 #include <uf/utils/time/time.h>
 #include <uf/utils/math/transform.h>
@@ -24,55 +26,10 @@ bool uf::Object::assertionLoad = true;
 bool uf::Object::deferLazyCalls = true;
 
 uf::Entity::Entity() UF_BEHAVIOR_ENTITY_CPP_ATTACH(uf::Object)
-namespace impl {
-	struct ImportJob {
-		uf::stl::string filename;
-		uf::stl::string root;
-	};
-
-	// a template an import chain reads: parsed once, not for each entity that imports it (read again once its file changes)
-	struct Template {
-		uf::Serializer json;
-		size_t mtime = 0;
-	};
-	uf::stl::unordered_map<uf::stl::string, Template> templates;
-	std::mutex templatesMutex;
-	void readTemplate( const uf::stl::string& filename, uf::Serializer& out ) {
-		const size_t mtime = uf::io::mtime( filename );
-		{
-			std::lock_guard<std::mutex> lock( templatesMutex );
-			auto it = templates.find( filename );
-			if ( it != templates.end() && it->second.mtime == mtime ) { out = it->second.json; return; }
-		}
-		uf::Serializer json;
-		json.readFromFile( filename );
-		{
-			std::lock_guard<std::mutex> lock( templatesMutex );
-			templates[filename] = Template{ json, mtime };
-		}
-		out = json;
-	}
-
-	void queueImports( uf::stl::vector<impl::ImportJob>& queue, ext::json::Value& node, const uf::stl::string& currentRoot ) {
-		auto add = [&]( ext::json::Value& val ) {
-			if ( val.is<uf::stl::string>() ) {
-				queue.emplace_back(impl::ImportJob{ val.as<uf::stl::string>(), currentRoot });
-			}
-		};
-		// Legacy single strings
-		add( node["import"] );
-		add( node["include"] );
-
-		// New arrays
-		if ( ext::json::isArray( node["imports"] ) ) {
-			ext::json::forEach( node["imports"], [&](ext::json::Value& v){ add(v); });
-		}
-		if ( ext::json::isArray( node["includes"] ) ) {
-			ext::json::forEach( node["includes"], [&](ext::json::Value& v){ add(v); });
-		}
-	}
+namespace {
+	// a member's text, none where it is not one (a const lookup of a key that is not there asserts)
+	uf::stl::string textAt( const ext::json::Value& json, const char* key ) { return ext::json::isObject( json ) && json.contains( key ) && json[key].is_string() ? json[key].get<uf::stl::string>() : uf::stl::string(); }
 }
-
 void uf::Object::queueDeletion() {
 	// once is enough, destroying a parent queues its children and scripts may destroy them twice
 	{
@@ -86,6 +43,7 @@ void uf::Object::queueDeletion() {
 	uf::renderer::states::rebuild = true;
 
 	uf::graph::release( *this );
+	uf::record::taken( *this ); // (a placed one: its scene keeps that it is gone)
 
 	auto children = this->getChildren();
 	for ( uf::Entity* kv : children ) ((uf::Object*) kv)->queueDeletion();
@@ -107,355 +65,26 @@ void uf::Object::unhook() {
 }
 
 bool uf::Object::load( const uf::stl::string& f, bool inheritRoot ) {
-	uf::Serializer json;
 	uf::stl::string root = "";
-
-	if ( inheritRoot && this->hasParent() ) {
-		auto& parent = this->getParent<uf::Object>();
-		auto& metadata = parent.getComponent<uf::ObjectBehavior::Metadata>();
-		auto& metadataJson = parent.getComponent<uf::Serializer>();
-		root = metadata.system.root;
-	}
-
-	uf::stl::string filename = uf::io::resolveURI( f, root );
-	if ( !json.readFromFile( filename ) ) return false;
-
-	json["source"] = filename;
-	json["root"] = uf::io::directory(filename);
-
-	return this->load(json);
+	if ( inheritRoot && this->hasParent() ) root = this->getParent<uf::Object>().getComponent<uf::ObjectBehavior::Metadata>().system.root;
+	const auto* description = uf::description::load( uf::io::resolveURI( f, root ) );
+	return description && uf::description::make( *this, *description );
 }
 
+// its file read again: what it says now set where it says otherwise (what its behaviors make of it made again), or it made again (hard)
 bool uf::Object::reload( bool hard ) {
 	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-
 	if ( metadata.system.filename == "" ) return false;
-	
-	uf::Serializer json;	
-	if ( !json.readFromFile( metadata.system.filename ) ) return false;
-	if ( hard ) return this->load(metadata.system.filename);
-
-	ext::json::forEach( json["metadata"], [&]( const uf::stl::string& key, const ext::json::Value& value ){
-		metadataJson[key] = value;
-	});
-	// update transform if requested
-	if ( ext::json::isObject(json["transform"]) ) {
-		auto& transform = this->getComponent<pod::Transform<>>();
-		auto* reference = transform.reference;
-		transform = uf::transform::decode( json["transform"], transform );
-		transform.reference = reference;
-	}
-	this->queueHook("object:Reload.%UID%", (const ext::json::Value&) metadataJson); // (as JSON: a uf::Serializer is queued as userdata, which its hooks were given as null)
+	if ( hard ) return this->load( metadata.system.filename );
+	const auto* description = uf::description::load( metadata.system.filename );
+	if ( !description ) return false;
+	uf::description::reload( *this, *description );
 	return true;
 }
 
-void uf::Object::loadAssets( const uf::Serializer& _json ){
-	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-	auto& scene = uf::scene::getCurrentScene();
-//	auto& assetLoader = scene.getComponent<uf::asset>();
-
-	ext::json::Value json = _json;
-
-	#define ASSET_ENTRY(type) { uf::string::lowercase(#type), uf::asset::Type::type }
-	const uf::stl::unordered_map<uf::stl::string, uf::asset::Type> assets = {
-		ASSET_ENTRY(AUDIO),
-		ASSET_ENTRY(IMAGE),
-		ASSET_ENTRY(GRAPH),
-		ASSET_ENTRY(LUA),
-	};
-
-	for ( auto& pair : assets  ) {
-		auto& assetType = pair.second;
-		auto& assetTypeString = pair.first;
-
-		uf::Serializer target;
-		bool override = false;
-		if ( ext::json::isObject( json ) && ext::json::isArray( json["assets"] ) ) {
-			target = json["assets"];
-		} else if ( ext::json::isObject( json ) &&  ext::json::isObject( json["assets"] ) && !ext::json::isNull( json["assets"][assetTypeString] )  ) {
-			target = json["assets"][assetTypeString];
-		} else if ( ext::json::isArray( json ) ) {
-			target = json;
-		} else if ( ext::json::isObject( json ) && !ext::json::isNull( json[assetTypeString] )  ) {
-			target = json[assetTypeString];
-		}/* else if ( ext::json::isObject( metadataJson["system"]["assets"] ) ) {
-			target = metadataJson["system"]["assets"];
-		}*/
-
-		for ( size_t i = 0; i < target.size(); ++i ) {
-			bool isObject = ext::json::isObject( target[i] );
-			uf::stl::string filename = isObject ? target[i]["filename"].as<uf::stl::string>() : target[i].as<uf::stl::string>();
-			uf::stl::string uri = uf::io::resolveURI( filename, metadata.system.root );
-			uf::stl::string mime = isObject ? target[i]["mime"].as<uf::stl::string>("") : "";
-			bool bind = isObject ? target[i]["bind"].as<bool>(true) : true;
-
-			uf::asset::Payload payload = this->resolveToPayload( uri, mime );
-			if ( !uf::asset::isExpected( payload, assetType ) ) continue;
-
-			payload.hash = isObject ? target[i]["hash"].as<uf::stl::string>("") : "";
-			payload.object = this->resolvable<>();
-			payload.async = isObject ? target[i]["async"].as<bool>(true) : true;
-			payload.asComponent = isObject ? target[i]["component"].as<bool>(false) : false;
-			
-			switch ( assetType ) {
-				case uf::asset::Type::AUDIO: {
-					payload.asComponent = false;
-					if ( bind ) uf::instantiator::bind("AudioEmitterBehavior", *this);
-				} break;
-				case uf::asset::Type::LUA: {
-					payload.asComponent = false;
-					if ( bind ) uf::instantiator::bind("LuaBehavior", *this);
-				} break;
-				case uf::asset::Type::GRAPH: {
-					payload.asComponent = true;
-					if ( bind ) uf::instantiator::bind("GraphBehavior", *this);
-
-					auto metadata = json["metadata"]["graph"];
-					payload.metadata = metadata;
-					payload.metadata["root"] = json["root"];
-
-					// nasty hack to get soundscapes/music to load while the rest of the graph loads
-					if ( ext::json::isObject(metadata["assets"]) || ext::json::isArray(metadata["assets"]) ) {
-						scene.loadAssets(metadata["assets"]);
-					}
-
-					// a graph's music is its scene's (its AudioEmitterBehavior's `bgm`), given once the scene holds it (a scene is made after the assets it loads)
-					ext::json::Value bgm;
-					if ( ext::json::isObject(metadata["bgm"]) ) {
-						bgm["bgm"] = metadata["bgm"];
-					} else if ( metadata["bgm"].is<uf::stl::string>() ) {
-						bgm["bgm"]["load"] = metadata["bgm"];
-					}
-					if ( !ext::json::isNull( bgm ) ) uf::thread::queue( uf::thread::mainThreadName, [uid = scene.getUid(), bgm]{
-						auto* holder = uf::Entity::find( uid );
-						const auto bound = holder ? uf::property::find( *holder, "bgm.load" ) : uf::property::Bound{};
-						if ( !bound.binding ) return;
-						uf::property::load( *bound.binding->table, bound.object, bgm, [&]( const uf::property::Property& property ){ if ( bound.binding->changed ) bound.binding->changed( *holder, property ); } );
-					});
-
-
-					/*
-					if ( ext::json::isObject(metadata["bgm"]) ) {
-						ext::json::Value payload;
-						payload["filename"] = metadata["bgm"]["load"];
-						UF_MSG_DEBUG_IN(Scene, "{}", payload.dump(1, '\t'));
-						scene.queueHook("bgm:Load.%UID%", payload, 0.5f);
-					} else if ( metadata["bgm"].is<uf::stl::string>() ) {
-						ext::json::Value payload;
-						UF_MSG_DEBUG_IN(Scene, "{}", payload.dump(1, '\t'));
-						scene.queueHook("bgm:Load.%UID%", payload, 0.5f);
-					}
-					*/
-				} break;
-			}
-
-			this->queueHook( "asset:QueueLoad.%UID%", payload, isObject ? target[i]["delay"].as<float>() : 0 );
-		}
-	}
-}
-
-bool uf::Object::load( const uf::Serializer& _json ) {
-	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-	auto& scene = uf::scene::getCurrentScene();
-//	auto& assetLoader = scene.getComponent<uf::asset>();
-	uf::Serializer json = _json;
-
-	// setup root/source/mtime
-	if ( json["source"].is<uf::stl::string>() ) {
-		metadata.system.filename = json["source"].as<uf::stl::string>();
-		metadata.system.root = uf::io::directory( metadata.system.filename );
-		metadata.system.hotReload.mtime = uf::io::mtime( metadata.system.filename ) + 10;
-	} else if ( json["root"].is<uf::stl::string>() ) {
-		metadata.system.root = json["root"].as<uf::stl::string>();
-	}
-	// import
-	{
-		uf::stl::vector<impl::ImportJob> queue;
-		uf::Serializer separated;
-		separated["assets"] = ext::json::isArray( json["assets"] ) ? json["assets"] : ext::json::array();
-		separated["behaviors"] = ext::json::isArray( json["behaviors"] ) ? json["behaviors"] : ext::json::array();
-
-		impl::queueImports( queue, json, metadata.system.root );
-
-		// process queue
-		for ( size_t i = 0; i < queue.size(); ++i ) {
-			uf::stl::string filename = uf::io::resolveURI( queue[i].filename, queue[i].root );
-			// (a pack: what it holds, its root: an exported prefab)
-			if ( uf::string::lowercase( uf::io::extension( filename, -1 ) ) == "pack" ) { const auto root = uf::pack::rootOf( filename ); if ( !root.empty() ) filename = root; }
-			uf::stl::string nextRoot = uf::io::directory( filename );
-
-			uf::Serializer chain;
-			impl::readTemplate( filename, chain );
-
-			// ueue any nested imports found in this file
-			impl::queueImports( queue, chain, nextRoot );
-
-			// process assets
-			ext::json::forEach( chain["assets"], [&](ext::json::Value& value) {
-				if ( ext::json::isObject( value ) ) {
-					value["filename"] = uf::io::resolveURI( value["filename"].as<uf::stl::string>(), nextRoot );
-				} else {
-					value = uf::io::resolveURI( value.as<uf::stl::string>(), nextRoot );
-				}
-				separated["assets"].emplace_back( value );
-			});
-
-			// process behaviors
-			ext::json::forEach( chain["behaviors"], [&](ext::json::Value& value) {
-				separated["behaviors"].emplace_back( value );
-			});
-
-			// null these keys
-			chain["assets"] = ext::json::null();
-			chain["behaviors"] = ext::json::null();
-			chain["import"] = ext::json::null();
-			chain["include"] = ext::json::null();
-			chain["imports"] = ext::json::null();
-			chain["includes"] = ext::json::null();
-
-			// merge into base json
-			json.import( chain );
-		}
-
-		json["import"] = ext::json::null();
-		json["include"] = ext::json::null();
-		json["imports"] = ext::json::null();
-		json["includes"] = ext::json::null();
-
-		json["assets"] = separated["assets"];
-		json["behaviors"] = separated["behaviors"];
-	}
-	// copy system table to base (where a behavior reads it, under its metadata's `system`: a light's `system.renderer.mode`, `system.hot reload.enabled`)
-	ext::json::forEach( json["system"], [&](const uf::stl::string& key, const ext::json::Value& value){
-		if ( ext::json::isNull( json[key] ) )
-			json[key] = value;
-	});
-	this->wake();
-	// Basic entity information
-	// Set name
-	this->m_name = json["name"].is<uf::stl::string>() ? json["name"].as<uf::stl::string>() : json["type"].as<uf::stl::string>();
-	// Set transform
-	{
-		bool load = true;
-		if ( this->hasComponent<pod::Transform<>>() ) {
-			pod::Transform<>& transform = this->getComponent<pod::Transform<>>();
-			load = transform.position.x == 0 && transform.position.y == 0 && transform.position.z == 0;
-		}
-		if ( load && ext::json::isObject( json["transform"] ) ) {
-			pod::Transform<>& transform = this->getComponent<pod::Transform<>>();
-			transform = uf::transform::decode(json["transform"], transform);
-			if ( json["transform"]["reference"].as<uf::stl::string>() == "parent" ) {
-				auto& parent = this->getParent().as<uf::Object>();
-				transform.reference = &parent.getComponent<pod::Transform<>>();
-			}
-		}
-	}
-
-	// Load assets
-	this->loadAssets( json );
-
-	// Bind behaviors
-	{
-		if ( json["type"].is<uf::stl::string>() ) uf::instantiator::bind( json["type"].as<uf::stl::string>(), *this );
-
-		uf::Serializer target;
-		if ( ext::json::isArray( metadataJson["system"]["behaviors"] ) ) {
-			target = metadataJson["system"]["behaviors"];
-		} else if ( ext::json::isArray( json["behaviors"] ) ) {
-			target = json["behaviors"];
-		}
-		for ( size_t i = 0; i < target.size(); ++i ) {
-			const auto name = target[i].as<uf::stl::string>();
-			// (a type is a name too and may bind nothing, a behavior listed that is not one is misspelt or not in this build: said once)
-			if ( !uf::instantiator::objects->has( name, false ) && uf::instantiator::behaviors->count( name ) == 0 ) {
-				static std::mutex mutex;
-				static uf::stl::unordered_set<uf::stl::string> told;
-				std::lock_guard<std::mutex> lock( mutex );
-				if ( told.insert( name ).second ) UF_MSG_WARNING( "no behavior named {} (for {})", name, this->getName() );
-				continue;
-			}
-			uf::instantiator::bind( name, *this );
-		}
-	}
-
-	// Metadata
-	if ( !ext::json::isNull( json["metadata"] ) ) {
-		if ( json["metadata"].is<uf::stl::string>() ) {
-			uf::stl::string f = json["metadata"].as<uf::stl::string>();
-			uf::stl::string filename = uf::io::resolveURI( json["metadata"].as<uf::stl::string>(), metadata.system.root );
-			if ( !metadataJson.readFromFile(filename) ) return false;
-		} else {
-			metadataJson = json["metadata"];
-		}
-	}
-	metadataJson["system"] = json;
-	metadataJson["system"].erase("metadata");
-
-	// check for children
-	{
-		uf::Serializer target;
-		bool override = false;
-		if ( ext::json::isObject( metadataJson["system"]["assets"] ) ) {
-			target = metadataJson["system"]["assets"];
-		} else if ( ext::json::isArray( json["assets"] ) ) {
-			target = json["assets"];
-		} else if ( ext::json::isObject( json["assets"] ) && !ext::json::isNull( json["assets"]["json"] )  ) {
-			target = json["assets"]["json"];
-		}
-		for ( size_t i = 0; i < target.size(); ++i ) {
-			uf::stl::string filename = ext::json::isObject( target[i] ) ? target[i]["filename"].as<uf::stl::string>() : target[i].as<uf::stl::string>();
-			uf::stl::string uri = uf::io::resolveURI( filename, metadata.system.root );
-			uf::stl::string mime = ext::json::isObject( target[i] ) ? target[i]["mime"].as<uf::stl::string>() : "";
-			uf::stl::string hash = ext::json::isObject( target[i] ) ? target[i]["hash"].as<uf::stl::string>() : "";
-			
-			uf::asset::Payload payload = this->resolveToPayload( uri, mime );
-			if ( !uf::asset::isExpected( payload, uf::asset::Type::JSON ) ) continue;
-			if ( (uri = uf::asset::load( payload )) == "" ) continue;
-			
-			float delay = ext::json::isObject( target[i] ) ? target[i]["delay"].as<float>() : -1;
-			if ( delay > -1 ) {
-				payload.uri = uri;
-				payload.hash = hash;
-				payload.mime = mime;
-				this->queueHook( "asset:Load.%UID%", payload, delay );
-				continue;
-			}
-			{
-				uf::Serializer json;
-				if ( !json.readFromFile(uri, hash) ) continue;
-
-				json["source"] = uri;
-				json["root"] = uf::io::directory(uri);
-
-				if ( this->loadChildUid(json) == -1 ) continue;
-			}
-		}
-	}
-	// Add lights
-#if UF_USE_UNUSED
-	if ( ext::json::isArray( metadataJson["system"]["lights"] ) ) {
-		uf::Serializer target = metadataJson["system"]["lights"];
-		auto& pTransform = this->getComponent<pod::Transform<>>();
-		for ( size_t i = 0; i < target.size(); ++i ) {
-			uf::Serializer json = target[i];			
-
-			auto* light = this->loadChildPointer("/light.json", false);
-			if ( !light ) continue;
-			auto& lightTransform = light->getComponent<pod::Transform<>>();
-			auto& lightMetadata = light->getComponent<uf::Serializer>();
-			lightTransform = uf::transform::decode( json["transform"], lightTransform );
-			ext::json::forEach( json, [&]( const uf::stl::string& key, ext::json::Value& value ){
-				if ( key == "transform" ) return;
-				lightMetadata["light"][key] = value;
-			});
-			light->initialize();
-		}
-	}
-#endif
-	return true;
+bool uf::Object::load( const uf::Serializer& json ) {
+	const auto source = ::textAt( json, "source" ), root = ::textAt( json, "root" );
+	return uf::description::make( *this, std::make_shared<const uf::description::Description>( uf::description::fromJson( json, source, root ) ), { {}, true, root } );
 }
 uf::Object& uf::Object::createChild( bool initialize ) {
 	auto& entity = uf::instantiator::instantiate("Object");
@@ -465,38 +94,38 @@ uf::Object& uf::Object::createChild( bool initialize ) {
 
 uf::Object& uf::Object::loadChild( const uf::stl::string& f, bool initialize ) {
 	auto& metadata = this->getComponent<uf::ObjectBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-	
-	uf::Serializer json;
-	uf::stl::string filename = uf::io::resolveURI( f, metadata.system.root );
-	if ( json.readFromFile(filename) ) {
-		json["source"] = filename;
-		json["root"] = uf::io::directory(filename);
-		} else {
-		if ( !uf::Object::assertionLoad ) {
-			UF_MSG_ERROR("assertionLoad is unset, loading empty entity");
-		} else {
-			UF_EXCEPTION("Failed to load file: {}", filename);
-		}
+	const uf::stl::string filename = uf::io::resolveURI( f, metadata.system.root );
+	if ( const auto* description = uf::description::load( filename ) ) return this->makeChild( *description, initialize );
+	if ( !uf::Object::assertionLoad ) {
+		UF_MSG_ERROR("assertionLoad is unset, loading empty entity");
+	} else {
+		UF_EXCEPTION("Failed to load file: {}", filename);
 	}
-
-	return this->loadChild(json, initialize);
+	return this->makeChild( std::make_shared<const uf::description::Description>(), initialize );
 }
-uf::Object& uf::Object::loadChild( const uf::Serializer& _json, bool initialize ) {
-	uf::Serializer json = _json;
-	uf::stl::string type = json["type"].as<uf::stl::string>();
+uf::Object& uf::Object::loadChild( const uf::Serializer& json, bool initialize ) {
+	const auto source = ::textAt( json, "source" );
+	auto root = ::textAt( json, "root" );
+	if ( root.empty() && source.empty() ) root = this->getComponent<uf::ObjectBehavior::Metadata>().system.root; // (what code made is from where its parent is)
+	return this->makeChild( std::make_shared<const uf::description::Description>( uf::description::fromJson( json, source, root ) ), initialize );
+}
+uf::Object& uf::Object::makeChild( const uf::description::Description& description, bool initialize ) {
+	return this->makeChild( std::shared_ptr<const uf::description::Description>( std::shared_ptr<const uf::description::Description>(), &description ), initialize );
+}
+uf::Object& uf::Object::makeChild( std::shared_ptr<const uf::description::Description> description, bool initialize ) {
+	auto type = description->typed();
 	if ( type == "" ) type = "Object";
-
-	uf::Entity& entity = uf::instantiator::instantiate(type);
+	uf::Entity& entity = uf::instantiator::instantiate( type );
 	uf::Object& object = entity.as<uf::Object>();
-	this->addChild(entity);
-	if ( json["ignore"].as<bool>() ) return object;
-	if ( !object.load(json) ) {
+	this->addChild( entity );
+	if ( description->ignored() ) return object;
+	const auto root = this->getComponent<uf::ObjectBehavior::Metadata>().system.root;
+	if ( !uf::description::make( object, std::move( description ), { {}, true, root } ) ) {
 		if ( !uf::Object::assertionLoad ) {
 			UF_MSG_ERROR("assertionLoad is unset, loading empty entity");
 			entity.getComponent<uf::ObjectBehavior::Metadata>().system.invalid = true;
 		} else {
-			UF_EXCEPTION("Failed to load JSON: {}", json.serialize());
+			UF_EXCEPTION("Failed to make {}", object.getName());
 		}
 	}
 	if ( initialize ) entity.initialize();

@@ -22,7 +22,6 @@ namespace ext {
 			pod::Vector3f colour = { 1, 1, 1 };
 			bool use = false; // a use shows it
 
-			bool loaded = false;
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
 			void unpack( uf::Object&, uf::record::Reader& );

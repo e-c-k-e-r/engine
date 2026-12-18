@@ -1,4 +1,5 @@
 #include <uf/config.h>
+#include <uf/engine/description/description.h>
 #include <uf/engine/io/io.h>
 #include <uf/engine/ext.h>
 #include "behavior.h"
@@ -23,6 +24,10 @@
 #include <algorithm>
 #include <cmath>
 #include <sstream>
+
+namespace {
+	void personalized( ext::NavAgentBehavior::Metadata& );
+}
 
 UF_BEHAVIOR_REGISTER_CPP(ext::NavAgentBehavior)
 UF_BEHAVIOR_TRAITS_CPP(ext::NavAgentBehavior, ticks = true, renders = false, thread = "")
@@ -354,8 +359,8 @@ namespace {
 
 void ext::NavAgentBehavior::initialize( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::NavAgentBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	uf::description::load( self, metadata );
+	metadata.loaded();
 	instances().push_back( &self );
 	static bool commanded = false;
 	if ( !commanded ) {
@@ -582,15 +587,6 @@ namespace {
 	}
 	static uf::StaticInitialization navAgentProperties( []{ uf::property::bind<ext::NavAgentBehavior::Metadata>( ::changed ); } );
 }
-// written out as its table says (all of it), read in from what is said; after its first load, what changed makes again what it is made into
-void ext::NavAgentBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::NavAgentBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	if ( !loaded ) { uf::property::load( properties(), this, serializer ); ::personalized( *this ); }
-	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
-}
 
 bool ext::NavAgentBehavior::goTo( uf::Object& agent, const pod::Vector3f& at ) {
 	auto& metadata = agent.getComponent<ext::NavAgentBehavior::Metadata>();
@@ -640,3 +636,6 @@ void ext::NavAgentBehavior::stop( uf::Object& agent ) {
 	metadata.moving = false; metadata.status = "idle";
 	agent.wake();
 }
+
+// what it is like, as its personality says
+void ext::NavAgentBehavior::Metadata::loaded() { ::personalized( *this ); }

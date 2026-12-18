@@ -2,6 +2,7 @@
 
 #include <uf/config.h>
 #include <uf/engine/property/property.h>
+#include <uf/engine/description/description.h>
 #include <uf/utils/math/vector.h>
 #include <uf/utils/memory/string.h>
 #include <uf/utils/memory/vector.h>
@@ -10,6 +11,8 @@
 
 #include <functional>
 #include <mutex>
+
+namespace pod { struct Graph; }
 
 namespace uf { class Entity; namespace record { class Writer; class Reader; } }
 
@@ -90,14 +93,15 @@ namespace uf {
 			uf::stl::string name; // its label (Source's targetname): many may have it
 			uf::stl::vector<Link> links;
 			uf::stl::vector<uf::stl::string> signals; // the relations its signals go along (Dark's SwitchLink, ControlDevice; none: it sends none)
+			uf::stl::vector<Link> from; // links to it its map says, from what may not be here (Dark's incoming: the target is the source's ID)
+			uf::stl::string kind; // its class (Source's classname, Dark's archetype): what a target names when no name is it (not said: its name)
 
 			// (not properties)
 			uf::stl::vector<int32_t> fired; // each link's
 			uf::stl::vector<Input> inputs;
 			uf::stl::vector<Output> outputs;
-			uf::stl::vector<Link> from; // links to it its map says, from what may not be here (Dark's incoming: the target is the source's ID)
-			uf::stl::string kind; // its class (Source's classname): what a target names when no name is it
-			uf::stl::string file, key; // its persistent ID: file#key (a map's object, a scene file's entity)
+			uint32_t scope = 0; // its persistent ID: what its key is in (uf::io::scopeOf: a map's URI, a scene's file, an instance's ID; 0 none), and its key
+			uf::description::Id key;
 			size_t scene = 0; // the scene it is in (0: none yet)
 			bool changed = false; // its links made or taken while it ran (kept in its record)
 
@@ -122,8 +126,15 @@ namespace uf {
 		struct UF_API State {
 			struct Incoming { size_t source; uint32_t link; };
 			uf::stl::unordered_map<uf::stl::string, uf::stl::vector<size_t>> names, classes; // (by what they say, lowercased)
-			uf::stl::unordered_map<uf::stl::string, size_t> ids; // file#key
-			uf::stl::unordered_map<uf::stl::string, uf::stl::vector<size_t>> keys; // key (any file's)
+			// its IDs: what each is in (a scope) and its key -> what has it (the first to: what else says it is not), looked in sorted; one that goes is left
+			// out (no uid) until a fourth of them have
+			struct Known {
+				uint32_t scope = 0; uint8_t kind = 0; uint32_t value = 0; size_t uid = 0;
+				bool operator<( const Known& o ) const { return scope != o.scope ? scope < o.scope : kind != o.kind ? kind < o.kind : value < o.value; }
+			};
+			uf::stl::vector<Known> known;
+			bool sorted = true;
+			size_t gone = 0;
 			uf::stl::unordered_map<uf::stl::string, uf::stl::unordered_set<uf::stl::string>> away; // name -> IDs of those taken out (their mail)
 			uf::stl::unordered_map<uf::stl::string, uf::stl::vector<Incoming>> incoming; // target as said (lowercased) -> the links that say it
 			uf::stl::unordered_set<size_t> members;
@@ -222,7 +233,11 @@ namespace uf {
 		int32_t UF_API quest( State&, const uf::stl::string& name );
 		void UF_API quest( State&, const uf::stl::string& name, int32_t value );
 		// the persistent ID of a graph's node, as its entity's would be
-		uf::stl::string UF_API idOf( const uf::stl::string& file, const ext::json::Value& metadata, int32_t index );
+		uf::stl::string UF_API idOf( const pod::Graph&, int32_t index ); // (its description's)
+		// what an ID's key is in (a file, an instance's ID), as one number for the run (0: none); found (0: none was) without making one
+		uint32_t UF_API scopeOf( const uf::stl::string& );
+		uint32_t UF_API scopeFound( const uf::stl::string& );
+		uf::stl::string UF_API scopeText( uint32_t );
 	}
 }
 
@@ -231,5 +246,16 @@ template<> struct uf::property::CodecOf<uf::io::Link> {
 	static Codec make() { return { Kind::OTHER, "link",
 		[]( void* f, const ext::json::Value& j ) { return uf::io::linkOf( j, *(uf::io::Link*) f ); },
 		[]( const void* f, ext::json::Value& j ) { j = uf::io::jsonOf( *(const uf::io::Link*) f ); },
-		[]( const void* a, const void* b ) { return *(const uf::io::Link*) a == *(const uf::io::Link*) b; }, &assignWhole<uf::io::Link> }; }
+		[]( const void* a, const void* b ) { return *(const uf::io::Link*) a == *(const uf::io::Link*) b; }, &assignWhole<uf::io::Link>,
+		[]( const void* f, uf::stl::writer& w ) {
+			const auto& link = *(const uf::io::Link*) f;
+			bytes::put( w, link.relation ); bytes::put( w, link.target ); bytes::put( w, link.input ); bytes::put( w, link.parameter );
+			bytes::put( w, link.delay ); bytes::put( w, link.times ); bytes::put( w, link.data );
+		},
+		[]( void* f, uf::stl::reader& r ) {
+			auto& link = *(uf::io::Link*) f;
+			bytes::get( r, link.relation ); bytes::get( r, link.target ); bytes::get( r, link.input ); bytes::get( r, link.parameter );
+			bytes::get( r, link.delay ); bytes::get( r, link.times );
+			return bytes::get( r, link.data );
+		} }; }
 };

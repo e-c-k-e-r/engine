@@ -1,4 +1,5 @@
 #include <array>
+#include <uf/engine/description/description.h>
 #include "behavior.h"
 
 #include <uf/engine/graph/graph.h>
@@ -284,8 +285,7 @@ namespace {
 
 void ext::NavBehavior::initialize( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::NavBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	uf::description::load( self, metadata );
 	instances().push_back( &self );
 	static bool commanded = false;
 	if ( !commanded ) {
@@ -372,15 +372,6 @@ namespace {
 		self.wake();
 	}
 	static uf::StaticInitialization navProperties( []{ uf::property::bind<ext::NavBehavior::Metadata>( ::changed ); } );
-}
-// written out as its table says (all of it), read in from what is said; after its first load, what changed makes again what it is made into
-void ext::NavBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::NavBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	if ( !deserialized ) uf::property::load( properties(), this, serializer );
-	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	deserialized = true;
 }
 
 bool ext::NavBehavior::available() {

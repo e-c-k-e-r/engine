@@ -29,12 +29,10 @@ namespace ext {
 
 			// what it is doing (not properties)
 			struct {
-				struct { bool on = true; uf::stl::string pattern = "m"; } began; // (as it was made)
 				char letter = 0, to = 0; // a fade's letter as it began, and the one it goes to (0: none)
 				double faded = 0.0; // when the fade began
 				float lit = -1.0f, layered = -1.0f; // what it put to its lights and to its layer (-1: nothing yet)
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );

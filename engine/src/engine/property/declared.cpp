@@ -1,5 +1,6 @@
 #include <uf/engine/property/declared.h>
 #include <uf/engine/object/object.h>
+#include <uf/engine/description/description.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/utils/memory/unordered_map.h>
@@ -30,7 +31,9 @@ namespace uf {
 					if ( !( codec.assign ? codec.assign( &o.value, &d.value, j ) : codec.read( &o.value, j ) ) ) return false;
 					o.said = true;
 					return true;
-				} }; }
+				},
+				[]( const void* f, uf::stl::writer& w ) { const auto& o = *(const Optional<T>*) f; bytes::put( w, o.said ); if ( o.said ) codecOf<T>().pack( &o.value, w ); },
+				[]( void* f, uf::stl::reader& r ) { auto& o = *(Optional<T>*) f; bytes::get( r, o.said ); return !o.said || codecOf<T>().unpack( &o.value, r ); } }; }
 		};
 	}
 }
@@ -96,19 +99,6 @@ namespace {
 			return;
 		}
 	}
-	// written into its JSON (all of it, as a behavior's metadata is: what asks for its JSON reads it whole), and read from it again
-	void writtenOut( uf::Entity& entity, ext::json::Value& json ) {
-		if ( auto* declarations = uf::property::declarationsOf( entity ) ) for ( const auto& values : declarations->tables ) if ( values.declared ) uf::property::save( values.declared->table, values.object(), json, true );
-	}
-	void readIn( uf::Entity& entity, const ext::json::Value& json ) {
-		auto* declarations = uf::property::declarationsOf( entity );
-		if ( !declarations ) return;
-		for ( size_t i = 0; i < declarations->tables.size(); ++i ) {
-			const auto* declared = declarations->tables[i].declared;
-			if ( declared ) uf::property::load( declared->table, declarations->tables[i].object(), json, [&]( const uf::property::Property& property ) { ::changedOf( entity, property ); } ); // (its slots stay where they are)
-		}
-	}
-
 	struct Registry {
 		std::mutex mutex;
 		uf::stl::unordered_map<uf::stl::string, uf::property::Declared*> tables;
@@ -197,17 +187,9 @@ uf::property::Declarations* uf::property::declarationsOf( uf::Entity& entity ) {
 	return entity.hasComponent<Declarations>() ? &entity.getComponent<Declarations>() : nullptr;
 }
 uf::property::Values& uf::property::attach( uf::Entity& entity, const Declared& declared ) {
-	const bool first = !entity.hasComponent<Declarations>();
 	auto& declarations = entity.getComponent<Declarations>();
 	if ( auto* values = declarations.find( declared ) ) return *values;
 	auto& values = declarations.tables.emplace_back( declared, &declared.defaults );
-	if ( entity.hasComponent<uf::Serializer>() ) uf::property::load( declared.table, values.object(), entity.getComponent<uf::Serializer>() );
-	if ( first ) {
-		uf::Entity* self = &entity;
-		entity.addHook( "object:Serialize.%UID%", [self]{ if ( self->hasComponent<uf::Serializer>() ) ::writtenOut( *self, self->getComponent<uf::Serializer>() ); } );
-		entity.addHook( "object:Serialize.%UID%", [self]( ext::json::Value& json ){ ::writtenOut( *self, json ); } );
-		entity.addHook( "object:Deserialize.%UID%", [self]{ if ( self->hasComponent<uf::Serializer>() ) ::readIn( *self, self->getComponent<uf::Serializer>() ); } );
-		entity.addHook( "object:Deserialize.%UID%", [self]( ext::json::Value& json ){ ::readIn( *self, json ); } );
-	}
+	uf::property::load( declared.table, values.object(), uf::description::pendingOf( entity ) ); // (what its description says that its scripts claim)
 	return values;
 }

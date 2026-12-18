@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/damage/damage.h>
@@ -297,8 +298,7 @@ void ext::MoverBehavior::advance( uf::Object& self, float dt ) {
 
 void ext::MoverBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 
 	auto& transform = this->getComponent<pod::Transform<>>();
@@ -338,18 +338,17 @@ void ext::MoverBehavior::initialize( uf::Object& self ) {
 		toward( self, opening ? 1.0f : 0.0f, user );
 		uf::io::signal( self, opening, user );
 	} );
-	in( "Lock", Kind::NONE, "Open, Toggle and a use do nothing", [=]( uf::Entity& e, const uf::io::Message& ) { auto& m = meta( e ); m.run.altered |= !m.locked; m.locked = true; } );
-	in( "Unlock", Kind::NONE, "undoes Lock", [=]( uf::Entity& e, const uf::io::Message& ) { auto& m = meta( e ); if ( m.locked ) { ::once( e.as<uf::Object>(), m.sounds.unlocked ); m.run.altered = true; } m.locked = false; } );
+	in( "Lock", Kind::NONE, "Open, Toggle and a use do nothing", [=]( uf::Entity& e, const uf::io::Message& ) { auto& m = meta( e ); m.locked = true; } );
+	in( "Unlock", Kind::NONE, "undoes Lock", [=]( uf::Entity& e, const uf::io::Message& ) { auto& m = meta( e ); if ( m.locked ) ::once( e.as<uf::Object>(), m.sounds.unlocked ); m.locked = false; } );
 	in( "SetPosition", Kind::FLOAT, "goes to a place and stays: 0 shut, 1 open", [=]( uf::Entity& e, const uf::io::Message& msg ) { toward( e.as<uf::Object>(), msg.parameter.number, by( msg ) ); } );
 	in( "SetPositionImmediately", Kind::FLOAT, "is at a place at once: 0 shut, 1 open", [=]( uf::Entity& e, const uf::io::Message& msg ) { place( e.as<uf::Object>(), msg.parameter.number ); } );
 	in( "SetSpeed", Kind::FLOAT, "how fast it slides (times its units) or turns (degrees a second)", [=]( uf::Entity& e, const uf::io::Message& msg ) {
 		auto& m = meta( e );
 		if ( m.mode == Mode::ROTATE ) m.turnSpeed = std::max( 0.0f, msg.parameter.number );
 		else m.speed = std::max( 0.0f, msg.parameter.number * m.units );
-		m.run.altered = true;
 	} );
 	// (Dark's: what its links send it)
-	if ( json.contains( "io" ) && json["io"].is_object() && json["io"].contains( "signals" ) && !json["io"]["signals"].empty() ) {
+	if ( !uf::description::said( self, "io.signals" ).empty() ) {
 		in( "TurnOn", Kind::NONE, "opens it (locked too: a switch's)", [=]( uf::Entity& e, const uf::io::Message& msg ) { toward( e.as<uf::Object>(), 1.0f, by( msg ) ); } );
 		in( "TurnOff", Kind::NONE, "shuts it", [=]( uf::Entity& e, const uf::io::Message& msg ) { toward( e.as<uf::Object>(), 0.0f, by( msg ) ); } );
 	}
@@ -379,7 +378,7 @@ const uf::property::Table& ext::MoverBehavior::Metadata::properties() {
 	static const auto table = uf::property::table<Self>( "mover", {
 		UF_PROPERTY( mode, "mover.mode", "it slides or turns" ).named( { { "slide", 0 }, { "rotate", 1 } } ).effects( SHAPE ),
 		UF_PROPERTY( direction, "mover.direction", "the way it slides, in its parent's space" ).effects( SHAPE ),
-		UF_PROPERTY( distance, "mover.distance", "how far it slides, metres (0: its size along its way less its lip)" ).min( 0 ).effects( SHAPE ),
+		UF_PROPERTY( distance, "mover.distance", "how far it slides, metres (0: its size along its way less its lip)" ).min( 0 ).effects( SHAPE ).derive(),
 		UF_PROPERTY( lip, "mover.lip", "how much of it is left where it slides to, metres" ).effects( SHAPE ),
 		UF_PROPERTY( axis, "mover.axis", "what it turns about, in its parent's space (its origin is the hinge)" ).effects( SHAPE ),
 		UF_PROPERTY( angle, "mover.angle", "how far it turns, degrees (less than 0: the other way)" ).effects( SHAPE ),
@@ -405,36 +404,27 @@ const uf::property::Table& ext::MoverBehavior::Metadata::properties() {
 	} );
 	return table;
 }
-void ext::MoverBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::MoverBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	if ( !loaded ) uf::property::load( properties(), this, serializer );
-	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
-}
-// what a record keeps (uf/engine/record/entity.h): nothing at rest where it began; else what it is doing, where, which way, its wait's rest
+// what a record keeps of it besides its properties (where it is, locked, how fast): nothing at rest where it began; else what it is doing, which way, its wait's rest
 void ext::MoverBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {
-	const bool still = !::moving( run.state ) && std::abs( position - run.began ) < 1.0e-4f && run.returnAt < 0.0;
-	if ( still && !run.altered ) return;
-	writer.u8( 1 );
+	// (where it is, whether it is locked, how fast: its record's properties)
+	if ( !::moving( run.state ) && std::abs( position - run.began ) < 1.0e-4f && run.returnAt < 0.0 ) return;
+	writer.u8( 2 );
 	writer.u8( (uint8_t) run.state );
-	writer.f32( position );
 	writer.f32( run.goal );
 	writer.f32( run.sign );
-	writer.u8( locked );
-	writer.f32( speed );
-	writer.f32( turnSpeed );
 	writer.f32( run.returnAt < 0.0 ? -1.0f : (float) std::max( 0.0, run.returnAt - ::now( self ) ) );
 }
 void ext::MoverBehavior::Metadata::unpack( uf::Object& self, uf::record::Reader& reader ) {
-	if ( reader.u8() != 1 ) return;
+	const uint8_t version = reader.u8(); // (1: where it was, whether it was locked and how fast, with the rest)
+	if ( version != 1 && version != 2 ) return;
 	const State state = (State) reader.u8();
-	const float at = reader.f32(), goal = reader.f32(), sign = reader.f32();
-	const bool lock = reader.u8() != 0;
-	const float moves = reader.f32(), turns = reader.f32(), back = reader.f32();
+	const float at = version == 1 ? reader.f32() : position;
+	const float goal = reader.f32(), sign = reader.f32();
+	const bool lock = version == 1 ? reader.u8() != 0 : locked;
+	const float moves = version == 1 ? reader.f32() : speed, turns = version == 1 ? reader.f32() : turnSpeed;
+	const float back = reader.f32();
 	if ( !reader.ok() ) return;
-	locked = lock; run.altered = true;
+	locked = lock;
 	speed = moves; turnSpeed = turns;
 	run.sign = sign;
 	run.turned = angle * at * sign;

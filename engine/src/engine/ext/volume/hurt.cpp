@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/damage/damage.h>
@@ -53,10 +54,8 @@ void ext::HurtBehavior::left( uf::Object& self, size_t uid ) {
 
 void ext::HurtBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
-	m.run.began = m.damage;
 	uf::io::attach( self );
 	uf::io::declare( self, uf::io::Input{ "SetDamage", Kind::FLOAT, "its damage, health a second", []( uf::Entity& e, const uf::io::Message& msg ) { e.getComponent<Metadata>().damage = msg.parameter.number; } } );
 	uf::io::declare( self, uf::io::Output{ "OnHurt", Kind::NONE, "it hurts something (not the player)" } );
@@ -76,19 +75,8 @@ const uf::property::Table& ext::HurtBehavior::Metadata::properties() {
 	} );
 	return table;
 }
-void ext::HurtBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::HurtBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
-}
-// what a record keeps: its damage, where SetDamage changed it
-void ext::HurtBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {
-	if ( damage == run.began ) return;
-	writer.u8( 1 );
-	writer.f32( damage );
-}
+// what a record keeps of it: nothing of its own (its damage, where SetDamage changed it: its record's properties); an older record's, its damage
+void ext::HurtBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {}
 void ext::HurtBehavior::Metadata::unpack( uf::Object& self, uf::record::Reader& reader ) {
 	if ( reader.u8() != 1 ) return;
 	const float said = reader.f32();

@@ -227,3 +227,32 @@ TEST(Record_AnEntityWhoseScriptsAllSaidWhatTheyHoldIsKeptByIt, {
 	lua.script( "record_test_state = nil; record_test_at = nil; record_test_pack = nil; record_test_unpack = nil; record_test_nothing = nil" );
 })
 #endif
+
+#include <uf/engine/record/entity.h>
+#include <uf/engine/scene/scene.h>
+#include <uf/engine/property/entity.h>
+
+// what of what an entity is said to be is otherwise now (a counter's value changed in play) is what its record keeps of its properties, and it is what
+// one made again from the same description is given back; one back at what it was said to be keeps nothing (`test Record`)
+TEST(Record_APropertyChangedInPlayComesBack, {
+	auto& scene = uf::scene::getCurrentScene();
+	uf::Serializer said;
+	said.deserialize( uf::stl::string( R"({ "name": "zz counter", "behaviors": [ "CounterBehavior" ], "metadata": { "counter": { "value": 1, "max": 10 } } })" ) );
+	auto* counted = scene.loadChildPointer( said, true );
+	auto* again = scene.loadChildPointer( said, true );
+	EXPECT_TRUE( counted && again );
+	if ( !counted || !again ) return;
+	EXPECT_TRUE( uf::record::capture( *counted, counted->getComponent<pod::Transform<>>() ).kind == uf::record::Kind::PRISTINE );
+	EXPECT_TRUE( uf::property::set( *counted, "counter.value", ext::json::Value( 7 ) ).empty() );
+	const auto changed = uf::record::changedOf( *counted );
+	EXPECT_TRUE( changed.size() == 1 && changed[0] == "counter.value" );
+	const auto capture = uf::record::capture( *counted, counted->getComponent<pod::Transform<>>() );
+	EXPECT_TRUE( capture.kind == uf::record::Kind::DIRTY );
+	EXPECT_TRUE( uf::record::settle( *again, capture.bytes ) );
+	EXPECT_NEAR( uf::property::get( *again, "counter.value" ).as<float>( -1.0f ), 7.0f, 1.0e-5f );
+	EXPECT_NEAR( uf::property::get( *again, "counter.max" ).as<float>( -1.0f ), 10.0f, 1.0e-5f ); // (what it says of what was not changed)
+	uf::property::set( *counted, "counter.value", ext::json::Value( 1 ) );
+	EXPECT_TRUE( uf::record::capture( *counted, counted->getComponent<pod::Transform<>>() ).kind == uf::record::Kind::PRISTINE );
+	counted->queueDeletion();
+	again->queueDeletion();
+})

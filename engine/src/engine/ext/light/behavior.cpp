@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include "../scene/behavior.h"
 #include <cmath>
 #include <limits>
@@ -147,12 +148,12 @@ void ext::LightBehavior::updateViews( uf::Entity& self ) {
 	auto& pod = camera.data();
 	pod.views = 6;
 	// a sun
-	if ( metadata.shadows && std::abs(metadata.type) == 4 ) {
+	if ( metadata.cast && std::abs(metadata.type) == 4 ) {
 		pod.views = metadata.cascades.size();
 		const pod::AABB world = ext::LightBehavior::bakesTheWorld( self );
 		::updateCascades( metadata.cascades, camera, this->getComponent<pod::Transform<>>(), metadata.map.size.x, world.min.x <= world.max.x ? &world : NULL );
 	// omni light
-	} else if ( metadata.shadows && std::abs(metadata.type) == 1 ) {
+	} else if ( metadata.cast && std::abs(metadata.type) == 1 ) {
 		auto transform = camera.getTransform();
 		for ( size_t i = 0; i < 6; ++i ) {
 			transform.orientation = ::rotations[i];
@@ -185,7 +186,10 @@ namespace {
 		auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
 		auto& transform = this->getComponent<pod::Transform<>>();
 		auto& camera = this->getComponent<uf::Camera>();
-		if ( !metadata.shadows || !uf::renderer::caps().shadows || uf::renderer::traces() ) {
+		// (none where the scene casts none: what it says of itself kept)
+		auto& scene = uf::scene::getCurrentScene();
+		metadata.cast = metadata.shadows && !( scene.hasComponent<ext::ExtSceneBehavior::Metadata>() && !scene.getComponent<ext::ExtSceneBehavior::Metadata>().shadow.enabled );
+		if ( !metadata.cast || !uf::renderer::caps().shadows || uf::renderer::traces() ) {
 			metadata.map.enabled = false;
 			::roundRobin.lights.erase( std::remove( ::roundRobin.lights.begin(), ::roundRobin.lights.end(), this ), ::roundRobin.lights.end() );
 			::roundRobin.current = 0;
@@ -233,7 +237,6 @@ namespace {
 void ext::LightBehavior::initialize( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::LightBehavior::Metadata>();
 	++ext::LightBehavior::revision;
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 	auto& transform = this->getComponent<pod::Transform<>>();
 	auto& camera = this->getComponent<uf::Camera>();
 	auto& scene = uf::scene::getCurrentScene();
@@ -250,7 +253,9 @@ void ext::LightBehavior::initialize( uf::Object& self ) {
 		});
 	}
 
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	uf::description::load( self, metadata );
+
+	metadata.reached();
 	if ( metadata.type == 1 ) transform.orientation = uf::quaternion::identity(); // (a point light looks every way)
 	::shadowMap( self );
 }
@@ -272,7 +277,7 @@ const uf::property::Table& ext::LightBehavior::Metadata::properties() {
 		UF_PROPERTY( type, "light.type", "what it is" ).named( { { "point", 1 }, { "spot", 2 }, { "directional", 4 }, { "sun", 4 } } ).effects( MAP ),
 		UF_PROPERTY( color, "light.color", "its colour" ),
 		UF_PROPERTY( power, "light.power", "how bright" ).min( 0 ),
-		UF_PROPERTY( level, "light.level", "what its power is lit at now: 0 off, 1 as it is (a switch's, a pattern's)" ).min( 0 ),
+		UF_PROPERTY( level, "light.level", "what its power is lit at now: 0 off, 1 as it is (a switch's, a pattern's)" ).min( 0 ).derive(),
 		UF_PROPERTY( range, "light.range", "how far it reaches (0: as its planes say, when both are bounded)" ).min( 0 ).effects( REACH ),
 		UF_PROPERTY( planes, "light.radius", "its shadow camera's planes (a far of 0: at infinity)" ).effects( MAP | REACH ),
 		UF_PROPERTY( attenuation, "light.attenuation", "its falloff, constant, linear, quadratic (all 0: the engine's own)" ),
@@ -296,11 +301,11 @@ const uf::property::Table& ext::LightBehavior::Metadata::properties() {
 	return table;
 }
 namespace {
-	// what an older file says, as the table reads it: a number for a square map; a cone that is not said is its fov's (its half, and three quarters of that within)
-	ext::json::Value upgraded( const ext::json::Value& json ) {
-		ext::json::Value out = json;
-		if ( !out.is_object() || !out.contains( "light" ) || !out["light"].is_object() ) return out;
-		auto& light = out["light"];
+	// what an older file says, as the table reads it: a number for a square map; its cone, where it says its fov and not its cone (half of it, and three
+	// quarters of that within). Of what the file says itself: one that says no fov keeps its prefab's cone
+	void upgrade( ext::json::Value& json ) {
+		if ( !json.is_object() || !json.contains( "light" ) || !json["light"].is_object() ) return;
+		auto& light = json["light"];
 		if ( light.contains( "resolution" ) && light["resolution"].is_number() ) {
 			const auto r = light["resolution"].as<uint32_t>();
 			light["resolution"] = ext::json::Value();
@@ -308,32 +313,14 @@ namespace {
 			light["resolution"].emplace_back( r );
 		}
 		if ( light.contains( "bias" ) && !light["bias"].is_object() ) ( (ext::json::base_value&) light ).erase( "bias" ); // (an importer's number: said nothing of these)
-		const float fov = light.contains( "fov" ) ? light["fov"].as<float>( 90.0f ) : 90.0f;
-		const bool hasCone = light.contains( "cone" ) && light["cone"].is_object();
-		if ( !hasCone || !light["cone"].contains( "outer" ) ) light["cone"]["outer"] = fov * 0.5f;
-		if ( !light["cone"].contains( "inner" ) ) light["cone"]["inner"] = light["cone"]["outer"].as<float>() * 0.75f;
-		return out;
+		const bool fov = light.contains( "fov" ) && light["fov"].is_number();
+		const bool cone = light.contains( "cone" ) && light["cone"].is_object();
+		if ( fov && ( !cone || !light["cone"].contains( "outer" ) ) ) light["cone"]["outer"] = light["fov"].as<float>( 90.0f ) * 0.5f;
+		if ( light.contains( "cone" ) && light["cone"].is_object() && light["cone"].contains( "outer" ) && !light["cone"].contains( "inner" ) ) light["cone"]["inner"] = light["cone"]["outer"].as<float>() * 0.75f;
 	}
-	static uf::StaticInitialization lightProperties( []{ uf::property::bind<ext::LightBehavior::Metadata>( ::changed ); } );
+	static uf::StaticInitialization lightProperties( []{ uf::property::bind<ext::LightBehavior::Metadata>( ::changed, ::upgrade ); } );
 }
 #undef this
-// written out as its table says (all of it: what asks for its JSON reads it whole), read in from what is said (an older file's keys made as the table reads them); after its
-// first load, a property that is not what it was makes again what it is made into
-void ext::LightBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::LightBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	const auto json = ::upgraded( serializer );
-	if ( !loaded ) uf::property::load( properties(), this, json );
-	else uf::property::load( properties(), this, json, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
-	reached();
-	// none where the scene casts none
-	if ( !uf::scene::scenes.empty() ) {
-		auto& scene = uf::scene::getCurrentScene();
-		if ( scene.hasComponent<ext::ExtSceneBehavior::Metadata>() && !scene.getComponent<ext::ExtSceneBehavior::Metadata>().shadow.enabled ) shadows = false;
-	}
-}
 
 // yikes
 #include <uf/ext/lua/component.h>

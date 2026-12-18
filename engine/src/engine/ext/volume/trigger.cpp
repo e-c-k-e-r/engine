@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/object/behavior.h>
@@ -168,10 +169,8 @@ void ext::TriggerBehavior::update( uf::Object& self, const uf::stl::vector<size_
 
 void ext::TriggerBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
-	m.run.began = m.enabled;
 	uf::io::attach( self );
 
 	const auto in = [&]( const char* name, const char* description, uf::io::Handler handler ) { uf::io::declare( self, uf::io::Input{ name, Kind::NONE, description, handler } ); };
@@ -237,27 +236,21 @@ const uf::property::Table& ext::TriggerBehavior::Metadata::properties() {
 	} );
 	return table;
 }
-void ext::TriggerBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::TriggerBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
-}
-// what a record keeps: nothing as it began; else whether it is enabled, spent, and how long until it may say OnTrigger again (who is in it is seen again)
+// what a record keeps of it besides its properties (whether it is on): whether it is spent, and how long until it may say OnTrigger again (who is in it is seen again)
 void ext::TriggerBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {
 	const float left = run.next < 0.0 ? 0.0f : (float) std::max( 0.0, run.next - ::now( self ) );
-	if ( enabled == run.began && !run.spent && left <= 0.0f ) return;
-	writer.u8( 1 );
-	writer.u8( ( enabled ? 1 : 0 ) | ( run.spent ? 2 : 0 ) );
+	if ( !run.spent && left <= 0.0f ) return; // (whether it is on: its record's properties)
+	writer.u8( 2 );
+	writer.u8( run.spent ? 2 : 0 );
 	writer.f32( left );
 }
 void ext::TriggerBehavior::Metadata::unpack( uf::Object& self, uf::record::Reader& reader ) {
-	if ( reader.u8() != 1 ) return;
+	const uint8_t version = reader.u8(); // (1: whether it was on, with the rest)
+	if ( version != 1 && version != 2 ) return;
 	const uint8_t flags = reader.u8();
 	const float left = reader.f32();
 	if ( !reader.ok() ) return;
-	enabled = flags & 1;
+	if ( version == 1 ) enabled = flags & 1;
 	run.spent = flags & 2;
 	run.next = left > 0.0f ? ::now( self ) + left : -1.0;
 	self.wake();

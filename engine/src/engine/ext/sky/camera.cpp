@@ -1,4 +1,5 @@
 #include "camera.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/property/entity.h>
 #include <uf/utils/memory/vector.h>
@@ -33,8 +34,7 @@ uf::Entity* ext::SkyCameraBehavior::of( uf::Entity& scene ) {
 
 void ext::SkyCameraBehavior::initialize( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::SkyCameraBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( metadata, metadataJson );
+	uf::description::load( self, metadata );
 	std::lock_guard<std::mutex> lock( ::mutex );
 	if ( std::find( ::cameras.begin(), ::cameras.end(), self.getUid() ) == ::cameras.end() ) ::cameras.emplace_back( self.getUid() );
 }
@@ -52,10 +52,4 @@ const uf::property::Table& ext::SkyCameraBehavior::Metadata::properties() {
 		UF_PROPERTY( scale, "skyCamera.scale", "how much smaller the sky's room is than the world (its camera moves by the eye's place over it)" ).min( 0.001 ),
 	} );
 	return table;
-}
-void ext::SkyCameraBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::SkyCameraBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
 }

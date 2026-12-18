@@ -1,6 +1,10 @@
 -- a line said to the player (`menu:Open` { name = "dialogue", metadata = { dialogue = { name, text, speed } } }): its text typed out a character at a time; E (a pad's Y, Enter, A) shows all of it, then closes it
 local ent = ent
-local said = ent:getComponent( "Metadata" ).dialogue or {}
+local said = ent:properties( "dialogue", {
+	name = { "", "who says it" },
+	text = { "", "what is said" },
+	speed = { 0.0125, "seconds a character", min = 0 },
+} )
 local text, name, hint = ent:panel( "text" ), ent:panel( "name" ), ent:panel( "hint" )
 local length = string.len( said.text or "" )
 text:set( "text", said.text or "" )

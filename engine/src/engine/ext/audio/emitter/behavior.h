@@ -5,6 +5,7 @@
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/property/property.h>
+#include <uf/utils/memory/map.h>
 
 #include <cmath>
 
@@ -42,9 +43,15 @@ namespace ext {
 			
 			uf::stl::unordered_map<uf::stl::string, BGM> tracks; // (what its bgm's tracks say, and what it was asked to play)
 
-			// its music: the tracks it may play, by file ({ intro, epsilon, fade }), and the one it plays as it is made
+			// its music: the tracks it may play, by file, and the one it plays as it is made
+			struct Track {
+				uf::stl::string intro; // played first
+				float epsilon = 0.0001f; // it is over this many seconds before its end
+				pod::Vector2f fade = {}; // seconds it fades in, and out (true: its epsilon)
+				static const uf::property::Table& properties();
+			};
 			struct {
-				ext::json::Value tracks;
+				uf::stl::map<uf::stl::string, Track> tracks;
 				uf::stl::string load;
 			} bgm;
 			// what a sound it emits is where the emit does not say (null: the source's own)
@@ -57,8 +64,8 @@ namespace ext {
 				bool unique = false;
 				bool streamed = false;
 			} audio;
-			bool loaded = false; // (its first load tells nothing of a change)
 
+			void loaded(); // what its values make of it once they are read (its description's, as it is made)
 			static const uf::property::Table& properties();
 		);
 	}
@@ -74,5 +81,7 @@ template<> struct uf::property::CodecOf<ext::AudioEmitterBehavior::Volume> {
 		},
 		[]( const void* f, ext::json::Value& j ) { const auto& v = *(const ext::AudioEmitterBehavior::Volume*) f; if ( !v.mix.empty() ) j = v.mix; else if ( unsaid( v.value ) ) j = ext::json::Value(); else j = v.value; },
 		[]( const void* a, const void* b ) { const auto& x = *(const ext::AudioEmitterBehavior::Volume*) a; const auto& y = *(const ext::AudioEmitterBehavior::Volume*) b; return x.mix == y.mix && ( x.value == y.value || ( unsaid( x.value ) && unsaid( y.value ) ) ); },
-		&assignWhole<ext::AudioEmitterBehavior::Volume> }; }
+		&assignWhole<ext::AudioEmitterBehavior::Volume>,
+		[]( const void* f, uf::stl::writer& w ) { const auto& v = *(const ext::AudioEmitterBehavior::Volume*) f; bytes::put( w, v.value ); bytes::put( w, v.mix ); },
+		[]( void* f, uf::stl::reader& r ) { auto& v = *(ext::AudioEmitterBehavior::Volume*) f; bytes::get( r, v.value ); return bytes::get( r, v.mix ); } }; }
 };

@@ -1,6 +1,7 @@
 // graph entry points of the frame: initialize, tick, render
 
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/description/description.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/gi/static.h>
 #include <uf/engine/graph/residency.h>
@@ -30,14 +31,18 @@ uint32_t uf::graph::storageMode = pod::Graph::Storage::SCENE;
 pod::Graph::Storage uf::graph::globalStorage;
 
 void uf::graph::initialize( pod::Graph& graph ) {
-	// baked: its baker's settings are what its description's `baking` says (read into its table), its pages as many as its draws have
-	if ( graph.settings.baking.active ) {
-		uf::instantiator::bind( "BakingBehavior", *graph.root.entity );
+	// its baker's settings: what its description's `baking` says (read into its table, kept on its root entity whether it is baked or not: its entity's
+	// `graph.baking.*`), its pages as many as its draws have; baked: its baker is bound to it
+	{
+		if ( graph.settings.baking.active ) uf::instantiator::bind( "BakingBehavior", *graph.root.entity );
 		uf::Serializer said;
-		said["baking"] = graph.metadata.contains( "baking" ) && ext::json::isObject( graph.metadata["baking"] ) ? graph.metadata["baking"] : ext::json::object();
-		said["baking"]["root"] = uf::io::directory( graph.name );
-		said["baking"]["layers"] = graph.settings.baking.layers;
-		graph.root.entity->getComponent<ext::BakingBehavior::Metadata>().deserialize( graph.root.entity->as<uf::Object>(), said );
+		auto& baking = said["baking"];
+		baking = graph.metadata.contains( "baking" ) && ext::json::isObject( graph.metadata["baking"] ) ? graph.metadata["baking"] : ext::json::object();
+		baking["root"] = uf::io::directory( graph.name );
+		baking["layers"] = graph.settings.baking.layers;
+		auto& baker = graph.root.entity->getComponent<ext::BakingBehavior::Metadata>();
+		uf::description::read( said, baker );
+		baker.loaded();
 	}
 
 	if ( !graph.root.entity->isValid() ) graph.root.entity->initialize();

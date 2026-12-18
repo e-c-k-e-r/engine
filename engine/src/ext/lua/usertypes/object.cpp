@@ -10,6 +10,8 @@
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/graph/visibility.h>
 #include <uf/engine/property/property.h>
+#include <uf/engine/sound/sound.h>
+#include <uf/engine/object/behavior.h>
 #include <uf/utils/io/fmt.h>
 
 uf::stl::unordered_map<uf::stl::string, ext::lua::GetComponent> ext::lua::componentGetters;
@@ -18,7 +20,6 @@ uf::stl::unordered_map<uf::stl::string, ext::lua::HasComponent> ext::lua::compon
 namespace binds {
 	// whether it has a component of the name, without making one (as getComponent does where there is none: a body on what has none is then a body)
 	bool hasComponent( uf::Object& self, const uf::stl::string& name ) {
-		if ( name == "Metadata" ) return self.hasComponent<uf::Serializer>();
 		const auto it = ext::lua::componentCheckers.find( name );
 		return it != ext::lua::componentCheckers.end() && it->second( self );
 	}
@@ -34,24 +35,6 @@ namespace binds {
 		return self.formatHookName(n);
 	}
 
-	sol::object getMetadata( uf::Object& self ) {
-		{
-			self.callHook( "object:Serialize.%UID%" );
-			auto& metadata = self.getComponent<uf::Serializer>();
-			if ( !ext::json::isObject( metadata ) ) {
-				sol::table table( ext::lua::state, sol::create );
-				return sol::make_object( ext::lua::state, table );
-			}
-
-			auto decoded = ext::lua::decode( metadata );
-			if ( decoded ) {
-				sol::table table = decoded.value();
-				return sol::make_object( ext::lua::state, table );
-			}
-			UF_MSG_ERROR("Failed to deserialize metadata for {}: {}", self.getName(), self.getUid());
-		}
-		return sol::make_object(ext::lua::state, sol::lua_nil);
-	}
 	void wake( uf::Object& self ) {
 		self.wake();
 	}
@@ -214,6 +197,27 @@ namespace binds {
 	}
 	size_t getUid( const uf::Object& o ) { return o.getUid(); }
 	uf::stl::string getName( const uf::Object& o ) { return o.getName(); }
+	// where its file is: what the names its file says are from (resolveURI's root)
+	uf::stl::string root( uf::Object& self ) { return self.hasComponent<uf::ObjectBehavior::Metadata>() ? self.getComponent<uf::ObjectBehavior::Metadata>().system.root : uf::stl::string(); }
+	// one of the waves of a SoundRef (a file, `script:` a Source sound script, `schema:`, `tags:`: uf::sound) played by its emitter, as `options` says: loop,
+	// spatial, unique, volume (how loud: over what it resolves to), pitch (times what it resolves to), radius; its file ("": none)
+	uf::stl::string playSound( uf::Object& self, const uf::stl::string& ref, sol::optional<sol::table> options ) {
+		uf::sound::Resolved resolved;
+		if ( !uf::sound::resolve( ref, &self, resolved ) ) return "";
+		uf::sound::Play how;
+		if ( options ) {
+			const auto& said = options.value();
+			how.loop = said.get_or( "loop", how.loop );
+			how.spatial = said.get_or( "spatial", how.spatial );
+			how.unique = said.get_or( "unique", how.unique );
+			how.pitch = said.get_or( "pitch", how.pitch );
+			how.radius = said.get_or( "radius", how.radius );
+			if ( const auto volume = said.get<sol::optional<float>>( "volume" ) ) resolved.volume = { volume.value(), volume.value() };
+		}
+		return uf::sound::play( self, resolved, how );
+	}
+	// what plays of a file stopped
+	void stopSound( uf::Object& self, const uf::stl::string& filename ) { uf::sound::stop( self, filename ); }
 }
 
 
@@ -225,7 +229,7 @@ namespace {
 	using namespace ext::lua::native;
 	// getComponent( name ): the name's getter from a table keyed by Lua's own (interned) string, upvalue 1, filled from
 	// componentGetters on a name's first use: no string made, no hash of it, no registry reference (Sol's way cost ~55 us
-	// a call on the Dreamcast); "Metadata" is the entity's JSON as a table
+	// a call on the Dreamcast)
 	int getComponent( lua_State* L ) {
 		uf::Object& self = check<uf::Object>( L, 1 );
 		size_t length = 0; const char* name = luaL_checklstring( L, 2, &length );
@@ -239,7 +243,6 @@ namespace {
 		}
 		lua_pop( L, 1 );
 		const uf::stl::string type( name, length );
-		if ( type == "Metadata" ) return sol::stack::push( L, binds::getMetadata( self ) );
 		auto it = ext::lua::componentGetters.find( type );
 		if ( it == ext::lua::componentGetters.end() ) {
 			UF_MSG_ERROR("Invalid component of {} requested for {}", type, uf::string::toString(self));
@@ -273,6 +276,9 @@ namespace {
 			Class<uf::Object>( ext::lua::state.lua_state(), "Object" )
 				.method<&binds::getUid>( "uid" )
 				.method<&binds::getName>( "name" )
+				.method<&binds::root>( "root" )
+				.method<&binds::playSound>( "playSound" )
+				.method<&binds::stopSound>( "stopSound" )
 				.method<&binds::formatHookName>( "formatHookName" )
 				.closure( "getComponent", &getComponent, ( lua_newtable( ext::lua::state.lua_state() ), 1 ) ) // (its one upvalue: a new table, the cache)
 				.method<&binds::hasComponent>( "hasComponent" )

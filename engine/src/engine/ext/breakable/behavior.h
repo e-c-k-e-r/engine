@@ -30,7 +30,6 @@ namespace ext {
 				int8_t shown = -1; // (whether it is hidden and out of the world's bodies, once it can be: -1 not yet)
 				double looked = -1.0; // (the physics' clock as it last read its body's touches)
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );

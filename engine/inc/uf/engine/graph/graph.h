@@ -40,6 +40,16 @@ namespace pod {
 		uf::stl::vector<pod::Primitive>* draws = NULL;
 		uf::stl::string key;
 		bool lost = false;
+		// how it is drawn over its graph, as its node says (read as it is made: uf::graph::process): a 3D sky's room (behind the world, fogged as its sky),
+		// part of the GI's static world (`gi.static`), its faces (`graph.renderer.front face`, `cull mode`), its fragment shader (`graph.shaders.fragment`: a water's)
+		struct {
+			bool sky = false, still = false;
+			uint8_t face = 0xFF; // (FrontFace; none said: its graph's)
+			int8_t cull = -1; // (uf::renderer::Cull; none said: its graph's)
+		#if !UF_ENV_DREAMCAST
+			uf::stl::string fragment;
+		#endif
+		} said;
 	};
 
 	struct UF_API Graph {
@@ -138,6 +148,8 @@ namespace pod {
 			struct { pod::Vector3ui size = { 0, 0, 0 }; } grid;
 			uf::stl::string key = ""; // what the names it puts in its storage begin with
 			uf::stl::string root = ""; // (where its entity's file is: what its nodes' entities are read from)
+			uf::stl::string placed = ""; // (the URI its entity's file placed it by, as it said it, not its export's: its nodes' IDs are in it, uf::description::idOf)
+			uf::stl::string player = ""; // the player's file it puts at its info_player_start when the scene has none (none: the scene's player.json, else the stock one)
 
 			// its rig (the stage after the animation: uf::graph::solveRig), its ragdoll, as its importer made them or its entity says: descriptions, kept as said
 			ext::json::Value ik, springs, springChains, colliders, rules, ground;
@@ -219,6 +231,11 @@ namespace pod {
 			// `valve`: a model's level of detail, scale (none: the game's), body group, skin, its sequences (all, or those named; a ragdoll's own too); a map's chunks
 			struct { int32_t lod = 0; float scale = NAN; int32_t body = 0, skin = 0; bool animations = false; uf::stl::vector<uf::stl::string> sequences; uint32_t chunkTriangles = 4096; float chunkMetres = 32.0f; } valve;
 			struct { bool idle = true; } dark; // `dark.creatures.idle`: a creature stands as its idle motion has it
+			// what its description says of its parts over what its importer made of them, by ID (uf::graph::deltaOf: read from its description as it is
+			// processed), and an older one's tags (read as those once it is loaded: uf::graph::upgrade)
+			struct { ext::json::Value materials, meshes, images, tags; } parts;
+
+			static const uf::property::Table& properties(); // (by its description's keys: `baking.unwrap.padding`)
 		} importer;
 		uf::graph::Exporter exporter; // how it is written as its import ends (its description's `exporter`, read as its import starts)
 
@@ -437,10 +454,15 @@ namespace uf {
 		// a schema's or a query's tags ("Event StateChange, DoorType Metal"): each a key and a value ("": the key alone), lowercased
 		uf::stl::vector<std::pair<uf::stl::string, uf::stl::string>> UF_API tagsOf( const uf::stl::string& );
 
-		// what its description says of one of its parts over what its importer made of it, by the part's ID (its place in its graph's list, the same for the
-		// same source) in a block: `nodes` (as its entity's description says it: `metadata`, `transform`, `ignore`, `static`), `materials` (a material's fields),
+		// what its description says of one of its parts over what its importer made of it, by the part's ID (a node's: idOf; another part's, its place in its
+		// graph's list, the same for the same source) in a block: `nodes` (as its entity's description says it: `metadata`, `transform`, `ignore`, `static`), `materials` (a material's fields),
 		// `meshes` (how one is imported: `grid`, `unwrap`, `lightmap scale`, `optimize`), `images` (`filter`); null when it says none
 		const ext::json::Value& UF_API deltaOf( const pod::Graph&, const char* block, int32_t id );
+		// a node's ID in its graph, as text ("" none): its importer's (Source's hammerid, Dark's object's, a glTF node's `extras.id`; l<index> a Source
+		// entity's place in its lump, s<index> a static prop's), else its place in its graph (n<index>); none where another node said it first
+		uf::stl::string UF_API idOf( const pod::Graph&, int32_t index );
+		// the node of an ID ("": none, -1)
+		int32_t UF_API nodeOf( const pod::Graph&, const uf::stl::string& id );
 		// what tags said (by a name: a node's, a material's, an image's, a mesh's) as those blocks; a pattern (no longer read), what names nothing and what is
 		// no longer read said in `notes`
 		ext::json::Value UF_API deltasOfTags( const pod::Graph&, const ext::json::Value& tags, uf::stl::vector<uf::stl::string>* notes = NULL );
@@ -466,6 +488,8 @@ namespace uf {
 		void UF_API initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>&, const uf::stl::string& key );
 		// what draws a graph made again, its states as its settings say now (`renderer`, `shaders`, `baking`): each of the scene's drawables of it; how many
 		size_t UF_API redraw( pod::Graph& graph );
+		// its nodes' descriptions, from what their importer said of them (what its graph reads of a node itself is kept in its metadata)
+		void UF_API describe( pod::Graph& );
 		void UF_API process( pod::Graph& graph );
 		void UF_API process( pod::Graph& graph, int32_t, uf::Object& parent );
 		void UF_API reload( pod::Graph& );
@@ -478,6 +502,7 @@ namespace uf {
 		bool UF_API release( pod::Graph& );
 		// only what one node put in storage: object, joints, instances and static grid slices
 		bool UF_API release( pod::Graph&, pod::Node& );
+		// an entity that goes (uf::Object::queueDeletion): its graph's, and its node's, which is its no longer
 		bool UF_API release( uf::Object& );
 
 		// what the draws of a key are made from changed, lay them out and send again next tick; all keys or those a graph named
@@ -557,9 +582,9 @@ namespace uf {
 		void UF_API override( pod::Graph& );
 		void UF_API animate( pod::Graph&, const uf::stl::string&, float = 1, bool = true );
 
-		uf::stl::vector<pod::Bone> collectBones( const pod::Graph& graph, const pod::Node& node );
-		uf::stl::vector<pod::OBB> obbFromSkin( const pod::Graph& graph, const pod::Node& node );
-		void rigRagdoll( pod::Graph& graph, pod::Node& node );
+		uf::stl::vector<pod::Bone> UF_API collectBones( const pod::Graph& graph, const pod::Node& node );
+		uf::stl::vector<pod::OBB> UF_API obbFromSkin( const pod::Graph& graph, const pod::Node& node );
+		void UF_API rigRagdoll( pod::Graph& graph, pod::Node& node );
 		
 		void UF_API destroy( pod::Graph& );
 		

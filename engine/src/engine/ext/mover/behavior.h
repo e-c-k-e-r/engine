@@ -62,14 +62,12 @@ namespace ext {
 				double returnAt = -1.0; // when its wait ends (the I/O clock)
 				float stalled = 0.0f, last = -1.0f; // how long it has moved less than it asked, where it was
 				bool blocked = false;
-				bool altered = false; // told what its description does not say (Lock, SetSpeed): kept in its record
 				double lockedAt = -1.0; // (a locked touch is told once a second)
 				size_t activator = 0;
 				uf::stl::string sound, sounding; // the file of what plays as it moves, what that resolved to
 				const char* was = "Closed"; // the state it was in (Dark's OldOpenState)
 				std::function<void( uf::Object&, State )> arrived; // told when it is at an end or held there (a Button of it)
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
@@ -112,7 +110,6 @@ namespace ext {
 				double returnAt = -1.0;
 				size_t activator = 0;
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
@@ -143,7 +140,6 @@ namespace ext {
 				uf::stl::string sound;
 				bool started = false;
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
@@ -165,9 +161,7 @@ namespace ext {
 			struct {
 				int8_t shown = -1, solid = -1; // what is applied (-1: nothing yet)
 				uint32_t category = 0; // its body's own
-				bool began = true;
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );

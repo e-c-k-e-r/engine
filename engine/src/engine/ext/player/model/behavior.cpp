@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include <uf/engine/graph/graph.h>
 
 #include <uf/utils/serialize/serializer.h>
@@ -9,6 +10,10 @@
 #include <uf/utils/singletons/pre_main.h>
 #include <uf/engine/property/entity.h>
 
+namespace {
+	void given( uf::Entity& );
+}
+
 UF_BEHAVIOR_REGISTER_CPP(ext::PlayerModelBehavior)
 UF_BEHAVIOR_TRAITS_CPP(ext::PlayerModelBehavior, ticks = true, renders = false, thread = uf::thread::asyncThreadName)
 #define this ((uf::Scene*) &self)
@@ -18,11 +23,12 @@ void ext::PlayerModelBehavior::initialize( uf::Object& self ) {
 	auto& controllerTransform = controller.getComponent<pod::Transform<>>();
 	auto& transform = this->getComponent<pod::Transform<>>();
 	auto& metadata = this->getComponent<ext::PlayerModelBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 //	transform.reference = &controllerTransform;
 //	metadata.reference = &controllerTransform;
 
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	uf::description::load( self, metadata );
+
+	::given( self );
 }
 void ext::PlayerModelBehavior::tick( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::PlayerModelBehavior::Metadata>();
@@ -69,12 +75,4 @@ namespace {
 	// what a change of one of its properties makes again
 	void changed( uf::Entity& self, const uf::property::Property& ) { ::given( self ); }
 	static uf::StaticInitialization playerModelProperties( []{ uf::property::bind<ext::PlayerModelBehavior::Metadata>( ::changed ); } );
-}
-// written out as its table says (all of it), read in from what is said, and made into what it is
-void ext::PlayerModelBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::PlayerModelBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::load( properties(), this, serializer );
-	::given( self );
 }

@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/sound/sound.h>
@@ -109,8 +110,7 @@ void ext::AmbientSoundBehavior::set( uf::Object& self, bool on ) {
 
 void ext::AmbientSoundBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	m.run.on = m.on; m.run.volume = m.volume; m.run.pitch = m.pitch;
 	m.run.began = { m.on, m.volume, m.pitch };
@@ -144,7 +144,7 @@ void ext::AmbientSoundBehavior::initialize( uf::Object& self ) {
 		::ramped( e.as<uf::Object>(), m );
 	} );
 	// (Dark's: what its links send it)
-	if ( json.contains( "io" ) && json["io"].is_object() && json["io"].contains( "signals" ) && !json["io"]["signals"].empty() ) {
+	if ( !uf::description::said( self, "io.signals" ).empty() ) {
 		in( "TurnOn", Kind::NONE, "as PlaySound", []( uf::Entity& e, const uf::io::Message& ) { play( e.as<uf::Object>() ); } );
 		in( "TurnOff", Kind::NONE, "as StopSound", []( uf::Entity& e, const uf::io::Message& ) { stop( e.as<uf::Object>() ); } );
 	}
@@ -171,14 +171,6 @@ const uf::property::Table& ext::AmbientSoundBehavior::Metadata::properties() {
 		UF_PROPERTY( pitchUnits, "ambientSound.pitchUnits", "how high a unit of what Pitch says is" ).min( 0 ),
 	} );
 	return table;
-}
-void ext::AmbientSoundBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::AmbientSoundBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	if ( !loaded ) uf::property::load( properties(), this, serializer );
-	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
 }
 // what a record keeps: nothing while it is as it was made; else whether it sounds (played again as it is made again, not what of it had played), how loud and high
 void ext::AmbientSoundBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {

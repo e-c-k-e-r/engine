@@ -3,14 +3,18 @@
 #include <uf/config.h>
 #include <uf/utils/memory/string.h>
 #include <uf/utils/memory/vector.h>
+#include <uf/utils/memory/map.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/math/vector.h>
+#include <uf/utils/memory/reader.h>
+#include <uf/utils/memory/writer.h>
 
 #include <cstring>
 #include <functional>
 #include <initializer_list>
 #include <type_traits>
 #include <utility>
+#include <new>
 
 namespace uf { class Entity; }
 
@@ -26,7 +30,12 @@ namespace uf { class Entity; }
 //		} );
 //		return table;
 //	}
+#if UF_ENV_DREAMCAST
+// (no inspector there: a property's description is not kept)
+#define UF_PROPERTY( member, name, ... ) uf::property::field<Self>( []( Self& self ) -> decltype(auto) { return ( self.member ); }, name )
+#else
 #define UF_PROPERTY( member, ... ) uf::property::field<Self>( []( Self& self ) -> decltype(auto) { return ( self.member ); }, __VA_ARGS__ )
+#endif
 
 namespace uf {
 	namespace property {
@@ -42,6 +51,9 @@ namespace uf {
 			// a set's read (not a load's): a null, or a vector's null, is the fallback's (its default's), so what was written is read back as it was, one not said too
 			// (none: as read)
 			bool (*assign)( void* field, const void* fallback, const ext::json::Value& json ) = nullptr;
+			// its bytes, as a description keeps it (uf::stl::writer / reader: see uf::property::bytes), and read back; false: they are not one
+			void (*pack)( const void* field, uf::stl::writer& ) = nullptr;
+			bool (*unpack)( void* field, uf::stl::reader& ) = nullptr;
 		};
 		template<typename T, typename = void> struct CodecOf; // specialized below for what can be a property
 		template<typename T> const Codec& codecOf() { static const Codec codec = CodecOf<T>::make(); return codec; }
@@ -52,6 +64,34 @@ namespace uf {
 			*(T*) f = *(const T*) fallback;
 			return true;
 		}
+
+		// what a codec's pack writes and its unpack reads: a number by its bytes from a multiple of its size (at most 4: a description's values are read
+		// in place on the Dreamcast, which halts on a misaligned read; little-endian on every target), an integer, a count or a length as a varint
+		// (zigzag when signed: the same on every target whatever its width), a string and JSON (msgpack) by their length
+		namespace bytes {
+			template<typename T> void put( uf::stl::writer& w, const T& v ) {
+				if constexpr ( std::is_same_v<T, bool> ) w.u8( v ? 1 : 0 );
+				else if constexpr ( std::is_enum_v<T> ) put( w, (std::underlying_type_t<T>) v );
+				else if constexpr ( std::is_floating_point_v<T> ) { w.pad( sizeof( T ) < 4 ? sizeof( T ) : 4 ); w.bytes( &v, sizeof( T ) ); }
+				else if constexpr ( std::is_signed_v<T> ) w.zigzag( (int64_t) v );
+				else w.varint( (uint64_t) v );
+			}
+			template<typename T> bool get( uf::stl::reader& r, T& v ) {
+				if constexpr ( std::is_same_v<T, bool> ) v = r.u8() != 0;
+				else if constexpr ( std::is_enum_v<T> ) { std::underlying_type_t<T> u{}; get( r, u ); v = (T) u; }
+				else if constexpr ( std::is_floating_point_v<T> ) { r.pad( sizeof( T ) < 4 ? sizeof( T ) : 4 ); r.bytes( &v, sizeof( T ) ); }
+				else if constexpr ( std::is_signed_v<T> ) v = (T) r.zigzag();
+				else v = (T) r.varint();
+				return r.ok();
+			}
+			inline void put( uf::stl::writer& w, const uf::stl::string& v ) { w.string( v ); }
+			inline bool get( uf::stl::reader& r, uf::stl::string& v ) { v = r.string(); return r.ok(); }
+			void UF_API put( uf::stl::writer&, const ext::json::Value& );
+			bool UF_API get( uf::stl::reader&, ext::json::Value& );
+		}
+		// a codec's pack and unpack of what its put and get write and read
+		template<typename T> void packed( const void* f, uf::stl::writer& w ) { bytes::put( w, *(const T*) f ); }
+		template<typename T> bool unpacked( void* f, uf::stl::reader& r ) { return bytes::get( r, *(T*) f ); }
 
 		// a number said by a name (an enum kept as a number: a light's type, point 1, spot 2, directional 4)
 		struct Name { const char* name; int64_t value; };
@@ -66,11 +106,13 @@ namespace uf {
 			uf::stl::vector<uf::stl::string> formerly; // older names of it (dotted), what a file may say it by: read where its own is not said, taken out where it is written
 			const Codec* codec = nullptr;
 			void* (*address)( void* object ) = nullptr; // the field, of an object of its table's struct
+			bool derived = false; // (what is not said of it is made of what it is as it is made, its model's, its mesh's, or what drives it sets it: not what a record keeps)
 
 			Property() = default;
 			Property( const char* name, const char* description );
 
 			Property& effects( uint32_t bits ) { changes |= bits; return *this; }
+			Property& derive() { derived = true; return *this; }
 			Property& min( double );
 			Property& max( double );
 			Property& range( double min, double max ) { return this->min( min ).max( max ); }
@@ -88,6 +130,11 @@ namespace uf {
 			uf::stl::string name;
 			uf::stl::vector<Property> properties;
 			const void* defaults = nullptr; // a struct as it is made: what save leaves out
+			// one of its struct made and unmade where it is given room (its size, aligned as it asks): what is read into it is a property's bytes
+			// (none: a table not of a struct, a script's)
+			size_t size = 0, align = 0;
+			void (*construct)( void* ) = nullptr;
+			void (*destroy)( void* ) = nullptr;
 
 			const Property* find( const uf::stl::string& name ) const;
 		};
@@ -108,8 +155,15 @@ namespace uf {
 			t.name = name;
 			t.properties.assign( properties.begin(), properties.end() );
 			t.defaults = &defaults;
+			t.size = sizeof( C );
+			t.align = alignof( C );
+			t.construct = []( void* at ) { ::new ( at ) C(); };
+			t.destroy = []( void* at ) { ( (C*) at )->~C(); };
 			return t;
 		}
+		// each of its properties' bytes, by its name's hash (a table read with what it has lost or gained since: what it does not know is passed over)
+		void UF_API packAll( const Table&, const void* object, uf::stl::writer& );
+		bool UF_API unpackAll( const Table&, void* object, uf::stl::reader& );
 
 		// what the JSON says of an object, each property it has (one it does not say keeps what it is); `changed` is told of each that is not what it was
 		void UF_API load( const Table&, void* object, const ext::json::Value& json, const std::function<void(const Property&)>& changed = {} );
@@ -123,12 +177,20 @@ namespace uf {
 		void UF_API copy( const Table&, void* into, const void* from, const std::function<void(const Property&)>& changed = {} );
 		// its properties under a prefix, named past it ("light.power" under "light": power): a table of that part of its struct, the same fields
 		Table UF_API under( const Table&, const uf::stl::string& prefix, const uf::stl::string& name );
+		// its properties put under a prefix (power under "light": light.power), their older names too: the same fields, said where another description has them
+		Table UF_API prefixed( const Table&, const uf::stl::string& prefix, const uf::stl::string& name );
+		// what a description says at a path (dotted) taken out of it, and what holds it when that leaves it empty
+		void UF_API erase( ext::json::Value& json, const uf::stl::string& path );
 		// one as JSON (by its name when it is named), null when the table has none of that name
 		ext::json::Value UF_API get( const Table&, const void* object, const uf::stl::string& name );
 		// "" or why not (no such property, not one of its kind, not among its values or out of its range); `which` is what was set, for its effects.
 		// A null (a vector's null) is its default's: what get said of one is set back as it was (an undo's), one not said too
 		uf::stl::string UF_API set( const Table&, void* object, const uf::stl::string& name, const ext::json::Value& value, const Property** which = nullptr );
 		bool UF_API isDefault( const Table&, const void* object, const Property& );
+		// one read from JSON as load reads it (a named one by its name too); false: not one of its kind (it is kept)
+		bool UF_API read( const Property&, void* object, const ext::json::Value& );
+		// one as JSON, as get says it (a named one by its name)
+		ext::json::Value UF_API write( const Property&, const void* object );
 		// its default as JSON, as get says it (null: the table has no defaults)
 		ext::json::Value UF_API fallback( const Table&, const Property& );
 
@@ -144,8 +206,14 @@ namespace uf {
 			const Table* table = nullptr;
 			void* (*of)( uf::Entity& ) = nullptr; // its component of an entity, or none
 			void (*changed)( uf::Entity&, const Property& ) = nullptr;
+			// what an older file says (its keys as an entity's description has them: `system` its root), made as the table reads it, once, as its
+			// description is built; only from what that file says itself (a prefab's keys are its own file's)
+			void (*upgrade)( ext::json::Value& ) = nullptr;
+			bool recorded = true; // (a record of an entity keeps what of it is not what it was made with: not a graph's description, made of its model too)
 		};
 		void UF_API bind( const Binding& );
+		// every table bound, in the order they were
+		const uf::stl::vector<Binding>& UF_API bindings();
 		struct Bound { const Binding* binding = nullptr; void* object = nullptr; const Property* property = nullptr; };
 		// the tables an entity has (its components that have one)
 		uf::stl::vector<Bound> UF_API of( uf::Entity& );
@@ -167,7 +235,7 @@ namespace uf {
 			static Codec make() { return { Kind::BOOL, "bool",
 				[]( void* f, const ext::json::Value& j ) { if ( !j.is_boolean() && !j.is_number() ) return false; *(bool*) f = j.is_boolean() ? j.get<bool>() : j.get<double>() != 0; return true; },
 				[]( const void* f, ext::json::Value& j ) { j = *(const bool*) f; },
-				[]( const void* a, const void* b ) { return *(const bool*) a == *(const bool*) b; }, &assignWhole<bool> }; }
+				[]( const void* a, const void* b ) { return *(const bool*) a == *(const bool*) b; }, &assignWhole<bool>, &packed<bool>, &unpacked<bool> }; }
 		};
 		template<typename T> struct CodecOf<T, std::enable_if_t<std::is_arithmetic_v<T> && !std::is_same_v<T, bool>>> {
 			static Codec make() {
@@ -175,7 +243,7 @@ namespace uf {
 				return { kind, std::is_floating_point_v<T> ? "float" : std::is_signed_v<T> ? "int" : "uint",
 					[]( void* f, const ext::json::Value& j ) { if ( !j.is_number() && !j.is_boolean() ) return false; *(T*) f = j.is_boolean() ? (T) j.get<bool>() : std::is_floating_point_v<T> ? (T) j.get<double>() : j.is_number_float() ? (T) j.get<double>() : std::is_signed_v<T> ? (T) j.get<int64_t>() : (T) j.get<uint64_t>(); return true; },
 					[]( const void* f, ext::json::Value& j ) { if ( unsaid( *(const T*) f ) ) j = ext::json::Value(); else j = *(const T*) f; }, // (one not said: a null)
-					[]( const void* a, const void* b ) { return *(const T*) a == *(const T*) b || ( unsaid( *(const T*) a ) && unsaid( *(const T*) b ) ); }, &assignWhole<T> };
+					[]( const void* a, const void* b ) { return *(const T*) a == *(const T*) b || ( unsaid( *(const T*) a ) && unsaid( *(const T*) b ) ); }, &assignWhole<T>, &packed<T>, &unpacked<T> }; // (a NaN by its bits)
 			}
 		};
 		template<typename T> struct CodecOf<T, std::enable_if_t<std::is_enum_v<T>>> {
@@ -186,7 +254,7 @@ namespace uf {
 			static Codec make() { return { Kind::STRING, "string",
 				[]( void* f, const ext::json::Value& j ) { if ( !j.is_string() ) return false; *(uf::stl::string*) f = j.get<uf::stl::string>(); return true; },
 				[]( const void* f, ext::json::Value& j ) { j = *(const uf::stl::string*) f; },
-				[]( const void* a, const void* b ) { return *(const uf::stl::string*) a == *(const uf::stl::string*) b; }, &assignWhole<uf::stl::string> }; }
+				[]( const void* a, const void* b ) { return *(const uf::stl::string*) a == *(const uf::stl::string*) b; }, &assignWhole<uf::stl::string>, &packed<uf::stl::string>, &unpacked<uf::stl::string> }; }
 		};
 		template<typename T, size_t N> struct CodecOf<pod::Vector<T,N>> {
 			static Codec make() {
@@ -209,7 +277,9 @@ namespace uf {
 						if ( !codecOf<pod::Vector<T,N>>().read( f, j ) ) return false;
 						for ( size_t i = 0; i < std::min<size_t>( N, j.size() ); ++i ) if ( j[i].is_null() ) ( *(pod::Vector<T,N>*) f )[i] = ( *(const pod::Vector<T,N>*) fallback )[i];
 						return true;
-					} };
+					},
+					[]( const void* f, uf::stl::writer& w ) { const auto& v = *(const pod::Vector<T,N>*) f; for ( size_t i = 0; i < N; ++i ) bytes::put( w, v[i] ); },
+					[]( void* f, uf::stl::reader& r ) { auto& v = *(pod::Vector<T,N>*) f; for ( size_t i = 0; i < N; ++i ) bytes::get( r, v[i] ); return r.ok(); } };
 			}
 		};
 		// on, off, or left to what it is used by ("auto": as the renderer can, as the files beside it say): true, false or "auto"
@@ -223,14 +293,15 @@ namespace uf {
 					return true;
 				},
 				[]( const void* f, ext::json::Value& j ) { const Toggle v = *(const Toggle*) f; if ( v == Toggle::AUTO ) j = "auto"; else j = v == Toggle::ON; },
-				[]( const void* a, const void* b ) { return *(const Toggle*) a == *(const Toggle*) b; }, &assignWhole<Toggle> }; }
+				[]( const void* a, const void* b ) { return *(const Toggle*) a == *(const Toggle*) b; }, &assignWhole<Toggle>, &packed<Toggle>, &unpacked<Toggle> }; }
 		};
 		// what is not a value but a description (a post stack, a list of passes): kept as it is said
 		template<> struct CodecOf<ext::json::Value> {
 			static Codec make() { return { Kind::OTHER, "json",
 				[]( void* f, const ext::json::Value& j ) { *(ext::json::Value*) f = j; return true; },
 				[]( const void* f, ext::json::Value& j ) { j = *(const ext::json::Value*) f; },
-				[]( const void* a, const void* b ) { return (const ext::json::base_value&) *(const ext::json::Value*) a == (const ext::json::base_value&) *(const ext::json::Value*) b; } }; }
+				[]( const void* a, const void* b ) { return (const ext::json::base_value&) *(const ext::json::Value*) a == (const ext::json::base_value&) *(const ext::json::Value*) b; },
+				nullptr, &packed<ext::json::Value>, &unpacked<ext::json::Value> }; }
 		};
 		// a list: a C array (every element said) or a vector (as long as it says)
 		template<typename T, size_t N> struct CodecOf<T[N]> {
@@ -243,7 +314,9 @@ namespace uf {
 				},
 				[]( const void* f, ext::json::Value& j ) { emptyList( j ); for ( size_t i = 0; i < N; ++i ) codecOf<T>().write( &( (const T*) f )[i], j.emplace_back() ); },
 				[]( const void* a, const void* b ) { for ( size_t i = 0; i < N; ++i ) if ( !codecOf<T>().equal( &( (const T*) a )[i], &( (const T*) b )[i] ) ) return false; return true; },
-				[]( void* f, const void* fallback, const ext::json::Value& j ) { if ( !j.is_null() ) return codecOf<T[N]>().read( f, j ); for ( size_t i = 0; i < N; ++i ) ( (T*) f )[i] = ( (const T*) fallback )[i]; return true; } }; }
+				[]( void* f, const void* fallback, const ext::json::Value& j ) { if ( !j.is_null() ) return codecOf<T[N]>().read( f, j ); for ( size_t i = 0; i < N; ++i ) ( (T*) f )[i] = ( (const T*) fallback )[i]; return true; },
+				[]( const void* f, uf::stl::writer& w ) { for ( size_t i = 0; i < N; ++i ) codecOf<T>().pack( &( (const T*) f )[i], w ); },
+				[]( void* f, uf::stl::reader& r ) { for ( size_t i = 0; i < N; ++i ) if ( !codecOf<T>().unpack( &( (T*) f )[i], r ) ) return false; return true; } }; }
 		};
 		template<typename T> struct CodecOf<uf::stl::vector<T>> {
 			static Codec make() { return { Kind::LIST, "list",
@@ -260,14 +333,53 @@ namespace uf {
 					if ( x.size() != y.size() ) return false;
 					for ( size_t i = 0; i < x.size(); ++i ) if ( !codecOf<T>().equal( &x[i], &y[i] ) ) return false;
 					return true;
-				}, &assignWhole<uf::stl::vector<T>> }; }
+				}, &assignWhole<uf::stl::vector<T>>,
+				[]( const void* f, uf::stl::writer& w ) { const auto& v = *(const uf::stl::vector<T>*) f; w.varint( v.size() ); for ( const auto& x : v ) codecOf<T>().pack( &x, w ); },
+				[]( void* f, uf::stl::reader& r ) {
+					const size_t n = (size_t) r.varint();
+					if ( !r.ok() || n > r.remaining() ) return false; // (each is a byte at least)
+					uf::stl::vector<T> read( n );
+					for ( auto& x : read ) if ( !codecOf<T>().unpack( &x, r ) ) return false;
+					*(uf::stl::vector<T>*) f = std::move( read );
+					return true;
+				} }; }
+		};
+		// what is kept by name: an object of them (as many as it says), each its value's
+		template<typename T> struct CodecOf<uf::stl::map<uf::stl::string, T>> {
+			using Map = uf::stl::map<uf::stl::string, T>;
+			static Codec make() { return { Kind::OTHER, "map",
+				[]( void* f, const ext::json::Value& j ) {
+					if ( !j.is_object() ) return false;
+					Map read;
+					for ( const auto& [ key, value ] : ( (const ext::json::base_value&) j ).items() ) if ( !codecOf<T>().read( &read[key], (const ext::json::Value&) value ) ) return false;
+					*(Map*) f = std::move( read );
+					return true;
+				},
+				[]( const void* f, ext::json::Value& j ) { j = ext::json::Value(); static_cast<ext::json::base_value&>( j ) = ext::json::base_value::object(); for ( const auto& [ key, value ] : *(const Map*) f ) codecOf<T>().write( &value, j[key] ); },
+				[]( const void* a, const void* b ) {
+					const auto& x = *(const Map*) a; const auto& y = *(const Map*) b;
+					if ( x.size() != y.size() ) return false;
+					for ( auto i = x.begin(), k = y.begin(); i != x.end(); ++i, ++k ) if ( i->first != k->first || !codecOf<T>().equal( &i->second, &k->second ) ) return false;
+					return true;
+				}, &assignWhole<Map>,
+				[]( const void* f, uf::stl::writer& w ) { const auto& m = *(const Map*) f; w.varint( m.size() ); for ( const auto& [ key, value ] : m ) { w.string( key ); codecOf<T>().pack( &value, w ); } },
+				[]( void* f, uf::stl::reader& r ) {
+					const size_t n = (size_t) r.varint();
+					if ( !r.ok() || n > r.remaining() ) return false;
+					Map read;
+					for ( size_t i = 0; i < n; ++i ) { auto key = r.string(); if ( !r.ok() || !codecOf<T>().unpack( &read[key], r ) ) return false; }
+					*(Map*) f = std::move( read );
+					return true;
+				} }; }
 		};
 		// a struct that says its own table: an object of its properties, what it does not say kept (a body's media, each a box of water or a ladder)
 		template<typename T> struct CodecOf<T, std::enable_if_t<Described<T>>> {
 			static Codec make() { return { Kind::OTHER, "object",
 				[]( void* f, const ext::json::Value& j ) { if ( !j.is_object() ) return false; load( T::properties(), f, j ); return true; },
 				[]( const void* f, ext::json::Value& j ) { j = ext::json::Value(); save( T::properties(), f, j, true ); },
-				[]( const void* a, const void* b ) { for ( const auto& property : T::properties().properties ) if ( !property.codec->equal( property.in( a ), property.in( b ) ) ) return false; return true; }, &assignWhole<T> }; }
+				[]( const void* a, const void* b ) { for ( const auto& property : T::properties().properties ) if ( !property.codec->equal( property.in( a ), property.in( b ) ) ) return false; return true; }, &assignWhole<T>,
+				[]( const void* f, uf::stl::writer& w ) { packAll( T::properties(), f, w ); },
+				[]( void* f, uf::stl::reader& r ) { return unpackAll( T::properties(), f, r ); } }; }
 		};
 	}
 }

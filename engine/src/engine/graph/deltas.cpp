@@ -1,13 +1,15 @@
-// what a graph's description says of its parts over what its importer made of them: deltas by ID (a part's place in its graph's list), and what said it
-// before by a name (tags) read as them
+// what a graph's description says of its parts over what its importer made of them: deltas by ID (a node's own, another part's place in its graph's
+// list), and what said it before by a name (tags) read as them
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/io/io.h>
+#include <uf/engine/description/description.h>
 #include <uf/utils/string/ext.h>
 #include <uf/ext/valve/classes.h>
 #include <uf/ext/lgs/mis.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace {
 	const ext::json::Value& none() { static const ext::json::Value value; return value; }
@@ -33,8 +35,8 @@ namespace {
 		list.emplace_back( name );
 	}
 	// what the load read of a node's keys (`valve`, `dark`) before its importer said them as the engine's: its name (Source's targetname), its links (Source's
-	// outputs, Dark's links), its ID (Dark's object's, Source's hammerid), what links to it (Dark's), a song's player (its music, scripts/dark/music.lua),
-	// its ambient cube
+	// outputs, Dark's links), its ID (Dark's object's, Source's hammerid), what links to it (Dark's), a song's player (its music, ext::SongBehavior), its
+	// ambient cube
 	void olderKeys( pod::Node& node ) {
 		auto& metadata = node.metadata;
 		const auto valve = ::at( metadata, "valve" ), dark = ::at( metadata, "dark" ); // (copies: its metadata is added to)
@@ -68,8 +70,8 @@ namespace {
 			music["song"] = ::at( dark, "mission song" );
 			music["songs"] = ::at( dark, "songs" );
 			music["markers"] = ::at( dark, "music markers" );
-			::once( metadata["assets"], "lua://dark/music.lua" );
 			::once( metadata["behaviors"], "AudioEmitterBehavior" );
+			::once( metadata["behaviors"], "SongBehavior" );
 		}
 		if ( ext::json::isArray( ::at( valve, "ambient" ) ) && !metadata.contains( "ambient" ) ) metadata["ambient"] = ::at( valve, "ambient" );
 	}
@@ -91,11 +93,27 @@ namespace {
 	}
 }
 
+uf::stl::string uf::graph::idOf( const pod::Graph& graph, int32_t index ) {
+	if ( index < 0 || index >= (int32_t) graph.nodes.size() ) return "";
+	const auto& node = graph.nodes[index];
+	if ( node.description ) return node.description->id.text(); // (as its graph was described: none where another said it first)
+	// (before: as its importer said it)
+	const auto& said = ::at( node.metadata, "id" );
+	auto id = uf::description::Id::of( !ext::json::isNull( said ) ? said : ::at( ::at( node.metadata, "io" ), "id" ) );
+	if ( !id.said() ) id = { uf::description::Id::NODE, (uint32_t) index };
+	return id.text();
+}
+int32_t uf::graph::nodeOf( const pod::Graph& graph, const uf::stl::string& id ) {
+	if ( id.empty() ) return -1;
+	for ( size_t i = 0; i < graph.nodes.size(); ++i ) if ( uf::graph::idOf( graph, (int32_t) i ) == id ) return (int32_t) i;
+	return -1;
+}
+
 const ext::json::Value& uf::graph::deltaOf( const pod::Graph& graph, const char* block, int32_t id ) {
 	const auto& said = ::at( graph.metadata, block );
 	if ( id < 0 || !ext::json::isObject( said ) ) return ::none();
-	const auto key = ::idOf( id );
-	return said.contains( key ) ? said[key] : ::none();
+	const auto key = strcmp( block, "nodes" ) == 0 ? uf::graph::idOf( graph, id ) : ::idOf( id );
+	return !key.empty() && said.contains( key ) ? said[key] : ::none();
 }
 
 ext::json::Value uf::graph::deltasOfTags( const pod::Graph& graph, const ext::json::Value& tags, uf::stl::vector<uf::stl::string>* notes ) {
@@ -119,7 +137,7 @@ ext::json::Value uf::graph::deltasOfTags( const pod::Graph& graph, const ext::js
 		});
 
 		bool applied = false;
-		if ( !node.empty() ) for ( size_t i = 0; i < graph.nodes.size(); ++i ) if ( graph.nodes[i].name == name ) { out["nodes"][::idOf( i )] = node; applied = true; }
+		if ( !node.empty() ) for ( size_t i = 0; i < graph.nodes.size(); ++i ) if ( graph.nodes[i].name == name ) { const auto id = uf::graph::idOf( graph, (int32_t) i ); if ( !id.empty() ) out["nodes"][id] = node; applied = true; }
 		if ( ext::json::isObject( material ) ) for ( size_t i = 0; i < graph.materials.size(); ++i ) if ( graph.materials[i] == name ) { out["materials"][::idOf( i )] = material; applied = true; }
 		if ( !image.empty() ) for ( size_t i = 0; i < graph.images.size(); ++i ) if ( graph.images[i] == name ) { out["images"][::idOf( i )] = image; applied = true; }
 		if ( !mesh.empty() ) for ( size_t i = 0; i < graph.meshes.size(); ++i ) if ( graph.meshes[i] == name ) { out["meshes"][::idOf( i )] = mesh; applied = true; }
@@ -264,6 +282,22 @@ void uf::graph::upgrade( pod::Graph& graph ) {
 			}
 		}
 		if ( hidden ) UF_MSG_WARNING( "{}: exported before its importer hid what the tools paint ({} materials hidden as it is loaded): export it again", graph.name, hidden );
+	}
+	// one from before its song player was the engine's (a script asset beside its `music`): the engine's
+	{
+		size_t songs = 0;
+		for ( auto& node : graph.nodes ) {
+			auto& assets = node.metadata;
+			if ( !assets.contains( "assets" ) || !assets["assets"].is_array() ) continue;
+			auto& list = (ext::json::base_value&) assets["assets"];
+			const auto before = list.size();
+			list.erase( std::remove_if( list.begin(), list.end(), []( const ext::json::base_value& asset ) { return asset.is_string() && asset.get<uf::stl::string>() == "lua://dark/music.lua"; } ), list.end() );
+			if ( list.size() == before ) continue;
+			if ( list.empty() ) node.metadata.erase( "assets" );
+			::once( node.metadata["behaviors"], "SongBehavior" );
+			++songs;
+		}
+		if ( songs ) UF_MSG_WARNING( "{}: exported before its song player was the engine's ({} of them made so as it is loaded): export it again", graph.name, songs );
 	}
 	// one from before a map's lightmaps were by cell (its one atlas): its importer's own lightmap
 	if ( graph.made.lightmaps.empty() ) for ( size_t i = 0; i < graph.textures.size(); ++i ) {

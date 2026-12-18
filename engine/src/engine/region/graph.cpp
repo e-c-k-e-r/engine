@@ -124,7 +124,7 @@ size_t uf::region::fromGraph( pod::Graph& graph, GraphRegions& out ) {
 	// the nodes that are regions
 	for ( size_t index = 0; index < graph.nodes.size(); ++index ) {
 		auto& metadata = graph.nodes[index].metadata;
-		if ( !ext::json::isObject( metadata["region"] ) ) continue;
+		if ( !metadata.contains( "region" ) || !ext::json::isObject( metadata["region"] ) ) continue; // (a lookup of what is not there would make it)
 		auto& json = metadata["region"];
 		if ( !json["id"].is<int64_t>() ) continue;
 		Region region;
@@ -173,7 +173,7 @@ size_t uf::region::fromGraph( pod::Graph& graph, GraphRegions& out ) {
 	}
 
 	for ( size_t index = 0; index < graph.nodes.size(); ++index ) {
-		if ( out.regionOf[index] != NONE || !graph.nodes[index].metadata["region_in"].is<int64_t>() ) continue;
+		if ( out.regionOf[index] != NONE || !graph.nodes[index].metadata.contains( "region_in" ) || !graph.nodes[index].metadata["region_in"].is<int64_t>() ) continue;
 		const Id id = out.map.find( (uint64_t) graph.nodes[index].metadata["region_in"].as<int64_t>() );
 		if ( id == NONE ) continue;
 		uf::stl::vector<int32_t> stack{ (int32_t) index };

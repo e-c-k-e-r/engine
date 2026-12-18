@@ -1,6 +1,12 @@
 -- the spawn menu: shown while Q is held (and once its search is typed into, until Q again or Escape), hidden otherwise; its props are the models under `spawn.models`, by folder, or found by their names
 local ent = ent
-local spec = ent:getComponent( "Metadata" ).spawn or {}
+local spec = ent:properties( "spawn", {
+	models = { "valve://models/", "where the props are found" },
+	mass = { 25.0, "a prop's mass when its model says none (its box is the model's)", min = 0 },
+	reach = { 12.0, "how far from the eye a spawn may be, metres", min = 0 },
+	icon = { 96, "a model's tile, pixels", min = 1 },
+	entities = { nil, "what the Entities tab spawns: each { name, file }", kind = "json" },
+} )
 local player = ent:getParent()
 local menu = ent:panel()
 local folders, models, search, list = ent:panel( "folders" ), ent:panel( "models" ), ent:panel( "search" ), ent:panel( "entities" )

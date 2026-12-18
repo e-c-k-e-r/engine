@@ -74,8 +74,7 @@ namespace uf {
 			Values* find( const uf::stl::string& name ); // by its table's name
 		};
 		Declarations* UF_API declarationsOf( uf::Entity& );
-		// an entity's values of one: made the first time (its defaults, then what its description says, its older names too) and written out with it
-		// (object:Serialize), read in again as it is (object:Deserialize, telling it of each changed)
+		// an entity's values of one: made the first time (its defaults, then what its description says that nothing else claims, its older names too)
 		Values& UF_API attach( uf::Entity&, const Declared& );
 	}
 }

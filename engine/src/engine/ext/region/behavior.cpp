@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include "./chunk/behavior.h"
 
 #include <uf/utils/hook/hook.h>
@@ -105,9 +106,9 @@ namespace {
 
 void ext::RegionBehavior::initialize( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::RegionBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	uf::description::load( self, metadata );
+
 
 	this->addHook( "region:GenerateChunks.%UID%", [&](){
 		::update( self );
@@ -165,12 +166,3 @@ namespace {
 	static uf::StaticInitialization regionProperties( []{ uf::property::bind<ext::RegionBehavior::Metadata>( ::changed ); } );
 }
 #undef this
-// written out as its table says (all of it), read in from what is said; after its first load, what changed makes again what it is made into
-void ext::RegionBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::RegionBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	if ( !loaded ) uf::property::load( properties(), this, serializer );
-	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
-}

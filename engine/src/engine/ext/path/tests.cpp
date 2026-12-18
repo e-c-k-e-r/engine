@@ -1,5 +1,6 @@
 // paths on a clock of their own (`test Path`): trains along their nodes, what they say and what they share, corners waited at, a lift's legs, what rides one
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 #include <uf/engine/io/io.h>
 #include <uf/engine/object/object.h>
 #include <uf/engine/instantiator/instantiator.h>
@@ -49,8 +50,8 @@ namespace {
 			e.setUid();
 			e.setName( name );
 			e.getComponent<pod::Transform<>>().position = at;
-			(ext::json::Value&) e.getComponent<uf::Serializer>() = json( description );
-			e.getComponent<uf::io::Links>().file = "test://path";
+			uf::description::describe( e, json( description ) );
+			e.getComponent<uf::io::Links>().scope = uf::io::scopeOf( "test://path" );
 			uf::io::attach( e, key );
 			for ( const char* behavior : behaviors ) uf::instantiator::bind( behavior, e );
 			for ( const char* behavior : behaviors ) {

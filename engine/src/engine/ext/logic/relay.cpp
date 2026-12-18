@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/record/record.h>
@@ -92,10 +93,8 @@ bool ext::RelayBehavior::pass( uf::Object& self, Pass kind, size_t activator ) {
 
 void ext::RelayBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
-	m.run.began = m.enabled;
 	auto& links = uf::io::attach( self );
 
 	const auto in = [&]( const char* name, Kind kind, const char* description, uf::io::Handler handler ) { uf::io::declare( self, uf::io::Input{ name, kind, description, handler } ); };
@@ -159,31 +158,25 @@ const uf::property::Table& ext::RelayBehavior::Metadata::properties() {
 	} );
 	return table;
 }
-void ext::RelayBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::RelayBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
-}
-// what a record keeps: nothing as it began; else whether it is enabled, spent, has said OnSpawn, its wait's rest, what each that links to it said
+// what a record keeps of it besides its properties (whether it passes on): whether it is spent, what it waits to do, what it was told
 void ext::RelayBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {
-	if ( enabled == run.began && !run.spent && !run.spawned && !run.waiting && run.said.empty() ) return;
-	writer.u8( 1 );
-	writer.u8( ( enabled ? 1 : 0 ) | ( run.spent ? 2 : 0 ) | ( run.spawned ? 4 : 0 ) | ( run.on ? 8 : 0 ) );
+	if ( !run.spent && !run.spawned && !run.waiting && run.said.empty() ) return;
+	writer.u8( 2 );
+	writer.u8( ( run.spent ? 2 : 0 ) | ( run.spawned ? 4 : 0 ) | ( run.on ? 8 : 0 ) );
 	writer.f32( run.waiting ? (float) std::max( 0.0, run.refireAt - ::now( self ) ) : -1.0f );
 	writer.varint( run.said.size() );
 	for ( const auto& [ from, on ] : run.said ) { writer.string( from ); writer.u8( on ); }
 }
 void ext::RelayBehavior::Metadata::unpack( uf::Object& self, uf::record::Reader& reader ) {
-	if ( reader.u8() != 1 ) return;
+	const uint8_t version = reader.u8(); // (1: whether it passed on, with the rest)
+	if ( version != 1 && version != 2 ) return;
 	const uint8_t flags = reader.u8();
 	const float wait = reader.f32();
 	uf::stl::unordered_map<uf::stl::string, bool> from;
 	const uint64_t count = reader.varint();
 	for ( uint64_t i = 0; i < count && reader.ok(); ++i ) { auto id = reader.string(); from[id] = reader.u8() != 0; }
 	if ( !reader.ok() ) return;
-	enabled = flags & 1;
+	if ( version == 1 ) enabled = flags & 1;
 	run.spent = flags & 2;
 	run.spawned = flags & 4;
 	run.on = flags & 8;

@@ -1,4 +1,5 @@
 #include <uf/engine/object/behaviors/graph.h>
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/asset/asset.h>
 #include <uf/engine/scene/scene.h>
@@ -121,25 +122,28 @@ void uf::GraphBehavior::tick( uf::Object& self ) {
 	}
 }
 void uf::GraphBehavior::render( uf::Object& self ) {}
-void uf::GraphBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {}
-void uf::GraphBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {}
 #undef this
 // the scene skips this tick while it is asleep (uf::scene::registerSleeper)
 static uf::StaticInitialization GraphBehaviorSleeper( []{ uf::scene::registerSleeper( &uf::GraphBehavior::tick, uf::scene::SLEEP_GRAPH ); } );
 
 namespace {
 	// its graph's settings, at its entity's paths (`graph.renderer.skinned`)
-	const uf::property::Table& entityTable() {
-		static const auto table = []{
-			auto t = pod::Graph::Settings::properties();
-			for ( auto& property : t.properties ) {
-				property.name = "graph." + property.name;
-				property.path.insert( property.path.begin(), "graph" );
-				for ( auto& older : property.formerly ) older = "graph." + older;
-			}
-			return t;
-		}();
-		return table;
+	const uf::property::Table& entityTable() { static const auto table = uf::property::prefixed( pod::Graph::Settings::properties(), "graph", "graph" ); return table; }
+	// what its graph's import and export are told (`graph.baking.unwrap.padding`, `graph.exporter.pack`: read as it is loaded, not written back)
+	const uf::property::Table& importerTable() { static const auto table = uf::property::prefixed( pod::Graph::Importer::properties(), "graph", "importer" ); return table; }
+	const uf::property::Table& exporterTable() { static const auto table = uf::property::prefixed( uf::graph::Exporter::ofGraph(), "graph", "exporter" ); return table; }
+	// what an older file says, as the importer's table reads it: a model's animations as a name or a list of them (its sequences)
+	void upgrade( ext::json::Value& json ) {
+		if ( !json.is_object() || !json.contains( "graph" ) || !json["graph"].is_object() || !json["graph"].contains( "valve" ) || !json["graph"]["valve"].is_object() ) return;
+		auto& valve = json["graph"]["valve"];
+		if ( !valve.contains( "animations" ) ) return;
+		auto& animations = valve["animations"];
+		if ( !animations.is_string() && !animations.is_array() ) return;
+		if ( !valve.contains( "sequences" ) ) {
+			if ( animations.is_string() ) valve["sequences"].emplace_back( animations );
+			else valve["sequences"] = animations;
+		}
+		( (ext::json::base_value&) valve ).erase( "animations" );
 	}
 	// what a change of one makes again: its drawables, its rig, what it plays, its tick
 	void changed( uf::Entity& self, const uf::property::Property& property ) {
@@ -158,7 +162,11 @@ namespace {
 		}
 		if ( changes & ( Settings::WAKE | Settings::RIG | Settings::ANIMATE ) ) self.wake();
 	}
+	// (a graph's description, made of its model too: not what a record of its entity keeps)
+	uf::property::Binding unrecorded( uf::property::Binding binding ) { binding.recorded = false; return binding; }
 	static uf::StaticInitialization graphProperties( []{
-		uf::property::bind( uf::property::Binding{ &::entityTable(), []( uf::Entity& entity ) -> void* { return entity.hasComponent<pod::Graph>() ? (void*) &entity.getComponent<pod::Graph>().settings : nullptr; }, ::changed } );
+		uf::property::bind( ::unrecorded( { &::entityTable(), []( uf::Entity& entity ) -> void* { return entity.hasComponent<pod::Graph>() ? (void*) &entity.getComponent<pod::Graph>().settings : nullptr; }, ::changed } ) );
+		uf::property::bind( ::unrecorded( { &::importerTable(), []( uf::Entity& entity ) -> void* { return entity.hasComponent<pod::Graph>() ? (void*) &entity.getComponent<pod::Graph>().importer : nullptr; }, nullptr, ::upgrade } ) );
+		uf::property::bind( ::unrecorded( { &::exporterTable(), []( uf::Entity& entity ) -> void* { return entity.hasComponent<pod::Graph>() ? (void*) &entity.getComponent<pod::Graph>().exporter : nullptr; }, nullptr } ) );
 	} );
 }

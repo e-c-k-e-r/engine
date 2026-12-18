@@ -37,12 +37,10 @@ namespace ext {
 			struct {
 				bool spent = false, waiting = false, spawned = false;
 				bool on = false; // (all it requires said on, the last it looked)
-				bool began = true; // (enabled, as it was made)
 				uint32_t generation = 0; // (of its passes: an EnableRefire it sent before another is dropped)
 				double refireAt = -1.0;
 				uf::stl::unordered_map<uf::stl::string, bool> said; // what each that links to it said last, by its ID (require all)
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
@@ -62,7 +60,6 @@ namespace ext {
 			int32_t value = 1; // what TurnOn sets it to
 			bool use = false; // a use sets it
 
-			bool loaded = false;
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
 			void unpack( uf::Object&, uf::record::Reader& );
@@ -84,9 +81,7 @@ namespace ext {
 				bool high = false; // (its next is OnTimerHigh)
 				uint32_t generation = 0; // (of its fires: one sent before a reset is dropped)
 				double next = -1.0; // when it fires (the I/O clock; less than 0: not set)
-				struct { bool enabled = true; float interval = 10.0f; pod::Vector2f random = {}; } began; // (as it was made)
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
@@ -108,9 +103,7 @@ namespace ext {
 
 			struct {
 				bool hitMin = false, hitMax = false;
-				struct { float value = 0.0f, min = 0.0f, max = 0.0f; bool enabled = true; } began;
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
@@ -130,7 +123,6 @@ namespace ext {
 			uf::stl::string globalState; // (Source's globalstate: there are no global states, it is not read)
 
 			struct { bool fired = false, restored = false; } run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
@@ -151,7 +143,6 @@ namespace ext {
 				uf::stl::vector<uint8_t> shuffle; // the cases left of a shuffle
 				int32_t last = -1; // the last a shuffle picked
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );

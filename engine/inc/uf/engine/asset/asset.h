@@ -88,12 +88,12 @@ namespace uf {
 		uf::stl::string UF_API cache( uf::asset::Payload& );
 		uf::stl::string UF_API load( uf::asset::Payload& );
 
-		bool has( const uf::stl::string& url );
-		bool has( const uf::asset::Payload& payload );
+		bool UF_API has( const uf::stl::string& url );
+		bool UF_API has( const uf::asset::Payload& payload );
 
-		uf::asset::userdata_t& get( const uf::stl::string& url );
-		uf::asset::userdata_t release( const uf::stl::string& url );
-		void remove( const uf::stl::string& url );
+		uf::asset::userdata_t& UF_API get( const uf::stl::string& url );
+		uf::asset::userdata_t UF_API release( const uf::stl::string& url );
+		void UF_API remove( const uf::stl::string& url );
 
 		template<typename T>
 		T& get( const uf::stl::string& url ) {

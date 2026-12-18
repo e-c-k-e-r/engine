@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/record/record.h>
@@ -71,8 +72,7 @@ pod::Vector3f ext::PathNodeBehavior::wayOf( uf::Object& self, int way ) {
 
 void ext::PathNodeBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	m.run.disabled = m.disabled;
 	m.run.alternateTaken = m.alternateTaken;
@@ -117,13 +117,6 @@ const uf::property::Table& ext::PathNodeBehavior::Metadata::properties() {
 		UF_PROPERTY( facing, "pathNode.facing", "the way a follower that faces its nodes faces here (none: along its path)" ),
 	} );
 	return table;
-}
-void ext::PathNodeBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::PathNodeBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
 }
 // what a record keeps: nothing as it was made; else whether it is the end of the line, and whether its alternate is taken
 void ext::PathNodeBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {

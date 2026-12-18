@@ -13,6 +13,7 @@ namespace uf {
 		UF_BEHAVIOR_DEFINE_TRAITS();
 		UF_BEHAVIOR_DEFINE_FUNCTIONS();
 		UF_BEHAVIOR_DEFINE_METADATA(
+			uf::stl::string name; // what it was loaded as (`game:Scene.Load`'s), not its entity's name
 			uf::stl::vector<uf::Entity*> graph;
 			bool invalidationQueued = false;
 

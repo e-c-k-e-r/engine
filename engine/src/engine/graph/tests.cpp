@@ -1,3 +1,4 @@
+#include <uf/engine/description/description.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/io/io.h>
 #include <uf/utils/renderer/backend.h>
@@ -69,7 +70,7 @@ TEST(GraphSettings_AnOlderKeyIsTheSamePropertyAndIsWrittenByItsNewName, {
 // what was changed of them over it, not what its importer made (`test GraphSettings`)
 TEST(GraphSettings_AnEntitysGraphIsSetByItsPropertysNameAndExportedWithTheChange, {
 	uf::Object o;
-	o.getComponent<uf::Serializer>()["graph"]["renderer"]["cull mode"] = "front";
+	{ ext::json::Value said; ext::json::decode( said, uf::stl::string( R"({ "graph": { "renderer": { "cull mode": "front" } } })" ) ); uf::description::describe( o, said ); }
 	auto& graph = o.getComponent<pod::Graph>();
 	graph.metadata.deserialize( uf::stl::string( R"({ "renderer": { "cull mode": "front" }, "ik": [ { "name": "arm", "joints": [ "a", "b" ] } ] })" ) ); // (its importer's ik)
 	uf::graph::loadSettings( graph );
@@ -401,36 +402,33 @@ TEST(GraphSettings_AnExportSaysWhatItsReadingMadeAndIsReadBackTheSame, {
 	EXPECT_TRUE( read.graph.settings.renderer.cull == uf::renderer::Cull::NONE );
 })
 #endif
-// a node is made with what its description says of it by its index (`nodes.<index>`) over what its importer made: its metadata member by member, its
+// a node is made with what its description says of it by its ID (`nodes.<id>`: n<index> where its importer gave none) over what its importer made: its metadata member by member, its
 // transform, or not at all (`ignore`); a tag by a node's exact name is read once as the same, under what is said by its index; a pattern is not read
 // (`test GraphDeltas`)
-TEST(GraphDeltas_ANodeIsMadeWithItsDeltaByItsIndexAndAnOldTagByItsExactName, {
+TEST(GraphDeltas_ANodeIsMadeWithItsDeltaByItsIdAndAnOldTagByItsExactName, {
 	GraphHolder held;
 	auto& graph = held.graph;
 	graph.name = "deltas";
 	for ( const char* name : { "crate", "crate", "wall", "gone" } ) { auto& node = graph.nodes.emplace_back(); node.name = name; node.index = (int32_t) graph.nodes.size() - 1; }
 	graph.nodes[0].metadata["physics"]["type"] = "obb"; // (its importer's)
 	graph.nodes[0].metadata["physics"]["mass"] = 10;
-	graph.metadata.deserialize( uf::stl::string( R"({ "nodes": { "0": { "metadata": { "physics": { "mass": 5 }, "note": "first" }, "transform": { "position": [ 1, 2, 3 ] } }, "3": { "ignore": true } },
-		"tags": { "crate": { "metadata": { "note": "tagged" }, "physics": { "type": "obb", "mass": 7 } }, "/^wall/": { "physics": { "type": "mesh" } } } })" ) );
+	graph.metadata.deserialize( uf::stl::string( R"({ "nodes": { "n0": { "metadata": { "physics": { "mass": 5 } }, "transform": { "position": [ 1, 2, 3 ] } }, "n3": { "ignore": true } },
+		"tags": { "crate": { "physics": { "type": "obb", "mass": 7 } }, "/^wall/": { "physics": { "type": "mesh" } } } })" ) );
 	uf::graph::upgrade( graph );
 	EXPECT_FALSE( graph.metadata.contains( "tags" ) );
 	uf::Object parent;
 	for ( int32_t i = 0; i < (int32_t) graph.nodes.size(); ++i ) uf::graph::process( graph, i, parent );
-	const auto said = [&]( int32_t i ) -> ext::json::Value { return graph.nodes[i].entity ? (const ext::json::Value&) graph.nodes[i].entity->getComponent<uf::Serializer>() : ext::json::Value(); };
+	const auto said = [&]( int32_t i, const char* name ) -> ext::json::Value { return graph.nodes[i].entity ? uf::description::said( *graph.nodes[i].entity, name ) : ext::json::Value(); };
 	EXPECT_TRUE( graph.nodes[0].entity && graph.nodes[1].entity && graph.nodes[2].entity );
 	EXPECT_TRUE( graph.nodes[3].entity == NULL ); // (taken out)
 	if ( graph.nodes[0].entity && graph.nodes[1].entity && graph.nodes[2].entity ) {
-		auto first = said( 0 ), second = said( 1 ), wall = said( 2 );
-		EXPECT_EQ( first["physics"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "obb" ) );
-		EXPECT_NEAR( first["physics"]["mass"].as<float>( 0 ), 5.0f, 1.0e-6f ); // (its index's over the tag's, over its importer's)
-		EXPECT_EQ( first["note"].as<uf::stl::string>( "" ), uf::stl::string( "first" ) );
+		EXPECT_EQ( said( 0, "physics.type" ).as<uf::stl::string>( "" ), uf::stl::string( "obb" ) );
+		EXPECT_NEAR( said( 0, "physics.mass" ).as<float>( 0 ), 5.0f, 1.0e-6f ); // (its index's over the tag's, over its importer's)
 		EXPECT_NEAR( graph.nodes[0].entity->getComponent<pod::Transform<>>().position.y, 2.0f, 1.0e-6f );
 		EXPECT_TRUE( graph.nodes[0].holding );
-		EXPECT_NEAR( second["physics"]["mass"].as<float>( 0 ), 7.0f, 1.0e-6f ); // (the tag's, by its name)
-		EXPECT_EQ( second["note"].as<uf::stl::string>( "" ), uf::stl::string( "tagged" ) );
+		EXPECT_NEAR( said( 1, "physics.mass" ).as<float>( 0 ), 7.0f, 1.0e-6f ); // (the tag's, by its name)
 		EXPECT_FALSE( graph.nodes[1].holding );
-		EXPECT_FALSE( ext::json::isObject( wall["physics"] ) ); // (a pattern's: not read)
+		EXPECT_TRUE( ext::json::isNull( said( 2, "physics.type" ) ) ); // (a pattern's: not read)
 	}
 	for ( auto* child : uf::Entity::container_t( parent.getChildren() ) ) { parent.removeChild( *child ); delete (uf::Object*) child; }
 })
@@ -447,6 +445,7 @@ TEST(GraphDeltas_AnOldMapExportsKeysAreSaidAsTheEnginesAndTakenOut, {
 		"incoming_connections": [ { "flavor": "SwitchLink", "source_id": 9 } ] } })" );
 	const auto song = add( R"({ "dark": { "mission song": "song02", "songs": { "song02": { "sections": [] } }, "music markers": [] } })" );
 	const auto room = add( R"({ "dark": { "id": 100, "is_room": true }, "region": { "id": 3 } })" );
+	const auto scripted = add( R"({ "music": { "song": "song02", "songs": {} }, "assets": [ "lua://dark/music.lua" ], "behaviors": [ "AudioEmitterBehavior" ] })" ); // (a song's export from before its player was the engine's)
 	uf::graph::upgrade( graph );
 	for ( const auto& node : graph.nodes ) EXPECT_FALSE( node.metadata.contains( "valve" ) || node.metadata.contains( "dark" ) );
 	const auto& wall = graph.nodes[source].metadata;
@@ -456,7 +455,7 @@ TEST(GraphDeltas_AnOldMapExportsKeysAreSaidAsTheEnginesAndTakenOut, {
 	EXPECT_EQ( outputs.size(), (size_t) 1 );
 	if ( !outputs.empty() ) { EXPECT_EQ( outputs[0].relation, uf::stl::string( "OnUser1" ) ); EXPECT_EQ( outputs[0].input, uf::stl::string( "Open" ) ); }
 	EXPECT_EQ( wall["ambient"].size(), (size_t) 6 );
-	EXPECT_EQ( uf::io::idOf( "old", wall, (int32_t) source ), uf::stl::string( "old#42" ) );
+	EXPECT_EQ( uf::graph::idOf( graph, (int32_t) source ), uf::stl::string( "42" ) );
 	const auto& dark = graph.nodes[object].metadata;
 	EXPECT_EQ( dark["io"]["id"].as<int>( 0 ), 7 );
 	const auto links = uf::io::linksOf( dark["io"]["links"] );
@@ -468,10 +467,15 @@ TEST(GraphDeltas_AnOldMapExportsKeysAreSaidAsTheEnginesAndTakenOut, {
 	const auto& music = graph.nodes[song].metadata;
 	EXPECT_EQ( music["music"]["song"].as<uf::stl::string>( "" ), uf::stl::string( "song02" ) );
 	EXPECT_TRUE( music["music"]["songs"].contains( "song02" ) );
-	EXPECT_EQ( music["assets"][0].as<uf::stl::string>( "" ), uf::stl::string( "lua://dark/music.lua" ) );
+	EXPECT_FALSE( music.contains( "assets" ) ); // (no script: the engine's song player)
 	EXPECT_EQ( music["behaviors"][0].as<uf::stl::string>( "" ), uf::stl::string( "AudioEmitterBehavior" ) );
+	EXPECT_EQ( music["behaviors"][1].as<uf::stl::string>( "" ), uf::stl::string( "SongBehavior" ) );
+	const auto& played = graph.nodes[scripted].metadata;
+	EXPECT_FALSE( played.contains( "assets" ) );
+	EXPECT_EQ( played["behaviors"].size(), (size_t) 2 );
+	EXPECT_EQ( played["behaviors"][1].as<uf::stl::string>( "" ), uf::stl::string( "SongBehavior" ) );
 	EXPECT_FALSE( ext::json::isObject( graph.nodes[room].metadata["io"] ) );
-	EXPECT_EQ( uf::io::idOf( "old", graph.nodes[room].metadata, (int32_t) room ), FMT_FORMAT( "old#n{}", room ) ); // (its place)
+	EXPECT_EQ( uf::graph::idOf( graph, (int32_t) room ), FMT_FORMAT( "n{}", room ) ); // (its place)
 })
 
 // what tags said is read as deltas by ID: of the nodes of the name (each), a material, an image, a mesh; what names nothing, a pattern and what is no longer
@@ -490,10 +494,10 @@ TEST(GraphDeltas_TagsAreReadAsDeltasOfEachPartOfTheirNameAndWhatIsNotIsSaid, {
 		"/^l/": { "ignore": true }, "nothing": { "physics": { "type": "obb" } } })" ) );
 	uf::stl::vector<uf::stl::string> notes;
 	auto out = uf::graph::deltasOfTags( graph, tags, &notes );
-	EXPECT_EQ( out["nodes"]["0"]["metadata"]["light"]["power"].as<int>( 0 ), 9 );
-	EXPECT_EQ( out["nodes"]["2"]["metadata"]["light"]["power"].as<int>( 0 ), 9 );
-	EXPECT_NEAR( out["nodes"]["2"]["transform"]["scale"][0].as<float>( 0 ), 2.0f, 1.0e-6f );
-	EXPECT_EQ( out["nodes"]["1"]["metadata"]["physics"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "mesh" ) );
+	EXPECT_EQ( out["nodes"]["n0"]["metadata"]["light"]["power"].as<int>( 0 ), 9 );
+	EXPECT_EQ( out["nodes"]["n2"]["metadata"]["light"]["power"].as<int>( 0 ), 9 );
+	EXPECT_NEAR( out["nodes"]["n2"]["transform"]["scale"][0].as<float>( 0 ), 2.0f, 1.0e-6f );
+	EXPECT_EQ( out["nodes"]["n1"]["metadata"]["physics"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "mesh" ) );
 	EXPECT_TRUE( out["meshes"]["0"]["unwrap"].as<bool>( false ) );
 	EXPECT_NEAR( out["meshes"]["0"]["lightmap scale"].as<float>( 0 ), 2.0f, 1.0e-6f );
 	EXPECT_NEAR( out["materials"]["1"]["emissive"][0].as<float>( 0 ), 4.0f, 1.0e-6f );
@@ -536,7 +540,7 @@ TEST(GraphDeltas_AnExportLeavesWhatIsSaidByIDToWhatLoadsItAndIsReadBackTheSame, 
 	const uf::stl::string base = "user://cache/tests/graph-deltas";
 	uf::io::mkdir( base );
 	uf::Serializer given; // (an entity's: what loads it)
-	given.deserialize( uf::stl::string( R"({ "storage": { "own": true }, "nodes": { "1": { "metadata": { "physics": { "type": "sphere", "radius": 0.5 } }, "transform": { "position": [ 0, 1, 0 ] } } },
+	given.deserialize( uf::stl::string( R"({ "storage": { "own": true }, "nodes": { "n1": { "metadata": { "physics": { "type": "sphere", "radius": 0.5 } }, "transform": { "position": [ 0, 1, 0 ] } } },
 		"materials": { "0": { "emissive": [ 1, 2, 3, 1 ] } } })" ) );
 	GraphHolder written;
 	written.graph.name = base + "/model.gltf";
@@ -562,7 +566,7 @@ TEST(GraphDeltas_AnExportLeavesWhatIsSaidByIDToWhatLoadsItAndIsReadBackTheSame, 
 	if ( read.graph.nodes.size() != 2 ) return;
 	EXPECT_EQ( read.graph.nodes[0].metadata["physics"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "obb" ) );
 	const auto& ball = uf::graph::deltaOf( read.graph, "nodes", 1 );
-	EXPECT_TRUE( ext::json::isObject( ball ) && ext::json::encode( ball ) == ext::json::encode( given["nodes"]["1"] ) );
+	EXPECT_TRUE( ext::json::isObject( ball ) && ext::json::encode( ball ) == ext::json::encode( given["nodes"]["n1"] ) );
 	const auto& material = uf::graph::deltaOf( read.graph, "materials", 0 );
 	EXPECT_TRUE( ext::json::isObject( material ) && ext::json::encode( material ) == ext::json::encode( given["materials"]["0"] ) );
 	EXPECT_TRUE( ext::json::isNull( uf::graph::deltaOf( read.graph, "nodes", 0 ) ) );
@@ -1756,14 +1760,15 @@ TEST(GraphResidency_AMeshThatHasNoPlaceToLoadItFromOrThatTheWorldOrAMeshBodyIsMa
 	{
 		Fixture f; pod::Graph graph;
 		evictable( f, graph, 1 );
-		f.entities.back().getComponent<uf::Serializer>()["physics"]["type"] = "hull";
+		ext::json::Value said; ext::json::decode( said, uf::stl::string( R"({ "physics": { "type": "hull" } })" ) );
+		uf::description::describe( f.entities.back(), said );
 		hideAll( graph );
 		EXPECT_FALSE( uf::graph::canEvictMesh( graph, 0, &why ) ); EXPECT_EQ( why, uf::stl::string( "mesh body" ) );
 	}
 	{
 		Fixture f; pod::Graph graph;
 		evictable( f, graph, 1 );
-		f.entities.back().getComponent<uf::Serializer>()["gi"]["static"] = true;
+		f.entities.back().getComponent<pod::Drawable>().said.still = true; // (its node said `gi.static` as its entity was made)
 		hideAll( graph );
 		EXPECT_FALSE( uf::graph::canEvictMesh( graph, 0, &why ) ); EXPECT_EQ( why, uf::stl::string( "static" ) );
 	}
@@ -1964,3 +1969,58 @@ TEST(GraphSounds_AMaterialSoundsAsItsSurfaceThenTheDefaults, {
 	EXPECT_TRUE( uf::graph::soundOf( held.graph, 1, "stepleft" ).filename.starts_with( "snd://footstep/" ) ); // (the engine's own default)
 	EXPECT_TRUE( uf::graph::soundOf( held.graph, 0, "strain" ).filename.empty() );
 })
+
+// a node's description is the same whichever form its graph is read from: as its importer made it, its export (a folder) and its export as one file (a pack);
+// what its graph reads of a node itself is kept in its metadata (`test Graph`)
+#if !UF_ENV_DREAMCAST
+TEST(Graph_ANodeIsTheSameFromImportExportAndPack, {
+	const uf::stl::string base = "user://cache/tests/graph-descriptions";
+	uf::io::mkdir( base );
+	uf::Serializer given;
+	given["storage"]["own"] = true;
+	given["root"] = base + "/";
+	GraphHolder imported;
+	imported.graph.name = base + "/model.gltf";
+	imported.graph.metadata = given;
+	auto& exporter = imported.graph.metadata["exporter"];
+	exporter["pretty"] = false; exporter["encoding"] = "json"; exporter["compression"] = "none"; exporter["quantize"] = false; exporter["precision"] = 4;
+	exporter["combined"] = false; exporter["encode buffers"] = true; exporter["unwrap"] = false; exporter["conversion"] = "";
+	const char* const nodes[] = {
+		R"({ "behaviors": [ "MoverBehavior" ], "mover": { "speed": 2, "distance": 1.5 }, "io": { "name": "door", "id": 7, "links": [ { "relation": "OnOpen", "target": "lamp", "data": { "input": "TurnOn" } } ] },
+			"physics": { "type": "obb", "mass": 5, "gravity": [ null, -4, null ] } })",
+		R"({ "light": { "power": 3, "color": [ 1, 0.5, 0.25 ] }, "region": { "id": 3 }, "sky": true, "debug": { "parent node transforms": false } })",
+		R"({ "assets": [ "./script.lua" ], "zz said to its script": { "value": 1 }, "io": { "name": "scripted" } })",
+	};
+	for ( const char* metadata : nodes ) {
+		auto& node = imported.graph.nodes.emplace_back();
+		node.index = (int32_t) imported.graph.nodes.size() - 1;
+		node.name = FMT_FORMAT( "node{}", node.index );
+		node.metadata.deserialize( uf::stl::string( metadata ) );
+		imported.graph.root.children.emplace_back( node.index );
+	}
+	uf::graph::loadSettings( imported.graph );
+	imported.graph.exporter = uf::graph::exporterOf( imported.graph.metadata );
+	const auto folder = uf::graph::save( imported.graph, imported.graph.name );
+	imported.graph.exporter.pack = true;
+	const auto packed = uf::graph::save( imported.graph, imported.graph.name );
+	uf::graph::describe( imported.graph );
+	EXPECT_TRUE( !imported.graph.nodes[1].metadata.contains( "light" ) && imported.graph.nodes[1].metadata.contains( "sky" ) ); // (its entity's in its description, its graph's kept)
+
+	for ( const auto& path : { folder, packed } ) {
+		GraphHolder read;
+		uf::graph::load( read.graph, path, given );
+		uf::graph::describe( read.graph );
+		EXPECT_EQ( read.graph.nodes.size(), imported.graph.nodes.size() );
+		for ( size_t i = 0; i < read.graph.nodes.size() && i < imported.graph.nodes.size(); ++i ) {
+			const auto& a = imported.graph.nodes[i].description, & b = read.graph.nodes[i].description;
+			UF_EXPECT_( a && b && uf::description::toStream( *a ) == uf::description::toStream( *b ), "EXPECT", "node {} of {} is another: {} vs {}", i, path,
+				a ? ext::json::encode( uf::description::toJson( *a ) ) : "", b ? ext::json::encode( uf::description::toJson( *b ) ) : "" );
+			EXPECT_TRUE( read.graph.nodes[i].metadata == imported.graph.nodes[i].metadata );
+		}
+	}
+	const auto& door = *imported.graph.nodes[0].description;
+	EXPECT_EQ( door.id.text(), uf::stl::string( "7" ) );
+	EXPECT_EQ( uf::description::json( door.values, "io.name" ).as<uf::stl::string>( "" ), uf::stl::string( "door" ) );
+	EXPECT_FALSE( imported.graph.nodes[2].description->pending.empty() ); // (what its script may declare)
+})
+#endif

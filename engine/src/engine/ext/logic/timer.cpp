@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/record/record.h>
@@ -63,11 +64,9 @@ float ext::TimerBehavior::interval( const Metadata& m ) {
 
 void ext::TimerBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	m.interval = std::max( LEAST, m.interval );
-	m.run.began = { m.enabled, m.interval, m.random };
 	uf::io::attach( self );
 
 	const auto in = [&]( const char* name, Kind kind, const char* description, uf::io::Handler handler ) { uf::io::declare( self, uf::io::Input{ name, kind, description, handler } ); };
@@ -125,27 +124,25 @@ const uf::property::Table& ext::TimerBehavior::Metadata::properties() {
 	} );
 	return table;
 }
-void ext::TimerBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::TimerBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	if ( !loaded ) uf::property::load( properties(), this, serializer );
-	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
-}
-// what a record keeps: nothing while it is stopped as it began; else whether it runs, its interval and bounds, which of its oscillation is next, how long
-// until it fires
+// what a record keeps of it besides its properties (whether it runs, how often): its next firing, and which way it fires next
 void ext::TimerBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {
-	const bool same = enabled == run.began.enabled && interval == run.began.interval && random.x == run.began.random.x && random.y == run.began.random.y;
-	if ( same && run.next < 0.0 && !run.high ) return;
-	writer.u8( 1 );
-	writer.u8( ( enabled ? 1 : 0 ) | ( run.high ? 2 : 0 ) );
-	writer.f32( interval );
-	writer.f32( random.x ); writer.f32( random.y );
+	if ( run.next < 0.0 && !run.high ) return;
+	writer.u8( 2 );
+	writer.u8( run.high ? 1 : 0 );
 	writer.f32( run.next < 0.0 ? -1.0f : (float) std::max( 0.0, run.next - ::now( self ) ) );
 }
 void ext::TimerBehavior::Metadata::unpack( uf::Object& self, uf::record::Reader& reader ) {
-	if ( reader.u8() != 1 ) return;
+	const uint8_t version = reader.u8();
+	if ( version == 2 ) {
+		const bool high = reader.u8() != 0;
+		const float left = reader.f32();
+		if ( !reader.ok() ) return;
+		run.high = high;
+		::stop( *this );
+		if ( enabled && left >= 0.0f ) ::schedule( self, *this, left );
+		return;
+	}
+	if ( version != 1 ) return; // (an older record's: its properties too)
 	const uint8_t flags = reader.u8();
 	const float every = reader.f32(), lower = reader.f32(), upper = reader.f32(), left = reader.f32();
 	if ( !reader.ok() ) return;

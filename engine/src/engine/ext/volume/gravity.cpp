@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/record/record.h>
@@ -48,8 +49,7 @@ void ext::GravityBehavior::left( uf::Object& self, size_t uid ) {
 
 void ext::GravityBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 }
 void ext::GravityBehavior::tick( uf::Object& self ) {}
@@ -65,13 +65,6 @@ const uf::property::Table& ext::GravityBehavior::Metadata::properties() {
 		UF_PROPERTY( keep, "gravity.keep", "what comes in falls by the world's times its scale, and still does as it leaves" ),
 	} );
 	return table;
-}
-void ext::GravityBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::GravityBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
 }
 // what a record keeps: nothing (what is in it is seen again; it gives back what it changed as it goes)
 void ext::GravityBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {}

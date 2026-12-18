@@ -2,6 +2,7 @@
 #include "behavior.h"
 #include <uf/utils/tests/tests.h>
 #include <uf/engine/property/property.h>
+#include <uf/engine/description/description.h>
 #include <uf/engine/object/object.h>
 
 namespace {
@@ -15,7 +16,8 @@ TEST(Audio_AnEmittersSoundsAndMusicAreReadAndWrittenBackAsTheyWereSaid, {
 	ext::AudioEmitterBehavior::Metadata metadata;
 	auto json = ::parsed( R"({ "audio": { "spatial": false, "loop": false, "volume": "sfx", "rolloffFactor": 2, "epsilon": 0.5 },
 		"bgm": { "load": "/b.ogg", "tracks": { "/a.ogg": { "intro": "/a_intro.ogg", "epsilon": 0.25, "fade": true }, "/b.ogg": { "fade": 3 }, "/c.ogg": { "fade": [ 1, 2 ] }, "/d.ogg": {} } } })" );
-	metadata.deserialize( self, json );
+	uf::description::read( json, metadata );
+	metadata.loaded();
 	const auto& audio = metadata.audio;
 	EXPECT_EQ( audio.volume.as<uf::stl::string>( "" ), uf::stl::string( "sfx" ) );
 	EXPECT_TRUE( audio.spatial.is_boolean() ); EXPECT_FALSE( audio.spatial.as<bool>( true ) );
@@ -32,12 +34,13 @@ TEST(Audio_AnEmittersSoundsAndMusicAreReadAndWrittenBackAsTheyWereSaid, {
 	EXPECT_EQ( metadata.current, uf::stl::string( "/b.ogg" ) );
 
 	uf::Serializer saved;
-	metadata.serialize( self, saved );
+	uf::property::save( metadata, saved, true );
 	EXPECT_EQ( saved["bgm"]["tracks"].size(), size_t( 4 ) );
 	EXPECT_EQ( saved["bgm"]["load"].as<uf::stl::string>( "" ), uf::stl::string( "/b.ogg" ) );
 	EXPECT_EQ( saved["audio"]["volume"].as<uf::stl::string>( "" ), uf::stl::string( "sfx" ) );
 	ext::AudioEmitterBehavior::Metadata again;
-	again.deserialize( self, saved );
+	uf::description::read( saved, again );
+	again.loaded();
 	EXPECT_EQ( again.tracks.size(), size_t( 5 ) ); // (a round trip adds none)
 	for ( const auto& property : ext::AudioEmitterBehavior::Metadata::properties().properties ) EXPECT_TRUE( property.codec->equal( property.in( &metadata ), property.in( &again ) ) );
 })

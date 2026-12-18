@@ -943,7 +943,8 @@ namespace impl {
 		// blocks with no keys, one entity each, keys can repeat (outputs, see isOutput)
 		ext::valve::KeyValues lump;
 		ext::valve::parseKeyValues( lump, uf::stl::string( (const char*) context.entities.data() ) );
-		for ( auto& entity : lump.children ) {
+		for ( size_t lumpIndex = 0; lumpIndex < lump.children.size(); ++lumpIndex ) {
+			auto& entity = lump.children[lumpIndex];
 			if ( !entity.block ) continue;
 			dict.clear();
 			connections.clear();
@@ -961,6 +962,8 @@ namespace impl {
 			auto& node = graph.nodes.emplace_back();
 			auto& metadata = node.metadata["valve"];
 			for ( const auto& [k, v] : dict ) metadata[k] = impl::isName( k ) ? ext::json::Value( v ) : impl::processValue( v ); // store as metadata for later parsing
+			// its ID: its hammerid (said as its I/O's, ext::valve::describeEntity), else its place in the lump
+			if ( !dict.count( "hammerid" ) ) node.metadata["id"] = FMT_FORMAT( "l{}", lumpIndex );
 
 			// insert IO
 			if ( !connections.empty() ) {
@@ -2142,6 +2145,7 @@ namespace impl {
 					if ( type < dict.size() ) {
 						auto nodeID = graph.nodes.size();
 						auto& node = graph.nodes.emplace_back();
+						node.metadata["id"] = FMT_FORMAT( "s{}", p ); // (its place in the game lump's props: a static prop has no ID of its own)
 						auto& metadata = node.metadata["valve"];
 
 						metadata["classname"] = "prop_static";

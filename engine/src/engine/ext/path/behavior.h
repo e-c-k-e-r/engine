@@ -38,7 +38,6 @@ namespace ext {
 				bool disabled = false, alternateTaken = false; // (as it was made)
 				Found next, alternate; // (what its links' targets were found to be)
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );
@@ -104,7 +103,6 @@ namespace ext {
 				bool altered = false; // (put on its path, moved or told something: kept in its record)
 				bool sounding = false; uf::stl::string sound; // what plays as it moves
 			} run;
-			bool loaded = false;
 
 			static const uf::property::Table& properties();
 			void pack( uf::Object&, uf::record::Writer& );

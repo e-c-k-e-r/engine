@@ -112,8 +112,8 @@ namespace ext {
 				size_t loads = 0;
 				size_t unloads = 0;
 			} stats;
-			bool loaded = false; // (its first load tells nothing of a change)
 
+			void loaded(); // what its values make of it once they are read (its description's, as it is made)
 			static const uf::property::Table& properties();
 		);
 	}
@@ -131,7 +131,7 @@ namespace uf {
 					return true;
 				},
 				[]( const void* f, ext::json::Value& j ) { const T v = *(const T*) f; if ( v == T::AUTO ) j = "auto"; else j = v == T::ON; },
-				[]( const void* a, const void* b ) { return *(const T*) a == *(const T*) b; } }; }
+				[]( const void* a, const void* b ) { return *(const T*) a == *(const T*) b; }, nullptr, &packed<T>, &unpacked<T> }; }
 		};
 	}
 }

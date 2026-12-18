@@ -36,7 +36,6 @@ namespace ext {
 			uf::region::Map map; // the cells that have been reached
 			uf::region::Streamer streamer;
 			uf::stl::unordered_map<uf::region::Id, size_t> chunks;
-			bool loaded = false; // (its first load tells nothing of a change)
 
 			static const uf::property::Table& properties();
 		);

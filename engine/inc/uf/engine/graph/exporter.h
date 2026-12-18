@@ -28,6 +28,7 @@ namespace uf {
 			bool strips = true; // a mesh's draws as strips too (what the PVR draws)
 
 			static const uf::property::Table& properties(); // (by its description's keys: `exporter.pack`)
+			static const uf::property::Table& ofGraph(); // a graph's: these, whether it is exported as its import ends, where, into what
 		};
 		// what a description says of how its graph is written (`exporter`; a compression of true or false is "auto" or "none")
 		Exporter UF_API exporterOf( const ext::json::Value& description );

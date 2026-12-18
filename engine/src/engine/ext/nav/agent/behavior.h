@@ -72,8 +72,8 @@ namespace ext {
 			float yaw = 0.0f;
 			uf::stl::string status = "idle"; // idle | walking | arrived | no way
 			uf::stl::string playing = "";
-			bool loaded = false; // (its first load tells nothing of a change)
 
+			void loaded(); // what its values make of it once they are read (its description's, as it is made)
 			static const uf::property::Table& properties();
 		);
 
@@ -112,7 +112,10 @@ namespace uf {
 					j = ext::json::Value();
 					j["place"] = stop.place; j["from"] = stop.from; j["to"] = stop.to;
 				},
-				[]( const void* a, const void* b ) { const T& x = *(const T*) a; const T& y = *(const T*) b; return x.place == y.place && x.timed == y.timed && x.from == y.from && x.to == y.to; } }; }
+				[]( const void* a, const void* b ) { const T& x = *(const T*) a; const T& y = *(const T*) b; return x.place == y.place && x.timed == y.timed && x.from == y.from && x.to == y.to; },
+				nullptr,
+				[]( const void* f, uf::stl::writer& w ) { const T& stop = *(const T*) f; bytes::put( w, stop.place ); bytes::put( w, stop.timed ); bytes::put( w, stop.from ); bytes::put( w, stop.to ); },
+				[]( void* f, uf::stl::reader& r ) { T& stop = *(T*) f; bytes::get( r, stop.place ); bytes::get( r, stop.timed ); bytes::get( r, stop.from ); return bytes::get( r, stop.to ); } }; }
 		};
 	}
 }

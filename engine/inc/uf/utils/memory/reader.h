@@ -42,6 +42,11 @@ namespace uf {
 			inline uint32_t offset() const { return m_offset; }
 			inline uint32_t remaining() const { return m_offset < m_endOffset ? m_endOffset - m_offset : 0; }
 			inline void skip( size_t bytes ) { if ( take( bytes ) ) m_offset += bytes; } // (past the end: as a read past it)
+			// on to the next multiple of `alignment` from its start, aligned or not (as uf::stl::writer's pad)
+			inline void pad( size_t alignment ) {
+				const uint32_t misaligned = m_offset % alignment;
+				if ( misaligned != 0 ) skip( alignment - misaligned );
+			}
 			// false once a read went past the end
 			inline bool ok() const { return !m_failed; }
 

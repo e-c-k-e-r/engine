@@ -36,7 +36,9 @@ namespace {
 }
 
 bool uf::graph::isStaticWorld( pod::Node& node ) {
-	return node.name == "worldspawn" || node.metadata["gi"]["static"].as<bool>( false );
+	if ( node.name == "worldspawn" ) return true;
+	const auto& said = node.metadata; // (read, not made: a lookup of what is not there makes it)
+	return said.contains( "gi" ) && said["gi"].is_object() && said["gi"].contains( "static" ) && said["gi"]["static"].as<bool>( false );
 }
 
 uf::graph::MeshState uf::graph::meshState( pod::Graph& graph, int32_t meshID ) {
@@ -89,7 +91,7 @@ bool uf::graph::canEvictMesh( pod::Graph& graph, int32_t meshID, uf::stl::string
 		if ( entityIt == storage.entities.map.end() || !entityIt->second ) continue;
 		auto& entity = *entityIt->second;
 		if ( entity.getName() == "worldspawn" || entity.getName() == "skybox" ) return say( why, "world" );
-		if ( entity.hasComponent<uf::Serializer>() && entity.getComponent<uf::Serializer>()["gi"]["static"].as<bool>( false ) ) return say( why, "static" );
+		if ( entity.hasComponent<pod::Drawable>() && entity.getComponent<pod::Drawable>().said.still ) return say( why, "static" );
 		if ( uf::ObjectBehavior::physicsOf( entity.as<uf::Object>() ).ofItsMesh() && uf::graph::colliderOf( graph, key ).empty() ) return say( why, "mesh body" );
 	}
 	// a body that has it for a collider, whatever made it: what the step reads triangles from

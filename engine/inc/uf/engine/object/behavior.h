@@ -65,6 +65,11 @@ namespace uf {
 				bool ofItsMesh() const { return type == MESH || type == HULL; } // (made by its graph, of its mesh or its collision model)
 			} physics;
 			uf::stl::vector<Medium> medium;
+			bool holdable = false; // the player picks it up and carries it (a prop that moves, light enough)
+			struct { bool persist = false; } region; // it stays when its region is let go
+		#if !UF_ENV_DREAMCAST
+			struct { pod::Vector3f albedo = { NAN, NAN, NAN }; } gi; // its colour to the GI as a body that moves (not said: grey)
+		#endif
 			struct Queued {
 				uf::stl::string name = "";
 				size_t hash = 0;

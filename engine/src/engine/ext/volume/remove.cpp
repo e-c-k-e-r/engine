@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/record/record.h>
@@ -55,8 +56,7 @@ void ext::RemoveBehavior::entered( uf::Object& self, size_t uid ) {
 
 void ext::RemoveBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	auto& links = uf::io::attach( self );
 	uf::io::declare( self, uf::io::Input{ "Remove", Kind::NONE, "what it takes out is taken out", []( uf::Entity& e, const uf::io::Message& msg ) { ::told( e.as<uf::Object>(), msg ); } } );
@@ -80,13 +80,6 @@ const uf::property::Table& ext::RemoveBehavior::Metadata::properties() {
 		UF_PROPERTY( player, "remove.player", "the player too" ),
 	} );
 	return table;
-}
-void ext::RemoveBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::RemoveBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
 }
 // what a record keeps: nothing
 void ext::RemoveBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {}

@@ -1,3 +1,4 @@
+#include <uf/engine/description/description.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/thread/thread.h>
@@ -11,6 +12,23 @@
 #include <atomic>
 
 #if !UF_ENV_DREAMCAST
+namespace {
+	// what its entity is made from, as a file says it: its description (decoded as its graph was processed), over what its graph reads of it itself; the
+	// light template its graph puts under a light is its graph's to put, not said
+	ext::json::Value metadataOf( const pod::Node& node ) {
+		if ( !node.description ) return node.metadata;
+		const auto described = uf::description::toJson( *node.description );
+		ext::json::Value out = node.metadata;
+		if ( described.contains( "metadata" ) ) ext::json::overlay( out, described["metadata"] );
+		for ( const char* key : { "behaviors", "assets" } ) if ( described.contains( key ) ) out[key] = described[key];
+		const auto* light = uf::description::load( uf::io::resolveURI( "/light.json" ) );
+		if ( described.contains( "imports" ) ) ext::json::forEach( described["imports"], [&]( const ext::json::Value& uri ) {
+			if ( light && uri.as<uf::stl::string>( "" ) == light->source ) return;
+			out["imports"].emplace_back( uri );
+		});
+		return out;
+	}
+}
 namespace {
 	struct EncodingSettings : public ext::json::EncodingSettings {
 		bool combined = false;
@@ -187,7 +205,7 @@ namespace {
 		for ( auto& child : node.children ) json["children"].emplace_back(child);
 
 		json["transform"] = uf::transform::encode( node.transform, false, settings );
-		json["metadata"] = node.metadata;
+		json["metadata"] = ::metadataOf( node );
 		return json;
 	}
 	// what `json` says that `given` says too, taken out of it (objects key by key, what is left of one kept)

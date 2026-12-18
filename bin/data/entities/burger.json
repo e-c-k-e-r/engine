@@ -45,9 +45,6 @@
 			},
 			"renderer": {
 				"flip textures": false
-			},
-			"lighting": {
-				"lightmap": false
 			}
 		}
 	}

@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/damage/damage.h>
@@ -71,8 +72,7 @@ void ext::RotatorBehavior::advance( uf::Object& self, float dt ) {
 
 void ext::RotatorBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	m.run.share = m.run.target = m.on ? 1.0f : 0.0f;
 	m.run.way = m.reverse ? -1.0f : 1.0f;
@@ -110,14 +110,6 @@ const uf::property::Table& ext::RotatorBehavior::Metadata::properties() {
 		UF_PROPERTY( sound, "rotator.sound", "a sound looped while it turns (a file, script:, schema:, tags:)" ),
 	} );
 	return table;
-}
-void ext::RotatorBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::RotatorBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	if ( !loaded ) uf::property::load( properties(), this, serializer );
-	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
 }
 // what a record keeps: nothing while it is as it was made; else its share, its target and its way
 void ext::RotatorBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {

@@ -52,6 +52,7 @@ namespace ext {
 			} start;
 			bool cull = false;
 
+			void loaded(); // what its values make of it once they are read (its description's, as it is made)
 			static const uf::property::Table& properties();
 		);
 	}

@@ -246,15 +246,16 @@ namespace impl {
 				missionSong = uf::stl::string(songData, strnlen(songData, readLen));
 			}
 		}
-		// what the song player (scripts/dark/music.lua) is given: the mission's song, the places that change its theme, the songs
+		// the song player's (ext::SongBehavior's `music`): the mission's song, the places that change its theme, the songs
 		auto& music = node.metadata["music"];
 		music["song"] = missionSong;
 
+		// (an ambient sound's of flag 16: its AmbientHacked, `dark.ambient`)
 		auto& musicMarkersMeta = music["markers"];
 		for ( const auto& other : graph.nodes ) {
 			const auto* dark = other.metadata.contains( "dark" ) ? &other.metadata["dark"] : nullptr;
-			if ( !dark || !ext::json::isObject( *dark ) || !dark->contains( "sound" ) || !ext::json::isObject( (*dark)["sound"] ) ) continue;
-			auto soundMeta = (*dark)["sound"]; // (a copy: what it does not say is read as nothing)
+			if ( !dark || !ext::json::isObject( *dark ) || !dark->contains( "ambient" ) || !ext::json::isObject( (*dark)["ambient"] ) ) continue;
+			auto soundMeta = (*dark)["ambient"]; // (a copy: what it does not say is read as nothing)
 			int flags = soundMeta["flags"].as<int>(0);
 			if ((flags & 16) != 0) {
 				auto& marker = musicMarkersMeta.emplace_back();
@@ -319,8 +320,8 @@ namespace impl {
 		}
 		// what plays them
 		if ( ext::json::isObject( songMeta ) ) {
-			node.metadata["assets"].emplace_back( "lua://dark/music.lua" );
 			node.metadata["behaviors"].emplace_back( "AudioEmitterBehavior" );
+			node.metadata["behaviors"].emplace_back( "SongBehavior" );
 		}
 	}
 	// the mission's schemas as its graph's (pod::Graph::Made::schemas, what uf::sound's `schema:` and `tags:` find): a schema's volume (millibels) a factor,

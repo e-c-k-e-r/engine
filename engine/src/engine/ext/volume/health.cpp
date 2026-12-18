@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/damage/damage.h>
@@ -46,11 +47,9 @@ bool ext::HealthBehavior::hurt( uf::Object& self, float amount, uint32_t kind, s
 
 void ext::HealthBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	if ( m.max <= 0.0f ) m.max = m.health;
-	m.run.began = m.health;
 	uf::io::attach( self );
 
 	const auto in = [&]( const char* name, const char* description, uf::io::Handler handler ) { uf::io::declare( self, uf::io::Input{ name, Kind::FLOAT, description, handler } ); };
@@ -70,26 +69,19 @@ const uf::property::Table& ext::HealthBehavior::Metadata::properties() {
 	using Self = ext::HealthBehavior::Metadata;
 	static const auto table = uf::property::table<Self>( "health", {
 		UF_PROPERTY( health, "health.health", "what it has (none to begin with: it cannot be hurt)" ).min( 0 ),
-		UF_PROPERTY( max, "health.max", "the most it has (0: what it starts with)" ).min( 0 ),
+		UF_PROPERTY( max, "health.max", "the most it has (0: what it starts with)" ).min( 0 ).derive(),
 	} );
 	return table;
 }
-void ext::HealthBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::HealthBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
-}
-// what a record keeps: what it has, where that is not what it began with
+// what a record keeps of it besides its properties (its health): whether it died
 void ext::HealthBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {
-	if ( health == run.began && !run.dead ) return;
-	writer.u8( 1 );
-	writer.f32( health );
-	writer.u8( run.dead );
+	if ( !run.dead ) return;
+	writer.u8( 2 );
 }
 void ext::HealthBehavior::Metadata::unpack( uf::Object& self, uf::record::Reader& reader ) {
-	if ( reader.u8() != 1 ) return;
+	const uint8_t version = reader.u8();
+	if ( version == 2 ) { run.dead = true; return; }
+	if ( version != 1 ) return; // (an older record's: its health too)
 	const float had = reader.f32();
 	const bool dead = reader.u8() != 0;
 	if ( !reader.ok() ) return;

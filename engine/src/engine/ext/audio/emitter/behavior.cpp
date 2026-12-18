@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/audio/audio.h>
@@ -16,6 +17,7 @@ UF_BEHAVIOR_TRAITS_CPP(ext::AudioEmitterBehavior, ticks = true, renders = false,
 #define this ((uf::Object*) &self)
 
 namespace {
+	void tracked( ext::AudioEmitterBehavior::Metadata& );
 	struct Spoken { pod::AudioClip clip; };
 	// (hooks are told apart by their payload's size: an Emit is neither JSON nor a waveform)
 	static_assert( sizeof( ext::AudioEmitterBehavior::Emit ) != sizeof( ext::json::Value ) && sizeof( ext::AudioEmitterBehavior::Emit ) != sizeof( pod::PCM ) );
@@ -75,11 +77,12 @@ namespace {
 }
 
 void ext::AudioEmitterBehavior::initialize( uf::Object& self ) {
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 	auto& metadata = this->getComponent<ext::AudioEmitterBehavior::Metadata>();
 	auto& emitter = this->getComponent<uf::SoundEmitter>();
 
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	uf::description::load( self, metadata );
+
+	metadata.loaded();
 
 	this->addHook( "sound:Stop.%UID%", [&](ext::json::Value& json){
 		this->wake();
@@ -226,7 +229,7 @@ void ext::AudioEmitterBehavior::tick( uf::Object& self ) {
 					float current = uf::audio::time(source);
 					float end = source.clip->info.duration;
 
-					bool fileChanged = (source.clip->filename != metadata.current);
+					bool fileChanged = !source.clip->filename.empty() && source.clip->filename != metadata.current; // (a clip of no file was not read: muted, it is none)
 					bool timerWrapped = (metadata.tracks.count(metadata.current) && !metadata.tracks[metadata.current].active && current < 1.0f);
 
 					if ( fileChanged || timerWrapped ) {
@@ -324,31 +327,46 @@ const uf::property::Table& ext::AudioEmitterBehavior::Metadata::properties() {
 		UF_PROPERTY( audio.unique, "audio.unique", "a file is played by one source: again, not over itself" ),
 		UF_PROPERTY( audio.streamed, "audio.streamed", "it is streamed (not read: what it emits is read whole)" ),
 		UF_PROPERTY( audio.epsilon, "audio.epsilon", "a track is over this many seconds before its end" ).min( 0 ),
-		UF_PROPERTY( bgm.tracks, "bgm.tracks", "the music it may play, by file: { intro (played first), epsilon, fade (seconds in and out, or true) }" ).effects( TRACKS ),
+		UF_PROPERTY( bgm.tracks, "bgm.tracks", "the music it may play, by file: intro (played first), epsilon, fade (seconds in and out, or true: its epsilon)" ).effects( TRACKS ),
 		UF_PROPERTY( bgm.load, "bgm.load", "the track it plays (none: one of its tracks)" ).effects( PLAY ),
+	} );
+	return table;
+}
+const uf::property::Table& ext::AudioEmitterBehavior::Metadata::Track::properties() {
+	using Self = ext::AudioEmitterBehavior::Metadata::Track;
+	static const auto table = uf::property::table<Self>( "track", {
+		UF_PROPERTY( intro, "intro", "what is played first" ),
+		UF_PROPERTY( epsilon, "epsilon", "it is over this many seconds before its end" ).min( 0 ),
+		UF_PROPERTY( fade, "fade", "seconds it fades in, and out" ),
 	} );
 	return table;
 }
 namespace {
 	// its tracks as its bgm says them (each said is a track of its file, and its intro one of the same; what it has of them while they play is kept)
 	void tracked( ext::AudioEmitterBehavior::Metadata& metadata ) {
-		const auto& said = metadata.bgm.tracks;
-		if ( !said.is_object() ) return;
-		for ( const auto& key : ext::json::keys( said ) ) {
-			ext::json::Value value = said[key]; // (a copy: what it does not say is read as nothing)
-			if ( !value.is_object() ) value = ext::json::Value();
-			auto& track = metadata.tracks[key];
-			track.filename = key;
-			track.intro = value["intro"].as(track.intro);
-			track.epsilon = value["epsilon"].as(track.epsilon);
-			if ( value["fade"].is<bool>() ) {
-				track.fade = { track.epsilon, track.epsilon };
-			} else if ( value["fade"].is<float>() ) {
-				track.fade = { value["fade"].as<float>(), value["fade"].as<float>() };
-			} else {
-				track.fade = ext::json::decode<float,2>( value["fade"], track.fade );
-			}
+		for ( const auto& [ file, said ] : metadata.bgm.tracks ) {
+			auto& track = metadata.tracks[file];
+			track.filename = file;
+			track.intro = said.intro;
+			track.epsilon = said.epsilon;
+			track.fade = said.fade;
 			if ( track.intro != "" ) metadata.tracks[track.intro] = track;
+		}
+	}
+	// what a file may say of a track's fade, as the table reads it: true (its epsilon each way), or one number (each way); none said so: none (it is read as it is)
+	bool older( const ext::json::Value& json ) {
+		if ( !json.is_object() || !json.contains( "bgm" ) || !json["bgm"].is_object() || !json["bgm"].contains( "tracks" ) || !json["bgm"]["tracks"].is_object() ) return false;
+		for ( const auto& [ file, track ] : json["bgm"]["tracks"].items() ) if ( track.is_object() && track.contains( "fade" ) && ( track["fade"].is_boolean() || track["fade"].is_number() ) ) return true;
+		return false;
+	}
+	void upgrade( ext::json::Value& out ) {
+		if ( !::older( out ) ) return;
+		for ( auto& [ file, track ] : ( (ext::json::base_value&) out["bgm"]["tracks"] ).items() ) {
+			if ( !track.is_object() || !track.contains( "fade" ) ) continue;
+			auto& fade = track["fade"];
+			const float each = fade.is_boolean() ? ( fade.get<bool>() ? ( track.contains( "epsilon" ) && track["epsilon"].is_number() ? track["epsilon"].get<float>() : 0.0001f ) : 0.0f ) : fade.is_number() ? fade.get<float>() : -1.0f;
+			if ( each < 0.0f ) continue;
+			fade = ext::json::base_value::array( { each, each } );
 		}
 	}
 	// what a change of one of its properties makes again: its tracks, and what it plays (what it loads, else one of its tracks when it plays none)
@@ -364,20 +382,12 @@ namespace {
 		self.queueHook( "sound:PlayTrack.%UID%", payload );
 		self.wake();
 	}
-	static uf::StaticInitialization audioEmitterProperties( []{ uf::property::bind<ext::AudioEmitterBehavior::Metadata>( ::changed ); } );
+	static uf::StaticInitialization audioEmitterProperties( []{ uf::property::bind<ext::AudioEmitterBehavior::Metadata>( ::changed, ::upgrade ); } );
 }
-// written out as its table says (all of it: what its bgm said, not what it was asked to play), read in from what is said; after its first load, what changed
-// makes again what it is made into
-void ext::AudioEmitterBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::AudioEmitterBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	if ( !loaded ) {
-		uf::property::load( properties(), this, serializer );
-		::tracked( *this );
-		if ( !bgm.load.empty() ) current = bgm.load;
-	} else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
+// its tracks, and the one it plays as it is made
+void ext::AudioEmitterBehavior::Metadata::loaded() {
+	::tracked( *this );
+	if ( !bgm.load.empty() ) current = bgm.load;
 }
 
 const uf::property::Table& ext::AudioEmitterBehavior::Emit::properties() {

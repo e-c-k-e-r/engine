@@ -1,4 +1,5 @@
 #include <uf/engine/object/behaviors/lua.h>
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/asset/asset.h>
 #include <uf/engine/scene/scene.h>
@@ -112,6 +113,4 @@ void uf::LuaBehavior::render( uf::Object& self ) {
 	auto& metadata = self.getComponent<uf::LuaBehavior::Metadata>();
 	::invoke( self, metadata.tick );
 }
-void uf::LuaBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {}
-void uf::LuaBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {}
 #undef this

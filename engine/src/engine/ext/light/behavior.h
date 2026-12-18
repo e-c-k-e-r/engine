@@ -27,6 +27,7 @@ namespace ext {
 			float level = 1.0f; // what its power is lit at now (a switch's, a pattern's: a LightControl's), its power the authored one
 			float bias = 0.0f;
 			bool shadows = false;
+			bool cast = false; // (it casts shadows now: it says so, and its scene does)
 			int32_t type = 1; // 1 point, 2 spot, 4 directional
 			bool dynamic = false; // it moves: not baked, after the ones that stay (the scene's lights give it a negative type)
 			bool global = false;
@@ -60,7 +61,6 @@ namespace ext {
 				pod::Vector2ui size = {};
 				float constant = 0.00005f, slope = 0.0f, clamp = 0.0f; // the rasterizer's depth bias (light.bias.*)
 			} map;
-			bool loaded = false; // (its first load tells nothing of a change)
 
 			static const uf::property::Table& properties();
 			void reached() { radius = range > 0.0f ? pod::Vector2f{ 0.001f, range } : ( planes.x > 0.0f && planes.y > 0.0f ) ? planes : pod::Vector2f{ 0.001f, 32.0f }; }

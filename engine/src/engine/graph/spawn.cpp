@@ -19,7 +19,7 @@ namespace {
 		for ( int32_t child : graph.nodes[index].children ) if ( child != index ) subtree( graph, child, out );
 	}
 	bool flagged( pod::Graph& graph, int32_t index ) {
-		return 0 <= index && index < (int32_t) graph.nodes.size() && graph.nodes[index].metadata["system"]["despawned"].as<bool>( false );
+		return 0 <= index && index < (int32_t) graph.nodes.size() && graph.nodes[index].despawned;
 	}
 }
 
@@ -64,8 +64,9 @@ size_t uf::graph::despawn( pod::Graph& graph, int32_t index ) {
 		}
 	}
 
-	// what is sent to them while they are away is kept for them (uf::io)
+	// what is sent to them while they are away is kept for them (uf::io); despawned before they go (what goes otherwise the game took out)
 	for ( int32_t node : nodes ) if ( auto* entity = graph.nodes[node].entity ) uf::io::away( *entity );
+	for ( int32_t node : nodes ) graph.nodes[node].despawned = true;
 	// the entities that are not below another that goes (the ones below go with it)
 	for ( int32_t node : nodes ) {
 		auto* entity = graph.nodes[node].entity;
@@ -78,7 +79,7 @@ size_t uf::graph::despawn( pod::Graph& graph, int32_t index ) {
 	}
 	for ( int32_t node : nodes ) {
 		graph.nodes[node].entity = NULL;
-		graph.nodes[node].metadata["system"]["despawned"] = true;
+		graph.nodes[node].despawned = true;
 	}
 	return had;
 }
@@ -106,7 +107,7 @@ size_t uf::graph::spawn( pod::Graph& graph, int32_t index ) {
 	}
 	for ( int32_t each : nodes ) {
 		auto& n = graph.nodes[each];
-		n.metadata["system"]["despawned"] = false;
+		n.despawned = false;
 		if ( !n.entity ) continue;
 		++made;
 		if ( 0 <= n.mesh && n.mesh < (int32_t) graph.primitives.size() ) {

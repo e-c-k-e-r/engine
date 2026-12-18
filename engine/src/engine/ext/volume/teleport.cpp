@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/record/record.h>
@@ -94,8 +95,7 @@ void ext::TeleportBehavior::entered( uf::Object& self, size_t uid ) {
 
 void ext::TeleportBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	auto& links = uf::io::attach( self );
 	uf::io::declare( self, uf::io::Input{ "Teleport", Kind::STRING, "what it moves is moved (to here, where a destination is said)", []( uf::Entity& e, const uf::io::Message& msg ) { ::told( e.as<uf::Object>(), msg ); } } );
@@ -119,13 +119,6 @@ const uf::property::Table& ext::TeleportBehavior::Metadata::properties() {
 		UF_PROPERTY( orient, "teleport.orient", "what it moves faces as its destination does (not with a landmark)" ),
 	} );
 	return table;
-}
-void ext::TeleportBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::TeleportBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
 }
 // what a record keeps: nothing
 void ext::TeleportBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {}

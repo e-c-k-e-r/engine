@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/procgen/sky.h>
@@ -68,8 +69,7 @@ namespace {
 
 void ext::DaySkyBehavior::initialize( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::DaySkyBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
+	uf::description::load( self, metadata );
 	static bool commanded = false;
 	if ( !commanded ) {
 		commanded = true;
@@ -111,13 +111,4 @@ namespace {
 	// what a change of one of its properties makes again: its sky, now
 	void changed( uf::Entity& self, const uf::property::Property& ) { self.getComponent<ext::DaySkyBehavior::Metadata>().stepped = -1; }
 	static uf::StaticInitialization daySkyProperties( []{ uf::property::bind<ext::DaySkyBehavior::Metadata>( ::changed ); } );
-}
-// written out as its table says (all of it), read in from what is said; after its first load, what changed makes again what it is made into
-void ext::DaySkyBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::DaySkyBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	if ( !loaded ) uf::property::load( properties(), this, serializer );
-	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
-	loaded = true;
 }

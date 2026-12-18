@@ -692,7 +692,7 @@ void ext::valve::describeEntity( pod::Graph& graph, int32_t index ) {
 		own["valve"]["skin"] = (int32_t) ::number( keys, "skin", 0.0 );
 	}
 	// a prop's body: its collision model's (else a box) about its mass's centre, its model's mass; only prop_physics and func_physbox move (not one whose
-	// motion is off, nor one in the sky); held when light enough and its flags let it be (a door says it is not)
+	// motion is off, nor one in the sky); held when it moves, is light enough and its flags let it be (a door says it is not)
 	else if ( ( classname.starts_with( "prop_" ) || classname == "func_physbox" ) && 0 <= node.mesh && node.mesh < (int32_t) graph.meshes.size() ) {
 		const auto& meshName = graph.meshes[node.mesh];
 		const bool motionDisabled = ( flags & 8 ) != 0, preventPickup = ( flags & 512 ) != 0;
@@ -709,7 +709,7 @@ void ext::valve::describeEntity( pod::Graph& graph, int32_t index ) {
 			physics["type"] = "hull";
 			if ( found != graph.made.models.end() && found->second.centered ) physics["center"] = physics["offset"] = uf::vector::encode( found->second.center );
 		}
-		if ( !metadata.contains( "holdable" ) ) metadata["holdable"] = mass <= 35.0f && !motionDisabled && !preventPickup;
+		if ( !metadata.contains( "holdable" ) ) metadata["holdable"] = mass > 0.0f && mass <= 35.0f && !preventPickup; // (one that does not move is not: its mass is none)
 	}
 	// a hostage: one of the game's four characters
 	else if ( classname == "hostage_entity" ) {

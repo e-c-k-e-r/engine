@@ -631,7 +631,6 @@ void UF_API uf::initialize() {
 	/* Create initial scene (kludge) */ {
 		uf::Scene& scene = uf::instantiator::instantiate<uf::Scene>();
 		uf::scene::scenes.emplace_back(&scene);
-		auto& metadata = scene.getComponent<uf::Serializer>();
 	}
 
 	uf::load( uf::config );

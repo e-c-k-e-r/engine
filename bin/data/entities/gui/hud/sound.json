@@ -19,10 +19,6 @@
 		"hot reload": {
 			"enabled": true
 		},
-		"defaults": {
-			"render": true,
-			"asset load": true
-		},
 		"load": {
 			"ignore": true
 		}

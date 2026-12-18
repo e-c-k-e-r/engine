@@ -1,4 +1,5 @@
 #include "behavior.h"
+#include <uf/engine/description/description.h>
 
 #include <uf/engine/io/io.h>
 #include <uf/engine/record/record.h>
@@ -47,13 +48,11 @@ void ext::CounterBehavior::update( uf::Object& self, float value, size_t activat
 
 void ext::CounterBehavior::initialize( uf::Object& self ) {
 	auto& m = this->getComponent<Metadata>();
-	auto& json = this->getComponent<uf::Serializer>();
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS( m, json );
+	uf::description::load( self, m );
 	UF_BEHAVIOR_METADATA_BIND_RECORD_HOOKS( m );
 	// (its bounds in order, what it starts at within them)
 	if ( m.min > m.max ) std::swap( m.min, m.max );
 	if ( ::bounded( m ) ) m.value = std::clamp( m.value, m.min, m.max );
-	m.run.began = { m.value, m.min, m.max, m.enabled };
 	uf::io::attach( self );
 
 	const auto in = [&]( const char* name, Kind kind, const char* description, uf::io::Handler handler ) { uf::io::declare( self, uf::io::Input{ name, kind, description, handler } ); };
@@ -102,23 +101,20 @@ const uf::property::Table& ext::CounterBehavior::Metadata::properties() {
 	} );
 	return table;
 }
-void ext::CounterBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::save( properties(), this, serializer, true );
-}
-void ext::CounterBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	uf::property::load( properties(), this, serializer );
-	loaded = true;
-}
-// what a record keeps: nothing as it began; else its value, bounds, whether it is enabled and at a bound
+// what a record keeps of it besides its properties (its value, its limits, whether it counts): whether it is at its limits
 void ext::CounterBehavior::Metadata::pack( uf::Object& self, uf::record::Writer& writer ) {
-	const auto& b = run.began;
-	if ( value == b.value && min == b.min && max == b.max && enabled == b.enabled && !run.hitMin && !run.hitMax ) return;
-	writer.u8( 1 );
-	writer.u8( ( enabled ? 1 : 0 ) | ( run.hitMin ? 2 : 0 ) | ( run.hitMax ? 4 : 0 ) );
-	writer.f32( value ); writer.f32( min ); writer.f32( max );
+	if ( !run.hitMin && !run.hitMax ) return;
+	writer.u8( 2 );
+	writer.u8( ( run.hitMin ? 1 : 0 ) | ( run.hitMax ? 2 : 0 ) );
 }
 void ext::CounterBehavior::Metadata::unpack( uf::Object& self, uf::record::Reader& reader ) {
-	if ( reader.u8() != 1 ) return;
+	const uint8_t version = reader.u8();
+	if ( version == 2 ) {
+		const uint8_t flags = reader.u8();
+		if ( reader.ok() ) { run.hitMin = flags & 1; run.hitMax = flags & 2; }
+		return;
+	}
+	if ( version != 1 ) return; // (an older record's: its properties too)
 	const uint8_t flags = reader.u8();
 	const float at = reader.f32(), least = reader.f32(), most = reader.f32();
 	if ( !reader.ok() ) return;

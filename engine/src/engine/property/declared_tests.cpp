@@ -1,4 +1,5 @@
 #include <uf/engine/property/declared.h>
+#include <uf/engine/description/description.h>
 #include <uf/engine/object/object.h>
 #include <uf/utils/serialize/serializer.h>
 #include <uf/utils/tests/tests.h>
@@ -70,13 +71,12 @@ TEST(PropertyDeclared_ItsValuesAreItsTypesInSlotsAndASetIsChecked, {
 	EXPECT_TRUE( uf::property::declare( "test://declared_tests#door", uf::property::Declared() ) == &door ); // (one a key)
 })
 
-// an entity's are read from its description (a name it was too), bound as any table (of, find, get, set), told of a change, written out with its
-// metadata and read in again (`test PropertyDeclared`)
+// an entity's are read from its description (a name it was too), bound as any table (of, find, get, set), and told of a change (`test PropertyDeclared`)
 TEST(PropertyDeclared_AnEntitysAreReadFromItsDescriptionAndBoundAsAnyTable, {
 	const auto& door = doorTable();
 	uf::Object entity;
 	entity.setUid();
-	(ext::json::Value&) entity.getComponent<uf::Serializer>() = json( R"({ "door": { "speed": 5, "axis": [ 0, 0, 1 ] }, "valve": { "noise1": "doors/x.wav" } })" );
+	uf::description::describe( entity, json( R"({ "door": { "speed": 5, "axis": [ 0, 0, 1 ] }, "valve": { "noise1": "doors/x.wav" } })" ) );
 	auto& values = uf::property::attach( entity, door );
 	EXPECT_TRUE( &uf::property::attach( entity, door ) == &values ); // (once)
 	EXPECT_FLOAT_EQ( uf::property::get( entity, "door.speed" ).as<double>( 0.0 ), 5.0 );
@@ -94,16 +94,8 @@ TEST(PropertyDeclared_AnEntitysAreReadFromItsDescriptionAndBoundAsAnyTable, {
 	EXPECT_FALSE( uf::property::set( entity, "door.speed", json( "-9" ) ).empty() );
 	EXPECT_EQ( told.size(), (size_t) 1 ); EXPECT_TRUE( !told.empty() && told[0] == "door.speed" );
 
-	entity.callHook( "object:Serialize.%UID%" );
-	auto& metadata = (ext::json::Value&) entity.getComponent<uf::Serializer>();
-	EXPECT_FLOAT_EQ( metadata["door"]["speed"].as<double>( 0.0 ), 9.0 );
-	EXPECT_EQ( text( metadata["door"]["sounds"]["move"] ), uf::stl::string( "doors/x.wav" ) );
-	EXPECT_FALSE( metadata["valve"].contains( "noise1" ) );
-	metadata["door"]["speed"] = 3.0;
-	metadata["door"]["mode"] = "rotate";
-	entity.callHook( "object:Deserialize.%UID%" );
-	EXPECT_FLOAT_EQ( uf::property::get( entity, "door.speed" ).as<double>( 0.0 ), 3.0 );
-	EXPECT_EQ( told.size(), (size_t) 3 ); // (speed, mode)
+	EXPECT_FALSE( uf::property::get( entity, "door.speed" ).is_null() ); // (what it holds is its values: no JSON of it is kept)
+	EXPECT_FALSE( entity.hasComponent<uf::Serializer>() );
 })
 
 #if UF_USE_LUA
@@ -126,7 +118,7 @@ TEST(PropertyDeclared_AScriptSaysItsOwnAndReadsAndSetsThem, {
 	)";
 	uf::Object entity;
 	entity.setUid();
-	(ext::json::Value&) entity.getComponent<uf::Serializer>() = json( R"({ "lamp": { "power": 5, "tint": [ 1, 0.5, 0.25 ] }, "old": { "on": true } })" );
+	uf::description::describe( entity, json( R"({ "lamp": { "power": 5, "tint": [ 1, 0.5, 0.25 ] }, "old": { "on": true } })" ) );
 	sol::environment env( lua, sol::create, lua.globals() );
 	env["ent"] = &entity;
 	auto result = lua.safe_script( script, env, sol::script_pass_on_error, "@declared_tests.lua" );
