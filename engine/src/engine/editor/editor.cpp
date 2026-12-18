@@ -2866,7 +2866,7 @@ namespace {
 		{ "fIor", "IOR", 0, offsetof( pod::Material, factorIor ) },
 		{ "fThickness", "Thickness", 0, offsetof( pod::Material, factorThickness ) },
 	};
-	struct { size_t uid = 0; size_t revision = 0; } materialsShown;
+	struct { size_t uid = 0; size_t revision = 0; size_t asset = 0; } materialsShown;
 	uf::stl::unordered_set<uf::stl::string> materialsUnsaved; // apart, changed and not written into their packs
 	// a model's own material as it was before the tab changed it, by its key (and its model's uid): what its delta is put over again as the history
 	// moves (an undo takes a delta back, what it was drawn with is put back with it)
@@ -2948,6 +2948,188 @@ namespace {
 			uf::graph::touch( storage );
 		}
 	}
+	// the material editor's material of its own (the Materials tab's first section, `editor material`): a material asset (a pack or a folder), or a bare image to
+	// make one of, as it is being made: its slots' images, its fields, how big its textures are in the world (pack.json `size`); written when it is said to be
+	struct {
+		uf::stl::string path; // (what it was read from: a bare image's material is written beside it, <stem>.pack)
+		pod::Material material;
+		uf::stl::vector<std::pair<uf::stl::string, uf::stl::string>> slots; // (a slot's image: a file, or one in a pack)
+		pod::Vector2f size = { 1, 1 };
+		bool unsaved = false, image = false;
+	} materialAsset;
+	size_t materialAssetRevision = 0; // (what the Materials tab was made of: made again when it changes)
+	const char* const MATERIAL_SLOTS[] = { "albedo", "normal", "emissive", "occlusion", "metallicRoughness", "transmission" };
+	bool isImageFile( const uf::stl::string& path ) {
+		const auto extension = uf::string::lowercase( uf::io::extension( path, -1 ) );
+		return extension == "png" || extension == "jpg" || extension == "jpeg" || extension == "tga";
+	}
+	uf::stl::string materialAssetSaid() {
+		const auto& a = ::materialAsset;
+		if ( a.path.empty() ) return "no material open (editor material open <path>, or one chosen in the Assets tab's Materials)";
+		const auto& m = a.material;
+		uf::stl::string out = FMT_FORMAT( "{}{}{}: size {:.4g},{:.4g} m", a.path, a.image ? " (an image: written as a material beside it)" : "", a.unsaved ? " (unsaved)" : "", a.size.x, a.size.y );
+		for ( const auto& [ slot, file ] : a.slots ) out += FMT_FORMAT( "\n  map.{} = {}", slot, file );
+		out += FMT_FORMAT( "\n  base = {:.3g},{:.3g},{:.3g},{:.3g}, emissive = {:.3g},{:.3g},{:.3g}, fMetallic = {:.3g}, fRoughness = {:.3g}, modeAlpha = {}", m.colorBase.x, m.colorBase.y, m.colorBase.z, m.colorBase.w, m.colorEmissive.x, m.colorEmissive.y, m.colorEmissive.z, m.factorMetallic, m.factorRoughness, m.modeAlpha );
+		return out;
+	}
+	uf::stl::string openMaterialAsset( const uf::stl::string& path ) {
+		auto& a = ::materialAsset;
+		a = {};
+		++::materialAssetRevision;
+		uf::stl::vector<uf::graph::MaterialSlot> found;
+		if ( !uf::graph::readMaterial( path, a.material, found ) ) return FMT_FORMAT( "error: {} is not a material (a pack or a folder of one, or an image)", path );
+		a.path = path;
+		for ( const auto& slot : found ) a.slots.emplace_back( slot.slot, slot.filename );
+		a.size = uf::graph::materialSize( path );
+		a.image = ::isImageFile( path );
+		return ::materialAssetSaid();
+	}
+	// what one says of it: `map.<slot>=<image>` (none: no image), `size=<m>` or `<u>,<v>`, a field by its tag (the Materials tab's: base=r,g,b[,a], fRoughness=0.5, ...;
+	// modeAlpha as its name: default, opaque, blend, mask, emissive, additive)
+	uf::stl::string setMaterialAsset( const uf::stl::string& key, const uf::stl::string& value ) {
+		auto& a = ::materialAsset;
+		if ( a.path.empty() ) return "error: " + ::materialAssetSaid();
+		uf::stl::vector<float> numbers;
+		for ( const auto& part : uf::string::split( value, "," ) ) numbers.emplace_back( (float) std::atof( part.c_str() ) );
+		if ( key.starts_with( "map." ) ) {
+			const auto slot = key.substr( 4 );
+			if ( std::find_if( std::begin( ::MATERIAL_SLOTS ), std::end( ::MATERIAL_SLOTS ), [&]( const char* s ) { return slot == s; } ) == std::end( ::MATERIAL_SLOTS ) ) return FMT_FORMAT( "error: no slot {} (albedo, normal, emissive, occlusion, metallicRoughness, transmission)", slot );
+			if ( !value.empty() && value != "none" && !uf::vfs::exists( value ) ) return FMT_FORMAT( "error: {} is not there", value );
+			a.slots.erase( std::remove_if( a.slots.begin(), a.slots.end(), [&]( const auto& s ) { return s.first == slot; } ), a.slots.end() );
+			if ( !value.empty() && value != "none" ) a.slots.emplace_back( slot, value );
+		} else if ( key == "size" ) {
+			if ( numbers.empty() || !( numbers[0] > 0 ) || ( numbers.size() > 1 && !( numbers[1] > 0 ) ) ) return "error: a size is metres a repeat, more than 0 (<m> or <u>,<v>)";
+			a.size = { numbers[0], numbers.size() > 1 ? numbers[1] : numbers[0] };
+		} else {
+			const MaterialField* field = NULL;
+			for ( const auto& f : ::MATERIAL_FIELDS ) if ( key == f.tag ) field = &f;
+			if ( !field ) return FMT_FORMAT( "error: {} is none of a material's (map.<slot>, size, or a field: base, emissive, fMetallic, fRoughness, fOcclusion, modeAlpha, fAlphaCutoff, fTransmission, fIor, fThickness)", key );
+			auto* bytes = (uint8_t*) &a.material + field->offset;
+			if ( field->kind == 0 ) { if ( numbers.empty() ) return FMT_FORMAT( "error: {} is a number", key ); *(float*) bytes = numbers[0]; }
+			else if ( field->kind == 3 ) {
+				const char* modes[] = { "default", "opaque", "blend", "mask", "emissive", "additive" };
+				int32_t mode = -2;
+				for ( int32_t i = 0; i < 6; ++i ) if ( value == modes[i] ) mode = i - 1;
+				if ( mode == -2 && !numbers.empty() ) mode = (int32_t) numbers[0];
+				*(int32_t*) bytes = std::clamp( mode, -1, 4 );
+			} else {
+				auto& colour = *(pod::Vector4f*) bytes;
+				for ( size_t i = 0; i < numbers.size() && i < 4; ++i ) colour[i] = numbers[i];
+			}
+		}
+		a.unsaved = true;
+		++::materialAssetRevision;
+		return ::materialAssetSaid();
+	}
+	// written: to `to`, else where it was read from (a bare image's beside it, <stem>.pack), its slots' images read now (one in the pack written over too); then read
+	// back from there
+	uf::stl::string writeMaterialAsset( uf::stl::string to = "" ) {
+		auto& a = ::materialAsset;
+		if ( a.path.empty() ) return "error: " + ::materialAssetSaid();
+		if ( to.empty() ) to = a.image ? uf::io::directory( a.path ) + ( uf::io::directory( a.path ).ends_with( "/" ) ? "" : "/" ) + uf::io::basename( a.path ) + ".pack" : a.path;
+		uf::stl::vector<uf::Image> images;
+		images.reserve( a.slots.size() );
+		uf::stl::vector<std::pair<uf::stl::string, const uf::Image*>> slots;
+		for ( const auto& [ slot, file ] : a.slots ) {
+			uf::stl::vector<uint8_t> bytes;
+			auto& image = images.emplace_back();
+			if ( !uf::vfs::read( file, bytes ) || !image.open( bytes, uf::io::extension( file, -1 ), false ) ) return FMT_FORMAT( "error: {} (its {}) could not be read", file, slot );
+			slots.emplace_back( slot, &image );
+		}
+		if ( !uf::graph::writeMaterial( to, a.material, slots, a.size ) ) return FMT_FORMAT( "error: {} could not be written", to );
+		::openMaterialAsset( to );
+		return FMT_FORMAT( "wrote {}", to );
+	}
+	// a material asset made new: white and rough, what is said of it, written
+	uf::stl::string newMaterialAsset( const uf::stl::string& to, const uf::stl::vector<uf::stl::string>& said ) {
+		auto& a = ::materialAsset;
+		a = {};
+		++::materialAssetRevision;
+		a.path = to;
+		a.material.colorBase = { 1, 1, 1, 1 };
+		a.material.factorRoughness = 0.9f;
+		for ( const auto& line : said ) {
+			const auto at = line.find( '=' );
+			if ( at == uf::stl::string::npos ) return FMT_FORMAT( "error: {} is not key=value", line );
+			const auto result = ::setMaterialAsset( line.substr( 0, at ), line.substr( at + 1 ) );
+			if ( result.starts_with( "error" ) ) return result;
+		}
+		return ::writeMaterialAsset( to );
+	}
+	// its section at the Materials tab's top: its slots (each the image chosen in the Assets tab's Materials, or none), how big, its fields, and Write
+	void materialAssetSection( uf::gui::Panel& list ) {
+		auto& a = ::materialAsset;
+		if ( a.path.empty() ) return;
+		auto* section = (uf::gui::Section*) ::made( list, R"({ "kind": "section", "padding": [ 8, 3, 0, 3 ], "margin": [ 0, 0, 0, 8 ] })" );
+		section->title = FMT_FORMAT( "Material: {}{}", uf::io::filename( a.path ), a.unsaved ? " *" : "" );
+		auto* about = ::made( *section, R"({ "kind": "label", "dock": "top", "wrap": true, "textColor": [ 0.55, 0.57, 0.62, 1 ], "margin": [ 0, 0, 0, 4 ] })" );
+		( (uf::gui::Label*) about )->text = a.image ? FMT_FORMAT( "{}\nan image: written as a material beside it", a.path ) : a.path;
+		const auto chosenImage = []() -> uf::stl::string {
+			auto* list = ::widget( "assets.list" );
+			const auto uri = list ? list->get( "value" ).as<uf::stl::string>( "" ) : uf::stl::string( "" );
+			return ::isImageFile( uri ) ? uri : uf::stl::string( "" );
+		};
+		for ( const char* slot : ::MATERIAL_SLOTS ) {
+			auto* row = ::made( *section, R"({ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ] })" );
+			auto* label = ::made( *row, R"({ "kind": "label", "dock": "left", "width": "38%", "clip": true })" );
+			( (uf::gui::Label*) label )->text = slot;
+			uf::stl::string file;
+			for ( const auto& [ s, f ] : a.slots ) if ( s == slot ) file = f;
+			auto* clear = ::made( *row, R"({ "kind": "button", "text": "x", "dock": "right", "width": 26, "tooltip": "No image" })" );
+			const uf::stl::string name = slot;
+			clear->on( "click", [name]( uf::gui::Panel&, const uf::gui::Event& ) { ::saveStatus = ::setMaterialAsset( "map." + name, "none" ); } );
+			auto* use = ::made( *row, R"({ "kind": "button", "dock": "fill", "clip": true, "tooltip": "The image chosen in the Assets tab's Materials" })" );
+			( (uf::gui::Button*) use )->text = file.empty() ? uf::stl::string( "(none)" ) : uf::io::filename( file );
+			use->on( "click", [name, chosenImage]( uf::gui::Panel&, const uf::gui::Event& ) {
+				const auto image = chosenImage();
+				::saveStatus = image.empty() ? "choose an image in the Assets tab's Materials first" : ::setMaterialAsset( "map." + name, image );
+			} );
+		}
+		{
+			auto* row = ::made( *section, R"({ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ] })" );
+			auto* label = ::made( *row, R"({ "kind": "label", "dock": "left", "width": "38%", "clip": true, "tooltip": "Metres a repeat of its textures, along u and v" })" );
+			( (uf::gui::Label*) label )->text = "Size (m)";
+			for ( int axis = 1; axis >= 0; --axis ) {
+				auto* number = ::made( *row, axis ? R"({ "kind": "number", "dock": "right", "width": "30%", "speed": 0.01, "decimals": 3 })" : R"({ "kind": "number", "dock": "fill", "speed": 0.01, "decimals": 3 })" );
+				ext::json::Value v; v = a.size[axis]; number->set( "value", v );
+				number->on( "change", [axis]( uf::gui::Panel&, const uf::gui::Event& e ) {
+					auto size = ::materialAsset.size;
+					size[axis] = e.value.as<float>( size[axis] );
+					if ( size[axis] > 0 ) ::setMaterialAsset( "size", FMT_FORMAT( "{},{}", size.x, size.y ) );
+				} );
+			}
+		}
+		for ( const auto& field : ::MATERIAL_FIELDS ) {
+			auto* row = ::made( *section, R"({ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ] })" );
+			auto* label = ::made( *row, R"({ "kind": "label", "dock": "left", "width": "38%", "clip": true })" );
+			( (uf::gui::Label*) label )->text = field.title;
+			const auto* bytes = (const uint8_t*) &a.material + field.offset;
+			uf::gui::Panel* widget = NULL;
+			if ( field.kind == 0 ) {
+				widget = ::made( *row, R"({ "kind": "number", "dock": "fill", "speed": 0.005, "decimals": 3 })" );
+				ext::json::Value v; v = *(const float*) bytes; widget->set( "value", v );
+			} else if ( field.kind == 3 ) {
+				widget = ::made( *row, R"({ "kind": "dropdown", "dock": "fill", "items": [ "default", "opaque", "blend", "mask", "emissive", "additive" ] })" );
+				( (uf::gui::Dropdown*) widget )->choose( std::clamp( *(const int32_t*) bytes + 1, 0, 5 ), false );
+			} else {
+				widget = ::made( *row, field.kind == 2 ? R"({ "kind": "colour", "hdr": true, "alpha": false, "dock": "fill" })" : R"({ "kind": "colour", "alpha": true, "dock": "fill" })" );
+				widget->set( "value", uf::vector::encode( *(const pod::Vector4f*) bytes ) );
+				row->size.y = 0.0f; row->fit = true;
+			}
+			const MaterialField* f = &field;
+			widget->on( "change", [f]( uf::gui::Panel&, const uf::gui::Event& e ) {
+				auto* bytes = (uint8_t*) &::materialAsset.material + f->offset;
+				if ( f->kind == 0 ) *(float*) bytes = e.value.as<float>( *(float*) bytes );
+				else if ( f->kind == 3 ) *(int32_t*) bytes = e.value.as<int32_t>( 0 ) - 1; // (the list's first is "default": -1)
+				else { auto& colour = *(pod::Vector4f*) bytes; colour = uf::vector::decode( e.value, colour ); }
+				::materialAsset.unsaved = true; // (not made again for it: the field is where it is being changed)
+			} );
+		}
+		auto* write = ::made( *section, R"({ "kind": "button", "dock": "top", "height": 30, "margin": [ 0, 4, 0, 4 ] })" );
+		( (uf::gui::Button*) write )->text = a.image ? "Make a material of it" : "Write";
+		write->on( "click", []( uf::gui::Panel&, const uf::gui::Event& ) { ::saveStatus = ::writeMaterialAsset(); } );
+		section->arrange();
+	}
 	void buildMaterials( uf::Object* entity ) {
 		auto* list = ::widget( "materials.list" );
 		auto* none = ::widget( "materials.none" );
@@ -2955,9 +3137,10 @@ namespace {
 		const float scrolled = list->scrolled;
 		list->clear();
 		list->scrolled = entity && entity->getUid() == ::materialsShown.uid ? scrolled : 0.0f; // (made again for the same: where it was scrolled to)
+		::materialAssetSection( *list ); // (the material of its own being made, first)
 		uf::stl::vector<uf::stl::string> keys;
 		auto* owner = entity ? ::materialsOf( *entity, keys ) : NULL;
-		none->visible = !owner || keys.empty();
+		none->visible = ( !owner || keys.empty() ) && ::materialAsset.path.empty();
 		if ( !owner ) return;
 		auto& storage = uf::graph::getStorage( owner->getComponent<pod::Graph>() );
 		const size_t ownerUid = owner->getUid();
@@ -3013,11 +3196,11 @@ namespace {
 	void syncMaterials() {
 		auto* chosen = ::selection();
 		const size_t uid = chosen ? chosen->getUid() : 0;
-		if ( uid == ::materialsShown.uid && ::materialsShown.revision == ::edits.size() + ::undos.size() ) return;
+		if ( uid == ::materialsShown.uid && ::materialsShown.revision == ::edits.size() + ::undos.size() && ::materialsShown.asset == ::materialAssetRevision ) return;
 		if ( uf::gui::active() && uid == ::materialsShown.uid ) return; // (a field being changed: not made again under it)
 		::reapplyMaterials();
 		::buildMaterials( chosen ); // (with the uid it had: kept where it was scrolled to when it is the same)
-		::materialsShown = { uid, ::edits.size() + ::undos.size() };
+		::materialsShown = { uid, ::edits.size() + ::undos.size(), ::materialAssetRevision };
 	}
 
 	// the Bake tab: a model's lightmaps baked (the selection's, else the scene's own, else its first) with the scene's settings (its `bake.*` properties,
@@ -3707,6 +3890,12 @@ namespace {
 		const auto addChosen = []{ if ( auto* list = ::widget( "assets.list" ) ) { const auto uri = list->get( "value" ).as<uf::stl::string>( "" ); if ( !uri.empty() ) ::saveStatus = ::addAsset( uri ); } };
 		on( "assets.add", addChosen );
 		if ( auto* p = ::widget( "assets.list" ) ) p->on( "use", [addChosen]( uf::gui::Panel&, const uf::gui::Event& ) { addChosen(); } );
+		// (a material chosen in the Materials is the material editor's: the Materials tab's first section)
+		if ( auto* p = ::widget( "assets.list" ) ) p->on( "change", []( uf::gui::Panel& list, const uf::gui::Event& ) {
+			if ( ::assets.kind != 3 ) return;
+			const auto uri = list.get( "value" ).as<uf::stl::string>( "" );
+			if ( !uri.empty() ) ::openMaterialAsset( uri );
+		} );
 		on( "bake.reload", []{
 			ext::json::Value payload;
 			payload["scene"] = ::sceneName();
@@ -3788,7 +3977,7 @@ void uf::editor::initialize() {
 	::lookOf( ::editorSettings.selection );
 	// a scene loaded while it is paused would not be: what it loads runs on the clock it pauses (its assets are hooks queued in time)
 	uf::hooks.addHook( "game:Scene.Load", []( ext::json::Value& ){ if ( uf::editor::editing() ) { uf::physics::time::paused = false; uf::physics::time::steps = 0; } } );
-	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | reset <path> (a property back to what is under it: its key taken out of its file) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | export base (data/'s sounds, images and entity descriptions as the Dreamcast reads them, into cache://) | export prefab [folder] (the selection, as entities/prefabs/<name>.pack, or in a folder) | mesh [status|on|off|new|block|box|room <x0> <y0> <z0> <x1> <y1> <z1>|move <id> <x> <y> <z>|paint <id> <face|all> [material]|color <id|all> <r> <g> <b> [a]|flip|duplicate|delete <id>|start [x y z]|list|step <m>|material <path>|tint <r> <g> <b> [a]] (the mapper: the scene's map, a .geom) | bake (the Bake tab's model's lightmaps, and the probes of the light about places from them) | probes (those probes from the lightmaps as they are) | grid <x> <y> <z> (the cells the Bake tab's model is cut into as it is read: each a lightmap) | stream world auto|on|off, policy <name>, load <metres>, despawn on|off (the Stream tab: what of the world is kept) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | reset <path> (a property back to what is under it: its key taken out of its file) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | export base (data/'s sounds, images and entity descriptions as the Dreamcast reads them, into cache://) | export prefab [folder] (the selection, as entities/prefabs/<name>.pack, or in a folder) | material [open <path>|new <pack> [map.<slot>=<image>] [size=<m>] [<field>=<value>]|set <key>=<value> ...|write [path]] (the material editor: a material asset made or changed) | mesh [status|on|off|new|block|box|room <x0> <y0> <z0> <x1> <y1> <z1>|move <id> <x> <y> <z>|paint <id> <face|all> [material]|color <id|all> <r> <g> <b> [a]|flip|duplicate|delete <id>|start [x y z]|list|step <m>|material <path>|tint <r> <g> <b> [a]] (the mapper: the scene's map, a .geom) | bake (the Bake tab's model's lightmaps, and the probes of the light about places from them) | probes (those probes from the lightmaps as they are) | grid <x> <y> <z> (the cells the Bake tab's model is cut into as it is read: each a lightmap) | stream world auto|on|off, policy <name>, load <metres>, despawn on|off (the Stream tab: what of the world is kept) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const uf::stl::string verb = arguments.empty() ? "" : arguments[0];
 		if ( verb == "on" || verb == "off" || verb == "toggle" ) uf::editor::open( verb == "toggle" ? !uf::editor::editing() : verb == "on" );
 		else if ( !verb.empty() && !uf::editor::editing() ) return "error: not editing (editor on)";
@@ -3855,6 +4044,25 @@ void uf::editor::initialize() {
 			return FMT_FORMAT( "{}: a grid of {} x {} x {}, read when the scene is loaded again", owner->getName(), grid.x, grid.y, grid.z );
 		}
 		else if ( verb == "mesh" ) return ::meshVerb( arguments );
+		// the material editor's: `material` (what is open), `material open <path>`, `material new <pack> [key=value ...]`, `material set key=value ...`, `material write [path]`
+		else if ( verb == "material" ) {
+			const auto sub = arguments.size() > 1 ? arguments[1] : uf::stl::string( "" );
+			if ( sub.empty() ) return ::materialAssetSaid();
+			if ( sub == "open" && arguments.size() > 2 ) return ::openMaterialAsset( arguments[2] );
+			if ( sub == "new" && arguments.size() > 2 ) return ( ::saveStatus = ::newMaterialAsset( arguments[2], uf::stl::vector<uf::stl::string>( arguments.begin() + 3, arguments.end() ) ) );
+			if ( sub == "set" && arguments.size() > 2 ) {
+				uf::stl::string said;
+				for ( size_t i = 2; i < arguments.size(); ++i ) {
+					const auto at = arguments[i].find( '=' );
+					if ( at == uf::stl::string::npos ) return FMT_FORMAT( "error: {} is not key=value", arguments[i] );
+					said = ::setMaterialAsset( arguments[i].substr( 0, at ), arguments[i].substr( at + 1 ) );
+					if ( said.starts_with( "error" ) ) return said;
+				}
+				return said;
+			}
+			if ( sub == "write" ) return ( ::saveStatus = ::writeMaterialAsset( arguments.size() > 2 ? arguments[2] : uf::stl::string( "" ) ) );
+			return "invalid invocation: editor material [open <path> | new <pack> [map.<slot>=<image>] [size=<m>[,<v>]] [<field>=<value>] ... | set <key>=<value> ... | write [path]]";
+		}
 		else if ( verb == "export" ) return ( ::exportResult = arguments.size() > 1 && arguments[1] == "scene" ? ::exportWhole() : arguments.size() > 1 && arguments[1] == "base" ? ::convertBase() : arguments.size() > 1 && arguments[1] == "prefab" ? ( arguments.size() > 2 ? ::exportPrefab( arguments[2] ) : ::exportPrefab() ) : ::exportScene() );
 		else if ( verb == "add" && arguments.size() >= 2 ) {
 			// one of engine.editor.add's by its name, or a file
@@ -3913,7 +4121,7 @@ void uf::editor::initialize() {
 			const auto size = ::viewport();
 			return FMT_FORMAT( "at {} {} ndc {:.3f} {:.3f} depth {:.4f}", (int) ( ( clip.x + 1.0f ) * 0.5f * size.x ), (int) ( ( clip.y + 1.0f ) * 0.5f * size.y ), clip.x, clip.y, clip.z );
 		}
-		else if ( !verb.empty() ) return "invalid invocation: editor [on|off|toggle] | mesh ... | play | pause | step [n] | view <side> | orbit <yaw> <pitch> | zoom <factor> | select <uid> | pick <x> <y> | project <uid> | frame | pivot <x> <y> <z> | get <path> | set <path> <json> | revert | save | undo | redo | gizmo move|rotate|scale|world|local | selection shape|outline|both";
+		else if ( !verb.empty() ) return "invalid invocation: editor [on|off|toggle] | material ... | mesh ... | play | pause | step [n] | view <side> | orbit <yaw> <pitch> | zoom <factor> | select <uid> | pick <x> <y> | project <uid> | frame | pivot <x> <y> <z> | get <path> | set <path> <json> | revert | save | undo | redo | gizmo move|rotate|scale|world|local | selection shape|outline|both";
 		if ( uf::editor::editing() ) ::place();
 		return ::status();
 	});

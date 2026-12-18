@@ -89,6 +89,7 @@ TEST(Editor_AnArrayIsAddedToAndTakenFrom, {
 #include <uf/utils/io/vfs.h>
 #include <uf/utils/io/fmt.h>
 #include <uf/engine/mapper/geom.h>
+#include <uf/utils/image/image.h>
 #include <filesystem>
 #include <cmath>
 
@@ -597,4 +598,42 @@ TEST(Editor_AMappedObjectIsItsColour, {
 		if ( object >= 0 && (size_t) object < storage.objects.keys.size() ) EXPECT_NEAR( storage.objects.map[storage.objects.keys[object]].color.z, 0.8f, 1.0e-6f );
 	}
 	uf::scene::getCurrentScene().process( [&]( uf::Entity* e ) { if ( e->getName() == "map" ) e->queueDeletion(); } );
+})
+
+// the material editor makes a material asset of images (its slots), what it says of its fields and how big it is; one opened is changed and written again; an
+// image is made a material beside it (`test Editor`)
+TEST(Editor_TheMaterialEditorMakesMaterials, {
+	Bench bench;
+	{
+		uf::Image image;
+		pod::Image::container_t pixels( 4 * 4 * 4, 180 );
+		image.loadFromBuffer( pixels, { 4, 4 }, 8, 4 );
+		EXPECT_TRUE( uf::image::save( image, bench.folder + "grid.png" ) );
+	}
+	const auto made = bench.folder + "made.pack", image = bench.folder + "grid.png";
+	const auto said = bench.run( FMT_FORMAT( "material new {} map.albedo={} size=2 base=1,0.5,0.25,1 fRoughness=0.4 modeAlpha=mask", made, image ) );
+	EXPECT_TRUE( said.starts_with( "wrote" ) );
+	pod::Material material;
+	uf::stl::vector<uf::graph::MaterialSlot> slots;
+	EXPECT_TRUE( uf::graph::readMaterial( made, material, slots ) );
+	EXPECT_EQ( slots.size(), (size_t) 1 );
+	EXPECT_NEAR( material.colorBase.y, 0.5f, 1.0e-6f );
+	EXPECT_NEAR( material.factorRoughness, 0.4f, 1.0e-6f );
+	EXPECT_EQ( material.modeAlpha, (int32_t) pod::Material::AlphaMode::MASK );
+	EXPECT_EQ( uf::graph::materialSize( made ).x, 2.0f );
+	// (opened, changed, written again: its image kept)
+	EXPECT_FALSE( bench.run( "material open " + made ).starts_with( "error" ) );
+	EXPECT_FALSE( bench.run( "material set size=3,1.5" ).starts_with( "error" ) );
+	EXPECT_TRUE( bench.run( "material write" ).starts_with( "wrote" ) );
+	EXPECT_TRUE( uf::graph::readMaterial( made, material, slots ) );
+	EXPECT_EQ( slots.size(), (size_t) 1 );
+	EXPECT_EQ( uf::graph::materialSize( made ).y, 1.5f );
+	// (what it is not told)
+	EXPECT_TRUE( bench.run( "material set map.nothing=" + image ).starts_with( "error" ) );
+	EXPECT_TRUE( bench.run( "material set size=0" ).starts_with( "error" ) );
+	// (an image made a material beside it)
+	EXPECT_FALSE( bench.run( "material open " + image ).starts_with( "error" ) );
+	EXPECT_TRUE( bench.run( "material write" ).starts_with( "wrote" ) );
+	EXPECT_TRUE( uf::graph::readMaterial( bench.folder + "grid.pack", material, slots ) );
+	EXPECT_EQ( slots.size(), (size_t) 1 );
 })
