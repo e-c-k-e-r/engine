@@ -214,7 +214,9 @@ void uf::graph::reload( pod::Graph& graph ) {
 			work.queuedLODs.resize( primitives.size(), -1 );
 		}
 
-		auto& bvh = storage.bvhs.map[meshName];
+		// (by the storage's key, not into its map: a key put in through the map is not its, and a release that gives the mesh back does not find the BVH
+		// to give back with it: the next mesh of that name would collide as that BVH's triangles)
+		auto& bvh = storage.bvhs[meshName];
 		auto& bvhStream = graph.streams.bvhs[meshName];
 		if ( bvh.indices.empty() && bvhStream.buffer.length > 0 ) {
 			work.needsBvhLoad = true;
@@ -366,7 +368,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 			auto& meshKey = graph.meshes[ctx->meshID];
 			auto& mesh = storage.meshes.map[meshKey];
 			auto& primitives = storage.primitives.map[graph.primitives[ctx->meshID]];
-			auto& bvh = storage.bvhs.map[meshKey];
+			auto& bvh = storage.bvhs[meshKey];
 			auto& bvhStream = graph.streams.bvhs[meshKey];
 
 			for ( auto& [b, buf] : ctx->completedBuffers ) {
@@ -423,7 +425,7 @@ void uf::graph::reload( pod::Graph& graph ) {
 			auto& storage = uf::graph::getStorage(graph);
 			auto& meshKey = graph.meshes[ctx->meshID];
 			auto& mesh = storage.meshes.map[meshKey];
-			auto& bvh = storage.bvhs.map[meshKey];
+			auto& bvh = storage.bvhs[meshKey];
 
 			for ( auto& [b, buf] : ctx->completedBuffers ) {
 				std::swap(mesh.buffers[b], buf);

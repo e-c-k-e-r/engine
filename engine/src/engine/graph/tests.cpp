@@ -1006,6 +1006,23 @@ TEST(GraphReload_ANodeWhoseEntityIsGoneOrWhoseObjectWasGivenBackIsLeftAlone, {
 	graph.nodes[0].entity = entity;
 })
 
+// a mesh's BVH looked at by a reload is the storage's by its key, so it is given back with its mesh: one read again under the same name (a mapped room cut
+// into two draws by a material) is not given the last one's BVH, whose triangles are not its (`test GraphRelease`)
+TEST(GraphRelease_AMeshsBvhIsGivenBackWithIt, {
+	Fixture f; pod::Graph graph;
+	make( f, graph, "slab", 1 );
+	graph.storage = &f.storage;
+	// (drawn already: nothing of it is queued for a later frame, when the graph is gone)
+	auto& drawable = graph.nodes[0].entity->getComponent<pod::Drawable>();
+	drawable.id = 1;
+	uf::graph::reload( graph );
+	drawable.id = 0;
+	EXPECT_EQ( f.storage.bvhs.map.count( "slab" ), (size_t) 1 );
+	EXPECT_EQ( f.storage.bvhs.indices.count( "slab" ), (size_t) 1 );
+	EXPECT_TRUE( uf::graph::release( graph ) );
+	EXPECT_EQ( f.storage.bvhs.map.count( "slab" ), (size_t) 0 );
+})
+
 TEST(GraphMaterial_AnIdThatIsNotOneIsTheDefaultMaterialAndMakesNoEntryInTheMap, {
 	Fixture f; pod::Graph graph;
 	make( f, graph, "crate", 1 );
