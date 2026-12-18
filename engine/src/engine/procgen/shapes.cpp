@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <cmath>
 
-// a graph of shapes said in JSON (*.shapes): boxes, ramps, stairs, planes and spheres, each a node named for the tags that match it (its physics), with a material (a colour, a texture, how its alpha is)
+// a graph of shapes said in JSON (*.shapes): boxes, ramps, stairs, planes and spheres, each a node with its body (`physics`, as an entity's) and a material (a colour, a texture, how its alpha is)
 // a file that is lightmapped (`lightmap`) has each face its own place in one lightmap, packed by the reader itself: the same st wherever it is read (no unwrap on the Dreamcast); faces are cut into pieces of `tessellate` metres or less
 namespace {
 	typedef uf::Meshlet_T<uf::graph::mesh::Skinned, uint32_t> Meshlet;
@@ -138,7 +138,7 @@ void uf::procgen::loadShapes( pod::Graph& graph, const uf::stl::string& filename
 	auto& storage = uf::graph::getStorage( graph );
 	uf::Serializer file;
 	if ( !file.readFromFile( filename ) ) return;
-	const uf::stl::string root = uf::io::directory( filename ), key = graph.metadata["key"].as<uf::stl::string>( filename ) + "/";
+	const uf::stl::string root = uf::io::directory( filename ), key = ( !graph.settings.key.empty() ? graph.settings.key : filename ) + "/";
 
 	// materials, and the textures they have
 	uf::stl::unordered_map<uf::stl::string, int32_t> materials;
@@ -176,6 +176,7 @@ void uf::procgen::loadShapes( pod::Graph& graph, const uf::stl::string& filename
 		node.mesh = -1;
 		node.transform.position = uf::vector::decode( json["at"], V{} );
 		if ( json["turn"].is_number() ) node.transform.orientation = uf::quaternion::axisAngle<float>( V{ 0, 1, 0 }, json["turn"].as<float>() * 3.14159265f / 180.0f ); // degrees about up
+		if ( json["physics"].is_object() ) node.metadata["physics"] = json["physics"];
 		graph.root.children.emplace_back( (int32_t) nodeID );
 
 		Part part;
@@ -193,8 +194,7 @@ void uf::procgen::loadShapes( pod::Graph& graph, const uf::stl::string& filename
 	// a draw of its own of each node with faces in it (none: one cell)
 	pod::Vector3ui divisions = { 1, 1, 1 };
 	uint32_t cells = 1;
-	if ( graph.metadata["grid"]["size"].is<size_t>() ) { const uint32_t d = graph.metadata["grid"]["size"].as<uint32_t>( 1 ); divisions = { d, d, d }; }
-	else if ( graph.metadata["grid"]["size"].is_array() ) divisions = uf::vector::decode( graph.metadata["grid"]["size"], divisions );
+	if ( const auto& said = graph.settings.grid.size; said.x || said.y || said.z ) divisions = said;
 	divisions = uf::vector::max( divisions, pod::Vector3ui{ 1, 1, 1 } );
 	{
 		const auto middleOf = [&]( const Part& part, const Quad& f ) {

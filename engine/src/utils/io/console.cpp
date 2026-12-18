@@ -409,7 +409,7 @@ namespace {
 			char* end = nullptr;
 			double multiplier = std::strtod( arg.c_str(), &end );
 			if ( !end || *end != '\0' || multiplier < 0.0 ) return "invalid invocation: speed <multiplier>";
-			size_t refreshRate = uf::config["window"]["refresh rate"].as<size_t>( 60 );
+			size_t refreshRate = uf::settings::get( "window.refresh rate" ).as<size_t>( 60 );
 			uf::frameLimiter = multiplier > 0 ? 1.0 / ( (double)refreshRate * multiplier ) : 0.0f;
 			return FMT_FORMAT( "limiter={:.6f} ({} fps target)", uf::frameLimiter, multiplier > 0 ? (double)refreshRate * multiplier : 0.0 );
 		});
@@ -913,7 +913,7 @@ void uf::console::initialize() {
 		const auto line = uf::string::trim( arguments );
 		if ( line.empty() ) {
 			uf::stl::vector<uf::stl::string> lines;
-			ext::json::forEach( uf::config["input"]["binds"], [&]( const uf::stl::string& key, ext::json::Value& command ){ if ( !command.as<uf::stl::string>( "" ).empty() ) lines.emplace_back( key + " " + command.as<uf::stl::string>( "" ) ); } );
+			ext::json::forEach( uf::settings::get( "input.binds" ), [&]( const uf::stl::string& key, const ext::json::Value& command ){ if ( !command.as<uf::stl::string>( "" ).empty() ) lines.emplace_back( key + " " + command.as<uf::stl::string>( "" ) ); } );
 			std::sort( lines.begin(), lines.end() );
 			uf::stl::string text;
 			for ( auto& l : lines ) text += l + "\n";
@@ -986,6 +986,7 @@ void uf::console::initialize() {
 
 		uf::config.path(keyString) = value;
 		uf::load( uf::config );
+		uf::settings::refresh(); // (the blocks: what it changed of them told)
 
 		return "Value `" + keyString + "` set to `" + ext::json::encode( value ) + "`";
 	});

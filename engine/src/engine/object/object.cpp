@@ -4,6 +4,8 @@
 #include <uf/engine/asset/asset.h>
 #include <uf/engine/asset/pack.h>
 #include <uf/engine/scene/scene.h>
+#include <uf/engine/property/property.h>
+#include <uf/utils/thread/thread.h>
 #include <uf/utils/time/time.h>
 #include <uf/utils/math/transform.h>
 #include <uf/utils/math/physics.h>
@@ -120,7 +122,6 @@ bool uf::Object::load( const uf::stl::string& f, bool inheritRoot ) {
 
 	json["source"] = filename;
 	json["root"] = uf::io::directory(filename);
-	json["hot reload"]["mtime"] = uf::io::mtime(filename) + 10;
 
 	return this->load(json);
 }
@@ -145,7 +146,7 @@ bool uf::Object::reload( bool hard ) {
 		transform = uf::transform::decode( json["transform"], transform );
 		transform.reference = reference;
 	}
-	this->queueHook("object:Reload.%UID%", metadataJson);
+	this->queueHook("object:Reload.%UID%", (const ext::json::Value&) metadataJson); // (as JSON: a uf::Serializer is queued as userdata, which its hooks were given as null)
 	return true;
 }
 
@@ -220,13 +221,19 @@ void uf::Object::loadAssets( const uf::Serializer& _json ){
 						scene.loadAssets(metadata["assets"]);
 					}
 
-					// nasty hack to get a graph to queue BGM
-					auto& sceneMetadata = scene.getComponent<uf::Serializer>();
+					// a graph's music is its scene's (its AudioEmitterBehavior's `bgm`), given once the scene holds it (a scene is made after the assets it loads)
+					ext::json::Value bgm;
 					if ( ext::json::isObject(metadata["bgm"]) ) {
-						sceneMetadata["bgm"] = metadata["bgm"];
+						bgm["bgm"] = metadata["bgm"];
 					} else if ( metadata["bgm"].is<uf::stl::string>() ) {
-						sceneMetadata["bgm"]["load"] = metadata["bgm"];
+						bgm["bgm"]["load"] = metadata["bgm"];
 					}
+					if ( !ext::json::isNull( bgm ) ) uf::thread::queue( uf::thread::mainThreadName, [uid = scene.getUid(), bgm]{
+						auto* holder = uf::Entity::find( uid );
+						const auto bound = holder ? uf::property::find( *holder, "bgm.load" ) : uf::property::Bound{};
+						if ( !bound.binding ) return;
+						uf::property::load( *bound.binding->table, bound.object, bgm, [&]( const uf::property::Property& property ){ if ( bound.binding->changed ) bound.binding->changed( *holder, property ); } );
+					});
 
 
 					/*
@@ -321,16 +328,11 @@ bool uf::Object::load( const uf::Serializer& _json ) {
 		json["assets"] = separated["assets"];
 		json["behaviors"] = separated["behaviors"];
 	}
-	// copy system table to base
+	// copy system table to base (where a behavior reads it, under its metadata's `system`: a light's `system.renderer.mode`, `system.hot reload.enabled`)
 	ext::json::forEach( json["system"], [&](const uf::stl::string& key, const ext::json::Value& value){
 		if ( ext::json::isNull( json[key] ) )
 			json[key] = value;
 	});
-#if UF_ENV_DREAMCAST
-	metadata.system.hotReload.enabled = false;
-#else
-	metadata.system.hotReload.enabled = json["system"]["hot reload"]["enabled"].as<bool>();
-#endif
 	this->wake();
 	// Basic entity information
 	// Set name
@@ -427,7 +429,6 @@ bool uf::Object::load( const uf::Serializer& _json ) {
 
 				json["source"] = uri;
 				json["root"] = uf::io::directory(uri);
-				json["hot reload"]["mtime"] = uf::io::mtime(uri) + 10;
 
 				if ( this->loadChildUid(json) == -1 ) continue;
 			}
@@ -471,8 +472,7 @@ uf::Object& uf::Object::loadChild( const uf::stl::string& f, bool initialize ) {
 	if ( json.readFromFile(filename) ) {
 		json["source"] = filename;
 		json["root"] = uf::io::directory(filename);
-		json["hot reload"]["mtime"] = uf::io::mtime(filename) + 10;
-	} else {
+		} else {
 		if ( !uf::Object::assertionLoad ) {
 			UF_MSG_ERROR("assertionLoad is unset, loading empty entity");
 		} else {

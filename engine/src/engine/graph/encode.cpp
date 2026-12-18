@@ -14,10 +14,7 @@
 namespace {
 	struct EncodingSettings : public ext::json::EncodingSettings {
 		bool combined = false;
-		bool encodeBuffers = true;
-		bool unwrap = true;
 		uf::stl::string filename = "";
-		uf::stl::string conversion = "";
 	};
 
 	
@@ -91,29 +88,7 @@ namespace {
 		return json;
 	}
 	
-	uf::Mesh reencode( const uf::Mesh& _mesh, const uf::stl::string& conversion ) {
-		uf::Mesh mesh = _mesh.copy();
-		if ( conversion != "" ) {
-		#if UF_USE_FLOAT16
-			if ( conversion == "float16" ) mesh.convert<float, float16>();
-			else if ( conversion == "float" ) mesh.convert<float16, float>();
-		#endif
-		#if UF_USE_BFLOAT16
-			if ( conversion == "bfloat16" ) mesh.convert<float, bfloat16>();
-			else if ( conversion == "float" ) mesh.convert<bfloat16, float>();
-		#endif
-			if ( conversion == "uint16_t" ) mesh.convert<float, uint16_t>();
-			else if ( conversion == "float" ) mesh.convert<uint16_t, float>();
-		}
-		mesh.updateDescriptor();
-		return mesh;
-	}
-
-	uf::Serializer encode( const uf::Mesh& mesh, const EncodingSettings& settings, const pod::Graph& graph, uf::stl::vector<uint8_t>& outBuffer, const uf::stl::string& binFilename, bool checkForConversions = true ) {
-		if ( checkForConversions && settings.conversion != "" ) {
-		//  return encode( reencode( mesh, settings.conversion ), settings, graph, outBuffer, binFilename, false );
-		}
-
+	uf::Serializer encode( const uf::Mesh& mesh, const EncodingSettings& settings, const pod::Graph& graph, uf::stl::vector<uint8_t>& outBuffer, const uf::stl::string& binFilename ) {
 		uf::Serializer json;
 		#define SERIALIZE_MESH(N) {\
 			auto& input = json["inputs"][#N];\
@@ -242,11 +217,12 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	uf::stl::string directory = uf::io::directory( filename ) + "/" + uf::io::basename(filename) + "/";
 	uf::stl::string target = uf::io::directory( filename ) + "/" + uf::io::basename(filename) + ".graph";
 
-	// exporter.pack: what would be written into that folder goes into <name>.pack beside it instead (its graph as msgpack, compressed by the pack)
-	// (looked up, not indexed: the graph is const, and a const index of a key that is not there asserts)
-	// exporter.into: a folder under a pack that is being made (uf::pack::collect, a scene's one file): written into it as a folder of its name, as packed
-	const uf::stl::string into = graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "into" ) && graph.metadata["exporter"]["into"].is<uf::stl::string>() ? graph.metadata["exporter"]["into"].as<uf::stl::string>() : uf::stl::string();
-	const bool packed = into.empty() && graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "pack" ) && graph.metadata["exporter"]["pack"].as<bool>( false );
+	// how it is written: its exporter's (its description's `exporter`, read as its import started)
+	const auto& exporter = graph.exporter;
+	// pack: what would be written into that folder goes into <name>.pack beside it instead (its graph as msgpack, compressed by the pack)
+	// into: a folder under a pack that is being made (uf::pack::collect, a scene's one file): written into it as a folder of its name, as packed
+	const uf::stl::string into = exporter.into;
+	const bool packed = into.empty() && exporter.pack;
 	const bool collected = packed || !into.empty();
 	if ( !into.empty() ) directory = uf::io::normalize( into + "/" + uf::io::basename( filename ) + "/" );
 	std::shared_ptr<uf::pack::Collector> collector;
@@ -262,24 +238,17 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	uf::Serializer serializer;
 	uf::Serializer metadata;
 
-	::EncodingSettings settings = ::EncodingSettings{
-		{
-			/*.encoding = */graph.metadata["exporter"]["encoding"].as<uf::stl::string>("auto"), // (ext::json::EncodingSettings' order)
-			/*.compression = */graph.metadata["exporter"]["compression"].as<uf::stl::string>("auto"),
-			/*.pretty = */graph.metadata["exporter"]["pretty"].as<bool>(),
-			/*.quantize = */graph.metadata["exporter"]["quantize"].as<bool>(),
-			/*.precision = */graph.metadata["exporter"]["precision"].as<uint8_t>(),
-		},
-		/*.combined = */graph.metadata["exporter"]["combined"].as<bool>(),
-		/*.encodeBuffers = */graph.metadata["exporter"]["encode buffers"].as<bool>(true),
-		/*.unwrap = */graph.metadata["exporter"]["unwrap"].as<bool>(true),
-		/*.filename = */directory + "/graph.json",
-		/*.conversion = */graph.metadata["exporter"]["conversion"].as<uf::stl::string>(),
-	};
-
-	if ( graph.metadata["exporter"]["compression"].is<bool>() ) {
-		settings.compression = graph.metadata["exporter"]["compression"].as<bool>() ? "auto" : "none";
-	}
+	::EncodingSettings settings;
+	settings.encoding = exporter.encoding;
+	settings.compression = exporter.compression;
+	settings.pretty = exporter.pretty;
+	settings.quantize = exporter.quantize;
+	settings.precision = exporter.precision;
+	settings.combined = exporter.combined;
+	settings.filename = directory + "/graph.json";
+	// whose variants it has: the Dreamcast's (images, sounds) unless only the PC's; an image's own unless only the Dreamcast's (where it has one)
+	const bool dreamcastVariants = exporter.target != "pc";
+	const bool ownImages = exporter.target != "dreamcast";
 	
 	if ( settings.encoding == "auto" ) settings.encoding = ext::json::PREFERRED_ENCODING;
 	if ( settings.compression == "auto" ) settings.compression = ext::json::PREFERRED_COMPRESSION;
@@ -288,10 +257,10 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 		settings.combined = false;
 	}
 
-	const bool materialsApart = graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "materials" ) && graph.metadata["exporter"]["materials"].as<uf::stl::string>( "inside" ) == "apart";
-	const uf::stl::string materialsRoot = graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "materials root" ) ? graph.metadata["exporter"]["materials root"].as<uf::stl::string>( "tex://" ) : uf::stl::string( "tex://" );
+	const bool materialsApart = exporter.materials == "apart";
+	const uf::stl::string materialsRoot = exporter.materialsRoot;
 	// where a material is written apart: its name as a path (a Source material's is one; a glTF model's under the model's name), a pack
-	const uf::stl::string keyPrefix = graph.metadata.contains( "key" ) && graph.metadata["key"].is<uf::stl::string>() && !graph.metadata["key"].as<uf::stl::string>().empty() ? graph.metadata["key"].as<uf::stl::string>() + ":" : uf::stl::string();
+	const uf::stl::string keyPrefix = !graph.settings.key.empty() ? graph.settings.key + ":" : uf::stl::string();
 	auto materialPathOf = [&]( const uf::stl::string& name ) {
 		uf::stl::string relative = !keyPrefix.empty() && name.starts_with( keyPrefix ) ? name.substr( keyPrefix.size() ) : name; // (a Source material's own path: shared with the others that use it)
 		for ( auto& c : relative ) if ( c == ':' || c == '\\' ) c = '/'; else if ( !( std::isalnum( (unsigned char) c ) || c == '_' || c == '-' || c == '.' || c == '/' ) ) c = '_';
@@ -301,9 +270,9 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 
 	if ( !settings.combined ) uf::io::mkdir(directory);
 
-	// exporter.strips (on): a mesh's draws as strips too (what the PVR draws), with the BVH of them; not a mesh with levels of detail past its first (theirs
+	// strips (on): a mesh's draws as strips too (what the PVR draws), with the BVH of them; not a mesh with levels of detail past its first (theirs
 	// are of its list's indices; the first is its draw, which a reader of the strips makes theirs)
-	const bool stripsWanted = !( graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "strips" ) ) || graph.metadata["exporter"]["strips"].as<bool>( true );
+	const bool stripsWanted = exporter.strips;
 	auto stripsOf = [&]( const uf::stl::string& name, const uf::Mesh& mesh, uf::Mesh& strips ) -> bool {
 	#if UF_USE_MESHOPT
 		if ( !stripsWanted || mesh.topology != uf::mesh::Topology::TRIANGLES ) return false;
@@ -321,13 +290,16 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	serializer["metadata"] = graph.metadata;
 	// what its reading made, not what it was read with: what the load was given (its entity's, uf::graph::load) is left out, so what loads the export
 	// says its own (two entities of one model, one a ragdoll, are each what they say) with what the reading made put over it, as the reading did; and
-	// its key, which names what is in it
-	if ( graph.metadata.contains( "exporter" ) && graph.metadata["exporter"].contains( "given" ) ) {
+	// its key, which names what is in it. How it is read and written is not (its exporter's, its importer's); what its importer made is, as it is
+	{
 		auto& written = serializer["metadata"];
-		::leaveOut( written, graph.metadata["exporter"]["given"] );
-		if ( written.contains( "exporter" ) && ext::json::isObject( written["exporter"] ) ) written["exporter"].erase( "given" );
+		if ( !ext::json::isNull( exporter.given ) ) {
+			::leaveOut( written, exporter.given );
+			if ( graph.metadata.contains( "key" ) && graph.metadata["key"].is<uf::stl::string>() ) written["key"] = graph.metadata["key"];
+		}
+		if ( ext::json::isObject( written ) && written.contains( "exporter" ) ) written.erase( "exporter" );
 		::leaveOutNothing( written );
-		if ( graph.metadata.contains( "key" ) && graph.metadata["key"].is<uf::stl::string>() ) written["key"] = graph.metadata["key"];
+		uf::graph::saveMade( graph.made, written );
 	}
 	// the waves of its surfaces' sounds (its importer's: what a material plays when it is walked on or hit): one from a game's archives goes into the
 	// export (sounds/, beside its graph, read by its place there: uf::graph::process) with what the Dreamcast reads of it (.adp) when this can make one;
@@ -353,7 +325,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 							uf::io::write( directory + "/" + to, bytes.data(), bytes.size() );
 						#if UF_USE_ADP_ENCODER
 							pod::PCM pcm;
-							if ( uf::audio::decode( from, pcm ) ) {
+							if ( dreamcastVariants && uf::audio::decode( from, pcm ) ) {
 								const auto adp = uf::audio::encode( "adp", pcm );
 								if ( !adp.empty() ) uf::io::write( directory + "/" + uf::io::replace_extension( to, "adp" ), adp.data(), adp.size() );
 							}
@@ -558,7 +530,6 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 		if ( !flatPrimitives.empty() ) {
 			uf::stl::string binName = "primitives.bin";
 			uf::io::write(directory + "/" + binName, flatPrimitives.data(), flatPrimitives.size() * sizeof(pod::Primitive));
-			serializer["metadata"]["buffers"]["primitives"] = binName;
 		}
 	});
 
@@ -670,7 +641,7 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 		uf::stl::string binName = "animations.bin";
 
 		// (saved by their own names: what reads it puts its key before them, as uf::graph::animate looks for them)
-		uf::stl::string prefix = graph.metadata.contains( "key" ) ? graph.metadata["key"].as<uf::stl::string>( "" ) : ""; // (const: [] on a missing key asserts)
+		uf::stl::string prefix = graph.settings.key;
 		if ( !prefix.empty() ) prefix += ":";
 		for ( auto& name : graph.animations ) {
 			auto& animation = storage.animations.map.at(name);
@@ -718,16 +689,25 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 				json["key"] = apart->second.key;
 				json["filename"] = apart->second.filename;
 			#if UF_USE_DC_TEXCONV
-				json["dtex"]["filename"] = apart->second.dtex;
-				json["dtex"]["offset"] = 0;
-				json["dtex"]["length"] = 0; // (all of it)
-				json["dtex"]["format"] = apart->second.dtexFormat;
+				if ( dreamcastVariants ) {
+					json["dtex"]["filename"] = apart->second.dtex;
+					json["dtex"]["offset"] = 0;
+					json["dtex"]["length"] = 0; // (all of it)
+					json["dtex"]["format"] = apart->second.dtexFormat;
+				}
 			#endif
 				serializer["images"].emplace_back( json );
 				continue;
 			}
 
-			if ( !settings.combined ) {
+			uf::stl::vector<uint8_t> dtexBytes;
+			uf::stl::string dtexFormat;
+		#if UF_USE_DC_TEXCONV
+			if ( dreamcastVariants ) uf::graph::dtexOf( image, name, dtexBytes, dtexFormat );
+		#endif
+			if ( !ownImages && !dtexBytes.empty() ) {
+				// (the Dreamcast's only)
+			} else if ( !settings.combined ) {
 				uf::stl::string f = FMT_FORMAT("image.{}.png", i );
 				image.save(FMT_FORMAT("{}/{}", directory, f));
 				json["filename"] = f;
@@ -745,20 +725,16 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 			}
 			json["layers"] = image.layers;
 
-		#if UF_USE_DC_TEXCONV
-			uf::stl::vector<uint8_t> dtexBytes;
-			uf::stl::string dtexFormat;
-			uf::graph::dtexOf( image, name, dtexBytes, dtexFormat );
+			if ( dreamcastVariants && !dtexBytes.empty() ) {
+				size_t dtexOffset = dtexBuffer.size();
+				size_t dtexLength = dtexBytes.size();
+				dtexBuffer.insert(dtexBuffer.end(), dtexBytes.begin(), dtexBytes.end());
 
-			size_t dtexOffset = dtexBuffer.size();
-			size_t dtexLength = dtexBytes.size();
-			dtexBuffer.insert(dtexBuffer.end(), dtexBytes.begin(), dtexBytes.end());
-
-			json["dtex"]["filename"] = dtexBinName;
-			json["dtex"]["offset"] = dtexOffset;
-			json["dtex"]["length"] = dtexLength;
-			json["dtex"]["format"] = dtexFormat;
-		#endif
+				json["dtex"]["filename"] = dtexBinName;
+				json["dtex"]["offset"] = dtexOffset;
+				json["dtex"]["length"] = dtexLength;
+				json["dtex"]["format"] = dtexFormat;
+			}
 
 			serializer["images"].emplace_back( json );
 		}
@@ -803,13 +779,6 @@ uf::stl::string uf::graph::save( const pod::Graph& graph, const uf::stl::string&
 	}
 	UF_MSG_DEBUG_IN(Graph, "Saved graph to {}", target);
 
-/*
-	if ( graph.metadata["exporter"]["quit"].as<bool>(true) ) {
-		ext::json::Value payload;
-		payload["message"] = "Termination after gltf conversion requested.";
-		uf::scene::getCurrentScene().queueHook("system:Quit", payload);
-	}
-*/
 
 	return target;
 }

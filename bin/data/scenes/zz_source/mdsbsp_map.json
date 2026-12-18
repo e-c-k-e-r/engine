@@ -1,6 +1,0 @@
-{
-	"import": "./base_sourceengine.json",
-	"assets": [	
-		{ "filename": "./maps/mcdonalds-mds.bsp" }
-	]
-}

@@ -38,7 +38,7 @@
 			"exporter": {
 				"enabled": true,
 				"unwrap": false,
-				"optimize": "tagged"
+				"optimize": { "simplify": 0.5, "lods": true, "print": true }
 			},
 			"baking": {
 				"enabled": false
@@ -48,11 +48,6 @@
 			},
 			"lighting": {
 				"lightmap": false
-			},
-			"tags": {
-				"/^.*/": {
-					"optimize meshlets": { "simplify": 0.5, "lods": true, "print": true }
-				}
 			}
 		}
 	}

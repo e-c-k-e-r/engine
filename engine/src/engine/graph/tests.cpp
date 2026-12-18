@@ -13,26 +13,80 @@
 #include <deque>
 #include <cstring>
 
-TEST(GraphFlags_AreReadFromTheMetadataOnceAndAgainWhenItIsToldItChanged, {
+// a graph's settings are read from its description, all of them: what it does not say is the template's (entities/model.json), an older key read by its new
+// name, a name in any case (`test GraphSettings`)
+TEST(GraphSettings_AreReadFromItsDescriptionAndWhatItDoesNotSayIsTheTemplates, {
 	pod::Graph graph;
-	graph.metadata["renderer"]["skinned"] = true;
-	graph.metadata["debug"]["draw"]["armature"] = true;
-	EXPECT_TRUE( uf::graph::skinned( graph ) );
-	EXPECT_TRUE( uf::graph::flags( graph ).drawArmature );
-
-	// what the frame asks does not look at the metadata again...
-	graph.metadata["renderer"]["skinned"] = false;
-	EXPECT_TRUE( uf::graph::skinned( graph ) );
-	// ...until whoever changed it says so
-	uf::graph::metadataChanged( graph );
 	EXPECT_FALSE( uf::graph::skinned( graph ) );
-	EXPECT_TRUE( uf::graph::flags( graph ).drawArmature );
+	EXPECT_FALSE( graph.settings.debug.drawArmature );
+	EXPECT_TRUE( graph.settings.renderer.render ); // (the template's)
+	EXPECT_TRUE( graph.settings.lights.lightmap == uf::property::Toggle::AUTO );
+	graph.metadata.deserialize( uf::stl::string( R"({ "renderer": { "skinned": true, "cull mode": "FRONT", "front face": "ccw" }, "debug": { "draw": { "armature": true } },
+		"shaders": { "depth": { "fragmment": "/old/depth.spv" } }, "lights": { "lightmap": false }, "stream": { "enabled": true, "radius": 0 }, "animations": { "animation": "walk" } })" ) );
+	graph.rig.stale = false;
+	uf::graph::loadSettings( graph );
+	EXPECT_TRUE( uf::graph::skinned( graph ) );
+	EXPECT_TRUE( graph.settings.debug.drawArmature );
+	EXPECT_TRUE( graph.settings.renderer.cull == uf::renderer::Cull::FRONT );
+	EXPECT_EQ( graph.settings.renderer.frontFace, (uint8_t) pod::Graph::Settings::CCW );
+	EXPECT_EQ( graph.settings.shaders.depth, uf::stl::string( "/old/depth.spv" ) );
+	EXPECT_TRUE( graph.settings.lights.lightmap == uf::property::Toggle::OFF );
+	EXPECT_TRUE( graph.settings.stream.said.enabled == uf::property::Toggle::ON );
+	EXPECT_EQ( graph.settings.animations.said.animation, uf::stl::string( "walk" ) );
+	EXPECT_TRUE( graph.rig.stale );
+	// read again: what it does not say now is its default again
+	graph.metadata.deserialize( uf::stl::string( R"({ "renderer": { "separate": true } })" ) );
+	uf::graph::loadSettings( graph );
+	EXPECT_FALSE( uf::graph::skinned( graph ) );
+	EXPECT_TRUE( graph.settings.renderer.separate );
+	EXPECT_EQ( graph.settings.shaders.depth, uf::stl::string( "/graph/depth/frag.spv" ) );
+	EXPECT_TRUE( graph.settings.animations.said.animation.empty() );
 })
 
-TEST(GraphFlags_AGraphWithNoMetadataIsNeitherSkinnedNorDrawn, {
-	pod::Graph graph;
-	EXPECT_FALSE( uf::graph::skinned( graph ) );
-	EXPECT_FALSE( uf::graph::flags( graph ).drawArmature );
+// an older key is found by its new name's property, and written as its new name (the old one taken out) (`test GraphSettings`)
+TEST(GraphSettings_AnOlderKeyIsTheSamePropertyAndIsWrittenByItsNewName, {
+	const auto& table = pod::Graph::Settings::properties();
+	const auto* property = table.find( "shaders.depth.fragmment" );
+	EXPECT_TRUE( property && property == table.find( "shaders.depth.fragment" ) );
+	pod::Graph::Settings settings;
+	EXPECT_EQ( uf::property::set( table, &settings, "shaders.depth.fragmment", ext::json::Value( "/a.spv" ) ), uf::stl::string( "" ) );
+	EXPECT_EQ( settings.shaders.depth, uf::stl::string( "/a.spv" ) );
+	ext::json::Value said;
+	said["shaders"]["depth"]["fragmment"] = "/b.spv";
+	uf::property::save( table, &settings, said );
+	EXPECT_EQ( said["shaders"]["depth"]["fragment"].as<uf::stl::string>( "" ), uf::stl::string( "/a.spv" ) );
+	EXPECT_FALSE( said["shaders"]["depth"].contains( "fragmment" ) );
+	// a toggle: true, false, or "auto", written as it was said
+	EXPECT_EQ( uf::property::set( table, &settings, "lights.lightmap", ext::json::Value( true ) ), uf::stl::string( "" ) );
+	EXPECT_TRUE( uf::property::get( table, &settings, "lights.lightmap" ).as<bool>( false ) );
+	EXPECT_EQ( uf::property::set( table, &settings, "stream.enabled", ext::json::Value( "auto" ) ), uf::stl::string( "" ) );
+	EXPECT_EQ( uf::property::get( table, &settings, "stream.enabled" ).as<uf::stl::string>( "" ), uf::stl::string( "auto" ) );
+	EXPECT_FALSE( uf::property::set( table, &settings, "stream.enabled", ext::json::Value( "sometimes" ) ).empty() );
+})
+
+// an entity's graph's settings are its properties at their paths (`graph.renderer.skinned`), and what an export reads it again with is what its entity says with
+// what was changed of them over it, not what its importer made (`test GraphSettings`)
+TEST(GraphSettings_AnEntitysGraphIsSetByItsPropertysNameAndExportedWithTheChange, {
+	uf::Object o;
+	o.getComponent<uf::Serializer>()["graph"]["renderer"]["cull mode"] = "front";
+	auto& graph = o.getComponent<pod::Graph>();
+	graph.metadata.deserialize( uf::stl::string( R"({ "renderer": { "cull mode": "front" }, "ik": [ { "name": "arm", "joints": [ "a", "b" ] } ] })" ) ); // (its importer's ik)
+	uf::graph::loadSettings( graph );
+	graph.rig.stale = false;
+	EXPECT_EQ( uf::property::set( o, "graph.debug.draw.armature", ext::json::Value( true ) ), uf::stl::string( "" ) );
+	EXPECT_TRUE( graph.settings.debug.drawArmature );
+	EXPECT_EQ( uf::property::get( o, "graph.renderer.cull mode" ).as<uf::stl::string>( "" ), uf::stl::string( "front" ) );
+	EXPECT_EQ( uf::property::set( o, "graph.animations.speed", ext::json::Value( 2.0 ) ), uf::stl::string( "" ) );
+	EXPECT_NEAR( graph.settings.animations.said.speed, 2.0f, 1.0e-6f );
+	EXPECT_EQ( uf::property::set( o, "graph.ik", ext::json::Value() ), uf::stl::string( "" ) ); // (its default: none)
+	EXPECT_TRUE( graph.rig.stale );
+	EXPECT_FALSE( uf::property::set( o, "graph.renderer.cull mode", ext::json::Value( "sideways" ) ).empty() );
+
+	auto description = uf::graph::descriptionOf( o );
+	EXPECT_TRUE( description["debug"]["draw"]["armature"].as<bool>( false ) );
+	EXPECT_NEAR( description["animations"]["speed"].as<float>( 0.0f ), 2.0f, 1.0e-6f );
+	EXPECT_EQ( description["renderer"]["cull mode"].as<uf::stl::string>( "" ), uf::stl::string( "front" ) );
+	EXPECT_TRUE( description.contains( "ik" ) && ext::json::isNull( description["ik"] ) ); // (taken off: none, said)
 })
 
 namespace {
@@ -61,7 +115,7 @@ TEST(GraphIdle_ASkinnedOrStreamedGraphKeepsTicking, {
 	{
 		uf::Object o;
 		GraphHolder holder;
-		holder.graph.metadata["renderer"]["skinned"] = true;
+		holder.graph.settings.renderer.skinned = true;
 		o.addComponent<pod::Graph>( holder.graph );
 		settle( o );
 		uf::ObjectBehavior::tick( o );
@@ -99,7 +153,7 @@ namespace {
 		pod::Graph& graph = holder.graph;
 		pod::Skin* skin = NULL;
 		Creature() {
-			graph.metadata["renderer"]["skinned"] = true;
+			graph.settings.renderer.skinned = true;
 			graph.nodes.resize( 3 );
 			for ( int32_t i = 0; i < 3; ++i ) graph.nodes[i].index = i;
 			graph.nodes[0].skin = 0; graph.nodes[0].object = 0;
@@ -200,7 +254,7 @@ TEST(GraphPlayers_AnAnimationPlaysOnTheNodesOfItsSkinAndLoops, {
 TEST(GraphPose_AJointOfADeepChainIsWhereItsParentsPutIt, {
 	GraphHolder holder;
 	auto& graph = holder.graph;
-	graph.metadata["renderer"]["skinned"] = true;
+	graph.settings.renderer.skinned = true;
 	const int32_t count = 41;
 	graph.nodes.resize( count );
 	for ( int32_t i = 0; i < count; ++i ) {
@@ -284,6 +338,7 @@ TEST(GraphCache_SamplersAreWrittenAsWhatTheyDoAndReadBackTheSame, {
 	auto& tiles = written.storage.samplers[ "tiles" ];
 	tiles.u = pod::TextureSampler::Address::MIRRORED_REPEAT;
 	tiles.v = pod::TextureSampler::Address::CLAMP_TO_EDGE;
+	written.graph.exporter = uf::graph::exporterOf( written.graph.metadata ); // (as an import reads it as it starts)
 	const auto path = uf::graph::save( written.graph, written.graph.name );
 
 	GraphHolder read;
@@ -296,6 +351,361 @@ TEST(GraphCache_SamplersAreWrittenAsWhatTheyDoAndReadBackTheSame, {
 		const auto& to = read.storage.samplers.map.at( read.graph.samplers[i] );
 		EXPECT_TRUE( to.min == from.min && to.mag == from.mag );
 		EXPECT_TRUE( to.u == from.u && to.v == from.v && to.w == from.w );
+	}
+})
+
+// an export says what its reading made of its settings (not what it was given: what loads it says that), and read again with what it was given its settings are
+// what they were (`test GraphSettings`)
+TEST(GraphSettings_AnExportSaysWhatItsReadingMadeAndIsReadBackTheSame, {
+	const uf::stl::string base = "user://cache/tests/graph-settings";
+	uf::io::mkdir( base );
+	uf::Serializer given; // (an entity's: what loads it)
+	given.deserialize( uf::stl::string( R"({ "key": "Model", "storage": { "own": true }, "renderer": { "skinned": true, "cull mode": "front" }, "animations": { "animation": "walk", "speed": 2 },
+		"shaders": { "depth": { "fragmment": "/old/depth.spv" } }, "stream": { "enabled": false } })" ) );
+	GraphHolder written;
+	written.graph.name = base + "/model.gltf";
+	written.graph.metadata = given;
+	auto& exporter = written.graph.metadata["exporter"];
+	exporter["pretty"] = false; exporter["encoding"] = "json"; exporter["compression"] = "none"; exporter["quantize"] = false; exporter["precision"] = 4;
+	exporter["combined"] = false; exporter["encode buffers"] = true; exporter["unwrap"] = false; exporter["conversion"] = "";
+	exporter["given"] = (const ext::json::Value&) given;
+	// what its importer made of it, over what it was given
+	written.graph.metadata["ik"][0]["name"] = "arm";
+	written.graph.metadata["ik"][0]["joints"][0] = "shoulder"; written.graph.metadata["ik"][0]["joints"][1] = "elbow";
+	written.graph.metadata["renderer"]["cull mode"] = "none";
+	written.graph.metadata["lights"]["lightmap"] = false;
+	written.graph.metadata["baking"]["enabled"] = false;
+	uf::graph::loadSettings( written.graph );
+	written.graph.exporter = uf::graph::exporterOf( written.graph.metadata ); // (as an import reads it as it starts)
+	const auto path = uf::graph::save( written.graph, written.graph.name );
+
+	uf::Serializer exported;
+	exported.readFromFile( path );
+	auto& said = exported["metadata"];
+	EXPECT_TRUE( ext::json::isArray( said["ik"] ) && said["ik"].size() == 1 );
+	EXPECT_EQ( said["renderer"]["cull mode"].as<uf::stl::string>( "" ), uf::stl::string( "none" ) );
+	EXPECT_FALSE( said["lights"]["lightmap"].as<bool>( true ) );
+	EXPECT_FALSE( said["renderer"].contains( "skinned" ) ); // (what loads it says it)
+	EXPECT_FALSE( said.contains( "animations" ) );
+
+	GraphHolder read;
+	uf::graph::load( read.graph, path, given );
+	const auto& table = pod::Graph::Settings::properties();
+	for ( const auto& property : table.properties ) {
+		const bool same = property.codec->equal( property.in( &written.graph.settings ), property.in( &read.graph.settings ) );
+		if ( !same ) UF_MSG_ERROR( "{}: {} written, {} read", property.name, ext::json::encode( uf::property::get( table, &written.graph.settings, property.name ) ), ext::json::encode( uf::property::get( table, &read.graph.settings, property.name ) ) );
+		EXPECT_TRUE( same );
+	}
+	EXPECT_EQ( read.graph.settings.shaders.depth, uf::stl::string( "/old/depth.spv" ) );
+	EXPECT_TRUE( read.graph.settings.renderer.cull == uf::renderer::Cull::NONE );
+})
+#endif
+// a node is made with what its description says of it by its index (`nodes.<index>`) over what its importer made: its metadata member by member, its
+// transform, or not at all (`ignore`); a tag by a node's exact name is read once as the same, under what is said by its index; a pattern is not read
+// (`test GraphDeltas`)
+TEST(GraphDeltas_ANodeIsMadeWithItsDeltaByItsIndexAndAnOldTagByItsExactName, {
+	GraphHolder held;
+	auto& graph = held.graph;
+	graph.name = "deltas";
+	for ( const char* name : { "crate", "crate", "wall", "gone" } ) { auto& node = graph.nodes.emplace_back(); node.name = name; node.index = (int32_t) graph.nodes.size() - 1; }
+	graph.nodes[0].metadata["physics"]["type"] = "obb"; // (its importer's)
+	graph.nodes[0].metadata["physics"]["mass"] = 10;
+	graph.metadata.deserialize( uf::stl::string( R"({ "nodes": { "0": { "metadata": { "physics": { "mass": 5 }, "note": "first" }, "transform": { "position": [ 1, 2, 3 ] } }, "3": { "ignore": true } },
+		"tags": { "crate": { "metadata": { "note": "tagged" }, "physics": { "type": "obb", "mass": 7 } }, "/^wall/": { "physics": { "type": "mesh" } } } })" ) );
+	uf::graph::upgrade( graph );
+	EXPECT_FALSE( graph.metadata.contains( "tags" ) );
+	uf::Object parent;
+	for ( int32_t i = 0; i < (int32_t) graph.nodes.size(); ++i ) uf::graph::process( graph, i, parent );
+	const auto said = [&]( int32_t i ) -> ext::json::Value { return graph.nodes[i].entity ? (const ext::json::Value&) graph.nodes[i].entity->getComponent<uf::Serializer>() : ext::json::Value(); };
+	EXPECT_TRUE( graph.nodes[0].entity && graph.nodes[1].entity && graph.nodes[2].entity );
+	EXPECT_TRUE( graph.nodes[3].entity == NULL ); // (taken out)
+	if ( graph.nodes[0].entity && graph.nodes[1].entity && graph.nodes[2].entity ) {
+		auto first = said( 0 ), second = said( 1 ), wall = said( 2 );
+		EXPECT_EQ( first["physics"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "obb" ) );
+		EXPECT_NEAR( first["physics"]["mass"].as<float>( 0 ), 5.0f, 1.0e-6f ); // (its index's over the tag's, over its importer's)
+		EXPECT_EQ( first["note"].as<uf::stl::string>( "" ), uf::stl::string( "first" ) );
+		EXPECT_NEAR( graph.nodes[0].entity->getComponent<pod::Transform<>>().position.y, 2.0f, 1.0e-6f );
+		EXPECT_TRUE( graph.nodes[0].holding );
+		EXPECT_NEAR( second["physics"]["mass"].as<float>( 0 ), 7.0f, 1.0e-6f ); // (the tag's, by its name)
+		EXPECT_EQ( second["note"].as<uf::stl::string>( "" ), uf::stl::string( "tagged" ) );
+		EXPECT_FALSE( graph.nodes[1].holding );
+		EXPECT_FALSE( ext::json::isObject( wall["physics"] ) ); // (a pattern's: not read)
+	}
+	for ( auto* child : uf::Entity::container_t( parent.getChildren() ) ) { parent.removeChild( *child ); delete (uf::Object*) child; }
+})
+
+// what tags said is read as deltas by ID: of the nodes of the name (each), a material, an image, a mesh; what names nothing, a pattern and what is no longer
+// read are said (`test GraphDeltas`)
+TEST(GraphDeltas_TagsAreReadAsDeltasOfEachPartOfTheirNameAndWhatIsNotIsSaid, {
+	pod::Graph graph;
+	graph.nodes.resize( 3 );
+	graph.nodes[0].name = "lamp"; graph.nodes[1].name = "post"; graph.nodes[2].name = "lamp";
+	graph.materials = { "plain", "glow" };
+	graph.images = { "glow" };
+	graph.meshes = { "post" };
+	ext::json::Value tags;
+	ext::json::decode( tags, uf::stl::string( R"({ "lamp": { "light": { "power": 9 }, "transform": { "scale": [ 2, 2, 2 ] }, "bake": false },
+		"glow": { "material": { "emissive": [ 4, 4, 4, 1 ] }, "renderer": { "filter": "nearest" } },
+		"post": { "unwrap mesh": true, "lightmap scale": 2, "physics": { "type": "mesh" } },
+		"/^l/": { "ignore": true }, "nothing": { "physics": { "type": "obb" } } })" ) );
+	uf::stl::vector<uf::stl::string> notes;
+	auto out = uf::graph::deltasOfTags( graph, tags, &notes );
+	EXPECT_EQ( out["nodes"]["0"]["metadata"]["light"]["power"].as<int>( 0 ), 9 );
+	EXPECT_EQ( out["nodes"]["2"]["metadata"]["light"]["power"].as<int>( 0 ), 9 );
+	EXPECT_NEAR( out["nodes"]["2"]["transform"]["scale"][0].as<float>( 0 ), 2.0f, 1.0e-6f );
+	EXPECT_EQ( out["nodes"]["1"]["metadata"]["physics"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "mesh" ) );
+	EXPECT_TRUE( out["meshes"]["0"]["unwrap"].as<bool>( false ) );
+	EXPECT_NEAR( out["meshes"]["0"]["lightmap scale"].as<float>( 0 ), 2.0f, 1.0e-6f );
+	EXPECT_NEAR( out["materials"]["1"]["emissive"][0].as<float>( 0 ), 4.0f, 1.0e-6f );
+	EXPECT_FALSE( out["materials"].contains( "0" ) );
+	EXPECT_EQ( out["images"]["0"]["filter"].as<uf::stl::string>( "" ), uf::stl::string( "nearest" ) );
+	const auto noted = [&]( const char* part ) { return std::any_of( notes.begin(), notes.end(), [&]( const uf::stl::string& note ) { return note.find( part ) != uf::stl::string::npos; } ); };
+	EXPECT_TRUE( noted( "tags./^l/: a pattern" ) );
+	EXPECT_TRUE( noted( "tags.nothing: names nothing" ) );
+	EXPECT_TRUE( noted( "tags.lamp.bake: no longer read" ) );
+	EXPECT_EQ( notes.size(), size_t(3) );
+})
+
+// a material as a delta says it over what it is: its factors, colours, alpha mode by name or number, a texture by its key (`test GraphDeltas`)
+TEST(GraphDeltas_AMaterialIsAsItsDeltaSaysOverWhatItIs, {
+	pod::Graph::Storage storage;
+	storage.textures["tex"].index = 3;
+	pod::Material material;
+	material.factorRoughness = 0.5f;
+	material.colorBase = { 1, 1, 1, 1 };
+	ext::json::Value delta;
+	ext::json::decode( delta, uf::stl::string( R"({ "emissive": [ 2, 3, 4, 1 ], "fMetallic": 0.25, "modeAlpha": "blend", "iAlbedo": "tex", "iNormal": 5, "unknown": 1 })" ) );
+	uf::graph::applyMaterial( material, delta, storage );
+	EXPECT_NEAR( material.colorEmissive.y, 3.0f, 1.0e-6f );
+	EXPECT_NEAR( material.factorMetallic, 0.25f, 1.0e-6f );
+	EXPECT_NEAR( material.factorRoughness, 0.5f, 1.0e-6f ); // (not said: as it was)
+	EXPECT_NEAR( material.colorBase.x, 1.0f, 1.0e-6f );
+	EXPECT_TRUE( material.modeAlpha == pod::Material::AlphaMode::BLEND );
+	EXPECT_TRUE( material.indexAlbedo == 3 && material.indexNormal == 5 );
+	ext::json::Value number; number["modeAlpha"] = (int) pod::Material::AlphaMode::MASK;
+	uf::graph::applyMaterial( material, number, storage );
+	EXPECT_TRUE( material.modeAlpha == pod::Material::AlphaMode::MASK );
+	uf::graph::applyMaterial( material, ext::json::Value(), storage ); // (none: as it is)
+	EXPECT_TRUE( material.modeAlpha == pod::Material::AlphaMode::MASK );
+})
+
+// what places a graph says of its parts by ID (`nodes`, `materials`) is not in its export (what loads it says them), and read again with it they are as
+// said; its importer's (a node's extras) are in it (`test GraphDeltas`)
+#if !UF_ENV_DREAMCAST
+TEST(GraphDeltas_AnExportLeavesWhatIsSaidByIDToWhatLoadsItAndIsReadBackTheSame, {
+	const uf::stl::string base = "user://cache/tests/graph-deltas";
+	uf::io::mkdir( base );
+	uf::Serializer given; // (an entity's: what loads it)
+	given.deserialize( uf::stl::string( R"({ "storage": { "own": true }, "nodes": { "1": { "metadata": { "physics": { "type": "sphere", "radius": 0.5 } }, "transform": { "position": [ 0, 1, 0 ] } } },
+		"materials": { "0": { "emissive": [ 1, 2, 3, 1 ] } } })" ) );
+	GraphHolder written;
+	written.graph.name = base + "/model.gltf";
+	written.graph.metadata = given;
+	auto& exporter = written.graph.metadata["exporter"];
+	exporter["pretty"] = false; exporter["encoding"] = "json"; exporter["compression"] = "none"; exporter["quantize"] = false; exporter["precision"] = 4;
+	exporter["combined"] = false; exporter["encode buffers"] = true; exporter["unwrap"] = false; exporter["conversion"] = "";
+	exporter["given"] = (const ext::json::Value&) given;
+	for ( const char* name : { "box", "ball" } ) { auto& node = written.graph.nodes.emplace_back(); node.name = name; node.index = (int32_t) written.graph.nodes.size() - 1; }
+	written.graph.nodes[0].metadata["physics"]["type"] = "obb"; // (its importer's: its extras)
+	uf::graph::loadSettings( written.graph );
+	written.graph.exporter = uf::graph::exporterOf( written.graph.metadata ); // (as an import reads it as it starts)
+	const auto path = uf::graph::save( written.graph, written.graph.name );
+
+	uf::Serializer exported;
+	exported.readFromFile( path );
+	EXPECT_FALSE( exported["metadata"].contains( "nodes" ) );
+	EXPECT_FALSE( exported["metadata"].contains( "materials" ) );
+
+	GraphHolder read;
+	uf::graph::load( read.graph, path, given );
+	EXPECT_EQ( read.graph.nodes.size(), size_t(2) );
+	if ( read.graph.nodes.size() != 2 ) return;
+	EXPECT_EQ( read.graph.nodes[0].metadata["physics"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "obb" ) );
+	const auto& ball = uf::graph::deltaOf( read.graph, "nodes", 1 );
+	EXPECT_TRUE( ext::json::isObject( ball ) && ext::json::encode( ball ) == ext::json::encode( given["nodes"]["1"] ) );
+	const auto& material = uf::graph::deltaOf( read.graph, "materials", 0 );
+	EXPECT_TRUE( ext::json::isObject( material ) && ext::json::encode( material ) == ext::json::encode( given["materials"]["0"] ) );
+	EXPECT_TRUE( ext::json::isNull( uf::graph::deltaOf( read.graph, "nodes", 0 ) ) );
+})
+#endif
+
+// how a source is read is what its description says, read once as its import starts: `exporter.unwrap` true, false or "meshes" (an older "tagged", or
+// none, the same), `exporter.optimize` true, how, or not ("tagged"), a baker's resolution of two numbers its page's, a Source model's sequences all, one
+// or a list (`test GraphImport`)
+TEST(GraphImport_HowASourceIsReadIsWhatItsDescriptionSaysInItsOlderFormsToo, {
+	const auto of = []( const char* text ) { ext::json::Value json; ext::json::decode( json, uf::stl::string( text ) ); return uf::graph::importerOf( json ); };
+	using Importer = pod::Graph::Importer;
+	EXPECT_EQ( of( R"({})" ).unwrap, (uint8_t) Importer::MESHES );
+	EXPECT_EQ( of( R"({ "exporter": { "unwrap": true } })" ).unwrap, (uint8_t) Importer::ALL );
+	EXPECT_EQ( of( R"({ "exporter": { "unwrap": false } })" ).unwrap, (uint8_t) Importer::NONE );
+	EXPECT_EQ( of( R"({ "exporter": { "unwrap": "tagged" } })" ).unwrap, (uint8_t) Importer::MESHES );
+	EXPECT_EQ( of( R"({ "exporter": { "unwrap": "meshes" } })" ).unwrap, (uint8_t) Importer::MESHES );
+	EXPECT_FALSE( of( R"({ "exporter": { "optimize": "tagged" } })" ).optimize.enabled );
+	EXPECT_FALSE( of( R"({ "exporter": { "optimize": false } })" ).optimize.enabled );
+	{
+		const auto all = of( R"({ "exporter": { "optimize": true } })" ).optimize;
+		EXPECT_TRUE( all.enabled && all.level == SIZE_MAX && !all.lods );
+		const auto how = of( R"({ "exporter": { "optimize": { "simplify": 0.5, "lods": true } } })" ).optimize;
+		EXPECT_TRUE( how.enabled && how.lods );
+		EXPECT_NEAR( how.simplify, 0.5f, 1.0e-6f );
+	}
+	EXPECT_EQ( of( R"({ "baking": { "resolution": 512 } })" ).page, 512u );
+	EXPECT_EQ( of( R"({ "baking": { "resolution": [ 1024, 256 ] } })" ).page, 1024u );
+	EXPECT_EQ( of( R"({})" ).page, 0u );
+	const auto read = of( R"({ "baking": { "unwrapper": "xatlas", "unwrap": { "padding": 2, "angle": 30 }, "settings": { "maxIterations": 4, "bilinear": false } },
+		"sanitizer": { "winding order": false, "normals": true }, "grid": { "epsilon": 0.001, "clip": false }, "debug": { "print": { "meshes": true }, "parent node transforms": false },
+		"valve": { "lod": 2, "scale": 0.5, "body": 1, "skin": 3, "chunks": { "triangles": 100, "metres": 8 } }, "dark": { "creatures": { "idle": false } } })" );
+	EXPECT_EQ( read.unwrapper, uf::stl::string( "xatlas" ) );
+	EXPECT_EQ( read.unwrapping.padding, 2u );
+	EXPECT_NEAR( read.unwrapping.angle, 30.0f, 1.0e-6f );
+	EXPECT_EQ( read.xatlas.maxIterations, 4u );
+	EXPECT_FALSE( read.xatlas.bilinear );
+	EXPECT_TRUE( read.xatlas.rotateCharts ); // (not said: xatlas's own)
+	EXPECT_TRUE( !read.sanitizer.windingOrder && read.sanitizer.normals && !read.sanitizer.tangents );
+	EXPECT_TRUE( !read.grid.clip && read.grid.cleanup );
+	EXPECT_NEAR( read.grid.epsilon, 0.001f, 1.0e-9f );
+	EXPECT_TRUE( read.print.meshes && !read.print.images );
+	EXPECT_FALSE( read.parented );
+	EXPECT_TRUE( read.valve.lod == 2 && read.valve.body == 1 && read.valve.skin == 3 );
+	EXPECT_NEAR( read.valve.scale, 0.5f, 1.0e-6f );
+	EXPECT_TRUE( read.valve.chunkTriangles == 100u );
+	EXPECT_FALSE( read.dark.idle );
+	EXPECT_TRUE( uf::property::unsaid( of( R"({})" ).valve.scale ) ); // (the game's)
+	EXPECT_TRUE( of( R"({ "valve": { "animations": true } })" ).valve.animations );
+	EXPECT_TRUE( of( R"({ "valve": { "animations": "idle" } })" ).valve.sequences == uf::stl::vector<uf::stl::string>{ "idle" } );
+	const auto listed = of( R"({ "valve": { "animations": [ "walk", "run" ] } })" ).valve;
+	EXPECT_TRUE( !listed.animations && listed.sequences.size() == 2 && listed.sequences[1] == "run" );
+})
+
+// how a graph is written is what its description's `exporter` says (a compression of true or false the engine's or none); a scene's is the same table,
+// what it says other than its defaults put over a graph's (`test GraphExport`)
+TEST(GraphExport_HowItIsWrittenIsWhatItsDescriptionSaysAndAScenesIsTheSameTable, {
+	ext::json::Value json;
+	ext::json::decode( json, uf::stl::string( R"({ "exporter": { "enabled": true, "path": "out/model", "pack": true, "materials": "apart", "materials root": "tex://shared",
+		"compression": false, "precision": 4, "strips": false, "target": "pc", "encode buffers": true, "conversion": "", "quit": true } })" ) );
+	const auto exporter = uf::graph::exporterOf( json );
+	EXPECT_TRUE( exporter.enabled && exporter.pack && !exporter.strips );
+	EXPECT_EQ( exporter.path, uf::stl::string( "out/model" ) );
+	EXPECT_EQ( exporter.materials, uf::stl::string( "apart" ) );
+	EXPECT_EQ( exporter.materialsRoot, uf::stl::string( "tex://shared" ) );
+	EXPECT_EQ( exporter.compression, uf::stl::string( "none" ) );
+	EXPECT_EQ( exporter.target, uf::stl::string( "pc" ) );
+	EXPECT_EQ( exporter.precision, (uint8_t) 4 );
+	ext::json::Value compressed; compressed["exporter"]["compression"] = true;
+	EXPECT_EQ( uf::graph::exporterOf( compressed ).compression, uf::stl::string( "auto" ) );
+	const auto none = uf::graph::exporterOf( ext::json::Value() );
+	EXPECT_TRUE( !none.enabled && !none.pack && none.strips && none.materials == "inside" && none.materialsRoot == "tex://" && none.target == "both" );
+	// (what a scene says of it, written as a delta: what an export is given over a graph's)
+	uf::graph::Exporter scene;
+	EXPECT_EQ( uf::property::set( uf::graph::Exporter::properties(), &scene, "exporter.materials", ext::json::Value( "apart" ) ), uf::stl::string( "" ) );
+	EXPECT_FALSE( uf::property::set( uf::graph::Exporter::properties(), &scene, "exporter.target", ext::json::Value( "nowhere" ) ).empty() );
+	ext::json::Value said;
+	uf::property::save( uf::graph::Exporter::properties(), &scene, said );
+	EXPECT_TRUE( said["exporter"].size() == 1 && said["exporter"]["materials"].as<uf::stl::string>( "" ) == "apart" );
+})
+
+// what an importer made (its surfaces and their sounds, its sky, fog, cube maps, lightmaps, regions, chunks, navigation, a town's houses, its models' masses)
+// is written into its export as its description's keys and read back the same; its description is left without them, and how it was read and
+// written is not in it (`test GraphExport`)
+#if !UF_ENV_DREAMCAST
+TEST(GraphExport_WhatItsImporterMadeIsInItsExportAndIsReadBackTheSame, {
+	const uf::stl::string base = "user://cache/tests/graph-made";
+	uf::io::mkdir( base );
+	GraphHolder written;
+	written.graph.name = base + "/model.gltf";
+	written.graph.exporter.encoding = "json"; written.graph.exporter.compression = "none";
+	auto& made = written.graph.made;
+	made.surfaces["floor"] = "metal";
+	auto& step = made.sounds["metal"]["stepleft"];
+	step.waves = { "snd://footstep/1.ogg" }; step.volume = { 0.5f, 0.75f }; step.pitch = { 0.9f, 1.1f };
+	made.cubemaps = { "skybox/day" };
+	made.sky.image = "skybox/day"; made.sky.fogged = true; made.sky.color = { 10, 20, 30 }; made.sky.start = 1; made.sky.end = 9;
+	made.fog.said = true; made.fog.from = 2; made.fog.to = 40; made.fog.most = 0.5f; made.fog.color = { 0.25f, 0.5f, 1 };
+	made.lightmaps["lightmap_atlas_0"] = 3;
+	auto& region = made.regions.emplace_back();
+	region.id = 4; region.bounded = true; region.min = { 0, 0, 0 }; region.max = { 1, 2, 3 }; region.visible = { { 0, 2 }, { 4, 4 } };
+	auto& anchored = made.regions.emplace_back();
+	anchored.id = 5; anchored.anchored = true; anchored.anchor = { 7, 8, 9 };
+	made.chunks = { { 4 }, { 5, 6 } };
+	made.models["crate.mdl"].mass = 25; made.models["crate.mdl"].surface = "wood"; made.models["crate.mdl"].centered = true; made.models["crate.mdl"].center = { 0, 0.5f, 0 };
+	made.nav.mesh = "AAEC"; made.nav.build = 0.5f; made.nav.seeds = { { 1, 2, 3 } };
+	made.nav.places.push_back( { "Plaza", { { 0, 0, 8, 8 } } } );
+	auto& house = made.town.houses.emplace_back();
+	house.name = "House 1"; house.position = { 1, 0, 1 }; house.door = { 1, 0, 3 }; house.yaw = 0.5f; house.furniture["bed"] = { 1.5f, 0, 0.5f };
+	made.town.sky = "skybox/town";
+	made.cache = "seed 1";
+	written.graph.metadata["renderer"]["cull mode"] = "none"; // (its description's: kept)
+	uf::graph::loadSettings( written.graph );
+	const auto path = uf::graph::save( written.graph, written.graph.name );
+
+	uf::Serializer exported;
+	exported.readFromFile( path );
+	auto& said = exported["metadata"];
+	EXPECT_EQ( said["surfaces"]["floor"].as<uf::stl::string>( "" ), uf::stl::string( "metal" ) );
+	EXPECT_TRUE( ext::json::isArray( said["regions"] ) && said["regions"].size() == 2 );
+	EXPECT_EQ( said["valve"]["models"]["crate.mdl"]["surfaceprop"].as<uf::stl::string>( "" ), uf::stl::string( "wood" ) );
+	EXPECT_FALSE( said.contains( "exporter" ) );
+	EXPECT_FALSE( said.contains( "buffers" ) );
+	EXPECT_FALSE( said.contains( "offsets" ) );
+
+	GraphHolder read;
+	uf::Serializer metadata;
+	metadata["storage"]["own"] = true;
+	uf::graph::load( read.graph, path, metadata );
+	const auto& back = read.graph.made;
+	EXPECT_EQ( back.surfaces.size(), size_t(1) );
+	EXPECT_EQ( back.surfaces.count( "floor" ) ? back.surfaces.at( "floor" ) : uf::stl::string(), uf::stl::string( "metal" ) );
+	EXPECT_TRUE( back.sounds.count( "metal" ) && back.sounds.at( "metal" ).count( "stepleft" ) );
+	if ( back.sounds.count( "metal" ) && back.sounds.at( "metal" ).count( "stepleft" ) ) {
+		const auto& sound = back.sounds.at( "metal" ).at( "stepleft" );
+		EXPECT_TRUE( sound.waves == step.waves );
+		EXPECT_NEAR( sound.volume.y, 0.75f, 1.0e-6f );
+		EXPECT_NEAR( sound.pitch.x, 0.9f, 1.0e-6f );
+	}
+	EXPECT_TRUE( back.cubemaps == made.cubemaps );
+	EXPECT_TRUE( back.sky.image == "skybox/day" && back.sky.fogged && back.sky.end == 9.0f && back.sky.color.y == 20.0f );
+	EXPECT_TRUE( back.fog.said && back.fog.to == 40.0f && back.fog.most == 0.5f && back.fog.color.z == 1.0f );
+	EXPECT_TRUE( back.lightmaps.count( "lightmap_atlas_0" ) && back.lightmaps.at( "lightmap_atlas_0" ) == 3 );
+	EXPECT_EQ( back.regions.size(), size_t(2) );
+	if ( back.regions.size() == 2 ) {
+		EXPECT_TRUE( back.regions[0].id == 4 && back.regions[0].bounded && !back.regions[0].anchored && back.regions[0].max.z == 3.0f );
+		EXPECT_TRUE( back.regions[0].visible.size() == 2 && back.regions[0].visible[0].second == 2 && back.regions[0].visible[1].first == 4 );
+		EXPECT_TRUE( back.regions[1].id == 5 && !back.regions[1].bounded && back.regions[1].anchored && back.regions[1].anchor.x == 7.0f );
+	}
+	EXPECT_TRUE( back.chunks == made.chunks );
+	EXPECT_TRUE( back.models.count( "crate.mdl" ) && back.models.at( "crate.mdl" ).mass == 25.0f && back.models.at( "crate.mdl" ).centered && back.models.at( "crate.mdl" ).center.y == 0.5f );
+	EXPECT_TRUE( back.nav.mesh == "AAEC" && back.nav.build == 0.5f && back.nav.seeds.size() == 1 && back.nav.places.size() == 1 && back.nav.places[0].rects[0].z == 8.0f );
+	EXPECT_TRUE( back.town.houses.size() == 1 && back.town.houses[0].name == "House 1" && back.town.houses[0].furniture.count( "bed" ) && back.town.sky == "skybox/town" );
+	EXPECT_EQ( back.cache, uf::stl::string( "seed 1" ) );
+	for ( const char* key : { "surfaces", "sounds", "cubemaps", "fog", "lightmaps", "regions", "chunks", "town", "sky", "valve", "nav", "gi" } ) EXPECT_FALSE( read.graph.metadata.contains( key ) );
+	EXPECT_TRUE( read.graph.settings.renderer.cull == uf::renderer::Cull::NONE );
+})
+#endif
+// whose variants an export has (`exporter.target`): both, the PC's (no Dreamcast images), the Dreamcast's (an image only as the Dreamcast's, where it has one)
+// (`test GraphExport`)
+#if !UF_ENV_DREAMCAST
+TEST(GraphExport_ItsTargetSaysWhoseVariantsItHas, {
+	for ( const char* target : { "both", "pc", "dreamcast" } ) {
+		const uf::stl::string base = uf::stl::string( "user://cache/tests/graph-target/" ) + target;
+		uf::io::mkdir( base );
+		GraphHolder written;
+		written.graph.name = base + "/model.gltf";
+		written.graph.exporter.encoding = "json"; written.graph.exporter.compression = "none"; written.graph.exporter.target = target;
+		uf::stl::vector<uint8_t> pixels( 8 * 8 * 4, 200 );
+		written.graph.images = { "checker" };
+		written.storage.images["checker"].data.loadFromBuffer( pixels, { 8, 8 }, 8, 4 );
+		const auto path = uf::graph::save( written.graph, written.graph.name );
+		uf::Serializer exported;
+		exported.readFromFile( path );
+		EXPECT_EQ( exported["images"].size(), size_t(1) );
+		if ( exported["images"].size() != 1 ) continue;
+		const auto& image = exported["images"][0];
+		const bool own = image.contains( "filename" ), dreamcast = image.contains( "dtex" );
+		if ( uf::stl::string( target ) == "pc" ) EXPECT_TRUE( own && !dreamcast );
+	#if UF_USE_DC_TEXCONV
+		if ( uf::stl::string( target ) == "both" ) EXPECT_TRUE( own && dreamcast );
+		if ( uf::stl::string( target ) == "dreamcast" ) EXPECT_TRUE( !own && dreamcast );
+	#endif
 	}
 })
 #endif
@@ -321,6 +731,7 @@ TEST(GraphCache_ACollisionModelIsReadBackWithItsDraws, {
 	collider.insertIndirect( command );
 	collider.updateDescriptor();
 	written.graph.colliders = { name };
+	written.graph.exporter = uf::graph::exporterOf( written.graph.metadata ); // (as an import reads it as it starts)
 	const auto path = uf::graph::save( written.graph, written.graph.name );
 
 	GraphHolder read;
@@ -361,6 +772,7 @@ TEST(GraphCache_MaterialsWrittenApartAreReadFromWhereTheyAre, {
 	painted.colorBase = { 1, 0.5f, 0.25f, 1 }; painted.factorRoughness = 0.3f; painted.indexAlbedo = 0;
 	auto& plain = written.storage.materials["plain"];
 	plain.colorBase = { 0, 1, 0, 1 };
+	written.graph.exporter = uf::graph::exporterOf( written.graph.metadata ); // (as an import reads it as it starts)
 	const auto path = uf::graph::save( written.graph, written.graph.name );
 
 	const uf::stl::string paintedPath = base + "/materials/model/painted.pack";
@@ -1329,19 +1741,16 @@ TEST(GraphResidency_AMeshThatHasNoPlaceToLoadItFromOrThatTheWorldOrAMeshBodyIsMa
 		evictable( f, graph, 1 );
 		hideAll( graph );
 		EXPECT_TRUE( uf::graph::canEvictMesh( graph, 0, &why ) );
-		for ( const char* type : { "mesh", "hull" } ) {
-			graph.nodes[0].metadata["tag"]["physics"]["type"] = type;
-			EXPECT_FALSE( uf::graph::canEvictMesh( graph, 0, &why ) ); EXPECT_EQ( why, uf::stl::string( "mesh body" ) );
-		}
-		graph.nodes[0].metadata["tag"]["physics"]["type"] = "obb";
+		// (its node's body is of its mesh, as its entity was made or made again: a mesh's or a hull's)
+		graph.nodes[0].meshBody = true;
+		EXPECT_FALSE( uf::graph::canEvictMesh( graph, 0, &why ) ); EXPECT_EQ( why, uf::stl::string( "mesh body" ) );
+		graph.nodes[0].meshBody = false;
 		EXPECT_TRUE( uf::graph::canEvictMesh( graph, 0, &why ) );
 		// a mesh with a collision model: what its body is made of is that, the mesh goes
 		graph.colliders.emplace_back( uf::graph::colliderNameOf( graph.meshes[0] ) );
 		EXPECT_EQ( uf::graph::colliderOf( graph, graph.meshes[0] ), uf::graph::colliderNameOf( graph.meshes[0] ) );
-		for ( const char* type : { "mesh", "hull" } ) {
-			graph.nodes[0].metadata["tag"]["physics"]["type"] = type;
-			EXPECT_TRUE( uf::graph::canEvictMesh( graph, 0, &why ) );
-		}
+		graph.nodes[0].meshBody = true;
+		EXPECT_TRUE( uf::graph::canEvictMesh( graph, 0, &why ) );
 		EXPECT_TRUE( uf::graph::colliderOf( graph, "another" ).empty() );
 	}
 	{
@@ -1504,9 +1913,8 @@ TEST(GraphSounds_AMaterialSoundsAsItsSurfaceThenTheDefaults, {
 	held.storage.materials["unsaid"] = pod::Material{};
 	held.storage.surfaces["floor"] = "metal";
 	auto& step = held.storage.sounds["metal"]["stepleft"];
-	step["waves"] = ext::json::array();
-	step["waves"].emplace_back( "a.wav" ); step["waves"].emplace_back( "b.wav" );
-	step["volume"] = ext::json::array(); step["volume"].emplace_back( 0.5f ); step["volume"].emplace_back( 0.5f );
+	step.waves = { "a.wav", "b.wav" };
+	step.volume = { 0.5f, 0.5f };
 	EXPECT_TRUE( uf::graph::surfaceOf( held.graph, 0 ) == "metal" );
 	EXPECT_TRUE( uf::graph::surfaceOf( held.graph, 1 ) == "default" );
 	const auto first = uf::graph::soundOf( held.graph, 0, "stepleft" ), second = uf::graph::soundOf( held.graph, 0, "stepleft" );

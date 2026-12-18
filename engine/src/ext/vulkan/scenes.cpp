@@ -1,5 +1,6 @@
 #if UF_USE_VULKAN
 #include <uf/ext/vulkan/vulkan.h>
+#include <uf/engine/scene/settings.h>
 #include "backend.h"
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/camera/camera.h>
@@ -138,7 +139,7 @@ void ext::vulkan::setImages( uf::renderer::SceneId id, const uf::stl::vector<uf:
 	scene->skyPlace = sky;
 	// the shaders read as many as the table holds (engine.scenes.textures.max.2D): said once for each count past it
 	static size_t told = 0;
-	const size_t limit = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>( 4096 );
+	const size_t limit = uf::scene::settings.max.textures2D;
 	if ( flat.size() > limit && flat.size() != told ) {
 		told = flat.size();
 		UF_MSG_ERROR( "The scene has {} 2D images and the shaders read {} (engine.scenes.textures.max.2D): the {} that are past it draw as white. Raise it (`materials` of the console says which)", flat.size(), limit, flat.size() - limit );

@@ -12,13 +12,13 @@ struct {
 	} tangents;
 } sanitizer;
 
-if ( graph.metadata["sanitizer"]["winding order"].as<bool>(true) || graph.metadata["renderer"]["invert"].as<bool>(true) ) {
+if ( graph.importer.sanitizer.windingOrder || graph.settings.renderer.invert ) {
 	sanitizer.windingOrder.should = true;
 }
-if ( graph.metadata["sanitizer"]["normals"].as<bool>(false) ) {
+if ( graph.importer.sanitizer.normals ) {
 	sanitizer.normals.should = true;
 }
-if ( graph.metadata["sanitizer"]["tangents"].as<bool>(false) ) {
+if ( graph.importer.sanitizer.tangents ) {
 	sanitizer.tangents.should = true;
 }
 
@@ -134,7 +134,7 @@ for ( auto& p : m.primitives ) {
 
 		// required due to reverse-Z projection matrix flipping the X axis as well
 		// default is to proceed with this
-		if ( graph.metadata["renderer"]["invert"].as<bool>(true) ){
+		if ( graph.settings.renderer.invert ){
 			vertex.position.x = -vertex.position.x;
 			vertex.normal.x = -vertex.normal.x;
 			vertex.tangent.x = -vertex.tangent.x;
@@ -285,7 +285,7 @@ for ( auto& p : m.primitives ) {
 	}
 }
 
-if ( sanitizer.windingOrder.should && !graph.metadata["renderer"]["invert"].as<bool>(true) ) {
+if ( sanitizer.windingOrder.should && !graph.settings.renderer.invert ) {
 	UF_MSG_DEBUG_IN(Asset, "Winding order correction: {:.3f}%", ( (float) sanitizer.windingOrder.corrected / (float) sanitizer.windingOrder.total ) * 100.0f );
 	if ( sanitizer.windingOrder.corrected * 2 > sanitizer.windingOrder.total ) {
 		UF_MSG_DEBUG_IN(Asset, "Consider enablind renderer.invert for mesh: {}", m.name);

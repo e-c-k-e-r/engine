@@ -115,6 +115,7 @@ bool uf::graph::picture( const uf::stl::string& model, uf::Image& out, uint32_t 
 	metadata["storage"]["own"] = true; // (not the scene's: nothing of it goes to the GPU, and it goes with it)
 	metadata["exporter"]["enabled"] = false; metadata["exporter"]["unwrap"] = false; metadata["exporter"]["optimize"] = false;
 	metadata["baking"]["enabled"] = false;
+	metadata["stream"]["enabled"] = false; // (its meshes read now: what it is drawn from)
 	metadata["renderer"]["render"] = false;
 	uf::graph::load( graph, model, metadata );
 	if ( !graph.storage ) return false;

@@ -30,7 +30,7 @@ namespace {
 		// the cube map: each layer is a write of its own
 		if ( uf::renderer::caps().regions && this->hasComponent<pod::Graph>() ) {
 			auto& graph = this->getComponent<pod::Graph>();
-			const auto key = graph.metadata["town"]["sky"].as<uf::stl::string>( "" );
+			const auto& key = graph.made.town.sky;
 			auto& storage = uf::graph::getStorage( graph );
 			if ( !key.empty() && storage.images.map.count( key ) && storage.images.map[key].texture ) {
 				uf::stl::vector<uint8_t> pixels;

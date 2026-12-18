@@ -35,6 +35,8 @@ namespace uf {
 		// an array's: a value added after its last (the array made where there is none), and the first that `which` says taken out with its comma and its line
 		bool UF_API append( uf::stl::string& text, const uf::stl::vector<uf::stl::string>& path, const uf::stl::string& value );
 		bool UF_API erase( uf::stl::string& text, const uf::stl::vector<uf::stl::string>& path, const std::function<bool( const ext::json::Value& )>& which );
+		// an object's member at `path` taken out the same way; false when it is not there
+		bool UF_API erase( uf::stl::string& text, const uf::stl::vector<uf::stl::string>& path );
 		// a value on one line as the scene files write it ({ "a": [ 1, 2 ] }), a float as the float it is
 		uf::stl::string UF_API dump( const ext::json::Value& );
 

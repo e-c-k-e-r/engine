@@ -12,7 +12,7 @@ namespace {
 		pod::Graph graph;
 		Limb() {
 			graph.storage = &storage;
-			graph.metadata["renderer"]["skinned"] = true;
+			graph.settings.renderer.skinned = true;
 			graph.nodes.resize( 4 );
 			for ( int32_t i = 0; i < 4; ++i ) {
 				graph.nodes[i].index = i;
@@ -36,11 +36,11 @@ namespace {
 		// where a point of the skin goes through a joint (the wrist is the third)
 		Vec through( size_t joint, const Vec& point ) { return uf::matrix::multiply<float>( storage.joints["0"][joint], point, 1.0f ); }
 		void arm() {
-			graph.metadata["ik"][0]["name"] = "arm";
-			graph.metadata["ik"][0]["joints"][0] = "shoulder"; graph.metadata["ik"][0]["joints"][1] = "elbow"; graph.metadata["ik"][0]["joints"][2] = "wrist";
-			graph.metadata["ik"][0]["pole"] = ext::json::array();
-			graph.metadata["ik"][0]["pole"][0] = 0.0f; graph.metadata["ik"][0]["pole"][1] = -1.0f; graph.metadata["ik"][0]["pole"][2] = 0.0f;
-			uf::graph::metadataChanged( graph );
+			graph.settings.ik[0]["name"] = "arm";
+			graph.settings.ik[0]["joints"][0] = "shoulder"; graph.settings.ik[0]["joints"][1] = "elbow"; graph.settings.ik[0]["joints"][2] = "wrist";
+			graph.settings.ik[0]["pole"] = ext::json::array();
+			graph.settings.ik[0]["pole"][0] = 0.0f; graph.settings.ik[0]["pole"][1] = -1.0f; graph.settings.ik[0]["pole"][2] = 0.0f;
+			graph.rig.stale = true;
 		}
 		float distance( const Vec& a, const Vec& b ) { const Vec d = { a.x - b.x, a.y - b.y, a.z - b.z }; return std::sqrt( d.x * d.x + d.y * d.y + d.z * d.z ); }
 	};
@@ -95,11 +95,11 @@ TEST(GraphRig_AChainStartsEachFrameFromTheAnimationNotFromItsLastSolution, {
 
 TEST(GraphRig_AChainThatDoesNotNameJointsThatAreEachTheChildOfTheOneBeforeIsNotUsed, {
 	Limb limb;
-	limb.graph.metadata["ik"][0]["name"] = "bad";
-	limb.graph.metadata["ik"][0]["joints"][0] = "shoulder"; limb.graph.metadata["ik"][0]["joints"][1] = "wrist"; // the wrist is the elbow's child
-	limb.graph.metadata["ik"][1]["name"] = "missing";
-	limb.graph.metadata["ik"][1]["joints"][0] = "shoulder"; limb.graph.metadata["ik"][1]["joints"][1] = "nothing";
-	uf::graph::metadataChanged( limb.graph );
+	limb.graph.settings.ik[0]["name"] = "bad";
+	limb.graph.settings.ik[0]["joints"][0] = "shoulder"; limb.graph.settings.ik[0]["joints"][1] = "wrist"; // the wrist is the elbow's child
+	limb.graph.settings.ik[1]["name"] = "missing";
+	limb.graph.settings.ik[1]["joints"][0] = "shoulder"; limb.graph.settings.ik[1]["joints"][1] = "nothing";
+	limb.graph.rig.stale = true;
 	EXPECT_FALSE( uf::graph::ikTarget( limb.graph, "bad", { 0, 1, 0 } ) );
 	EXPECT_FALSE( uf::graph::ikTarget( limb.graph, "missing", { 0, 1, 0 } ) );
 	uf::graph::updateAnimation( limb.graph, 0.016f );
@@ -110,10 +110,10 @@ TEST(GraphRig_AJointsLimitsComeFromTheMetadata, {
 	Limb limb;
 	limb.arm();
 	// the elbow is a hinge that bends one way only (about z, up to 2.5 radians)
-	auto& limits = limb.graph.metadata["ik"][0]["limits"]["elbow"];
+	auto& limits = limb.graph.settings.ik[0]["limits"]["elbow"];
 	for ( int i = 0; i < 3; ++i ) { limits["min"][i] = 0.0f; limits["max"][i] = i == 2 ? 2.5f : 0.0f; }
-	limb.graph.metadata["ik"][0]["pole"][1] = 1.0f;
-	uf::graph::metadataChanged( limb.graph );
+	limb.graph.settings.ik[0]["pole"][1] = 1.0f;
+	limb.graph.rig.stale = true;
 	uf::graph::ikTarget( limb.graph, "arm", { 1, -1, 0 } );
 	uf::graph::updateAnimation( limb.graph, 0.016f );
 	EXPECT_NEAR( limb.distance( limb.place( 3 ), { 1, -1, 0 } ), 0.0f, 1.0e-3f );
@@ -122,8 +122,8 @@ TEST(GraphRig_AJointsLimitsComeFromTheMetadata, {
 	EXPECT_NEAR( std::fabs( bend.x ) + std::fabs( bend.y ), 0.0f, 1.0e-3f );
 
 	// a hinge that cannot bend as far as the target needs: the end is short of it
-	limb.graph.metadata["ik"][0]["limits"]["elbow"]["max"][2] = 0.3f;
-	uf::graph::metadataChanged( limb.graph );
+	limb.graph.settings.ik[0]["limits"]["elbow"]["max"][2] = 0.3f;
+	limb.graph.rig.stale = true;
 	uf::graph::updateAnimation( limb.graph, 0.016f );
 	EXPECT_GT( limb.distance( limb.place( 3 ), { 1, -1, 0 } ), 0.3f );
 	EXPECT_LE( uf::physics::ik::rotationVector( limb.graph.nodes[2].transform.orientation ).z, 0.3f + 1.0e-4f );
@@ -141,7 +141,7 @@ TEST(GraphRig_ARagdolledGraphIsLeftToItsBodies, {
 
 namespace {
 	void jiggle( Limb& limb, float gravity ) {
-		auto& spring = limb.graph.metadata["springs"][0];
+		auto& spring = limb.graph.settings.springs[0];
 		spring["bone"] = "elbow";
 		spring["flags"] = (uint32_t) 1;
 		const float left[3] = { 0, 0, -1 }, up[3] = { 0, 1, 0 }, forward[3] = { 1, 0, 0 };
@@ -149,7 +149,7 @@ namespace {
 		spring["length"] = 1.0f;
 		spring["gravity"] = gravity;
 		for ( auto axis : { "yaw", "pitch", "along" } ) { spring[axis][0] = 100.0f; spring[axis][1] = 8.0f; }
-		uf::graph::metadataChanged( limb.graph );
+		limb.graph.rig.stale = true;
 	}
 }
 
@@ -236,13 +236,13 @@ TEST(GraphRig_ASpringBoneLagsWhenItsEntityMovesAndNotWhenItDoesNot, {
 namespace {
 	// first two joints as VRM spring bones: each turned to point at its tail
 	void strand( Limb& limb, float stiffness, float gravity, ext::json::Value bones ) {
-		auto& group = limb.graph.metadata["springChains"][0];
+		auto& group = limb.graph.settings.springChains[0];
 		group["name"] = "strand";
 		group["bones"] = bones;
 		group["stiffness"] = stiffness;
 		group["gravity"] = gravity;
 		group["drag"] = 0.4f;
-		uf::graph::metadataChanged( limb.graph );
+		limb.graph.rig.stale = true;
 	}
 }
 
@@ -277,11 +277,11 @@ TEST(GraphRig_AColliderOnANodeKeepsASpringBonesTipOutOfIt, {
 		Limb limb;
 		jiggle( limb, 40.0f );
 		if ( ball ) {
-			auto& collider = limb.graph.metadata["colliders"][0];
+			auto& collider = limb.graph.settings.colliders[0];
 			collider["name"] = "ball"; collider["node"] = 0; collider["shape"] = "sphere"; collider["radius"] = 0.3f;
 			collider["offset"][0] = 2.0f; collider["offset"][1] = -0.5f; collider["offset"][2] = 0.0f;
-			limb.graph.metadata["springs"][0]["colliders"][0] = "ball";
-			uf::graph::metadataChanged( limb.graph );
+			limb.graph.settings.springs[0]["colliders"][0] = "ball";
+			limb.graph.rig.stale = true;
 		}
 		for ( int i = 0; i < 60 * 8; ++i ) uf::graph::updateAnimation( limb.graph, 1.0f / 60.0f );
 		return limb.place( 3 ).y;
@@ -333,15 +333,15 @@ namespace {
 			graph.nodes[3].transform.position = { 0, -0.5f, 0 };
 			auto& skin = storage.skins["skin"];
 			for ( int32_t i = 1; i < 4; ++i ) skin.inverseBindMatrices[i - 1] = uf::matrix::inverse( uf::transform::model( graph.nodes[i].transform ) );
-			graph.metadata["ik"][0]["name"] = "leg";
-			graph.metadata["ik"][0]["joints"][0] = "hip"; graph.metadata["ik"][0]["joints"][1] = "knee"; graph.metadata["ik"][0]["joints"][2] = "foot";
-			graph.metadata["ik"][0]["pole"][0] = 0.0f; graph.metadata["ik"][0]["pole"][1] = 0.0f; graph.metadata["ik"][0]["pole"][2] = 1.0f;
-			graph.metadata["ik"][0]["sole"] = 0.0f;
-			graph.metadata["rig"]["ground"]["feet"][0] = "leg";
-			graph.metadata["rig"]["ground"]["probe"] = 1.0f;
-			graph.metadata["rig"]["ground"]["margin"] = 0.2f;
-			graph.metadata["rig"]["ground"]["rate"] = 1000.0f;
-			uf::graph::metadataChanged( graph );
+			graph.settings.ik[0]["name"] = "leg";
+			graph.settings.ik[0]["joints"][0] = "hip"; graph.settings.ik[0]["joints"][1] = "knee"; graph.settings.ik[0]["joints"][2] = "foot";
+			graph.settings.ik[0]["pole"][0] = 0.0f; graph.settings.ik[0]["pole"][1] = 0.0f; graph.settings.ik[0]["pole"][2] = 1.0f;
+			graph.settings.ik[0]["sole"] = 0.0f;
+			graph.settings.ground["feet"][0] = "leg";
+			graph.settings.ground["probe"] = 1.0f;
+			graph.settings.ground["margin"] = 0.2f;
+			graph.settings.ground["rate"] = 1000.0f;
+			graph.rig.stale = true;
 			world.gravity = { 0, -9.81f, 0 };
 			graph.rig.ground.world = &world;
 		}
@@ -435,8 +435,8 @@ TEST(GraphRig_NoTimeHoldsTheFeetAndTheSprings, {
 
 TEST(GraphRig_AFootFollowsTheGroundNotAllAtOnce, {
 	Leg leg;
-	leg.graph.metadata["rig"]["ground"]["rate"] = 6.0f; // a tenth of a second or so
-	uf::graph::metadataChanged( leg.graph );
+	leg.graph.settings.ground["rate"] = 6.0f; // a tenth of a second or so
+	leg.graph.rig.stale = true;
 	leg.ground( 0.25f );
 	uf::graph::updateAnimation( leg.graph, 1.0f / 60.0f );
 	const float first = leg.place( 3 ).y;
@@ -450,10 +450,10 @@ TEST(GraphRig_AFootTheAnimationHasDownStaysWhereItWasPutWhileTheEntityGoesOn, {
 	leg.graph.nodes[1].transform.position = { 0, 1.2f, 0 }; leg.graph.nodes[2].transform.position = { 0, -0.6f, 0 }; leg.graph.nodes[3].transform.position = { 0, -0.6f, 0 };
 	auto& skin = leg.storage.skins["skin"];
 	for ( int32_t i = 1; i < 4; ++i ) skin.inverseBindMatrices[i - 1] = uf::matrix::inverse( uf::transform::model( leg.graph.nodes[i].transform ) );
-	leg.graph.metadata["rig"]["ground"]["lock"] = true;
-	auto& rule = leg.graph.metadata["rig"]["rules"]["walk"][0];
+	leg.graph.settings.ground["lock"] = true;
+	auto& rule = leg.graph.settings.rules["walk"][0];
 	rule["chain"] = "leg"; rule["type"] = 3; rule["start"] = 0.1f; rule["peak"] = 0.3f; rule["tail"] = 0.7f; rule["end"] = 0.9f;
-	uf::graph::metadataChanged( leg.graph );
+	leg.graph.rig.stale = true;
 	auto& animation = leg.storage.animations["walk"];
 	animation.name = "walk"; animation.start = 0.0f; animation.end = 1.0f;
 	leg.graph.animations.emplace_back( "walk" );
@@ -488,9 +488,9 @@ TEST(GraphRig_AFootTheAnimationHasDownStaysWhereItWasPutWhileTheEntityGoesOn, {
 TEST(GraphRig_AFootGoesWithTheEntityWhenLockIsNotAskedFor, {
 	Leg leg; // no `lock`
 	leg.graph.nodes[1].transform.position = { 0, 1.2f, 0 }; leg.graph.nodes[2].transform.position = { 0, -0.6f, 0 }; leg.graph.nodes[3].transform.position = { 0, -0.6f, 0 };
-	auto& rule = leg.graph.metadata["rig"]["rules"]["walk"][0];
+	auto& rule = leg.graph.settings.rules["walk"][0];
 	rule["chain"] = "leg"; rule["type"] = 3; rule["start"] = 0.1f; rule["peak"] = 0.3f; rule["tail"] = 0.7f; rule["end"] = 0.9f;
-	uf::graph::metadataChanged( leg.graph );
+	leg.graph.rig.stale = true;
 	auto& animation = leg.storage.animations["walk"];
 	animation.name = "walk"; animation.end = 1.0f;
 	leg.graph.sequence.emplace( "walk" );

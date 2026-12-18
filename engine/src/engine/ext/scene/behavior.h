@@ -8,6 +8,7 @@
 #include <uf/utils/graphic/graphic.h>
 #include <uf/utils/renderer/backend.h>
 #include <uf/engine/property/property.h>
+#include <uf/engine/graph/exporter.h>
 
 namespace ext {
 	namespace ExtSceneBehavior {
@@ -17,11 +18,6 @@ namespace ext {
 		EXT_BEHAVIOR_DEFINE_TRAITS();
 		EXT_BEHAVIOR_DEFINE_FUNCTIONS();
 		UF_BEHAVIOR_DEFINE_METADATA(
-			struct {
-				uint32_t textures2D = 4096;
-				uint32_t texturesCube = 256;
-				uint32_t textures3D = 128;
-			} max;
 			struct {
 				bool enabled = true;
 				uint32_t max = 256;
@@ -98,11 +94,15 @@ namespace ext {
 			struct {
 				float scale = 1.0f;
 			} framebuffer;
-			uf::renderer::RtSettings rt; // the path tracer's (over the config's engine.scenes.rt)
+			uf::renderer::RtSettings rt; // the path tracer's (over the settings' engine.scenes.rt)
 			decltype( uf::renderer::ViewDesc::noise ) noise; // what its view is made with
 			ext::json::Value post;
 			decltype( uf::renderer::ViewDesc::pvr ) pvr;
 			uf::stl::vector<pod::Vector4f> clearValues; // a render target's attachments', in order (none: black)
+			// how its models are exported (the editor's Export tab): its `exporter`, its own table (uf::graph::Exporter), put over each model's; as one file unless it says not
+			uf::graph::Exporter exporter = []{ uf::graph::Exporter e; e.pack = true; return e; }();
+			// what a model of it is baked with (the editor's Bake tab): its lightmaps' size, paths a texel, bounces, the lights (and their shadows) at most
+			struct { uint32_t resolution = 512; uint32_t samples = 64; uint32_t bounces = 3; uint32_t lights = 16; } bake;
 			bool loaded = false; // (its first load tells nothing of a change)
 
 			static const uf::property::Table& properties();

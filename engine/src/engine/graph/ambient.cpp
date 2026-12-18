@@ -128,7 +128,7 @@ size_t uf::graph::bakeAmbient( pod::Graph& graph, const uf::stl::vector<uf::Imag
 	return made;
 }
 size_t uf::graph::bakeAmbient( pod::Graph& graph ) {
-	const size_t count = graph.metadata["baking"]["layers"].as<size_t>( 0 );
+	const size_t count = graph.settings.baking.layers;
 	uf::stl::vector<uf::Image> layers( count );
 	for ( size_t i = 0; i < count; ++i ) {
 		const auto file = uf::io::locate( FMT_FORMAT( "./lightmap.{}.png", i ), uf::io::directory( graph.name ) ); // (the baked one: RGBE, whatever draws)

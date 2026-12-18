@@ -1,0 +1,95 @@
+// What a player is told by its file (`test Player`)
+#include "./movement/behavior.h"
+#include "./camera/behavior.h"
+#include "./model/behavior.h"
+#include "./interaction/behavior.h"
+#include <uf/utils/tests/tests.h>
+#include <uf/engine/property/property.h>
+#include <uf/engine/property/entity.h>
+
+#include <cmath>
+
+namespace {
+	uf::Serializer parsed( const char* text ) { uf::Serializer json; json.deserialize( uf::stl::string( text ) ); return json; }
+}
+
+// a camera's limits say null where there is none ([ null, -1, null ]), its invert booleans; each is read as it was said, and written back so (a NaN as null) (`test Player`)
+TEST(Player_ACamerasLimitsAndInvertAreReadAndWrittenBackAsTheyWereSaid, {
+	uf::Object self;
+	ext::PlayerCameraBehavior::Metadata camera;
+	auto json = ::parsed( R"({ "camera": { "position": [ 0, 0.75, 0 ], "invert": [ true, false, false ],
+		"limit": { "minima": [ null, -1.0, null ], "maxima": [ null, 1.0, null ], "current": [ null, 0, null ] },
+		"settings": { "fixed": true, "fov": 90.0, "clip": [ 0.1, 0 ], "size": [ 0, 0 ] } } })" );
+	camera.deserialize( self, json );
+	EXPECT_TRUE( std::isnan( camera.limit.min.x ) ); EXPECT_NEAR( camera.limit.min.y, -1.0f, 1.0e-6f ); EXPECT_TRUE( std::isnan( camera.limit.min.z ) );
+	EXPECT_NEAR( camera.limit.max.y, 1.0f, 1.0e-6f ); EXPECT_TRUE( std::isnan( camera.limit.max.x ) );
+	EXPECT_NEAR( camera.limit.current.y, 0.0f, 1.0e-6f ); EXPECT_TRUE( std::isnan( camera.limit.current.x ) );
+	EXPECT_TRUE( camera.invert.x ); EXPECT_FALSE( camera.invert.y );
+	EXPECT_TRUE( camera.fixed );
+	EXPECT_NEAR( camera.eye.position.y, 0.75f, 1.0e-6f ); EXPECT_NEAR( camera.eye.scale.x, 1.0f, 1.0e-6f );
+	EXPECT_NEAR( camera.lens.fov, 90.0f, 1.0e-6f ); EXPECT_NEAR( camera.lens.clip.y, 0.0f, 1.0e-6f ); EXPECT_FALSE( camera.lens.ortho );
+
+	uf::Serializer saved;
+	camera.serialize( self, saved );
+	auto back = ::parsed( ext::json::encode( saved ).c_str() ); // (as a file has it)
+	EXPECT_TRUE( back["camera"]["limit"]["minima"][0].is_null() );
+	EXPECT_TRUE( back["camera"]["invert"][0].is_boolean() );
+	ext::PlayerCameraBehavior::Metadata again;
+	again.deserialize( self, back );
+	EXPECT_TRUE( std::isnan( again.limit.min.x ) ); EXPECT_NEAR( again.limit.min.y, -1.0f, 1.0e-6f );
+	EXPECT_TRUE( again.invert.x ); EXPECT_FALSE( again.invert.z );
+	EXPECT_NEAR( again.lens.fov, 90.0f, 1.0e-6f );
+})
+
+// a camera's invert is set by its property's name as booleans, its lens by its fov within its range (`test Player`)
+TEST(Player_ACamerasPropertiesAreSetByTheirNames, {
+	uf::Object self;
+	auto& camera = self.getComponent<ext::PlayerCameraBehavior::Metadata>();
+	ext::json::Value invert; invert.emplace_back( false ); invert.emplace_back( true ); invert.emplace_back( false );
+	EXPECT_EQ( uf::property::set( self, "camera.invert", invert ), uf::stl::string( "" ) );
+	EXPECT_TRUE( camera.invert.y ); EXPECT_FALSE( camera.invert.x );
+	EXPECT_EQ( uf::property::set( self, "camera.settings.fov", ext::json::Value( 75.0 ) ), uf::stl::string( "" ) );
+	EXPECT_NEAR( camera.lens.fov, 75.0f, 1.0e-6f );
+	EXPECT_FALSE( uf::property::set( self, "camera.settings.fov", ext::json::Value( 400.0 ) ).empty() );
+})
+
+// its movement is its file's, its friction its body's (`physics.friction`, uf::ObjectBehavior's: not written by its movement), and it starts noclipped as its
+// definition says; how it is crouched is not read (`test Player`)
+TEST(Player_AMovementsSettingsAreReadAndItsFrictionIsItsBodys, {
+	uf::Object self;
+	ext::PlayerMovementBehavior::Metadata movement;
+	auto json = ::parsed( R"({ "movement": { "move": 6, "run": 9, "air": 0.1, "crouch": 0.9, "jump": [ 0, 5.5, 0 ], "step": 0.4, "strafe": false },
+		"physics": { "friction": 0.9, "mass": 80 }, "system": { "noclipped": true, "crouching": true } })" );
+	movement.deserialize( self, json );
+	EXPECT_NEAR( movement.settings.move, 6.0f, 1.0e-6f ); EXPECT_NEAR( movement.settings.run, 9.0f, 1.0e-6f ); EXPECT_NEAR( movement.settings.walk, 1.0f, 1.0e-6f );
+	EXPECT_NEAR( movement.settings.jump.y, 5.5f, 1.0e-6f ); EXPECT_NEAR( movement.settings.stepHeight, 0.4f, 1.0e-6f ); EXPECT_FALSE( movement.settings.strafe );
+	EXPECT_TRUE( movement.noclipped ); EXPECT_FALSE( movement.crouching );
+	uf::ObjectBehavior::Metadata object;
+	object.deserialize( self, json );
+	EXPECT_NEAR( object.physics.friction, 0.9f, 1.0e-6f );
+
+	uf::Serializer saved;
+	movement.serialize( self, saved );
+	EXPECT_FALSE( saved.contains( "physics" ) );
+	EXPECT_NEAR( saved["movement"]["step"].as<float>( 0.0f ), 0.4f, 1.0e-6f );
+	EXPECT_TRUE( saved["system"]["noclipped"].as<bool>( false ) );
+	EXPECT_FALSE( saved["system"].contains( "crouching" ) );
+	ext::PlayerMovementBehavior::Metadata again;
+	again.deserialize( self, saved );
+	for ( const auto& property : ext::PlayerMovementBehavior::Metadata::properties().properties ) EXPECT_TRUE( property.codec->equal( property.in( &movement ), property.in( &again ) ) );
+})
+
+// a player model's track and hide, and how far a player reaches to use (`test Player`)
+TEST(Player_AModelsAndAUsesSettingsAreRead, {
+	uf::Object self;
+	ext::PlayerModelBehavior::Metadata model;
+	auto json = ::parsed( R"({ "track": false, "hide": true, "use": { "length": 2.5 } })" );
+	model.deserialize( self, json );
+	EXPECT_FALSE( model.track ); EXPECT_TRUE( model.hide ); EXPECT_FALSE( model.set );
+	ext::PlayerInteractionBehavior::Metadata use;
+	use.deserialize( self, json );
+	EXPECT_NEAR( use.length, 2.5f, 1.0e-6f );
+	uf::Serializer saved;
+	use.serialize( self, saved );
+	EXPECT_NEAR( saved["use"]["length"].as<float>( 0.0f ), 2.5f, 1.0e-6f );
+})

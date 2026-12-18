@@ -70,7 +70,14 @@ namespace ext {
 				static bool is( lua_State* L, int i ) { return lua_type( L, i ) == LUA_TBOOLEAN; }
 			};
 			template<typename T> struct Arg<T, std::enable_if_t<std::is_arithmetic_v<bare_t<T>> && !std::is_same_v<bare_t<T>, bool>>> {
-				static bare_t<T> get( lua_State* L, int i ) { return lua_isnoneornil( L, i ) ? bare_t<T>{} : (bare_t<T>) luaL_checknumber( L, i ); }
+				static bare_t<T> get( lua_State* L, int i ) {
+					if ( lua_isnoneornil( L, i ) ) return bare_t<T>{};
+				#if LUA_VERSION_NUM >= 503
+					// (an integer as one: a float's 24 bits (LUA_32BITS, the Dreamcast's) would round one past 2^24)
+					if constexpr ( std::is_integral_v<bare_t<T>> ) if ( lua_isinteger( L, i ) ) return (bare_t<T>) lua_tointeger( L, i );
+				#endif
+					return (bare_t<T>) luaL_checknumber( L, i );
+				}
 				static bool is( lua_State* L, int i ) { return lua_type( L, i ) == LUA_TNUMBER; }
 			};
 			template<typename T> struct Arg<T, std::enable_if_t<std::is_enum_v<bare_t<T>>>> {

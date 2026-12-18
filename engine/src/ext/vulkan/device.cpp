@@ -1,6 +1,8 @@
 #if UF_USE_VULKAN
 
 #include <mutex>
+#include <uf/engine/scene/settings.h>
+#include <uf/engine/settings/settings.h>
 
 namespace {
 	std::mutex checkpointMutex;
@@ -1356,14 +1358,16 @@ void ext::vulkan::Device::queryPhysicalDevice() {
 		uint32_t limit = std::min( { limits.maxPerStageDescriptorSampledImages, limits.maxPerStageDescriptorSamplers, limits.maxDescriptorSetSampledImages, limits.maxDescriptorSetSamplers } );
 		if ( vulkan12.maxPerStageDescriptorUpdateAfterBindSampledImages > 0 ) limit = std::min( { vulkan12.maxPerStageDescriptorUpdateAfterBindSampledImages, vulkan12.maxPerStageDescriptorUpdateAfterBindSamplers, vulkan12.maxDescriptorSetUpdateAfterBindSampledImages, vulkan12.maxDescriptorSetUpdateAfterBindSamplers } );
 		descriptorArrayLimit = limit;
-		auto& max = uf::config["engine"]["scenes"]["textures"]["max"];
-		struct { const char* key; size_t fallback; uint32_t share; } kinds[] = { { "2D", 4096, 2 }, { "cube", 256, 8 }, { "3D", 128, 8 } };
+		const auto& max = uf::scene::settings.max;
+		struct { const char* key; const uint32_t& wanted; uint32_t share; } kinds[] = { { "2D", max.textures2D, 2 }, { "cube", max.texturesCube, 8 }, { "3D", max.textures3D, 8 } };
 		for ( auto& kind : kinds ) {
-			const size_t wanted = max[kind.key].as<size_t>( kind.fallback ), allowed = std::max<uint32_t>( 1, limit / kind.share );
-			max[kind.key] = std::min( wanted, allowed );
-			if ( wanted > allowed ) UF_MSG_WARNING( "Vulkan: engine.scenes.textures.max.{} is {} and the device holds {} in an array: using that", kind.key, wanted, allowed );
+			const uint32_t wanted = kind.wanted, allowed = std::max<uint32_t>( 1, limit / kind.share );
+			if ( wanted <= allowed ) continue;
+			UF_MSG_WARNING( "Vulkan: engine.scenes.textures.max.{} is {} and the device holds {} in an array: using that", kind.key, wanted, allowed );
+			ext::json::Value value; value = allowed;
+			uf::settings::set( FMT_FORMAT( "engine.scenes.textures.max.{}", kind.key ), value, false ); // (this run's)
 		}
-		UF_MSG_DEBUG_IN( Render, "Descriptor arrays: the device holds {} sampled images a stage; the shaders' arrays are {} 2D, {} cube and {} 3D", limit, max["2D"].as<size_t>( 4096 ), max["cube"].as<size_t>( 256 ), max["3D"].as<size_t>( 128 ) );
+		UF_MSG_DEBUG_IN( Render, "Descriptor arrays: the device holds {} sampled images a stage; the shaders' arrays are {} 2D, {} cube and {} 3D", limit, max.textures2D, max.texturesCube, max.textures3D );
 	}
 	// Queue family properties, used for setting up requested queues upon device creation
 	uint32_t queueFamilyCount;

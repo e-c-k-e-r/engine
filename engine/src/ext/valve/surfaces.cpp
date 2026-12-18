@@ -61,7 +61,7 @@ namespace {
 	}
 
 	// a sound script's number, or a range of two ("0.3, 0.5"), or a name it has (VOL_NORM, PITCH_LOW)
-	ext::json::Value rangeOf( const uf::stl::string& said, float fallback, const uf::stl::unordered_map<uf::stl::string, float>& names ) {
+	pod::Vector2f rangeOf( const uf::stl::string& said, float fallback, const uf::stl::unordered_map<uf::stl::string, float>& names ) {
 		float low = fallback, high = fallback;
 		const auto parts = uf::string::split( said, "," );
 		const auto valueOf = [&]( uf::stl::string part, float otherwise ) {
@@ -72,40 +72,35 @@ namespace {
 			return end != part.c_str() ? value : otherwise;
 		};
 		if ( !said.empty() && !parts.empty() ) { low = valueOf( parts[0], fallback ); high = parts.size() > 1 ? valueOf( parts[1], low ) : low; }
-		ext::json::Value range = ext::json::array();
-		range.emplace_back( low ); range.emplace_back( high );
-		return range;
+		return { low, high };
 	}
 	// a sound script's waves (what is before a name to say how it is played left off), as archive paths, and how loud and how high (a factor)
-	ext::json::Value soundOf( const ext::valve::KeyValues& script ) {
-		ext::json::Value sound;
-		sound["waves"] = ext::json::array();
+	pod::Graph::Made::Sound soundOf( const ext::valve::KeyValues& script ) {
+		pod::Graph::Made::Sound sound;
 		const auto addWave = [&]( const uf::stl::string& wave ) {
 			size_t at = 0;
 			while ( at < wave.size() && uf::stl::string( "*#@<>^)($?!~%&}" ).find( wave[at] ) != uf::stl::string::npos ) ++at;
-			if ( at < wave.size() ) sound["waves"].emplace_back( "valve://sound/" + uf::string::lowercase( uf::string::replace( wave.substr( at ), "\\", "/" ) ) );
+			if ( at < wave.size() ) sound.waves.emplace_back( "valve://sound/" + uf::string::lowercase( uf::string::replace( wave.substr( at ), "\\", "/" ) ) );
 		};
 		for ( const auto& entry : script.children ) {
 			const auto key = uf::string::lowercase( entry.key );
 			if ( key == "wave" && !entry.block ) addWave( entry.value );
 			else if ( key == "rndwave" && entry.block ) for ( const auto& wave : entry.children ) if ( uf::string::lowercase( wave.key ) == "wave" ) addWave( wave.value );
 		}
-		sound["volume"] = ::rangeOf( script.get( "volume" ), 1.0f, { { "VOL_NORM", 1.0f } } );
-		auto pitch = ::rangeOf( script.get( "pitch" ), 100.0f, { { "PITCH_NORM", 100.0f }, { "PITCH_LOW", 95.0f }, { "PITCH_HIGH", 120.0f } } );
-		ext::json::forEach( pitch, [&]( ext::json::Value& p ) { p = p.as<float>( 100.0f ) / 100.0f; });
-		sound["pitch"] = pitch;
+		sound.volume = ::rangeOf( script.get( "volume" ), 1.0f, { { "VOL_NORM", 1.0f } } );
+		sound.pitch = ::rangeOf( script.get( "pitch" ), 100.0f, { { "PITCH_NORM", 100.0f }, { "PITCH_LOW", 95.0f }, { "PITCH_HIGH", 120.0f } } ) / 100.0f;
 		return sound;
 	}
 }
 
 void impl::describeSurfaces( pod::Graph& graph ) {
 	static const char* EVENTS[] = { "stepleft", "stepright", "impactsoft", "impacthard", "scrapesmooth", "scraperough", "bulletimpact", "rolling", "break", "strain" };
-	auto& sounds = graph.metadata["sounds"];
+	auto& sounds = graph.made.sounds;
 	uf::stl::vector<uf::stl::string> surfaces; // (the ones its materials are: a surface's base is in its own, and "default" is what the engine says unless one of them is it)
-	if ( ext::json::isObject( graph.metadata["surfaces"] ) ) ext::json::forEach( graph.metadata["surfaces"], [&]( const ext::json::Value& surface ) {
-		const auto name = uf::string::lowercase( surface.as<uf::stl::string>( "" ) );
+	for ( const auto& [ material, surface ] : graph.made.surfaces ) {
+		const auto name = uf::string::lowercase( surface );
 		if ( !name.empty() && std::find( surfaces.begin(), surfaces.end(), name ) == surfaces.end() ) surfaces.emplace_back( name );
-	});
+	}
 	std::lock_guard<std::mutex> lock( ::tablesMutex );
 	auto& t = ::read();
 	for ( const auto& surface : surfaces ) {
@@ -123,7 +118,7 @@ void impl::describeSurfaces( pod::Graph& graph ) {
 			auto found = t.scripts.find( uf::string::lowercase( script ) );
 			if ( found == t.scripts.end() ) continue;
 			auto sound = ::soundOf( found->second );
-			if ( !sound["waves"].empty() ) sounds[surface][event] = sound;
+			if ( !sound.waves.empty() ) sounds[surface][event] = sound;
 		}
 	}
 }

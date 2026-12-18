@@ -1,11 +1,14 @@
 #include <uf/ext/lua/lua.h>
 #include <uf/ext/lua/component.h>
+#include <uf/ext/lua/properties.h>
 #if UF_USE_LUA
 #include <uf/utils/math/transform.h>
 #include <uf/engine/object/behaviors/lua.h>
 #include <uf/engine/gui/panel.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/graph/visibility.h>
+#include <uf/engine/property/property.h>
+#include <uf/utils/io/fmt.h>
 
 uf::stl::unordered_map<uf::stl::string, ext::lua::GetComponent> ext::lua::componentGetters;
 uf::stl::unordered_map<uf::stl::string, ext::lua::HasComponent> ext::lua::componentCheckers;
@@ -16,6 +19,14 @@ namespace binds {
 		if ( name == "Metadata" ) return self.hasComponent<uf::Serializer>();
 		const auto it = ext::lua::componentCheckers.find( name );
 		return it != ext::lua::componentCheckers.end() && it->second( self );
+	}
+	// one of its properties (uf::property) by its name, as get says it (a named one by its name; a list or an object a table), nil when it has none
+	sol::object property( uf::Object& self, const uf::stl::string& name ) { return ext::lua::fromJson( uf::property::get( self, name ) ); }
+	// "" or why not; what was set is made again by its behavior (its `changed`). nil is its default
+	uf::stl::string setProperty( uf::Object& self, const uf::stl::string& name, sol::object value ) {
+		const auto type = value.get_type();
+		if ( type != sol::type::lua_nil && type != sol::type::boolean && type != sol::type::number && type != sol::type::string && type != sol::type::table ) return FMT_FORMAT( "a {} is not a value of {}", sol::type_name( ext::lua::state.lua_state(), type ), name );
+		return uf::property::set( self, name, ext::lua::toJson( value ) );
 	}
 	uf::hashed_string formatHookName(uf::Object& self, const uf::stl::string n ){
 		return self.formatHookName(n);
@@ -259,6 +270,9 @@ namespace {
 				.method<&binds::formatHookName>( "formatHookName" )
 				.closure( "getComponent", &getComponent, ( lua_newtable( ext::lua::state.lua_state() ), 1 ) ) // (its one upvalue: a new table, the cache)
 				.method<&binds::hasComponent>( "hasComponent" )
+				.method<&binds::property>( "property" )
+				.method<&binds::setProperty>( "setProperty" )
+				.closure( "properties", &ext::lua::properties )
 				.method<&binds::panel>( "panel" )
 				.method<&binds::bind>( "bind" )
 				.method<&binds::wake>( "wake" )

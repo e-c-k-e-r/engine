@@ -1,6 +1,5 @@
 #include <uf/utils/tests/tests.h>
 #include <deque>
-#include <uf/utils/math/physics/material.h>
 #include <uf/utils/debug/profile.h>
 
 #define FRAMERATE 60
@@ -3470,32 +3469,6 @@ TEST(Material_DampingIsPerBody, {
 	float linear = std::pow( 1.0f - 0.5f / 60.0f, 60.0f ), angular = std::pow( 1.0f - 1.0f / 60.0f, 60.0f );
 	EXPECT_NEAR( body.velocity.x, 4.0f * linear, 0.05f );
 	EXPECT_NEAR( body.angularVelocity.y, 3.0f * angular, 0.05f );
-})
-
-// the material of a body from its metadata
-TEST(Material_ConfiguredFromMetadata, {
-	pod::World world;
-	uf::Object obj;
-	auto& body = uf::physics::create( world, obj, pod::Sphere{ 0.5f }, 1.0f );
-	ext::json::Value json;
-	json["friction"] = 1.5f; json["dynamicFriction"] = 1.1f; json["rollingFriction"] = 0.02f; json["spinningFriction"] = 0.03f; json["restitution"] = 0.6f;
-	json["frictionCombine"] = "multiply"; json["restitutionCombine"] = "max";
-	json["linearDamping"] = 0.1f; json["angularDamping"] = 0.3f;
-	uf::physics::configureMaterial( body, json );
-	EXPECT_NEAR( body.material.staticFriction, 1.5f, 1e-6f );
-	EXPECT_NEAR( body.material.dynamicFriction, 1.1f, 1e-6f );
-	EXPECT_NEAR( body.material.rollingFriction, 0.02f, 1e-6f );
-	EXPECT_NEAR( body.material.spinningFriction, 0.03f, 1e-6f );
-	EXPECT_NEAR( body.material.restitution, 0.6f, 1e-6f );
-	EXPECT_TRUE( body.material.frictionCombine == pod::CombineMode::MULTIPLY );
-	EXPECT_TRUE( body.material.restitutionCombine == pod::CombineMode::MAX );
-	EXPECT_NEAR( body.linearDamping, 0.1f, 1e-6f );
-	EXPECT_NEAR( body.angularDamping, 0.3f, 1e-6f );
-	ext::json::Value empty;
-	auto& other = uf::physics::create( world, obj, pod::Sphere{ 0.5f }, 1.0f );
-	uf::physics::configureMaterial( other, empty ); // nothing there: nothing changes
-	EXPECT_NEAR( other.material.staticFriction, 0.5f, 1e-6f );
-	EXPECT_TRUE( other.material.frictionCombine == pod::CombineMode::AVERAGE );
 })
 
 // ---- allocations ----

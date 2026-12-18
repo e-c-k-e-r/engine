@@ -99,7 +99,7 @@ namespace pod {
 			bool valid = false;
 		};
 
-		uint32_t revision = (uint32_t) -1;
+		bool stale = true; // (what it is made of changed: made again before it is solved next)
 		uf::stl::vector<Chain> chains;
 		uf::stl::vector<Spring> springs;
 		uf::stl::vector<Collider> colliders;

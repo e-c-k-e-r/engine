@@ -684,6 +684,7 @@ TEST(RegionGraph_ARegionThatTheGraphListsHasNoNodeAndTheNodesThatSayTheyAreInItA
 		{"id": 2, "bounds": [[90,0,0],[91,4,10]]},
 		{"id": 7},
 		{"bounds": [[0,0,0],[1,1,1]]} ])" ) );
+	uf::graph::loadMade( graph ); // (as its importer made them: what its export says)
 	graph.nodes[0].children = { 3 };
 	graph.nodes[1].metadata["region_in"] = 0;
 	graph.nodes[2].metadata["region_in"] = 1;

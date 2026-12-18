@@ -176,13 +176,13 @@ namespace {
 		}
 		metadata.drawRooms.resize( lo.size() );
 		// a world its importer cut into chunks of regions (Source's clusters) says which a draw is of: those, not what its box overlaps
-		const auto& chunks = graph.metadata["chunks"];
+		const auto& chunks = graph.made.chunks;
 		for ( size_t draw = 0; draw < lo.size(); ++draw ) {
-			if ( ext::json::isArray( chunks ) && draw < chunkOf.size() && chunkOf[draw] < chunks.size() ) {
-				ext::json::forEach( chunks[chunkOf[draw]]["clusters"], [&]( const ext::json::Value& cluster ) {
-					const auto id = metadata.regions.map.find( cluster.as<uint64_t>( 0 ) );
+			if ( draw < chunkOf.size() && chunkOf[draw] < chunks.size() ) {
+				for ( const auto cluster : chunks[chunkOf[draw]] ) {
+					const auto id = metadata.regions.map.find( (uint64_t) cluster );
 					if ( id != uf::region::NONE ) metadata.drawRooms[draw].push_back( id );
-				});
+				}
 			}
 			if ( metadata.drawRooms[draw].empty() ) metadata.regions.map.overlapping( metadata.drawMap.at( (uf::region::Id) draw ).bounds, metadata.drawRooms[draw] );
 			metadata.orphans += metadata.drawRooms[draw].empty();

@@ -31,7 +31,6 @@ void ext::PlayerInputBehavior::initialize(uf::Object& self) {
 	auto& transform = this->getComponent<pod::Transform<>>();
 
 	auto& state = this->getComponent<ext::PlayerInputBehavior::Metadata>();
-	auto& metadataJson = this->getComponent<uf::Serializer>();
 	
 	auto& scene = uf::scene::getCurrentScene();
 
@@ -45,8 +44,6 @@ void ext::PlayerInputBehavior::initialize(uf::Object& self) {
 	ext::json::Value payload;
 	payload["uid"] = this->getUid();
 	this->queueHook("controller:Ready", payload, 0.0f );
-
-	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(state, metadataJson);
 }
 
 void ext::PlayerInputBehavior::tick(uf::Object& self) {
@@ -140,14 +137,9 @@ void ext::PlayerInputBehavior::tick(uf::Object& self) {
 
 void ext::PlayerInputBehavior::render(uf::Object& self) {}
 void ext::PlayerInputBehavior::destroy(uf::Object& self) {}
-void ext::PlayerInputBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	serializer["system"]["control"] = control;
-	serializer["system"]["menu"] = menu;
-}
-void ext::PlayerInputBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	control = serializer["system"]["control"].as(control);
-	menu = serializer["system"]["menu"].as(menu);
-}
+// none of it is on disk: what it is in control of and the menu it has open are what its tick, its menus and its hooks make them
+void ext::PlayerInputBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){}
+void ext::PlayerInputBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){}
 #undef this
 
 #include <uf/ext/lua/component.h>

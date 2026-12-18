@@ -6,6 +6,7 @@
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/math/vector.h>
 #include <uf/utils/renderer/backend.h>
+#include <uf/engine/property/property.h>
 
 namespace ext {
 	namespace BakingBehavior {
@@ -15,7 +16,11 @@ namespace ext {
 		UF_BEHAVIOR_DEFINE_METADATA(
 			pod::Vector2ui size = {};
 
-			uf::stl::string output = "./lightmap.png";
+			uf::stl::string file = ""; // where its lightmaps are written (%i: a layer's), from its root
+			uf::stl::string root = "";
+			uf::stl::string output = "./lightmap.png"; // (its file, from its root)
+			uf::renderer::BakeDesc desc; // what the renderer is asked for: its samples, bounces, frame and rays (its size and layers its own)
+			size_t dilate = 2; // texels its lightmaps are grown out by
 			uf::renderer::BakeId bake = 0; // the renderer's (uf::renderer::bake)
 			bool accumulated = false;
 
@@ -46,6 +51,8 @@ namespace ext {
 				bool asked = false;
 			} start;
 			bool cull = false;
+
+			static const uf::property::Table& properties();
 		);
 	}
 }

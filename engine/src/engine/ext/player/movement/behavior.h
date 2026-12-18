@@ -5,9 +5,12 @@
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/math/vector.h>
+#include <uf/engine/property/property.h>
 
 namespace ext {
 	namespace PlayerMovementBehavior {
+		// what a change of a property makes again (uf::property)
+		enum Changes : uint32_t { NOCLIP = 1 }; // its body's gravity and what it collides with
 		UF_BEHAVIOR_DEFINE_TYPE();
 		EXT_BEHAVIOR_DEFINE_TRAITS();
 		EXT_BEHAVIOR_DEFINE_FUNCTIONS();
@@ -18,7 +21,6 @@ namespace ext {
 				float move = 4.0f;
 				float run = 8.0f;
 				float walk = 1.0f;
-				float friction = 0.8f;
 				float air = 1.0f;
 				float stepHeight = 0.45f; // the game's 18 units
 				bool strafe = true;
@@ -31,7 +33,7 @@ namespace ext {
 			bool running = false;
 			bool crouching = false;
 			bool floored = true;
-			bool noclipped = false;
+			bool noclipped = false; // (`system.noclipped`: it starts so, and it is set so)
 			bool deltaCrouch = false;
 			bool swimming = false;
 			bool climbing = false; // it is on a ladder
@@ -41,6 +43,9 @@ namespace ext {
 			pod::Vector3f mountAt = {}, mountOther = {};
 			float release = 0.0f;
 			bool settling = false;
+			bool loaded = false; // (its first load tells nothing of a change)
+
+			static const uf::property::Table& properties();
 		);
 	}
 }

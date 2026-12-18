@@ -1,5 +1,6 @@
 // the Dreamcast test scene's world (uf::procgen::loadShapes): a walled floor, a ramp, stairs, a block to climb onto, and on the far wall a panel for each way a surface is drawn
 // lightmapped: lightmap.0.png beside this, baked on the PC when there is none (world.json's baking), and its .dtex the Dreamcast draws
+// each shape's body (`physics`): a box's is a box fitted to its mesh (cheaper than its triangles), what is not a box is its mesh
 {
 	"lightmap": { "size": 512, "density": 6 },
 	"materials": {
@@ -18,19 +19,19 @@
 	},
 	"nodes": [
 		{ "name": "info_player_start", "at": [ 0, 0.1, 8 ], "turn": 180 }, // (facing into the room, along -z)
-		{ "name": "floor", "box": [ 20, 0.2, 24 ], "at": [ 0, -0.1, -2 ], "material": "floor" },
-		{ "name": "wall_n", "box": [ 20, 3, 0.2 ], "at": [ 0, 1.5, -14.1 ], "material": "wall" },
-		{ "name": "wall_s", "box": [ 20, 3, 0.2 ], "at": [ 0, 1.5, 10.1 ], "material": "wall" },
-		{ "name": "wall_e", "box": [ 0.2, 3, 24.4 ], "at": [ 10.1, 1.5, -2 ], "material": "wall" },
-		{ "name": "wall_w", "box": [ 0.2, 3, 24.4 ], "at": [ -10.1, 1.5, -2 ], "material": "wall" },
-		{ "name": "ramp", "ramp": [ 3, 1, 4 ], "at": [ -6, 0.5, -2 ], "material": "ramp" },
-		{ "name": "stairs", "stairs": [ 3, 1, 3.2, 4 ], "at": [ 6, 0.5, -6 ], "material": "stairs" },
-		{ "name": "block", "box": [ 4, 2, 4 ], "at": [ 0, 1, -10 ], "material": "block" },
-		{ "name": "panel_opaque", "box": [ 1.6, 1.6, 0.1 ], "at": [ 8, 1.3, -13.95 ], "material": "opaque" },
-		{ "name": "panel_file", "box": [ 1.6, 1.6, 0.1 ], "at": [ 6, 1.3, -13.95 ], "material": "file" },
-		{ "name": "panel_mask", "box": [ 1.6, 1.6, 0.1 ], "at": [ 4, 1.3, -13.95 ], "material": "mask" },
-		{ "name": "panel_blend", "box": [ 1.6, 1.6, 0.1 ], "at": [ -4, 1.3, -13.95 ], "material": "blend" },
-		{ "name": "panel_tinted", "box": [ 1.6, 1.6, 0.1 ], "at": [ -6, 1.3, -13.95 ], "material": "tinted", "color": [ 1, 0.3, 0.9, 1 ] },
-		{ "name": "panel_glow", "box": [ 1.6, 1.6, 0.1 ], "at": [ -8, 1.3, -13.95 ], "material": "glow" }
+		{ "name": "floor", "box": [ 20, 0.2, 24 ], "at": [ 0, -0.1, -2 ], "material": "floor", "physics": { "type": "bounding box", "static": true, "mass": 0 } },
+		{ "name": "wall_n", "box": [ 20, 3, 0.2 ], "at": [ 0, 1.5, -14.1 ], "material": "wall", "physics": { "type": "bounding box", "static": true, "mass": 0 } },
+		{ "name": "wall_s", "box": [ 20, 3, 0.2 ], "at": [ 0, 1.5, 10.1 ], "material": "wall", "physics": { "type": "bounding box", "static": true, "mass": 0 } },
+		{ "name": "wall_e", "box": [ 0.2, 3, 24.4 ], "at": [ 10.1, 1.5, -2 ], "material": "wall", "physics": { "type": "bounding box", "static": true, "mass": 0 } },
+		{ "name": "wall_w", "box": [ 0.2, 3, 24.4 ], "at": [ -10.1, 1.5, -2 ], "material": "wall", "physics": { "type": "bounding box", "static": true, "mass": 0 } },
+		{ "name": "ramp", "ramp": [ 3, 1, 4 ], "at": [ -6, 0.5, -2 ], "material": "ramp", "physics": { "type": "mesh", "static": true, "mass": 0 } },
+		{ "name": "stairs", "stairs": [ 3, 1, 3.2, 4 ], "at": [ 6, 0.5, -6 ], "material": "stairs", "physics": { "type": "mesh", "static": true, "mass": 0 } },
+		{ "name": "block", "box": [ 4, 2, 4 ], "at": [ 0, 1, -10 ], "material": "block", "physics": { "type": "bounding box", "static": true, "mass": 0 } },
+		{ "name": "panel_opaque", "box": [ 1.6, 1.6, 0.1 ], "at": [ 8, 1.3, -13.95 ], "material": "opaque", "physics": { "type": "bounding box", "static": true, "mass": 0 } },
+		{ "name": "panel_file", "box": [ 1.6, 1.6, 0.1 ], "at": [ 6, 1.3, -13.95 ], "material": "file", "physics": { "type": "bounding box", "static": true, "mass": 0 } },
+		{ "name": "panel_mask", "box": [ 1.6, 1.6, 0.1 ], "at": [ 4, 1.3, -13.95 ], "material": "mask", "physics": { "type": "bounding box", "static": true, "mass": 0 } },
+		{ "name": "panel_blend", "box": [ 1.6, 1.6, 0.1 ], "at": [ -4, 1.3, -13.95 ], "material": "blend", "physics": { "type": "bounding box", "static": true, "mass": 0 } },
+		{ "name": "panel_tinted", "box": [ 1.6, 1.6, 0.1 ], "at": [ -6, 1.3, -13.95 ], "material": "tinted", "color": [ 1, 0.3, 0.9, 1 ], "physics": { "type": "bounding box", "static": true, "mass": 0 } },
+		{ "name": "panel_glow", "box": [ 1.6, 1.6, 0.1 ], "at": [ -8, 1.3, -13.95 ], "material": "glow", "physics": { "type": "bounding box", "static": true, "mass": 0 } }
 	]
 }

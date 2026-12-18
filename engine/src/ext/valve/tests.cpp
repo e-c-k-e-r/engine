@@ -88,7 +88,7 @@ TEST(Mdl_ThePhysicsOfAModelIsTheDescriptionOfItsRagdoll, {
 	EXPECT_TRUE( description["bodies"].size() == 15 );
 	EXPECT_TRUE( description["constraints"].size() == 14 );
 	EXPECT_TRUE( description["collide"].size() == 13 );
-	EXPECT_NEAR( description["mass"].as<float>(), 90.0f, 0.01f );
+	EXPECT_FALSE( description.contains( "mass" ) ); // (its bodies' masses say it)
 	EXPECT_TRUE( description["selfCollide"].as<uf::stl::string>() == "pairs" );
 	EXPECT_TRUE( description["bodies"][0]["surfaceprop"].as<uf::stl::string>() == "flesh" );
 
@@ -462,8 +462,8 @@ TEST(Mdl_ALegIsSolvedToATargetWithItsKneeForward, {
 	if ( !available() || !uf::vfs::exists( "valve://models/humans/male_shared.ani" ) ) return;
 	Model model( "idle_subtle" );
 	auto& graph = model.graph;
-	graph.metadata["renderer"]["skinned"] = true;
-	uf::graph::metadataChanged( graph );
+	graph.settings.renderer.skinned = true;
+	graph.rig.stale = true;
 	uf::graph::animate( graph, "idle_subtle" );
 	for ( int i = 0; i < 12; ++i ) uf::graph::updateAnimation( graph, 1.0f / 60.0f );
 	auto where = [&]( const char* name ) {
@@ -489,10 +489,10 @@ TEST(Mdl_ACitizenStandsWithOneFootOnAStep, {
 	if ( !available() || !uf::vfs::exists( "valve://models/humans/male_shared.ani" ) ) return;
 	Model model( "idle_subtle" );
 	auto& graph = model.graph;
-	graph.metadata["renderer"]["skinned"] = true;
-	graph.metadata["rig"]["ground"]["feet"][0] = "rfoot"; graph.metadata["rig"]["ground"]["feet"][1] = "lfoot";
-	graph.metadata["rig"]["ground"]["rate"] = 1000.0f;
-	uf::graph::metadataChanged( graph );
+	graph.settings.renderer.skinned = true;
+	graph.settings.ground["feet"][0] = "rfoot"; graph.settings.ground["feet"][1] = "lfoot";
+	graph.settings.ground["rate"] = 1000.0f;
+	graph.rig.stale = true;
 
 	pod::World world;
 	uf::Object floorObject, stepObject;
@@ -545,10 +545,10 @@ TEST(Mdl_ACitizenWalkingWithFootLocksDoesNotSlideItsFeet, {
 	auto slide = [&]( bool lock ) {
 		Model model( "walk_all" );
 		auto& graph = model.graph;
-		graph.metadata["renderer"]["skinned"] = true;
-		graph.metadata["rig"]["ground"]["feet"][0] = "rfoot"; graph.metadata["rig"]["ground"]["feet"][1] = "lfoot";
-		graph.metadata["rig"]["ground"]["lock"] = lock;
-		uf::graph::metadataChanged( graph );
+		graph.settings.renderer.skinned = true;
+		graph.settings.ground["feet"][0] = "rfoot"; graph.settings.ground["feet"][1] = "lfoot";
+		graph.settings.ground["lock"] = lock;
+		graph.rig.stale = true;
 		pod::World world;
 		uf::Object floorObject, entity;
 		auto& floor = uf::physics::create( world, floorObject, 0.0f, pod::Vector3f{} );
@@ -609,8 +609,8 @@ TEST(Mdl_TheWalkAnimationMovesTheFootThatIsDownBackwardsAlongTheBody, {
 	if ( !available() ) return;
 	Model model( "walk_all" );
 	auto& graph = model.graph;
-	graph.metadata["renderer"]["skinned"] = true;
-	uf::graph::metadataChanged( graph );
+	graph.settings.renderer.skinned = true;
+	graph.rig.stale = true;
 	uf::graph::animate( graph, "walk_all" );
 	auto where = [&]( const char* name ) {
 		for ( auto& node : graph.nodes ) if ( node.name == name ) return uf::transform::flatten( node.transform ).position;

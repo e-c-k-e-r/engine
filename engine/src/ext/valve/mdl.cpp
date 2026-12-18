@@ -296,12 +296,12 @@ namespace impl {
 	}
 
 	// Read metadata
-	graph.metadata["valve"]["models"][filename]["mass"] = mdlHdr->mass;
+	graph.made.models[filename].mass = mdlHdr->mass;
 	// (what it is to walk on and hit, the model's whole: its materials are that, whatever they say)
 	if ( 0 < mdlHdr->surfacepropindex && (size_t) mdlHdr->surfacepropindex < mdlBuffer.size() ) {
 		const char* at = (const char*) mdlBuffer.data() + mdlHdr->surfacepropindex;
 		const uf::stl::string surface( at, strnlen( at, mdlBuffer.size() - mdlHdr->surfacepropindex ) );
-		if ( !surface.empty() ) graph.metadata["valve"]["models"][filename]["surfaceprop"] = uf::string::lowercase( surface );
+		if ( !surface.empty() ) graph.made.models[filename].surface = uf::string::lowercase( surface );
 	}
 
 	// read the skeleton: source is right handed z up, x forward, y left; the engine is left handed y up, z forward, x right
@@ -388,7 +388,7 @@ namespace impl {
 
 	// the LOD it is read at (`valve.lod`: the model's own lower ones, fewer triangles for a cheaper renderer), and that LOD's vertices from the VVD: through
 	// the fixups that reach it (each fixup is of its LOD and every one before), else one list for every LOD
-	const int32_t lod = std::clamp( graph.metadata["valve"]["lod"].as<int32_t>( 0 ), 0, std::max( 0, vvdHdr->numLODs - 1 ) );
+	const int32_t lod = std::clamp( graph.importer.valve.lod, 0, std::max( 0, vvdHdr->numLODs - 1 ) );
 	const impl::mstudiovertex_t* vvdVertices = (const impl::mstudiovertex_t*)(vvdBuffer.data() + vvdHdr->vertexDataStart);
 	const pod::Vector4f* vvdTangents = nullptr;
 	if ( vvdHdr->tangentDataStart != 0 ) vvdTangents = (const pod::Vector4f*)(vvdBuffer.data() + vvdHdr->tangentDataStart);
@@ -680,7 +680,6 @@ namespace impl {
 		bool hasRules = false;
 		int selfCollisions = -1;
 		uf::stl::vector<uf::stl::string> names; // the name of solid n
-		float totalMass = 0.0f;
 
 		ext::valve::KeyValues phy;
 		ext::valve::parseKeyValues( phy, text );
@@ -695,8 +694,6 @@ namespace impl {
 					names.emplace_back( current["name"].as<uf::stl::string>("") );
 					bodies.emplace_back( current );
 				} else constraints.emplace_back( current );
-			} else if ( block == "editparams" ) {
-				if ( auto* mass = entry.find( "totalmass" ) ) totalMass = std::strtof( mass->value.c_str(), NULL );
 			} else if ( block == "collisionrules" ) {
 				hasRules = true;
 				for ( auto& pair : entry.children ) {
@@ -712,7 +709,6 @@ namespace impl {
 		}
 
 		auto& ragdoll = graph.metadata["ragdoll"];
-		ragdoll["mass"] = totalMass;
 		ragdoll["bodies"] = ext::json::array();
 		ragdoll["constraints"] = ext::json::array();
 		for ( size_t solidIndex = 0; solidIndex < bodies.size(); ++solidIndex ) {
@@ -802,7 +798,9 @@ namespace impl {
 		const auto name = uf::graph::colliderNameOf( meshName );
 		storage.meshes[name] = std::move( mesh );
 		if ( std::find( graph.colliders.begin(), graph.colliders.end(), name ) == graph.colliders.end() ) graph.colliders.emplace_back( name );
-		graph.metadata["valve"]["models"][filename]["collider"]["center"] = uf::vector::encode( hull.center );
+		auto& model = graph.made.models[filename];
+		model.centered = true;
+		model.center = hull.center;
 		return true;
 	}
 }
@@ -1167,7 +1165,7 @@ bool ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, in
 	if ( !impl::readMdl( graph, filename, impl::sourceToMeters, "", NULL, NULL, body, skin ) ) return false;
 	const auto name = ext::valve::mdlVariant( filename, body, skin );
 	impl::readCollider( graph, filename, name, impl::sourceToMeters );
-	if ( name != filename ) graph.metadata["valve"]["models"][name] = graph.metadata["valve"]["models"][filename]; // (a body and skin of it: its mass, surface and collider)
+	if ( name != filename ) { const auto model = graph.made.models[filename]; graph.made.models[name] = model; } // (a body and skin of it: its mass, surface and collider)
 	return true;
 }
 
@@ -1175,14 +1173,15 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 	uf::graph::preprocess( graph, metadata, filename );
 	auto& storage = uf::graph::getStorage( graph );
 
-	uf::stl::string key = graph.metadata["key"].as<uf::stl::string>("");
+	uf::stl::string key = graph.settings.key;
 	if ( key != "" ) key += ":";
-	float scale = graph.metadata["valve"]["scale"].as<float>( impl::sourceToMeters );
+	const auto& asked = graph.importer.valve;
+	float scale = !uf::property::unsaid( asked.scale ) ? asked.scale : impl::sourceToMeters;
 
 	uf::stl::vector<impl::MdlBone> bones;
 	uf::stl::vector<impl::MdlChain> chains;
 	int32_t meshID = (int32_t) graph.meshes.size();
-	if ( !impl::readMdl( graph, filename, scale, key, &bones, &chains, graph.metadata["valve"]["body"].as<int32_t>( 0 ), graph.metadata["valve"]["skin"].as<int32_t>( 0 ) ) ) return;
+	if ( !impl::readMdl( graph, filename, scale, key, &bones, &chains, asked.body, asked.skin ) ) return;
 	impl::readCollider( graph, filename, key + filename, scale );
 
 	// the nodes: bones each at its own index (the vertices' joints refer to it), then the model
@@ -1227,18 +1226,15 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 	}
 
 	impl::loadMaterialImages( graph, storage );
-	if ( graph.metadata["valve"]["models"][filename]["surfaceprop"].is<uf::stl::string>() ) for ( const auto& material : graph.materials ) graph.metadata["surfaces"][material] = graph.metadata["valve"]["models"][filename]["surfaceprop"];
+	if ( const auto model = graph.made.models.find( filename ); model != graph.made.models.end() && !model->second.surface.empty() ) for ( const auto& material : graph.materials ) graph.made.surfaces[material] = model->second.surface;
 	impl::describeSurfaces( graph );
 	if ( !impl::readPhy( graph, filename, scale ) ) UF_MSG_DEBUG_IN( Asset, "No physics for the model: {}", filename );
 	impl::describeRig( graph, bones, chains, scale );
 
 	// `valve.animations`: true for all sequences or a list (cheaper), and the ragdoll's starting one
 	{
-		auto& ask = graph.metadata["valve"]["animations"];
-		bool all = ask.is<bool>() && ask.as<bool>();
-		uf::stl::vector<uf::stl::string> wanted;
-		if ( ask.is<uf::stl::string>() ) wanted.emplace_back( ask.as<uf::stl::string>() );
-		else if ( ext::json::isArray( ask ) ) ext::json::forEach( ask, [&]( ext::json::Value& name ){ if ( name.is<uf::stl::string>() ) wanted.emplace_back( name.as<uf::stl::string>() ); });
+		const bool all = asked.animations;
+		uf::stl::vector<uf::stl::string> wanted = asked.sequences;
 		if ( graph.metadata["ragdoll"]["animation"].is<uf::stl::string>() ) wanted.emplace_back( graph.metadata["ragdoll"]["animation"].as<uf::stl::string>() );
 		if ( all || !wanted.empty() ) {
 			uf::stl::vector<impl::MdlAnimation> animations;
@@ -1276,9 +1272,9 @@ void ext::valve::loadMdl( pod::Graph& graph, const uf::stl::string& filename, co
 		}
 	}
 
-	graph.metadata["exporter"]["unwrap"] = false;
+	graph.importer.unwrap = pod::Graph::Importer::NONE;
 	graph.metadata["baking"]["enabled"] = false;
-	if ( filename.starts_with("valve://") && !graph.metadata["exporter"]["path"].is<uf::stl::string>() ) graph.metadata["exporter"]["enabled"] = false; // (a game's archive is not written to: only to an `exporter.path`)
+	if ( filename.starts_with("valve://") && graph.exporter.path.empty() ) graph.exporter.enabled = false; // (a game's archive is not written to: only to an `exporter.path`)
 
 	uf::graph::postprocess( graph );
 }

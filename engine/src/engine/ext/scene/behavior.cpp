@@ -35,6 +35,7 @@
 
 #include <uf/engine/ext.h>
 #include <uf/engine/settings/settings.h>
+#include <uf/engine/scene/settings.h>
 #include <uf/engine/editor/editor.h>
 #include <uf/engine/gui/panel.h>
 
@@ -52,7 +53,7 @@ namespace {
 
 	// the sky box: its faces (front, back, up, down, right, left: the cube's +x -x +y -y +z -z), flipped, stacked down one image, which the view draws behind everything
 	void skyBox( uf::Object& self, ext::ExtSceneBehavior::Metadata& metadata ) {
-		if ( !uf::config["engine"]["scenes"]["sky"].as<bool>( true ) ) return; // (engine.scenes.sky)
+		if ( !uf::scene::settings.sky ) return;
 		if ( this->hasComponent<pod::SceneView>() && this->getComponent<pod::SceneView>().id ) {
 			auto& view = this->getComponent<pod::SceneView>();
 			const char* names[6] = { "front", "back", "up", "down", "right", "left" };
@@ -866,6 +867,10 @@ const uf::property::Table& ext::ExtSceneBehavior::Metadata::properties() {
 		UF_PROPERTY( post, "post", "its post passes (Vulkan)" ).effects( VIEW ),
 		UF_PROPERTY( pvr.lighting, "pvr.lighting", "the PVR's lighting, over its settings" ).effects( VIEW ),
 		UF_PROPERTY( pvr.shadows, "pvr.shadows", "the PVR's shadows, over its settings" ).effects( VIEW ),
+		UF_PROPERTY( bake.resolution, "bake.resolution", "a baked lightmap's size, texels (the editor's Bake)" ).range( 64, 8192 ),
+		UF_PROPERTY( bake.samples, "bake.samples", "paths a texel of a bake, where the device traces rays" ).min( 1 ),
+		UF_PROPERTY( bake.bounces, "bake.bounces", "places a bake's path goes (0: the lights alone)" ).min( 0 ),
+		UF_PROPERTY( bake.lights, "bake.lights", "the most lights (and their shadows) a bake is lit by" ).range( 1, 8192 ),
 	} );
 	return table;
 }
@@ -894,29 +899,31 @@ namespace {
 		}
 		return out;
 	}
-	static uf::StaticInitialization sceneProperties( []{ uf::property::bind<ext::ExtSceneBehavior::Metadata>( ::changed ); } );
+	// the scenes' lights as the settings say (engine.scenes.lights): a scene's `light.*` properties, what each is unless it says its own
+	ext::ExtSceneBehavior::Metadata& lights() { static ext::ExtSceneBehavior::Metadata metadata; return metadata; }
+	const uf::property::Table& lightsTable() { static const auto table = uf::property::under( ext::ExtSceneBehavior::Metadata::properties(), "light", "lights" ); return table; }
+	static uf::StaticInitialization sceneProperties( []{
+		uf::settings::add( { "engine.scenes.lights", &::lightsTable(), &::lights(), "", {} } );
+		uf::property::bind<ext::ExtSceneBehavior::Metadata>( ::changed );
+		// (how its models are exported: the same table a graph's description is read by, at its `exporter`)
+		uf::property::bind( uf::property::Binding{ &uf::graph::Exporter::properties(), []( uf::Entity& entity ) -> void* { return entity.hasComponent<ext::ExtSceneBehavior::Metadata>() ? (void*) &entity.getComponent<ext::ExtSceneBehavior::Metadata>().exporter : nullptr; }, nullptr } );
+	} );
 }
-// written out as its table says (all of it), read in over the config's (engine.scenes.lights and .rt: what it does not say); after its first load, what changed makes again what it is made into
+// written out as its table says (all of it), read in over the settings' (engine.scenes.lights and .rt: what it does not say); after its first load, what changed makes again what it is made into
 void ext::ExtSceneBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
 	uf::property::save( properties(), this, serializer, true );
+	uf::property::save( uf::graph::Exporter::properties(), &exporter, serializer, true );
 }
 void ext::ExtSceneBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
-	ext::json::Value defaults;
-	defaults["light"] = uf::config["engine"]["scenes"]["lights"];
-	defaults["rt"] = uf::config["engine"]["scenes"]["rt"];
 	const auto json = ::upgraded( serializer );
-	if ( !loaded ) { uf::property::load( properties(), this, defaults ); uf::property::load( properties(), this, json ); }
-	else {
-		const auto told = [&]( const uf::property::Property& property ){ ::changed( self, property ); };
-		uf::property::load( properties(), this, defaults, told );
-		uf::property::load( properties(), this, json, told );
-	}
+	uf::property::load( uf::graph::Exporter::properties(), &exporter, json );
+	const auto told = [&]( const uf::property::Property& property ){ ::changed( self, property ); };
+	const std::function<void(const uf::property::Property&)> tell = loaded ? told : std::function<void(const uf::property::Property&)>();
+	uf::property::copy( ::lightsTable(), this, &::lights(), tell );
+	rt = uf::scene::settings.rt;
+	uf::property::load( properties(), this, json, tell );
 	loaded = true;
 	light.max = std::min<uint32_t>( light.max, 256u ); // (what the deferred shading lists for a tile of the frame: TILE_LIGHTS_MAX of common/lighttiles.slangh; the lights after it would not be lit)
-
-	max.textures2D   = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as(max.textures2D);
-	max.texturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as(max.texturesCube);
-	max.textures3D   = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as(max.textures3D);
 
 	// its volumes are the audio's (a volume the user set is theirs: a scene's does not change it)
 	const auto& volumes = json.contains( "volumes" ) ? json["volumes"] : ext::json::Value();

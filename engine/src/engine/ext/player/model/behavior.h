@@ -5,6 +5,7 @@
 #include <uf/engine/entity/entity.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/math/vector.h>
+#include <uf/engine/property/property.h>
 
 namespace ext {
 	namespace PlayerModelBehavior {
@@ -18,6 +19,8 @@ namespace ext {
 			pod::Vector3f scale = {1,1,1};
 
 			pod::Transform<>* reference = NULL;
+
+			static const uf::property::Table& properties();
 		);
 	}
 }

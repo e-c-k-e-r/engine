@@ -12,8 +12,20 @@
 #include <uf/utils/math/physics.h>
 #include <uf/spec/controller/controller.h>
 #include <uf/utils/io/inputs.h>
+#include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/property/entity.h>
 
 #define ONE_OVER_SIXTY 0.016666f
+
+namespace {
+	// its body as its noclip says: no gravity and nothing it collides with, or a player's
+	void noclip( pod::PhysicsBody& body, bool noclipped ) {
+		if ( noclipped ) uf::physics::setGravity( body, pod::Vector3f{0,0,0} );
+		else uf::physics::setGravity( body );
+		uf::physics::setColliderCategory( body, noclipped ? "NONE" : "PLAYER" );
+		uf::physics::setColliderMask( body, noclipped ? "NONE" : "PLAYER" );
+	}
+}
 
 UF_BEHAVIOR_REGISTER_CPP(ext::PlayerMovementBehavior)
 UF_BEHAVIOR_TRAITS_CPP(ext::PlayerMovementBehavior, ticks = true, renders = false, thread = uf::thread::asyncThreadName)
@@ -24,12 +36,7 @@ void ext::PlayerMovementBehavior::initialize(uf::Object& self) {
 	auto& metadataJson = this->getComponent<uf::Serializer>();
 	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson);
 
-	if ( metadata.noclipped ) {
-		auto& physicsBody = this->getComponent<pod::PhysicsBody>();
-		uf::physics::setGravity(physicsBody, pod::Vector3f{0,0,0});
-		uf::physics::setColliderCategory(physicsBody, "NONE");
-		uf::physics::setColliderMask(physicsBody, "NONE");
-	}
+	if ( metadata.noclipped ) ::noclip( this->getComponent<pod::PhysicsBody>(), true );
 }
 
 void ext::PlayerMovementBehavior::tick(uf::Object& self) {
@@ -70,15 +77,7 @@ void ext::PlayerMovementBehavior::tick(uf::Object& self) {
 		TIMER(0.25, input.noclipToggle) {
 			bool state = !metadata.noclipped;
 			metadata.noclipped = state;
-			if (!state) {
-				uf::physics::setGravity(physicsBody);
-				uf::physics::setColliderCategory(physicsBody, "PLAYER");
-				uf::physics::setColliderMask(physicsBody, "PLAYER");
-			} else {
-				uf::physics::setGravity(physicsBody, pod::Vector3f{0,0,0});
-				uf::physics::setColliderCategory(physicsBody, "NONE");
-				uf::physics::setColliderMask(physicsBody, "NONE");
-			}
+			::noclip( physicsBody, state );
 			UF_MSG_DEBUG_IN(Scene, "{}abled noclip: {}", (state ? "En" : "Dis"), uf::vector::toString(transform.position));
 		}
 	}
@@ -89,7 +88,7 @@ void ext::PlayerMovementBehavior::tick(uf::Object& self) {
 
 	currentSpeed *= input.magnitude;
 
-	float currentFriction = metadata.settings.friction;
+	float currentFriction = this->getComponent<uf::ObjectBehavior::Metadata>().physics.friction; // (its body's: how it slows on the floor)
 	if ( metadata.noclipped ) currentSpeed *= 1.5f;
 	if ( !metadata.floored || metadata.noclipped ) currentFriction = 1.0f;
 	if ( metadata.noclipped ) physicsBody.velocity = {};
@@ -439,43 +438,43 @@ void ext::PlayerMovementBehavior::tick(uf::Object& self) {
 
 void ext::PlayerMovementBehavior::render(uf::Object& self) {}
 void ext::PlayerMovementBehavior::destroy(uf::Object& self) {}
+#undef this
+const uf::property::Table& ext::PlayerMovementBehavior::Metadata::properties() {
+	using Self = ext::PlayerMovementBehavior::Metadata;
+	static const auto table = uf::property::table<Self>( "movement", {
+		UF_PROPERTY( settings.move, "movement.move", "how fast it walks, metres a second" ).min( 0 ),
+		UF_PROPERTY( settings.run, "movement.run", "how fast it runs (its speed key)" ).min( 0 ),
+		UF_PROPERTY( settings.walk, "movement.walk", "how fast it walks slowly (its walk key)" ).min( 0 ),
+		UF_PROPERTY( settings.rotate, "movement.rotate", "how fast it turns" ),
+		UF_PROPERTY( settings.air, "movement.air", "how much of its speed it has off the floor (1: all of it)" ).min( 0 ),
+		UF_PROPERTY( settings.strafe, "movement.strafe", "it walks sideways (else it turns to where it walks)" ),
+		UF_PROPERTY( settings.crouch, "movement.crouch", "how much shorter it is crouched, metres" ),
+		UF_PROPERTY( settings.stepHeight, "movement.step", "how high a step it walks up, metres" ).min( 0 ),
+		UF_PROPERTY( settings.jump, "movement.jump", "what a jump adds to its velocity" ),
+		UF_PROPERTY( settings.swim, "movement.swim", "how fast it swims, metres a second" ).min( 0 ),
+		UF_PROPERTY( settings.climb, "movement.climb", "how fast it climbs a ladder, metres a second" ).min( 0 ),
+		UF_PROPERTY( noclipped, "system.noclipped", "it flies through everything, without gravity (its noclip key)" ).effects( NOCLIP ),
+	} );
+	return table;
+}
+namespace {
+	// what a change of one of its properties makes again: its body, as its noclip says
+	void changed( uf::Entity& self, const uf::property::Property& property ) {
+		auto& metadata = self.getComponent<ext::PlayerMovementBehavior::Metadata>();
+		if ( ( property.changes & ext::PlayerMovementBehavior::NOCLIP ) && self.hasComponent<pod::PhysicsBody>() ) ::noclip( self.getComponent<pod::PhysicsBody>(), metadata.noclipped );
+	}
+	static uf::StaticInitialization playerMovementProperties( []{ uf::property::bind<ext::PlayerMovementBehavior::Metadata>( ::changed ); } );
+}
+// written out as its table says (all of it), read in from what is said; after its first load, what changed makes again what it is made into. Its friction
+// is its body's (`physics.friction`, uf::ObjectBehavior's)
 void ext::PlayerMovementBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ){
-	serializer["system"]["crouching"] = crouching;
-	serializer["system"]["noclipped"] = noclipped;
-
-	serializer["physics"]["friction"] = settings.friction;
-
-	serializer["movement"]["rotate"] = settings.rotate;
-	serializer["movement"]["move"] = settings.move;
-	serializer["movement"]["run"] = settings.run;
-	serializer["movement"]["walk"] = settings.walk;
-	serializer["movement"]["air"] = settings.air;
-	serializer["movement"]["strafe"] = settings.strafe;
-	serializer["movement"]["crouch"] = settings.crouch;
-	serializer["movement"]["step"] = settings.stepHeight;
-	serializer["movement"]["jump"] = uf::vector::encode(settings.jump);
-	serializer["movement"]["swim"] = settings.swim;
-	serializer["movement"]["climb"] = settings.climb;
+	uf::property::save( properties(), this, serializer, true );
 }
 void ext::PlayerMovementBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ){
-	crouching = serializer["system"]["crouching"].as(crouching);
-	noclipped = serializer["system"]["noclipped"].as(noclipped);
-
-	settings.friction = serializer["physics"]["friction"].as(settings.friction);
-
-	settings.rotate = serializer["movement"]["rotate"].as(settings.rotate);
-	settings.move = serializer["movement"]["move"].as(settings.move);
-	settings.run = serializer["movement"]["run"].as(settings.run);
-	settings.walk = serializer["movement"]["walk"].as(settings.walk);
-	settings.air = serializer["movement"]["air"].as(settings.air);
-	settings.strafe = serializer["movement"]["strafe"].as(settings.strafe);
-	settings.crouch = serializer["movement"]["crouch"].as(settings.crouch);
-	settings.stepHeight = serializer["movement"]["step"].as(settings.stepHeight);
-	settings.jump = uf::vector::decode(serializer["movement"]["jump"], settings.jump);
-	settings.swim = serializer["movement"]["swim"].as(settings.swim);
-	settings.climb = serializer["movement"]["climb"].as(settings.climb);
+	if ( !loaded ) uf::property::load( properties(), this, serializer );
+	else uf::property::load( properties(), this, serializer, [&]( const uf::property::Property& property ){ ::changed( self, property ); } );
+	loaded = true;
 }
-#undef this
 
 #include <uf/ext/lua/component.h>
 // bound by the Lua C API (native.h), as Sol had it (its hooks only here: nothing else hands this type to Lua); Sol named all

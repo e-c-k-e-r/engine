@@ -34,7 +34,7 @@
 				"precision": 4,
 				"combined": false,
 				"encode buffers": true,
-				"unwrap": "tagged",
+				"unwrap": "meshes", // (true: all of its meshes laid out for its lightmaps; else those its `meshes.<id>.unwrap` says)
 				"conversion": "",
 				"quit": true,
 				"pack": false, // (true: written as one file, <name>.pack beside its source, read as a folder of that name or loaded by its manifest)

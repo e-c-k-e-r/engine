@@ -48,6 +48,18 @@ namespace {
 		}
 	}
 
+	// a glTF value (`extras`: Blender's custom properties) as JSON
+	ext::json::Value jsonOf( const tinygltf::Value& v ) {
+		ext::json::Value out;
+		if ( v.IsBool() ) out = v.Get<bool>();
+		else if ( v.IsInt() ) out = v.Get<int>();
+		else if ( v.IsNumber() ) out = v.GetNumberAsDouble();
+		else if ( v.IsString() ) out = v.Get<std::string>();
+		else if ( v.IsArray() ) { out = ext::json::array(); for ( int i = 0; i < v.ArrayLen(); ++i ) out.emplace_back( ::jsonOf( v.Get( i ) ) ); }
+		else if ( v.IsObject() ) for ( const auto& key : v.Keys() ) out[key] = ::jsonOf( v.Get( key ) );
+		return out;
+	}
+
 	int32_t loadNode( const tinygltf::Model& model, pod::Graph& graph, int32_t nodeIndex, int32_t parentIndex );
 
 	int32_t loadNodes( const tinygltf::Model& model, pod::Graph& graph, const std::vector<int>& nodes, int32_t nodeIndex ) {
@@ -80,7 +92,7 @@ namespace {
 		} else {
 			transform.position = { 0, 0, 0 };
 		}
-		if ( graph.metadata["renderer"]["invert"].as<bool>(true) ) {
+		if ( graph.settings.renderer.invert ) {
 			transform.position.x *= -1;
 		}
 		if ( node.rotation.size() == 4 ) {
@@ -114,6 +126,11 @@ namespace {
 		if ( node.mesh > -1 ) {
 			graph.nodes[nodeIndex].mesh = node.mesh;
 		}
+		// its extras (Blender's custom properties) are its description's (its metadata: `physics`, `light`...), which what places it says over by its index
+		if ( node.extras.IsObject() ) {
+			auto& metadata = graph.nodes[nodeIndex].metadata;
+			for ( const auto& key : node.extras.Keys() ) metadata[key] = ::jsonOf( node.extras.Get( key ) );
+		}
 		return nodeIndex;
 	}
 
@@ -144,7 +161,7 @@ namespace {
 	}
 
 	void describeSpringBones( const tinygltf::Model& model, pod::Graph& graph ) {
-		const bool invert = graph.metadata["renderer"]["invert"].as<bool>( true );
+		const bool invert = graph.settings.renderer.invert;
 		auto& colliders = graph.metadata["colliders"];
 		auto& chains = graph.metadata["springChains"];
 
@@ -241,7 +258,6 @@ namespace {
 				}
 			}
 		}
-		if ( ext::json::isArray( colliders ) || ext::json::isArray( chains ) ) uf::graph::metadataChanged( graph );
 	}
 
 	// an image of the file as the engine's: four channels, flipped as the graph says
@@ -304,7 +320,8 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 	uf::graph::preprocess( graph, metadata, filename );
 	auto& storage = uf::graph::getStorage( graph );
 
-	uf::stl::string key = graph.metadata["key"].as<uf::stl::string>("");
+	uf::stl::string key = graph.settings.key;
+	const auto& importer = graph.importer;
 	if ( key != "" ) key += ":";
 
 	// load images
@@ -316,11 +333,11 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto imageID = graph.images.size();
 			auto keyName = graph.images.emplace_back(key + i.name);
 			auto& image = storage.images[keyName].data;
-			if ( graph.metadata["debug"]["print"]["images"].as<bool>() ) {
+			if ( importer.print.images ) {
 				UF_MSG_DEBUG_IN(Asset, "Image: {}", i.name );
 			}
 
-			::toImage( i, image, graph.metadata["renderer"]["flip textures"].as<bool>(true) );
+			::toImage( i, image, graph.settings.renderer.flipTextures );
 		}
 	}
 	// load samplers
@@ -330,7 +347,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto samplerID = graph.samplers.size();
 			auto keyName = graph.samplers.emplace_back(key + s.name);
 			auto& sampler = storage.samplers[keyName];
-			if ( graph.metadata["debug"]["print"]["samplers"].as<bool>() ) {
+			if ( importer.print.samplers ) {
 				UF_MSG_DEBUG_IN(Asset, "Sampler: {}", s.name );
 			}
 
@@ -350,7 +367,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto textureID = graph.textures.size();
 			auto keyName = graph.textures.emplace_back((t.name == "" ? graph.images[t.source] : (key + t.name)));
 			auto& texture = storage.textures[keyName];
-			if ( graph.metadata["debug"]["print"]["textures"].as<bool>() ) {
+			if ( importer.print.textures ) {
 				UF_MSG_DEBUG_IN(Asset, "Texture: {}", t.name );
 			}
 
@@ -367,7 +384,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto materialID = graph.materials.size();
 			auto keyName = graph.materials.emplace_back(key + m.name);
 			auto& material = storage.materials[keyName];
-			if ( graph.metadata["debug"]["print"]["materials"].as<bool>() ) {
+			if ( importer.print.materials ) {
 				UF_MSG_DEBUG_IN(Asset, "Material: {}", m.name );
 			}
 
@@ -418,7 +435,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 				material.colorEmissive.x *= strength; material.colorEmissive.y *= strength; material.colorEmissive.z *= strength;
 			}
 
-			const auto mode = uf::string::lowercase( graph.metadata["renderer"]["alpha mode"].as<uf::stl::string>(m.alphaMode) );
+			const auto mode = uf::string::lowercase( graph.settings.renderer.alphaMode.empty() ? m.alphaMode : graph.settings.renderer.alphaMode );
 			if ( mode == "opaque" ) material.modeAlpha = 0;
 			else if ( mode == "blend" ) material.modeAlpha = 1;
 			else if ( mode == "mask" ) material.modeAlpha = 2;
@@ -427,6 +444,8 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			if ( m.doubleSided && graph.metadata["renderer"]["cull mode"].as<uf::stl::string>() == "auto" ) {
 				graph.metadata["renderer"]["cull mode"] = "none";
 			}
+			// its extras (Blender's custom properties) as a material's delta says it (base, emissive, fRoughness...), which what places it says over by its index
+			if ( m.extras.IsObject() ) uf::graph::applyMaterial( material, ::jsonOf( m.extras ), storage );
 		}
 	}
 	// load meshes
@@ -439,7 +458,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 		for ( auto& m : model.meshes ) {
 			auto meshID = graph.meshes.size();
 			auto keyName = graph.meshes.emplace_back(key + m.name);
-			if ( graph.metadata["debug"]["print"]["meshes"].as<bool>() ) {
+			if ( importer.print.meshes ) {
 				UF_MSG_DEBUG_IN(Asset, "Mesh: {}", m.name );
 			}
 
@@ -450,7 +469,6 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			
 			struct {
 				uf::meshgrid::Grid grid;
-				ext::json::Value metadata;
 				float eps = std::numeric_limits<float>::epsilon();
 				bool print = false;
 				bool clip = true;
@@ -465,29 +483,26 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 				float simplify = 1.0f;
 			} meshopt;
 
-			// the model's grid (`grid`: what the editor's Bake tab says), a mesh's tag's over it
-			if ( ext::json::isObject( graph.metadata["grid"] ) && !ext::json::isNull( graph.metadata["grid"]["size"] ) ) meshgrid.metadata = graph.metadata["grid"];
-			ext::json::forEach( graph.metadata["tags"], [&]( const uf::stl::string& key, ext::json::Value& value ) {
-				if ( !ext::json::isObject( value["grid"] ) ) return; // no tag["grid"] defined
-				if (  ext::json::isNull( value["grid"]["size"] ) ) return; // no tag["grid"]["size"] defined
-				if ( uf::string::isRegex( key ) ) {
-					if ( !uf::string::matched( m.name, key ) ) return;
-				} else if ( m.name != key ) return;
-				meshgrid.metadata = value["grid"];
-			});
-
-			if ( ext::json::isObject( meshgrid.metadata ) ) {
-				if ( meshgrid.metadata["size"].is<size_t>() ) {
-					size_t d = meshgrid.metadata["size"].as<size_t>();
+			// the model's grid (its `grid`: what the editor's Bake tab says), its own (`meshes.<id>.grid`) over it
+			if ( const auto& size = graph.settings.grid.size; size.x || size.y || size.z ) {
+				meshgrid.grid.divisions = uf::vector::max( size, pod::Vector3ui{ 1, 1, 1 } );
+				meshgrid.eps = importer.grid.epsilon;
+				meshgrid.print = importer.grid.print;
+				meshgrid.clip = importer.grid.clip;
+				meshgrid.cleanup = importer.grid.cleanup;
+			}
+			if ( const auto& said = uf::graph::deltaOf( graph, "meshes", (int32_t) meshID ); ext::json::isObject( said ) && said.contains( "grid" ) && ext::json::isObject( said["grid"] ) && said["grid"].contains( "size" ) ) {
+				const auto& own = said["grid"];
+				if ( own["size"].is<size_t>() ) {
+					size_t d = own["size"].as<size_t>();
 					meshgrid.grid.divisions = {d, d, d};
 				} else {
-					meshgrid.grid.divisions = uf::vector::decode( meshgrid.metadata["size"], meshgrid.grid.divisions );
+					meshgrid.grid.divisions = uf::vector::decode( own["size"], meshgrid.grid.divisions );
 				}
-
-				meshgrid.eps = meshgrid.metadata["epsilon"].as(meshgrid.eps);
-				meshgrid.print = meshgrid.metadata["print"].as(meshgrid.print);
-				meshgrid.clip = meshgrid.metadata["clip"].as(meshgrid.clip);
-				meshgrid.cleanup = meshgrid.metadata["cleanup"].as(meshgrid.cleanup);
+				if ( own.contains( "epsilon" ) ) meshgrid.eps = own["epsilon"].as(meshgrid.eps);
+				if ( own.contains( "print" ) ) meshgrid.print = own["print"].as(meshgrid.print);
+				if ( own.contains( "clip" ) ) meshgrid.clip = own["clip"].as(meshgrid.clip);
+				if ( own.contains( "cleanup" ) ) meshgrid.cleanup = own["cleanup"].as(meshgrid.cleanup);
 			}
 
 			{
@@ -504,7 +519,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto skinID = graph.skins.size();
 			auto keyName = graph.skins.emplace_back(key + s.name);
 			auto& skin = storage.skins[keyName];
-			if ( graph.metadata["debug"]["print"]["skins"].as<bool>() ) {
+			if ( importer.print.skins ) {
 				UF_MSG_DEBUG_IN(Asset, "Skin: {}", s.name );
 			}
 
@@ -533,7 +548,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 			auto animationID = graph.animations.size();
 			auto keyName = graph.animations.emplace_back(key + a.name);
 			auto& animation = storage.animations[keyName];
-			if ( graph.metadata["debug"]["print"]["animations"].as<bool>() ) {
+			if ( importer.print.animations ) {
 				UF_MSG_DEBUG_IN(Asset, "Animation: {}", a.name );
 			}
 
@@ -593,7 +608,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 	{
 		for ( auto& l : model.lights ) {
 			auto& light = graph.lights[l.name];
-			if ( graph.metadata["debug"]["print"]["lights"].as<bool>() ) {
+			if ( importer.print.lights ) {
 				UF_MSG_DEBUG_IN(Asset, "Light: {}", l.name );
 			}
 
@@ -614,7 +629,7 @@ void ext::gltf::load( pod::Graph& graph, const uf::stl::string& filename, const 
 		::describeSpringBones( model, graph );
 	}
 	// generate atlas
-	if ( graph.metadata["renderer"]["atlas"].as<bool>() ) {
+	if ( graph.settings.renderer.atlas ) {
 		auto atlasName = filename + "/" + "atlas";
 		auto& atlas = storage.atlases[atlasName];
 		auto atlasImageIndex = graph.images.size();

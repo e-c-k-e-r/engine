@@ -539,7 +539,7 @@ namespace impl {
 					storage.lightLayers.atlases[imageKey].emplace_back( std::move( tile ) );
 				}
 
-				graph.metadata["lightmaps"][lightmapKey] = textureID;
+				graph.made.lightmaps[lightmapKey] = textureID;
 			}
 
 			uf::stl::unordered_map<uint32_t, impl::Meshlet> mergedMeshlets;
@@ -602,6 +602,7 @@ namespace impl {
 		auto& node = graph.nodes.emplace_back();
 		node.name = "worldspawn";
 		node.mesh = (int32_t)(graph.meshes.size() - 1);
+		uf::graph::describeWorld( node ); // (a body of its mesh that does not move; its regions are its rooms)
 		graph.root.children.emplace_back(nodeID);
 	}
 }

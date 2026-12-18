@@ -1,5 +1,6 @@
 #if UF_USE_VULKAN
 #include <uf/ext/vulkan/vulkan.h>
+#include <uf/engine/scene/settings.h>
 #include "backend.h"
 #include <uf/ext/vulkan/graphic.h>
 #include <uf/ext/vulkan/rendermodes/deferred.h>
@@ -46,7 +47,6 @@ namespace {
 	}
 	ext::vulkan::Buffer& arrayOf( const Held& d, A array ) { return ext::vulkan::sceneArray( d.scene, array ); }
 	void resetBuffers( ext::vulkan::Shader& shader ) { shader.metadata.aliases.buffers.clear(); }
-	size_t maxTextures( const char* kind, size_t fallback ) { return uf::config["engine"]["scenes"]["textures"]["max"][kind].as<size_t>( fallback ); }
 
 	// the skinning pass's buffers, by its shader's names: the joints can be made again bigger, and what it skins with them follows
 	void bindSkinning( Held& d, const uf::Mesh& mesh ) {
@@ -78,13 +78,13 @@ namespace {
 		if ( !state.geometry.empty() && ext::vulkan::device.enabledFeatures.geometryShader ) graphic.material.attachShader( state.geometry, ext::vulkan::enums::Shader::GEOMETRY );
 		graphic.material.metadata.autoInitializeUniformBuffers = true;
 		graphic.material.getShader("vertex").setSpecializationConstants({ { "PASSES", uint32_t( 6 ) } });
-		graphic.material.getShader("fragment").setSpecializationConstants({ { "TEXTURES", ::maxTextures( "2D", 4096 ) }, { "CUBEMAPS", ::maxTextures( "cube", 256 ) } });
+		graphic.material.getShader("fragment").setSpecializationConstants({ { "TEXTURES", uf::scene::settings.max.textures2D }, { "CUBEMAPS", uf::scene::settings.max.texturesCube } });
 
 		// depth only (shadow maps)
 		graphic.material.metadata.autoInitializeUniformBuffers = false;
 		graphic.material.attachShader( state.depth, ext::vulkan::enums::Shader::FRAGMENT, "depth" );
 		graphic.material.metadata.autoInitializeUniformBuffers = true;
-		graphic.material.getShader("fragment", "depth").setSpecializationConstants({ { "TEXTURES", (uint32_t) ::maxTextures( "2D", 4096 ) } });
+		graphic.material.getShader("fragment", "depth").setSpecializationConstants({ { "TEXTURES", uf::scene::settings.max.textures2D } });
 
 		if ( ext::vulkan::settings::pipelines::culling && graphic.descriptor.inputs.indirect.count >= ::MIN_CULLED_DRAWS ) {
 			graphic.material.metadata.autoInitializeUniformBuffers = false;

@@ -1,5 +1,6 @@
 #include <uf/engine/property/property.h>
 #include <uf/utils/tests/tests.h>
+#include <cmath>
 
 namespace {
 	// a behaviour's metadata as one is: numbers, a colour, an enum kept as a number and said by name, a nested struct, a fixed array, a list, and what it holds while running
@@ -28,6 +29,25 @@ namespace {
 			return table;
 		}
 	};
+	// a vector not said (NaN) and a list of structs that say their own tables
+	struct Box {
+		pod::Vector3f max = { 1, 1, 1 };
+		uf::stl::string kind = "water";
+		static const uf::property::Table& properties() {
+			using Self = Box;
+			static const auto table = uf::property::table<Self>( "box", { UF_PROPERTY( max, "max", "its corner" ), UF_PROPERTY( kind, "kind", "what it is" ) } );
+			return table;
+		}
+	};
+	struct Holder {
+		pod::Vector3f gravity = { NAN, NAN, NAN };
+		uf::stl::vector<Box> boxes;
+		static const uf::property::Table& properties() {
+			using Self = Holder;
+			static const auto table = uf::property::table<Self>( "holder", { UF_PROPERTY( gravity, "body.gravity", "(not said: the world's)" ), UF_PROPERTY( boxes, "boxes", "its volumes" ) } );
+			return table;
+		}
+	};
 	template<typename T> ext::json::Value v( const T& x ) { ext::json::Value j; j = x; return j; }
 	ext::json::Value parsed( const char* text ) { ext::json::Value v; ext::json::decode( v, uf::stl::string( text ) ); return v; }
 }
@@ -45,6 +65,17 @@ TEST(Property_ALoadReadsWhatItSaysAndKeepsTheRest, {
 	EXPECT_EQ( m.type, 1 ); // (not said)
 	EXPECT_FLOAT_EQ( m.attenuation[0], 0.0f ); // (not a list: kept)
 	EXPECT_TRUE( m.drawn.dirty ); // (not a property)
+})
+
+// a vector's null keeps what it has there (a camera's limits, [ null, -1, null ]), a boolean is 0 or 1 (a camera's invert), and what is neither is not taken (`test Property`)
+TEST(Property_AVectorsNullKeepsWhatItHasAndABooleanIsANumber, {
+	Mock m;
+	uf::property::load( m, parsed( R"({ "light": { "color": [ null, 0.5, null ] } })" ) );
+	EXPECT_FLOAT_EQ( m.color[0], 1.0f ); EXPECT_FLOAT_EQ( m.color[1], 0.5f ); EXPECT_FLOAT_EQ( m.color[2], 1.0f );
+	EXPECT_EQ( uf::property::set( m, "light.color", parsed( "[ false, true, false ]" ) ), uf::stl::string( "" ) );
+	EXPECT_FLOAT_EQ( m.color[0], 0.0f ); EXPECT_FLOAT_EQ( m.color[1], 1.0f );
+	EXPECT_FALSE( uf::property::set( m, "light.color", parsed( R"([ "red", 1, 1 ])" ) ).empty() );
+	EXPECT_FLOAT_EQ( m.color[1], 1.0f ); // (not taken: kept)
 })
 
 // an enum kept as a number is read by its name (any case) or its number, and written by its name (`test Property`)
@@ -114,4 +145,95 @@ TEST(Property_ATableDescribesItsProperties, {
 	EXPECT_EQ( table.find( "light.type" )->values.size(), (size_t) 3 );
 	EXPECT_EQ( uf::stl::string( table.find( "light.cascades" )->codec->type ), uf::stl::string( "list" ) );
 	EXPECT_TRUE( table.find( "drawn.frame" ) == NULL );
+})
+
+// a vector's NaN is one not said (a body's gravity that is the world's): written as a null, read back as itself, its default and no change; a struct that
+// says its own table is an object of its properties, a list of them as long as it is said, what each does not say as one is made (`test Property`)
+TEST(Property_AVectorsNaNIsNotSaidAndAStructIsAnObject, {
+	Holder h;
+	ext::json::Value saved;
+	uf::property::save( h, saved, true );
+	EXPECT_TRUE( saved["body"]["gravity"].is_array() && saved["body"]["gravity"][0].is_null() );
+	EXPECT_TRUE( uf::property::isDefault( Holder::properties(), &h, *Holder::properties().find( "body.gravity" ) ) );
+	int changes = 0;
+	const auto counted = [&]( const uf::property::Property& ){ ++changes; };
+	uf::property::load( Holder::properties(), &h, saved, counted );
+	EXPECT_EQ( changes, 0 );
+	EXPECT_TRUE( uf::property::unsaid( h.gravity.y ) );
+	uf::property::load( Holder::properties(), &h, parsed( R"({ "boxes": [ { "max": [ 2, 2, 2 ] }, { "kind": "ladder" } ] })" ), counted );
+	EXPECT_EQ( changes, 1 );
+	EXPECT_EQ( h.boxes.size(), (size_t) 2 );
+	EXPECT_FLOAT_EQ( h.boxes[0].max.x, 2.0f ); EXPECT_EQ( h.boxes[0].kind, uf::stl::string( "water" ) );
+	EXPECT_FLOAT_EQ( h.boxes[1].max.x, 1.0f ); EXPECT_EQ( h.boxes[1].kind, uf::stl::string( "ladder" ) );
+	EXPECT_FALSE( uf::property::set( h, "boxes", parsed( "[ 1, 2 ]" ) ).empty() ); EXPECT_EQ( h.boxes.size(), (size_t) 2 ); // (not objects: not taken)
+	ext::json::Value again;
+	uf::property::save( h, again );
+	EXPECT_EQ( again["boxes"][1]["kind"].as<uf::stl::string>( "" ), uf::stl::string( "ladder" ) );
+	Holder back;
+	uf::property::load( back, again );
+	for ( const auto& property : Holder::properties().properties ) EXPECT_TRUE( property.codec->equal( property.in( &h ), property.in( &back ) ) );
+})
+
+// what get said is set back as it was (an undo's): every property, one not said too (a vector's nulls are its default's, NaN); a null is its default,
+// which fallback says; a load's null still keeps what it has (`test Property`)
+TEST(Property_ASetOfWhatGetSaidPutsItBack, {
+	const auto& table = Mock::properties();
+	EXPECT_EQ( uf::property::fallback( table, *table.find( "light.type" ) ).as<uf::stl::string>( "" ), uf::stl::string( "point" ) );
+	EXPECT_FLOAT_EQ( uf::property::fallback( table, *table.find( "light.power" ) ).as<float>( -1.0f ), 0.0f );
+	EXPECT_EQ( uf::property::fallback( table, *table.find( "light.cascades" ) ).size(), (size_t) 3 );
+
+	Mock m;
+	ext::json::Value said;
+	for ( const auto& property : table.properties ) said[property.name] = uf::property::get( m, property.name );
+	m.color = { 0.5f, 0.25f, 0.0f }; m.power = 12.0f; m.type = 2; m.shadows = true; m.attenuation[1] = 0.5f; m.cascades = { 1.0f }; m.renderer.mode = "once";
+	for ( const auto& property : table.properties ) EXPECT_EQ( uf::property::set( m, property.name, said[property.name] ), uf::stl::string( "" ) );
+	Mock fresh;
+	for ( const auto& property : table.properties ) EXPECT_TRUE( property.codec->equal( property.in( &m ), property.in( &fresh ) ) );
+
+	m.power = 3.0f; m.renderer.mode = "once"; m.cascades = {};
+	EXPECT_EQ( uf::property::set( m, "light.power", ext::json::Value() ), uf::stl::string( "" ) ); EXPECT_FLOAT_EQ( m.power, 0.0f );
+	EXPECT_EQ( uf::property::set( m, "system.renderer.mode", ext::json::Value() ), uf::stl::string( "" ) ); EXPECT_EQ( m.renderer.mode, uf::stl::string( "in-range" ) );
+	EXPECT_EQ( uf::property::set( m, "light.cascades", ext::json::Value() ), uf::stl::string( "" ) ); EXPECT_EQ( m.cascades.size(), (size_t) 3 );
+
+	Holder h;
+	const auto& holder = Holder::properties();
+	const auto unsaid = uf::property::get( h, "body.gravity" );
+	EXPECT_EQ( uf::property::set( h, "body.gravity", parsed( "[ 0, -5, 0 ]" ) ), uf::stl::string( "" ) ); EXPECT_FLOAT_EQ( h.gravity.y, -5.0f );
+	EXPECT_FALSE( uf::property::isDefault( holder, &h, *holder.find( "body.gravity" ) ) );
+	EXPECT_EQ( uf::property::set( h, "body.gravity", unsaid ), uf::stl::string( "" ) );
+	EXPECT_TRUE( uf::property::unsaid( h.gravity.x ) && uf::property::unsaid( h.gravity.y ) && uf::property::unsaid( h.gravity.z ) );
+	EXPECT_TRUE( uf::property::isDefault( holder, &h, *holder.find( "body.gravity" ) ) );
+	EXPECT_EQ( uf::property::set( h, "body.gravity", parsed( "[ 1, null, 2 ]" ) ), uf::stl::string( "" ) );
+	EXPECT_FLOAT_EQ( h.gravity.x, 1.0f ); EXPECT_TRUE( uf::property::unsaid( h.gravity.y ) ); EXPECT_FLOAT_EQ( h.gravity.z, 2.0f );
+	uf::property::load( h, parsed( R"({ "body": { "gravity": [ 3, null, null ] } })" ) );
+	EXPECT_FLOAT_EQ( h.gravity.x, 3.0f ); EXPECT_FLOAT_EQ( h.gravity.z, 2.0f ); // (a load's null: kept)
+})
+
+// a reload is what the JSON says as all of it: what it does not say (or says as nothing it can be) is its default, a vector's fewer the default's rest; a copy takes
+// another's, each that differs told; a part of a table is its properties under a prefix, the same fields (`test Property`)
+TEST(Property_AReloadIsAllOfItACopyIsAnothersAPartIsUnderAPrefix, {
+	Mock m;
+	m.power = 9.0f; m.shadows = true; m.type = 2;
+	uf::stl::vector<uf::stl::string> told;
+	uf::property::reload( Mock::properties(), &m, parsed( R"({ "light": { "color": [ 0.5 ], "type": "directional", "shadows": "no" } })" ), [&]( const uf::property::Property& p ){ told.emplace_back( p.name ); } );
+	EXPECT_FLOAT_EQ( m.power, 0.0f ); // (not said: its default)
+	EXPECT_FALSE( m.shadows ); // (not one of its kind: its default)
+	EXPECT_EQ( m.type, 4 );
+	EXPECT_FLOAT_EQ( m.color.x, 0.5f ); EXPECT_FLOAT_EQ( m.color.y, 1.0f ); EXPECT_FLOAT_EQ( m.color.z, 1.0f );
+	EXPECT_EQ( (int) told.size(), 4 ); // (color, power, type, shadows)
+
+	Mock other;
+	other.power = 3.0f; other.renderer.mode = "once"; other.cascades = { 1.0f };
+	told.clear();
+	uf::property::copy( Mock::properties(), &m, &other, [&]( const uf::property::Property& p ){ told.emplace_back( p.name ); } );
+	EXPECT_FLOAT_EQ( m.power, 3.0f ); EXPECT_EQ( m.renderer.mode, uf::stl::string( "once" ) ); EXPECT_EQ( (int) m.cascades.size(), 1 ); EXPECT_EQ( m.type, 1 );
+	EXPECT_EQ( (int) told.size(), 5 ); // (color, power, type, cascades, mode)
+
+	const auto part = uf::property::under( Mock::properties(), "light", "lights" );
+	EXPECT_EQ( (int) part.properties.size(), 6 );
+	EXPECT_TRUE( part.find( "power" ) != NULL ); EXPECT_TRUE( part.find( "light.power" ) == NULL ); EXPECT_TRUE( part.find( "mode" ) == NULL );
+	Mock read;
+	uf::property::load( part, &read, parsed( R"({ "power": 7, "type": "spot" })" ) );
+	EXPECT_FLOAT_EQ( read.power, 7.0f ); EXPECT_EQ( read.type, 2 );
+	EXPECT_EQ( uf::property::get( part, &read, "type" ).as<uf::stl::string>( "" ), uf::stl::string( "spot" ) );
 })

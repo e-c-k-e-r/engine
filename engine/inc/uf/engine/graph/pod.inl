@@ -141,6 +141,8 @@ namespace pod {
 		pod::Transform<> held;
 		bool giving = false;
 		bool holding = false;
+		// its body is of its mesh (or of its collision model), as its entity was made, or made again: its mesh is kept in memory for it
+		bool meshBody = false;
 	};
 
 	struct StreamRegion {

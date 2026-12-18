@@ -15,6 +15,7 @@
 #include <uf/utils/time/time.h>
 #include <uf/utils/math/physics.h>
 #include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/settings/settings.h>
 #include <uf/engine/property/entity.h>
 
 #include <algorithm>
@@ -603,9 +604,23 @@ bool ext::NavAgentBehavior::goToPlace( uf::Object& agent, const uf::stl::string&
 	if ( !ext::NavBehavior::placeTarget( uf::transform::flatten( agent.getComponent<pod::Transform<>>() ).position, place, at ) ) return false;
 	return goTo( agent, at );
 }
+namespace {
+	// the day's clock (engine.ext.nav.day, a block of uf::settings): how much faster than the world's it goes, and its hour at the start
+	struct Day {
+		double scale = 60.0, start = 8.0;
+		static const uf::property::Table& properties() {
+			using Self = Day;
+			static const auto table = uf::property::table<Self>( "day", {
+				UF_PROPERTY( scale, "scale", "how many times faster the day goes than the world's clock" ).min( 0 ),
+				UF_PROPERTY( start, "start", "its hour as the world starts" ).range( 0, 24 ),
+			} );
+			return table;
+		}
+	} day;
+	static uf::StaticInitialization dayBlock( []{ uf::settings::add( "engine.ext.nav.day", ::day ); } );
+}
 double ext::NavAgentBehavior::time() {
-	const double scale = uf::config["engine"]["ext"]["nav"]["day"]["scale"].as<double>( 60.0 ), start = uf::config["engine"]["ext"]["nav"]["day"]["start"].as<double>( 8.0 );
-	return start + dayOffset() + uf::physics::time::current * scale / 3600.0;
+	return ::day.start + dayOffset() + uf::physics::time::current * ::day.scale / 3600.0;
 }
 float ext::NavAgentBehavior::hour() {
 	const double hours = ext::NavAgentBehavior::time();

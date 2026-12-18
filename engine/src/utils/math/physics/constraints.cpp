@@ -1,4 +1,5 @@
 #include <uf/engine/object/object.h>
+#include <uf/engine/settings/settings.h>
 #include <uf/utils/math/physics/constraints.h>
 #include <uf/utils/math/physics/common.h>
 #include <uf/engine/ext.h>
@@ -6,7 +7,7 @@
 namespace {
 	// where a body's velocity first goes non-finite (`engine.physics.watch`), said once
 	bool solved( const pod::PhysicsBody& body ) { return uf::vector::isValid( body.velocity ) && uf::vector::isValid( body.angularVelocity ); }
-	bool watching() { static const bool on = uf::config["engine"]["physics"]["watch"].as<bool>( true ); return on; }
+	bool watching() { static const bool on = uf::settings::get( "engine.physics.watch" ).as<bool>( true ); return on; } // (once: as the first step is taken)
 	void say( const char* what, uint32_t iteration, const pod::PhysicsBody& a, const pod::PhysicsBody& b, const uf::stl::string& detail ) {
 		static std::atomic<uint32_t> said{ 0 };
 		if ( said.fetch_add( 1 ) >= 6 ) return;

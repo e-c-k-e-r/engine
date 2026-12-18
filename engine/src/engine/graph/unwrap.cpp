@@ -3,7 +3,6 @@
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/mesh/unwrap.h>
 #include <uf/utils/math/transform.h>
-#include <uf/utils/string/ext.h>
 #include <uf/utils/memory/map.h>
 #include <uf/utils/memory/unordered_map.h>
 #include <uf/utils/memory/memcpy.h>
@@ -11,7 +10,7 @@
 namespace {
 	// what it is in the world: its node's and their parents' (the first node of it: a mesh of more draws in one place has one set of STs)
 	pod::Matrix4f worldOf( pod::Graph& graph, int32_t mesh ) {
-		const bool parented = graph.metadata["debug"]["parent node transforms"].as<bool>( true );
+		const bool parented = graph.importer.parented;
 		for ( const auto& node : graph.nodes ) {
 			if ( node.mesh != mesh ) continue;
 			pod::Matrix4f matrix = uf::transform::model( node.transform );
@@ -20,15 +19,12 @@ namespace {
 		}
 		return uf::matrix::identity();
 	}
-	bool asks( pod::Graph& graph, const uf::stl::string& name ) {
-		if ( graph.metadata["exporter"]["unwrap"].is<bool>() && graph.metadata["exporter"]["unwrap"].as<bool>() ) return true;
-		bool should = false;
-		ext::json::forEach( graph.metadata["tags"], [&]( const uf::stl::string& key, ext::json::Value& value ) {
-			if ( uf::string::isRegex( key ) ) { if ( !uf::string::matched( name, key ) ) return; }
-			else if ( name != key ) return;
-			if ( value["unwrap mesh"].as<bool>( false ) ) should = true;
-		});
-		return should;
+	// a mesh is laid out: all of them (its importer's `unwrap`), else one its `meshes.<id>.unwrap` says
+	bool asks( pod::Graph& graph, size_t index ) {
+		if ( graph.importer.unwrap == pod::Graph::Importer::ALL ) return true;
+		if ( graph.importer.unwrap == pod::Graph::Importer::NONE ) return false;
+		const auto& said = uf::graph::deltaOf( graph, "meshes", (int32_t) index );
+		return ext::json::isObject( said ) && said.contains( "unwrap" ) && said["unwrap"].as<bool>( false );
 	}
 	int32_t attributeOf( const uf::Mesh& mesh, const char* name ) {
 		for ( size_t i = 0; i < mesh.vertex.attributes.size(); ++i ) if ( mesh.vertex.attributes[i].descriptor.name == name ) return (int32_t) i;
@@ -45,15 +41,16 @@ size_t uf::graph::unwrap( pod::Graph& graph ) {
 	uf::stl::map<uint32_t, Page> pages;
 	for ( size_t index = 0; index < graph.meshes.size(); ++index ) {
 		const auto& name = graph.meshes[index];
-		if ( !asks( graph, name ) ) continue;
+		if ( !asks( graph, index ) ) continue;
 		auto& mesh = storage.meshes[name];
 		if ( attributeOf( mesh, "st" ) < 0 || attributeOf( mesh, "position" ) < 0 ) { UF_MSG_WARNING( "unwrap: {} has no STs to lay out", name ); continue; }
 		const int32_t st = attributeOf( mesh, "st" );
 		if ( mesh.vertex.attributes[st].descriptor.type != uf::renderer::enums::Type::FLOAT || mesh.vertex.attributes[st].descriptor.components != 2 ) { UF_MSG_WARNING( "unwrap: {}'s STs are not two floats", name ); continue; }
 		if ( mesh.topology == uf::mesh::Topology::STRIP ) { UF_MSG_WARNING( "unwrap: {} is of strips", name ); continue; }
 		mesh.updateDescriptor();
-		// (a tag's `lightmap scale`: its texels a unit to the rest's, 2 twice as fine; as its triangles are that much bigger where they are laid out)
-		const float scale = ext::json::find( name, graph.metadata["tags"] )["lightmap scale"].as<float>( 1.0f );
+		// (its `meshes.<id>.lightmap scale`: its texels a unit to the rest's, 2 twice as fine; as its triangles are that much bigger where they are laid out)
+		const auto& said = uf::graph::deltaOf( graph, "meshes", (int32_t) index );
+		const float scale = ext::json::isObject( said ) && said.contains( "lightmap scale" ) ? said["lightmap scale"].as<float>( 1.0f ) : 1.0f;
 		const pod::Matrix4f world = uf::matrix::multiply( uf::matrix::scale( uf::matrix::identity(), pod::Vector3f{ scale, scale, scale } ), worldOf( graph, (int32_t) index ) );
 		const pod::DrawCommand* commands = mesh.indirect.count ? (const pod::DrawCommand*) mesh.getBuffer( mesh.indirect ).data() : NULL;
 		for ( size_t v = 0; v < mesh.buffer_views.size(); ++v ) {
@@ -75,12 +72,12 @@ size_t uf::graph::unwrap( pod::Graph& graph ) {
 	}
 	if ( pages.empty() ) return 0;
 
-	auto& baking = graph.metadata["baking"];
+	const auto& importer = graph.importer;
 	pod::Unwrap::Settings settings;
-	settings.resolution = baking["resolution"].as<uint32_t>( 2048 );
-	settings.padding = baking["unwrap"]["padding"].as<uint32_t>( settings.padding );
-	settings.texelsPerUnit = baking["unwrap"]["texelsPerUnit"].as<float>( settings.texelsPerUnit );
-	settings.angle = baking["unwrap"]["angle"].as<float>( settings.angle );
+	settings.resolution = importer.page ? importer.page : 2048;
+	settings.padding = importer.unwrapping.padding;
+	settings.texelsPerUnit = importer.unwrapping.texelsPerUnit;
+	settings.angle = importer.unwrapping.angle;
 
 	for ( auto& [id, page] : pages ) {
 		page.laid = uf::mesh::unwrap( page.corners, settings, page.result );

@@ -141,6 +141,7 @@ namespace {
 }
 
 namespace {
+	size_t refreshRate = 0; // the display's (window.refresh rate, as the window was made)
 	// frames a second at most: a number (0: none) or "auto", the display's
 	void limitFramerate( const ext::json::Value& framerate, const ext::json::Value& refreshRate ) {
 		size_t limit = framerate.as<uf::stl::string>() == "auto" ? refreshRate.as<size_t>( 0 ) : framerate.as<size_t>( 0 );
@@ -158,7 +159,8 @@ namespace {
 			uf::renderer::restart( json["value"].as<uf::stl::string>() );
 		} );
 		uf::settings::declare( { "engine.limiters.framerate", "frames a second at most (0: none, \"auto\": the display's)" }, []( ext::json::Value& json ){
-			::limitFramerate( json["value"], uf::config["window"]["refresh rate"] );
+			ext::json::Value rate; rate = ::refreshRate;
+			::limitFramerate( json["value"], rate );
 		} );
 		uf::settings::declare( { "engine.audio.mute", "no sound", Apply::LIVE, json( "[true,false]" ) }, []( ext::json::Value& json ){
 			uf::audio::muted = json["value"].as<bool>();
@@ -176,35 +178,17 @@ namespace {
 			#endif
 			} );
 		}
-		uf::settings::declare( { "window.mouse.sensitivity", "how far the view turns with the mouse ([x, y])" } ); // (each camera's own hook: ext::PlayerCameraBehavior)
+		// (window.mouse.sensitivity: the cameras' block, ext::PlayerCameraBehavior)
 
 		// the keys (input.binds.<key>: its command line; not declared one by one), given again when one changes
 		auto rebind = []{
 			uf::stl::vector<std::pair<uf::stl::string, uf::stl::string>> binds;
-			ext::json::forEach( uf::config["input"]["binds"], [&]( const uf::stl::string& key, ext::json::Value& line ){ binds.emplace_back( key, line.as<uf::stl::string>( "" ) ); } );
+			ext::json::forEach( uf::settings::get( "input.binds" ), [&]( const uf::stl::string& key, const ext::json::Value& line ){ binds.emplace_back( key, line.as<uf::stl::string>( "" ) ); } );
 			uf::inputs::bind( binds );
 		};
 		rebind();
 		uf::hooks.addHook( "settings:Changed", [rebind]( ext::json::Value& json ){ if ( json["name"].as<uf::stl::string>( "" ).starts_with( "input.binds" ) ) rebind(); } );
-
-		// the quality's (the presets'), the GI Vulkan's: read as the renderer starts
-		uf::settings::declare( { "engine.scenes.gi.static", "light that bounces (global illumination)", Apply::RENDERER, json( "[true,false]" ), "vulkan" } );
-		uf::settings::declare( { "engine.scenes.gi.cascades", "the bounced light's detail about the eye (radiance cascades)", Apply::RENDERER, json( "[true,false]" ), "vulkan" } );
-		uf::settings::declare( { "engine.scenes.gi.screen", "the bounced light made for one pixel in this many across (1: each)", Apply::RENDERER, json( "[1,2,4]" ), "vulkan" } );
-		uf::settings::declare( { "engine.scenes.rt.paths", "where rays are traced: the places a path of the bounced light goes (0: none, the grid's light)", Apply::LIVE, json( "[0,1,2,3,4]" ), "vulkan" } );
-
-		// a backend's own: read at its start (a change makes it again)
-		for ( auto& backend : uf::renderer::backends() ) {
-			const uf::stl::string block = "engine.ext." + backend + ".";
-			if ( backend != "vulkan" ) continue; // (OpenGL's have none a menu would show)
-			uf::settings::declare( { block + "framebuffer.msaa", "samples a pixel", Apply::RENDERER, json( "[1,2,4,8]" ), backend } );
-			uf::settings::declare( { block + "pipelines.vsync", "frames wait for the display", Apply::RENDERER, json( "[true,false]" ), backend } );
-			uf::settings::declare( { block + "pipelines.bloom", "bright light bleeds", Apply::RENDERER, json( "[true,false]" ), backend } );
-			uf::settings::declare( { block + "pipelines.dof", "what is out of focus is blurred (depth of field)", Apply::RENDERER, json( "[true,false]" ), backend } );
-			uf::settings::declare( { block + "pipelines.rt", "rays traced from what is drawn: the lights' shadows, and the bounced light by paths (a device that traces rays)", Apply::RENDERER, json( "[true,false]" ), backend } );
-			uf::settings::declare( { block + "validation.enabled", "the validation layer", Apply::RENDERER, json( "[true,false]" ), backend } );
-			uf::settings::declare( { block + "timeout", "seconds a wait for the GPU takes before it counts as a lost device (0: forever)", Apply::RENDERER, json( "{\"min\":0}" ), backend } );
-		}
+		// (the quality's, the GI's, the path tracer's and a backend's own are their blocks' properties: uf::scene::Settings, ext::vulkan::Configuration)
 	}
 }
 
@@ -301,6 +285,7 @@ void UF_API uf::load( ext::json::Value& json ) {
 	}
 	// Limiter settings
 	{
+		::refreshRate = configWindowJson["refresh rate"].as<size_t>( 0 );
 		::limitFramerate( configEngineLimitersJson["framerate"], configWindowJson["refresh rate"] );
 		/* Max delta time */{
 			size_t limit = configEngineLimitersJson["deltaTime"].as<size_t>();
@@ -516,6 +501,7 @@ namespace {
 		const auto* was = uf::renderer::backend;
 		if ( !uf::renderer::select( name ) ) UF_MSG_ERROR( "renderer `{}` is not built in, `{}` made again", name, uf::renderer::backend->name );
 		uf::config["engine"]["renderer"] = uf::renderer::backend->name;
+		uf::settings::refresh( "engine.renderer", false );
 		// the same one keeps its settings unless its block changed (a setting's restart)
 		if ( uf::renderer::backend != was || uf::config["engine"]["ext"][ uf::renderer::backend->name ] != ::configuredRenderer ) ::configureRenderer( false );
 		if ( uf::renderer::backend != was && uf::renderer::window && uf::renderer::window->remake() ) UF_MSG_INFO( "renderer: its window made again for {}", uf::renderer::backend->name );
@@ -881,7 +867,7 @@ void UF_API uf::tick() {
 	uf::profile::frame();
 	// engine.debug.profile.every: the profiler on from the start, its zones logged and cleared every so many seconds (the Dreamcast has no console to ask with)
 	{
-		static const double every = uf::config["engine"]["debug"]["profile"]["every"].as<double>( 0.0 );
+		static const double every = uf::settings::get( "engine.debug.profile.every" ).as<double>( 0.0 ); // (once)
 		static double last = -1.0;
 		if ( every > 0.0 ) {
 			if ( last < 0.0 ) { uf::profile::command( "start" ); last = uf::time::current; }

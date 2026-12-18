@@ -1,6 +1,7 @@
 #if UF_USE_VULKAN
 
 #include <uf/ext/vulkan/graphic.h>
+#include <uf/engine/scene/settings.h>
 #include <uf/ext/vulkan/sharedsets.h>
 #include <uf/ext/vulkan/shader.h>
 #include <uf/ext/vulkan/initializers.h>
@@ -478,11 +479,11 @@ void ext::vulkan::Shader::initialize( ext::vulkan::Device& device, const uf::stl
 				arraySize = type.array[0];
 				// a runtime array has no length in the shader: it has `engine.scenes.textures.max` until `setDescriptorCounts` gives another
 				if ( arraySize == 0 ) {
-					auto& max = uf::config["engine"]["scenes"]["textures"]["max"];
+					const auto& max = uf::scene::settings.max;
 					switch ( type.image.dim ) {
-						case spv::Dim::DimCube: arraySize = max["cube"].as<size_t>( 256 ); break;
-						case spv::Dim::Dim3D: arraySize = max["3D"].as<size_t>( 128 ); break;
-						default: arraySize = max["2D"].as<size_t>( 4096 ); break;
+						case spv::Dim::DimCube: arraySize = max.texturesCube; break;
+						case spv::Dim::Dim3D: arraySize = max.textures3D; break;
+						default: arraySize = max.textures2D; break;
 					}
 				}
 			}

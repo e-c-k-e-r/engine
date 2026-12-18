@@ -34,19 +34,14 @@ ext::json::Value& ext::json::Value::reserve( size_t n ) {
 	return *this;
 }
 
-ext::json::Value ext::json::find( const uf::stl::string& needle, const ext::json::Value& haystack ) {
-	ext::json::Value exact = ext::json::null();
-	ext::json::Value regexed = ext::json::null();
-
-	ext::json::forEach( haystack, [&]( const uf::stl::string& key, const ext::json::Value& value, bool& breaks ) {
-		if ( needle == key ) {
-			exact = value;
-			breaks = true;
-		} else if ( uf::string::isRegex( key ) && uf::string::matched( needle, key ) && ext::json::isNull( regexed ) ) {
-			regexed = value;
-		}
+void ext::json::overlay( ext::json::Value& into, const ext::json::Value& delta ) {
+	if ( !ext::json::isObject( delta ) ) return;
+	if ( !ext::json::isObject( into ) ) into = ext::json::object();
+	ext::json::forEach( delta, [&]( const uf::stl::string& key, const ext::json::Value& value ) {
+		auto& at = into[key];
+		if ( ext::json::isObject( value ) && ext::json::isObject( at ) ) ext::json::overlay( at, value );
+		else at = value;
 	});
-	return !ext::json::isNull(exact) ? exact : regexed;
 }
 
 void ext::json::forEach( ext::json::Value& json, const std::function<void(ext::json::Value&)>& function ) {

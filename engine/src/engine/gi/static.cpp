@@ -1,4 +1,5 @@
 #include <uf/engine/gi/static.h>
+#include <uf/engine/scene/settings.h>
 
 #if !UF_ENV_DREAMCAST
 #include <uf/utils/mesh/mesh.h>
@@ -32,7 +33,7 @@ namespace {
 	// voxelizes a draw's triangles into `grid` from triangle `at`; `done` is false if the deadline stopped it, `at` is where to go on
 	// the box about the eye that is voxelized is set by `engine.scenes.gi.reach`
 	struct Clip { bool on = false; pod::Vector3f lo = {}, hi = {}; };
-	float reachOf() { return std::max( uf::config["engine"]["scenes"]["gi"]["reach"].as<float>( 0.0f ), 0.0f ); }
+	float reachOf() { return std::max( uf::scene::settings.gi.reach, 0.0f ); }
 	// the box that is made for a cell of the eye: the whole of the cell, and the reach about it
 	Clip clipFor( const pod::Vector3i& cell, float reach ) {
 		const float step = reach * 0.5f;
@@ -89,12 +90,12 @@ bool uf::gi::stopsLight( pod::Graph::Storage& storage, int32_t materialID ) {
 
 size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID, double budgetMs ) {
 	if ( !uf::renderer::caps().gi ) return 0;
-	if ( !uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) return 0;
+	if ( !uf::scene::settings.gi.enabled ) return 0;
 	if ( graph.released ) return 0;
 	auto& storage = uf::graph::getStorage( graph );
 	const uint32_t token = uf::graph::tokenOf( graph );
-	const float voxelSize = uf::config["engine"]["scenes"]["gi"]["voxel"].as<float>( 0.25f );
-	const uint32_t band = uf::config["engine"]["scenes"]["gi"]["band"].as<uint32_t>( 3 );
+	const float voxelSize = uf::scene::settings.gi.voxel;
+	const uint32_t band = uf::scene::settings.gi.band;
 	if ( !storage.giWorld ) storage.giWorld = std::make_shared<StaticWorld>();
 	auto& world = *storage.giWorld;
 	std::lock_guard<std::mutex> lock( world.mutex );
@@ -106,7 +107,7 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID, double budgetMs )
 	const Clip clip = reach > 0.0f ? clipFor( world.center, reach ) : Clip{};
 
 	// masks are kept under the graph's name, or its seed when the world is made
-	const uf::stl::string cacheName = graph.metadata["gi"]["cache"].is<uf::stl::string>() ? graph.name + "#" + graph.metadata["gi"]["cache"].as<uf::stl::string>() : graph.name;
+	const uf::stl::string cacheName = !graph.made.cache.empty() ? graph.name + "#" + graph.made.cache : graph.name;
 	size_t rebuilt = 0;
 	for ( auto& node : graph.nodes ) {
 		if ( !( 0 <= node.mesh && node.mesh < (int32_t) graph.meshes.size() ) ) continue;
@@ -177,7 +178,7 @@ size_t uf::gi::meshChanged( pod::Graph& graph, int32_t meshID, double budgetMs )
 size_t uf::gi::follow( pod::Graph& graph, const pod::Vector3f& eye, double budgetMs ) {
 	if ( !uf::renderer::caps().gi ) return 0;
 	const float reach = reachOf();
-	if ( reach <= 0.0f || !uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) || graph.released ) return 0;
+	if ( reach <= 0.0f || !uf::scene::settings.gi.enabled || graph.released ) return 0;
 	auto& storage = uf::graph::getStorage( graph );
 	{
 		if ( !storage.giWorld ) storage.giWorld = std::make_shared<StaticWorld>();
@@ -214,18 +215,18 @@ size_t uf::gi::dropSlices( pod::Graph::Storage& storage, uint32_t token, int32_t
 
 bool uf::gi::cascadesOn() {
 	if ( !uf::renderer::caps().gi ) return false;
-	return uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && uf::config["engine"]["scenes"]["gi"]["cascades"].as<bool>( false );
+	return uf::scene::settings.gi.enabled && uf::scene::settings.gi.cascades;
 }
 
 uint32_t uf::gi::screenFactor() {
 	if ( !uf::renderer::caps().gi ) return 1;
 	if ( !cascadesOn() || uf::renderer::settings::msaa > 1 ) return 1;
-	return std::clamp( uf::config["engine"]["scenes"]["gi"]["screen"].as<uint32_t>( 2u ), 1u, 8u );
+	return std::clamp( uf::scene::settings.gi.screen, 1u, 8u );
 }
 bool uf::gi::screenOn() {
 	if ( !uf::renderer::caps().gi ) return false;
 	// the pass makes it, the shading shader no longer carries a gather (msaa still does)
-	return uf::renderer::settings::msaa <= 1 && uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false );
+	return uf::renderer::settings::msaa <= 1 && uf::scene::settings.gi.enabled;
 }
 
 uint32_t uf::gi::warmFrames = 0;
@@ -316,7 +317,7 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	const auto started = std::chrono::steady_clock::now();
 	{
 		std::lock_guard<std::mutex> lock( storage.giWorld->mutex );
-		auto merged = std::make_shared<BrickGrid>( uf::config["engine"]["scenes"]["gi"]["voxel"].as<float>( 0.25f ), uf::config["engine"]["scenes"]["gi"]["band"].as<uint32_t>( 3 ) );
+		auto merged = std::make_shared<BrickGrid>( uf::scene::settings.gi.voxel, uf::scene::settings.gi.band );
 		for ( auto& [key, slice] : storage.giWorld->slices ) merged->merge( slice.grid );
 		storage.giStatic = merged;
 	}
@@ -375,13 +376,13 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 	pages[10] = uint32_t( bricks.size() );
 	pages[11] = uint32_t( surface.size() );
 	pages[18] = cascadesOn() ? 1u : 0u;
-	pages[19] = bits( std::max( uf::config["engine"]["scenes"]["gi"]["cascade"]["spacing"].as<float>( 1.0f ), 0.05f ) );
-	pages[20] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["feedback"].as<float>( 0.0f ), 0.0f, 1.0f ) );
+	pages[19] = bits( std::max( uf::scene::settings.gi.spacing, 0.05f ) );
+	pages[20] = bits( std::clamp( uf::scene::settings.gi.feedback, 0.0f, 1.0f ) );
 	pages[23] = screenOn() ? screenFactor() : 0u;
-	pages[24] = bits( std::max( uf::config["engine"]["scenes"]["gi"]["distance"].as<float>( 12.0f ), 0.0f ) );
+	pages[24] = bits( std::max( uf::scene::settings.gi.distance, 0.0f ) );
 	pages[22] = dynamicOn() ? 1u : 0u;
-	pages[21] = std::clamp( uf::config["engine"]["scenes"]["gi"]["spread"].as<uint32_t>( 4u ), 1u, 64u );
-	pages[17] = bits( std::clamp( uf::config["engine"]["scenes"]["gi"]["lightmapped"].as<float>( 0.0f ), 0.0f, 1.0f ) );
+	pages[21] = std::clamp( uf::scene::settings.gi.spread, 1u, 64u );
+	pages[17] = bits( std::clamp( uf::scene::settings.gi.lightmapped, 0.0f, 1.0f ) );
 	for ( uint32_t k = 0; k < GI_LATTICE_LEVELS; ++k ) pages[12 + k] = latticeOffset[k];
 	pages[16] = uint32_t( GI_HEADER_WORDS + cells );
 	for ( size_t b = 0; b < bricks.size(); ++b ) {
@@ -447,7 +448,7 @@ bool uf::gi::upload( pod::Graph::Storage& storage ) {
 }
 bool uf::gi::lightMasksOn() {
 	if ( !uf::renderer::caps().gi ) return false;
-	return uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && uf::config["engine"]["scenes"]["gi"]["lightmasks"].as<bool>( true );
+	return uf::scene::settings.gi.enabled && uf::scene::settings.gi.lightmasks;
 }
 uint32_t uf::gi::lightWordsMax() {
 	// 256 is what a tile lists, `lights.max` counts only lights that are on
@@ -550,11 +551,11 @@ uint64_t uf::gi::dynamicVersion() { return drawnVersion.load( std::memory_order_
 void uf::gi::fieldTouched() { litVersion.fetch_add( 1, std::memory_order_relaxed ); }
 bool uf::gi::dynamicFrozen( const pod::Vector3f& eye, bool warm ) {
 	if ( !uf::renderer::caps().gi ) return false;
-	if ( !dynamicOn() || !dynamicActive || !uf::config["engine"]["scenes"]["gi"]["freeze"].as<bool>( true ) ) { still.frames = 0; return false; }
+	if ( !dynamicOn() || !dynamicActive || !uf::scene::settings.gi.freeze ) { still.frames = 0; return false; }
 	if ( stillFrame == uf::time::frame ) return stillNow;
 	stillFrame = uf::time::frame;
 	const uint64_t version = drawnVersion.load( std::memory_order_relaxed );
-	stillNow = still.update( version != stillSeen, eye, uf::config["engine"]["scenes"]["gi"]["voxel"].as<float>( 0.25f ), warm );
+	stillNow = still.update( version != stillSeen, eye, uf::scene::settings.gi.voxel, warm );
 	stillSeen = version;
 	return stillNow;
 }
@@ -587,8 +588,8 @@ uint64_t uf::gi::proxiesHash( const pod::Vector4f* center, const pod::Vector4f* 
 }
 bool uf::gi::fieldIdle( uint64_t inputs, bool warm ) {
 	if ( !uf::renderer::caps().gi ) return false;
-	const uint32_t needed = uf::config["engine"]["scenes"]["gi"]["idle"].as<uint32_t>( IDLE_FRAMES );
-	if ( !uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) || needed == 0 ) { idle.frames = 0; return false; }
+	const uint32_t needed = uf::scene::settings.gi.idle;
+	if ( !uf::scene::settings.gi.enabled || needed == 0 ) { idle.frames = 0; return false; }
 	if ( idleFrame == uf::time::frame ) return idleNow;
 	idleFrame = uf::time::frame;
 	const uint64_t drawn = drawnVersion.load( std::memory_order_relaxed ), lit = litVersion.load( std::memory_order_relaxed );
@@ -598,7 +599,7 @@ bool uf::gi::fieldIdle( uint64_t inputs, bool warm ) {
 }
 
 bool uf::gi::dynamicOn() {
-	return uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && uf::config["engine"]["scenes"]["gi"]["dynamic"].as<bool>( true );
+	return uf::scene::settings.gi.enabled && uf::scene::settings.gi.dynamic;
 }
 
 bool uf::gi::dynamics( pod::Graph::Storage& storage, const uf::stl::vector<uint32_t>& instances, const uf::stl::vector<uint32_t>& triangles ) {
@@ -635,7 +636,7 @@ bool uf::gi::dynamics( pod::Graph::Storage& storage, const uf::stl::vector<uint3
 uint32_t uf::gi::gatherProxies( pod::Vector4f* center, pod::Vector4f* extent, pod::Vector4f* rotation, pod::Vector4f* albedo, uint32_t maxCount, const pod::Vector3f& eye ) {
 	struct Proxy { pod::Vector4f center, extent, rotation, albedo; float distance; };
 	STATIC_THREAD_LOCAL(uf::stl::vector<Proxy>, list);
-	if ( !uf::config["engine"]["scenes"]["gi"]["debug"]["proxies"].as<bool>( false ) ) return 0;
+	if ( !uf::scene::settings.gi.debug.proxies ) return 0;
 	const auto& world = uf::physics::getWorld();
 	for ( const pod::PhysicsBody* body : world.bodies ) {
 		if ( !body || !body->entityTransform ) continue;

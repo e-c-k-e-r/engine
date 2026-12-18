@@ -239,11 +239,6 @@ void uf::graph::destroy( pod::Graph::Storage& storage, bool soft ) {
 }
 
 const pod::Graph::Flags& uf::graph::flags( pod::Graph& graph ) {
-	if ( graph.flags.revision != graph.metadataRevision ) {
-		graph.flags.skinned = graph.metadata["renderer"]["skinned"].as<bool>();
-		graph.flags.drawArmature = graph.metadata["debug"]["draw"]["armature"].as<bool>(false);
-		graph.flags.revision = graph.metadataRevision;
-	}
 	return graph.flags;
 }
 
@@ -264,42 +259,44 @@ uf::stl::string uf::graph::surfaceOf( pod::Graph& graph, int32_t materialID ) {
 }
 uf::graph::Sound uf::graph::soundOf( pod::Graph& graph, int32_t materialID, const uf::stl::string& event ) {
 	auto& storage = uf::graph::getStorage( graph );
-	// (what the engine's own surfaces sound like, for what no graph says: read once)
+	// (what the engine's own surfaces sound like, for what no graph says: read once, as a graph's are)
 	static std::mutex mutex;
-	static ext::json::Value own;
+	static pod::Graph::Made own;
 	static bool read = false;
 	static uf::stl::unordered_map<uf::stl::string, size_t> last;
 	std::lock_guard<std::mutex> lock( mutex );
 	if ( !read ) {
 		read = true;
 		uf::Serializer file;
-		if ( uf::io::exists( "snd://surfaces.json" ) && file.readFromFile( "snd://surfaces.json" ) ) own = (const ext::json::Value&) file;
+		if ( uf::io::exists( "snd://surfaces.json" ) && file.readFromFile( "snd://surfaces.json" ) ) {
+			ext::json::Value said;
+			said["sounds"] = (const ext::json::Value&) file;
+			uf::graph::loadMade( own, said );
+		}
 	}
 	const auto surface = uf::graph::surfaceOf( graph, materialID );
-	const ext::json::Value* sound = NULL;
-	for ( const ext::json::Value* from : { &storage.sounds, &own } ) {
+	const pod::Graph::Made::Sound* sound = NULL;
+	for ( const auto* from : { &storage.sounds, &own.sounds } ) {
 		for ( const auto& name : { surface, uf::stl::string( "default" ) } ) {
-			if ( sound || !ext::json::isObject( *from ) || !from->contains( name ) || !( *from )[name].contains( event ) ) continue;
-			const auto& candidate = ( *from )[name][event];
-			if ( candidate.contains( "waves" ) && ext::json::isArray( candidate["waves"] ) && !candidate["waves"].empty() ) sound = &candidate;
+			if ( sound ) continue;
+			const auto events = from->find( name );
+			if ( events == from->end() ) continue;
+			const auto candidate = events->second.find( event );
+			if ( candidate != events->second.end() && !candidate->second.waves.empty() ) sound = &candidate->second;
 		}
 	}
 	uf::graph::Sound chosen;
 	if ( !sound ) return chosen;
-	const auto& waves = ( *sound )["waves"];
+	const auto& waves = sound->waves;
 	const size_t count = waves.size();
 	const auto at = surface + "/" + event;
 	size_t index = (size_t) std::rand() % count;
 	if ( count > 1 && last.count( at ) && index == last[at] ) index = ( index + 1 ) % count;
 	last[at] = index;
-	chosen.filename = waves[index].as<uf::stl::string>( "" );
-	const auto between = [&]( const char* key, float fallback ) {
-		if ( !sound->contains( key ) || !ext::json::isArray( ( *sound )[key] ) || ( *sound )[key].size() < 2 ) return fallback;
-		const float low = ( *sound )[key][0].as<float>( fallback ), high = ( *sound )[key][1].as<float>( low );
-		return low + ( high - low ) * ( (float) std::rand() / (float) RAND_MAX );
-	};
-	chosen.volume = between( "volume", 1.0f );
-	chosen.pitch = between( "pitch", 1.0f );
+	chosen.filename = waves[index];
+	const auto between = []( const pod::Vector2f& range ) { return range.x + ( range.y - range.x ) * ( (float) std::rand() / (float) RAND_MAX ); };
+	chosen.volume = between( sound->volume );
+	chosen.pitch = between( sound->pitch );
 	return chosen;
 }
 pod::Material uf::graph::getMaterial( pod::Graph& graph, size_t materialID ) {

@@ -1,0 +1,322 @@
+#include <uf/ext/lua/properties.h>
+#if UF_USE_LUA
+#include <uf/engine/property/declared.h>
+#include <uf/engine/object/object.h>
+#include <uf/utils/io/fmt.h>
+
+#include <algorithm>
+
+namespace {
+	using namespace ext::lua::native;
+	using Type = uf::property::Type;
+
+	// a script's view of an entity's values of a table: a name read is its value (typed: no JSON but a json one's), one set is set as any property is
+	// (checked, then told); a group of them is a view of its own
+	struct View {
+		uf::Entity* entity = nullptr;
+		const uf::property::Declared* declared = nullptr;
+		void* object = nullptr; // its slots (where they stay while it has them)
+		int names = LUA_NOREF; // (the registry's) its names: one to its slot, a group's to minus the reference of the group's names
+	};
+
+	// a property's name past its table's ("door.sounds.open": sounds.open)
+	uf::stl::string shortOf( const uf::property::Declared& declared, const uf::property::Property& property ) {
+		const auto& prefix = declared.table.name;
+		return property.name.size() > prefix.size() + 1 && property.name.compare( 0, prefix.size(), prefix ) == 0 && property.name[prefix.size()] == '.' ? property.name.substr( prefix.size() + 1 ) : property.name;
+	}
+	// a table's names, made once
+	int namesOf( lua_State* L, const uf::property::Declared& declared ) {
+		static uf::stl::unordered_map<const uf::property::Declared*, int> made;
+		if ( auto it = made.find( &declared ); it != made.end() ) return it->second;
+		uf::stl::unordered_map<uf::stl::string, int> groups;
+		lua_newtable( L );
+		const int root = luaL_ref( L, LUA_REGISTRYINDEX );
+		const auto put = [L]( int names, const uf::stl::string& key, lua_Integer value ) {
+			lua_rawgeti( L, LUA_REGISTRYINDEX, names );
+			lua_pushlstring( L, key.data(), key.size() );
+			lua_pushinteger( L, value );
+			lua_rawset( L, -3 );
+			lua_pop( L, 1 );
+		};
+		for ( size_t i = 0; i < declared.table.properties.size(); ++i ) {
+			const auto parts = uf::string::split( ::shortOf( declared, declared.table.properties[i] ), "." );
+			int names = root;
+			uf::stl::string path;
+			for ( size_t k = 0; k + 1 < parts.size(); ++k ) {
+				path += ( path.empty() ? "" : "." ) + parts[k];
+				auto it = groups.find( path );
+				if ( it == groups.end() ) {
+					lua_newtable( L );
+					it = groups.emplace( path, luaL_ref( L, LUA_REGISTRYINDEX ) ).first;
+					put( names, parts[k], -it->second );
+				}
+				names = it->second;
+			}
+			if ( !parts.empty() ) put( names, parts.back(), (lua_Integer) i );
+		}
+		return made[&declared] = root;
+	}
+
+	// a value as Lua has it: a vec3 or vec4 a Vector3f or Vector4f, a vec2 or a list a table, json as a table, a named one its name, one not said nil
+	void pushOf( lua_State* L, bool v ) { lua_pushboolean( L, v ); }
+	void pushOf( lua_State* L, int64_t v ) { lua_pushinteger( L, (lua_Integer) v ); }
+	void pushOf( lua_State* L, double v ) { lua_pushnumber( L, v ); }
+	void pushOf( lua_State* L, const uf::stl::string& v ) { lua_pushlstring( L, v.data(), v.size() ); }
+	void pushOf( lua_State* L, const pod::Vector2f& v ) { lua_createtable( L, 2, 0 ); for ( int i = 0; i < 2; ++i ) { lua_pushnumber( L, v[i] ); lua_rawseti( L, -2, i + 1 ); } }
+	void pushOf( lua_State* L, const pod::Vector3f& v ) { push<pod::Vector3f>( L, v ); }
+	void pushOf( lua_State* L, const pod::Vector4f& v ) { push<pod::Vector4f>( L, v ); }
+	template<typename T> void pushOf( lua_State* L, const uf::stl::vector<T>& v ) { lua_createtable( L, (int) v.size(), 0 ); for ( size_t i = 0; i < v.size(); ++i ) { pushOf( L, v[i] ); lua_rawseti( L, -2, (int) i + 1 ); } }
+	void pushOf( lua_State* L, const ext::json::Value& v ) { sol::stack::push( L, ext::lua::fromJson( v ) ); }
+	template<typename T> void pushAt( lua_State* L, const void* at, bool optional ) {
+		if ( !optional ) { pushOf( L, *(const T*) at ); return; }
+		const auto& o = *(const uf::property::Optional<T>*) at;
+		if ( o.said ) pushOf( L, o.value ); else lua_pushnil( L );
+	}
+	void pushValue( lua_State* L, const uf::property::Declared& declared, size_t i, const void* object ) {
+		const auto& property = declared.table.properties[i];
+		const void* at = property.in( object );
+		const bool optional = declared.optional[i];
+		if ( !property.names.empty() && declared.types[i] == Type::INT && !optional ) { // (a named one by its name)
+			const int64_t number = *(const int64_t*) at;
+			for ( const auto& n : property.names ) if ( n.value == number ) { lua_pushstring( L, n.name ); return; }
+		}
+		switch ( declared.types[i] ) {
+			case Type::BOOL: pushAt<bool>( L, at, optional ); break;
+			case Type::INT: pushAt<int64_t>( L, at, optional ); break;
+			case Type::FLOAT: pushAt<double>( L, at, optional ); break;
+			case Type::STRING: pushAt<uf::stl::string>( L, at, optional ); break;
+			case Type::VEC2: pushAt<pod::Vector2f>( L, at, optional ); break;
+			case Type::VEC3: pushAt<pod::Vector3f>( L, at, optional ); break;
+			case Type::VEC4: pushAt<pod::Vector4f>( L, at, optional ); break;
+			case Type::NUMBERS: pushAt<uf::stl::vector<double>>( L, at, optional ); break;
+			case Type::STRINGS: pushAt<uf::stl::vector<uf::stl::string>>( L, at, optional ); break;
+			default: pushOf( L, *(const ext::json::Value*) at ); break;
+		}
+	}
+	// what Lua has as JSON, false when it is none (a function, an entity)
+	bool jsonOf( lua_State* L, int i, ext::json::Value& out ) {
+		switch ( lua_type( L, i ) ) {
+			case LUA_TNIL: case LUA_TNONE: out = ext::json::Value(); return true;
+			case LUA_TBOOLEAN: out = (bool) lua_toboolean( L, i ); return true;
+			case LUA_TNUMBER: out = (double) lua_tonumber( L, i ); return true;
+			case LUA_TSTRING: { size_t n = 0; const char* s = lua_tolstring( L, i, &n ); out = uf::stl::string( s, n ); return true; }
+			case LUA_TTABLE: out = ext::lua::toJson( sol::stack::get<sol::object>( L, i ) ); return true;
+			case LUA_TUSERDATA:
+				if ( const auto* v = to<pod::Vector3f>( L, i ) ) { out = uf::vector::encode( *v ); return true; }
+				if ( const auto* v = to<pod::Vector4f>( L, i ) ) { out = uf::vector::encode( *v ); return true; }
+				return false;
+			default: return false;
+		}
+	}
+	// a name of a view: its slot (>= 0), a group's names (< 0), or none
+	bool lookup( lua_State* L, const View& view, int key, lua_Integer& at ) {
+		lua_rawgeti( L, LUA_REGISTRYINDEX, view.names );
+		lua_pushvalue( L, key );
+		lua_rawget( L, -2 );
+		const bool found = lua_type( L, -1 ) == LUA_TNUMBER;
+		if ( found ) at = lua_tointeger( L, -1 );
+		lua_pop( L, 2 );
+		return found;
+	}
+	int viewIndex( lua_State* L ) {
+		const View* view = to<View>( L, 1 );
+		lua_Integer at = 0;
+		if ( !view || !::lookup( L, *view, 2, at ) ) { lua_pushnil( L ); return 1; }
+		if ( at < 0 ) push<View>( L, View{ view->entity, view->declared, view->object, (int) -at } );
+		else ::pushValue( L, *view->declared, (size_t) at, view->object );
+		return 1;
+	}
+	// set as uf::property sets (checked: its kind, values or range; nil its default), then what it is told of a change is (its changed)
+	int viewNewIndex( lua_State* L ) {
+		const View* view = to<View>( L, 1 );
+		lua_Integer at = 0;
+		if ( !view || !::lookup( L, *view, 2, at ) ) return luaL_error( L, "no property %s", lua_type( L, 2 ) == LUA_TSTRING ? lua_tostring( L, 2 ) : "?" );
+		if ( at < 0 ) return luaL_error( L, "%s is a group of properties", lua_tostring( L, 2 ) );
+		const auto& property = view->declared->table.properties[(size_t) at];
+		bool failed = false;
+		{ // (nothing of C++ left when a Lua error leaves)
+			ext::json::Value value;
+			const auto why = ::jsonOf( L, 3, value ) ? uf::property::set( view->declared->table, view->object, property.name, value ) : FMT_FORMAT( "a {} is not a value of {}", luaL_typename( L, 3 ), property.name );
+			if ( !why.empty() ) { lua_pushlstring( L, why.data(), why.size() ); failed = true; }
+		}
+		if ( failed ) return luaL_error( L, "%s", lua_tostring( L, -1 ) );
+		if ( view->declared->binding.changed ) view->declared->binding.changed( *view->entity, property );
+		return 0;
+	}
+	int viewString( lua_State* L ) {
+		const View* view = to<View>( L, 1 );
+		lua_pushfstring( L, "properties(%s)", view ? view->declared->table.name.c_str() : "?" );
+		return 1;
+	}
+
+	// a declaration's entries by their names (dotted below the table's, sorted: a table's own order is not kept), a group's walked into
+	struct Entry { uf::stl::string name; sol::object value; };
+	bool isGroup( const sol::object& value ) {
+		if ( value.get_type() != sol::type::table ) return false;
+		const auto t = value.as<sol::table>();
+		return t.get<sol::object>( 1 ).get_type() == sol::type::lua_nil && t.get<sol::object>( 2 ).get_type() == sol::type::lua_nil && t.get<sol::object>( "kind" ).get_type() == sol::type::lua_nil;
+	}
+	uf::stl::string entriesOf( const sol::table& table, const uf::stl::string& path, uf::stl::vector<Entry>& entries ) {
+		uf::stl::string why;
+		for ( const auto& [ key, value ] : table ) {
+			if ( !why.empty() ) break;
+			if ( key.get_type() != sol::type::string ) { why = FMT_FORMAT( "a name {}is not a string", path.empty() ? "" : "in " + path + " " ); break; }
+			const auto name = key.as<uf::stl::string>();
+			if ( name.empty() || name.find( '.' ) != uf::stl::string::npos ) { why = FMT_FORMAT( "\"{}\" is not a name (a group is a table of them)", name ); break; }
+			const auto full = path.empty() ? name : path + "." + name;
+			if ( ::isGroup( value ) ) why = ::entriesOf( value.as<sol::table>(), full, entries );
+			else entries.push_back( { full, value } );
+		}
+		return why;
+	}
+	// what a default is (its kind when it is not said): a boolean, a number (a float: an int is said), a string, two to four numbers a vector, numbers or
+	// strings a list, else json
+	bool kindOf( const uf::stl::string& kind, const ext::json::Value& fallback, Type& type ) {
+		const auto first = fallback.is_array() && !fallback.empty() ? fallback[0] : ext::json::Value();
+		const size_t n = fallback.is_array() ? fallback.size() : 0;
+		if ( kind == "bool" ) type = Type::BOOL;
+		else if ( kind == "int" ) type = Type::INT;
+		else if ( kind == "float" || kind == "number" ) type = Type::FLOAT;
+		else if ( kind == "string" ) type = Type::STRING;
+		else if ( kind == "vec2" ) type = Type::VEC2;
+		else if ( kind == "vec3" ) type = Type::VEC3;
+		else if ( kind == "vec4" ) type = Type::VEC4;
+		else if ( kind == "colour" || kind == "color" ) type = n == 3 ? Type::VEC3 : Type::VEC4;
+		else if ( kind == "list" ) type = first.is_string() ? Type::STRINGS : Type::NUMBERS;
+		else if ( kind == "json" ) type = Type::JSON;
+		else if ( !kind.empty() ) return false;
+		else if ( fallback.is_boolean() ) type = Type::BOOL;
+		else if ( fallback.is_number() ) type = Type::FLOAT;
+		else if ( fallback.is_string() ) type = Type::STRING;
+		else if ( fallback.is_array() && n > 0 ) {
+			bool numbers = true, strings = true;
+			for ( size_t i = 0; i < n; ++i ) { numbers = numbers && fallback[i].is_number(); strings = strings && fallback[i].is_string(); }
+			type = numbers ? ( n == 2 ? Type::VEC2 : n == 3 ? Type::VEC3 : n == 4 ? Type::VEC4 : Type::NUMBERS ) : strings ? Type::STRINGS : Type::JSON;
+		}
+		else type = Type::JSON;
+		return true;
+	}
+	// a declaration's entry as a property: { default, description, kind =, min =, max =, among =, named =, was = }, or its default alone; "" or why not
+	uf::stl::string added( uf::property::Declared& made, const Entry& entry ) {
+		const bool described = entry.value.get_type() == sol::type::table;
+		const sol::table options = described ? entry.value.as<sol::table>() : sol::table();
+		const sol::object value = described ? options.get<sol::object>( 1 ) : entry.value;
+		const sol::object description = described ? options.get<sol::object>( 2 ) : sol::object();
+		const sol::object kind = described ? options.get<sol::object>( "kind" ) : sol::object();
+		const sol::object named = described ? options.get<sol::object>( "named" ) : sol::object();
+		if ( description.valid() && description.get_type() != sol::type::lua_nil && description.get_type() != sol::type::string ) return FMT_FORMAT( "{}: its description is not a string", entry.name );
+		if ( kind.valid() && kind.get_type() != sol::type::lua_nil && kind.get_type() != sol::type::string ) return FMT_FORMAT( "{}: its kind is not a string", entry.name );
+		const auto fallback = value.valid() ? ext::lua::toJson( value ) : ext::json::Value();
+		const bool isNamed = named.valid() && named.get_type() == sol::type::table;
+		Type type;
+		if ( isNamed ) type = Type::INT;
+		else if ( !::kindOf( kind.valid() && kind.get_type() == sol::type::string ? kind.as<uf::stl::string>() : uf::stl::string(), fallback, type ) ) return FMT_FORMAT( "{}: no kind {}", entry.name, kind.as<uf::stl::string>() );
+		if ( fallback.is_null() && type == Type::JSON && !( kind.valid() && kind.get_type() == sol::type::string ) ) return FMT_FORMAT( "{}: no default, and no kind said", entry.name );
+		if ( made.table.properties.size() >= uf::property::SLOTS ) return FMT_FORMAT( "{}: more than {} properties", entry.name, uf::property::SLOTS );
+		auto& property = made.add( made.table.name + "." + entry.name, description.valid() && description.get_type() == sol::type::string ? description.as<uf::stl::string>() : uf::stl::string(), type, fallback.is_null(), fallback );
+		if ( !described ) return "";
+		if ( const auto v = options.get<sol::object>( "min" ); v.get_type() == sol::type::number ) property.min( v.as<double>() );
+		if ( const auto v = options.get<sol::object>( "max" ); v.get_type() == sol::type::number ) property.max( v.as<double>() );
+		if ( const auto v = options.get<sol::object>( "among" ); v.get_type() == sol::type::table ) {
+			const auto among = ext::lua::toJson( v );
+			if ( !among.is_array() ) return FMT_FORMAT( "{}: what it is among is not a list", entry.name );
+			property.among( among );
+		}
+		if ( isNamed ) { // (by number, then name: the first of a number is what it is said as)
+			uf::stl::vector<std::pair<int64_t, uf::stl::string>> names;
+			for ( const auto& [ k, n ] : named.as<sol::table>() ) {
+				if ( k.get_type() != sol::type::string || n.get_type() != sol::type::number ) return FMT_FORMAT( "{}: its names are not name = number", entry.name );
+				names.emplace_back( (int64_t) n.as<double>(), k.as<uf::stl::string>() );
+			}
+			std::sort( names.begin(), names.end() );
+			property.values = ext::json::array();
+			for ( const auto& [ number, name ] : names ) {
+				property.names.push_back( { made.intern( name ), number } );
+				property.values.emplace_back( name );
+			}
+		}
+		if ( const auto v = options.get<sol::object>( "was" ); v.get_type() == sol::type::string ) property.was( v.as<uf::stl::string>().c_str() );
+		else if ( v.get_type() == sol::type::table ) for ( const auto& [ _, older ] : v.as<sol::table>() ) if ( older.get_type() == sol::type::string ) property.was( older.as<uf::stl::string>().c_str() );
+		return "";
+	}
+	uf::stl::string declaredFrom( const sol::table& declaration, uf::property::Declared& made ) {
+		uf::stl::vector<Entry> entries;
+		auto why = ::entriesOf( declaration, "", entries );
+		if ( !why.empty() ) return why;
+		std::sort( entries.begin(), entries.end(), []( const Entry& a, const Entry& b ) { return a.name < b.name; } );
+		for ( const auto& entry : entries ) if ( !( why = ::added( made, entry ) ).empty() ) return why;
+		return "";
+	}
+	// what it is told of a change of one: the script's function, given its name (past the table's) and its value
+	void tell( LUA_FUN function, uf::property::Values& values ) {
+		values.changed = [function]( uf::Entity&, const uf::property::Values& values, const uf::property::Property& property ) {
+			lua_State* L = function.lua_state();
+			const auto& declared = *values.declared;
+			::pushValue( L, declared, declared.indexOf( property ), values.object() );
+			const auto value = sol::stack::pop<sol::object>( L );
+			auto result = function( ::shortOf( declared, property ), value );
+		#if UF_LUA_PCALLS
+			if ( !result.valid() ) {
+				sol::error err = result;
+				UF_MSG_ERROR( "{}", err.what() );
+			}
+		#endif
+		};
+	}
+
+	static uf::StaticInitialization nativeProperties( []{
+		ext::lua::onInitialization( []{
+			Class<View>( ext::lua::state.lua_state(), "Properties" )
+				.meta( "__index", &::viewIndex )
+				.meta( "__newindex", &::viewNewIndex )
+				.meta( "__tostring", &::viewString )
+				.done();
+		} );
+	} );
+}
+
+int ext::lua::properties( lua_State* L ) {
+	uf::Object& self = check<uf::Object>( L, 1 );
+	luaL_checkstring( L, 2 );
+	const bool declaring = lua_type( L, 3 ) == LUA_TTABLE;
+	if ( !declaring && !lua_isnoneornil( L, 3 ) ) return luaL_error( L, "properties( name, declaration, changed ): a declaration is a table" );
+	const uf::property::Declared* declared = nullptr;
+	void* object = nullptr;
+	bool failed = false;
+	{ // (nothing of C++ left when a Lua error leaves)
+		const uf::stl::string name = lua_tostring( L, 2 );
+		if ( !declaring ) {
+			auto* declarations = uf::property::declarationsOf( self );
+			auto* values = declarations ? declarations->find( name ) : nullptr;
+			if ( values ) { declared = values->declared; object = values->object(); }
+		} else {
+			// one a script: by its file (its chunk's name) and its name
+			lua_Debug ar;
+			uf::stl::string source;
+			if ( lua_getstack( L, 1, &ar ) && lua_getinfo( L, "S", &ar ) && ar.source ) source = ar.source;
+			const auto key = source + "#" + name;
+			uf::stl::string why;
+			declared = uf::property::declared( key );
+			if ( !declared ) {
+				uf::property::Declared made;
+				made.table.name = name;
+				why = ::declaredFrom( sol::table( L, 3 ), made );
+				if ( why.empty() ) declared = uf::property::declare( key, std::move( made ), &why );
+			}
+			if ( declared ) {
+				auto& values = uf::property::attach( self, *declared );
+				if ( lua_type( L, 4 ) == LUA_TFUNCTION ) ::tell( LUA_FUN( L, 4 ), values );
+				object = values.object();
+			} else {
+				why = FMT_FORMAT( "properties {}: {}", name, why );
+				lua_pushlstring( L, why.data(), why.size() );
+				failed = true;
+			}
+		}
+	}
+	if ( failed ) return luaL_error( L, "%s", lua_tostring( L, -1 ) );
+	if ( !declared ) { lua_pushnil( L ); return 1; }
+	push<View>( L, View{ &self, declared, object, ::namesOf( L, *declared ) } );
+	return 1;
+}
+#endif

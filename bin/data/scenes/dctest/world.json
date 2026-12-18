@@ -7,16 +7,7 @@
 			"renderer": { "separate": false },
 			"exporter": { "enabled": false },
 			"baking": { "enabled": true, "resolution": 512, "shadows": 16, "layers": 1, "trigger": { "mode": "rendered", "quits": false }, "output": "./lightmap.%i.png" },
-			"lights": { "lightmap": "auto", "shadows": true },
-			"tags": {
-				// (a box's body is a box, fitted to its mesh: cheaper than its triangles; what is not a box is its mesh)
-				"floor": { "physics": { "type": "bounding box", "static": true, "mass": 0 } },
-				"/^wall/": { "physics": { "type": "bounding box", "static": true, "mass": 0 } },
-				"ramp": { "physics": { "type": "mesh", "static": true, "mass": 0 } },
-				"stairs": { "physics": { "type": "mesh", "static": true, "mass": 0 } },
-				"block": { "physics": { "type": "bounding box", "static": true, "mass": 0 } },
-				"/^panel/": { "physics": { "type": "bounding box", "static": true, "mass": 0 } }
-			}
+			"lights": { "lightmap": "auto", "shadows": true }
 		}
 	}
 }

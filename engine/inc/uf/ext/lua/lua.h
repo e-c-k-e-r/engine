@@ -69,6 +69,9 @@ namespace ext {
 		std::optional<sol::table> decode( const ext::json::Value& string );
 
 		uf::Serializer UF_API toSerializer( const sol::table& ); // the table through Lua's json.encode
+		// a JSON value as Lua's (an object or an array a table, null nil) and back (what is none of these: null)
+		sol::object UF_API fromJson( const ext::json::Value& );
+		ext::json::Value UF_API toJson( const sol::object& );
 	}
 	namespace json {
 		uf::stl::string UF_API encode( const sol::table& table ); // by Lua's json.encode

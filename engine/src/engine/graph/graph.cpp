@@ -5,7 +5,6 @@
 #include <uf/engine/gi/static.h>
 #include <uf/engine/graph/residency.h>
 #include <uf/utils/math/physics.h>
-#include <uf/utils/math/physics/material.h>
 #include <uf/utils/math/hash.h>
 #include <uf/utils/debug/profile.h>
 #include <uf/utils/thread/thread.h>
@@ -17,6 +16,7 @@
 #include <uf/utils/math/physics/broadphase/bvh.h>
 
 #include <uf/engine/ext.h>
+#include "../ext/baking/behavior.h"
 
 #include "graph_internal.h"
 
@@ -30,11 +30,14 @@ uint32_t uf::graph::storageMode = pod::Graph::Storage::SCENE;
 pod::Graph::Storage uf::graph::globalStorage;
 
 void uf::graph::initialize( pod::Graph& graph ) {
-	if ( graph.metadata["baking"]["enabled"].as<bool>() ) {
-		auto& metadataJson = graph.root.entity->getComponent<uf::Serializer>();
-		metadataJson["baking"] = graph.metadata["baking"];
-		metadataJson["baking"]["root"] = uf::io::directory( graph.name );
+	// baked: its baker's settings are what its description's `baking` says (read into its table), its pages as many as its draws have
+	if ( graph.settings.baking.active ) {
 		uf::instantiator::bind( "BakingBehavior", *graph.root.entity );
+		uf::Serializer said;
+		said["baking"] = graph.metadata.contains( "baking" ) && ext::json::isObject( graph.metadata["baking"] ) ? graph.metadata["baking"] : ext::json::object();
+		said["baking"]["root"] = uf::io::directory( graph.name );
+		said["baking"]["layers"] = graph.settings.baking.layers;
+		graph.root.entity->getComponent<ext::BakingBehavior::Metadata>().deserialize( graph.root.entity->as<uf::Object>(), said );
 	}
 
 	if ( !graph.root.entity->isValid() ) graph.root.entity->initialize();
@@ -42,12 +45,14 @@ void uf::graph::initialize( pod::Graph& graph ) {
 		if ( !entity->isValid() ) entity->initialize();
 	});
 
-	auto& graphMetadataJson = graph.metadata;
-	for ( auto& node : graph.nodes ) {
+	// a skinned, meshed node's body as its delta says it, else its graph's: a ragdoll
+	for ( size_t index = 0; index < graph.nodes.size(); ++index ) {
+		auto& node = graph.nodes[index];
 		if ( node.skin < 0 || node.mesh < 0 ) continue;
-		auto& tag = node.metadata["tag"];
-		if ( ext::json::isNull( tag["physics"] ) ) tag["physics"] = graphMetadataJson["physics"];
-		if ( tag["physics"]["ragdoll"].as<bool>(false) ) {
+		const auto& delta = uf::graph::deltaOf( graph, "nodes", (int32_t) index );
+		const auto& over = ext::json::isObject( delta ) && delta.contains( "metadata" ) ? delta["metadata"] : delta;
+		const auto& physics = ext::json::isObject( over ) && over.contains( "physics" ) && ext::json::isObject( over["physics"] ) ? over["physics"] : graph.settings.physics;
+		if ( ext::json::isObject( physics ) && physics.contains( "ragdoll" ) && physics["ragdoll"].as<bool>( false ) ) {
 			uf::graph::rigRagdoll( graph, node );
 		}
 	}

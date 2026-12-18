@@ -9,7 +9,10 @@
 #include <uf/utils/memory/key_map.h>
 #include <uf/utils/memory/queue.h>
 #include <uf/engine/gi/brick.h>
+#include <uf/engine/property/property.h>
+#include <uf/engine/graph/exporter.h>
 
+#include <cfloat>
 #include <queue>
 #include <memory>
 
@@ -41,12 +44,8 @@ namespace pod {
 
 	struct UF_API Graph {
 		uf::stl::string name = "";
-		uf::Serializer metadata;
-		uint32_t metadataRevision = 0;
+		uf::Serializer metadata; // its description (its entity's `graph`, what its importer made of it, its export's): what `settings` is read from as it is loaded (uf::graph::loadSettings)
 		struct Flags {
-			uint32_t revision = (uint32_t) -1;
-			bool skinned = false; // metadata["renderer"]["skinned"]
-			bool drawArmature = false; // metadata["debug"]["draw"]["armature"]
 			bool ragdolled = false;
 		} flags;
 
@@ -85,8 +84,69 @@ namespace pod {
 		// ik chains and spring bones after the animation, made from the metadata
 		pod::Rig rig;
 
-		struct {
+		// what it is said to be (its description's keys, its entity's `graph.*`: uf::property), and what is made of that while it runs (not written back)
+		struct UF_API Settings {
+			// how it is drawn (a change makes its drawables again: uf::graph::redraw)
+			struct Renderer {
+				bool invert = true; // its faces wind clockwise (as a front face of "auto" says)
+				uint8_t frontFace = 0; // FrontFace
+				uf::renderer::Cull cull = uf::renderer::Cull::BACK;
+				bool skinned = false;
+				bool separate = false; // each of its meshes drawn alone, not instanced
+				bool render = true; // its meshes are drawn (an icon's are not)
+				bool sharedSkins = false; // its skinned meshes draw from one skin's joints (each node's entity is not its drawable's)
+				uf::renderer::TextureFilter filter = uf::renderer::TextureFilter::LINEAR; // an image's that its `images` does not say
+				bool strips = true; // a saved graph's meshes read as strips where the renderer draws them
+				bool minified = true; // a saved graph's meshes read minified where the renderer draws them
+				bool minifyNormals = false; // what a minified mesh keeps: its normals (octahedral)
+				bool flipTextures = true; // (its importer's)
+				bool atlas = false;
+				uf::stl::string alphaMode = ""; // (over its materials', as its importer reads them)
+			} renderer;
+			enum FrontFace : uint8_t { AUTO, CW, CCW };
+			// its shaders (none: the engine's, or the backend's own)
+			struct Shaders {
+				uf::stl::string vertex = "/graph/base//vert.spv"; // (skinned. and instanced. put before its vert as it is drawn)
+				uf::stl::string geometry = "";
+				uf::stl::string fragment = ""; // (none: deferred's, or forward's for what is blended)
+				uf::stl::string depth = "/graph/depth/frag.spv"; // a shadow map's fragment shader
+				uf::stl::string culling = "";
+				uf::stl::string skinning = "/graph/skinning/skinning.comp.spv";
+			} shaders;
+			struct Debug {
+				bool drawArmature = false;
+				bool simple = false; // only the world keeps its mesh, its nodes' importer descriptions dropped
+				bool still = false; // its lights are left alone by the graph (`debug.static`)
+				bool stats = false, tree = false; // printed as it is loaded
+			} debug;
+			// the lights it makes of its importer's, and its lightmaps
+			struct Lights {
+				uf::property::Toggle lightmap = uf::property::Toggle::AUTO; // its baked lightmaps are drawn ("auto": unless older than it)
+				float scale = 1.0f; // of an imported light's power
+				bool shadows = true;
+				float bias = NAN; // an imported light's (not said: its own)
+				struct { float scale = 1.0f; bool shadows = true; uint32_t resolution = 2048; uf::stl::vector<float> cascades; } sun; // a light_environment's
+				bool lightmapped = false; // (its lightmaps are drawn: `lightmap` as its files decide, made by uf::graph::process)
+			} lights;
+			struct Baking {
+				bool enabled = true; // it is baked (a BakingBehavior on its entity, its draws drawn into it)
+				bool active = false; // (as it is: not where its lightmaps were read, made by uf::graph::process, or set)
+				uint32_t layers = 0; // (its lightmaps' pages: its draws' most auxID + 1)
+			} baking;
+			bool ambientFollow = false; // each of its meshed nodes is given the light of its place as it moves
+			// the grid it is cut by: cells along x, y and z, each a lightmap and a draw of its own as it is imported (glTF, shapes), and a region (none: 0)
+			struct { pod::Vector3ui size = { 0, 0, 0 }; } grid;
+			uf::stl::string key = ""; // what the names it puts in its storage begin with
+			uf::stl::string root = ""; // (where its entity's file is: what its nodes' entities are read from)
+
+			// its rig (the stage after the animation: uf::graph::solveRig), its ragdoll, as its importer made them or its entity says: descriptions, kept as said
+			ext::json::Value ik, springs, springChains, colliders, rules, ground;
+			ext::json::Value ragdoll;
+			ext::json::Value physics; // a skinned, meshed node's `physics` where its delta says none
+
 			struct {
+				struct { uf::stl::string animation = ""; float speed = 1.0f; } said; // what it plays as it is loaded (`animations.*`)
+
 				bool loop = true;
 				float speed = 1;
 				float time = 0;
@@ -101,6 +161,18 @@ namespace pod {
 			} animations;
 
 			struct {
+				// as said (`stream.*`): what the rest is made of as a saved graph is read
+				struct {
+					uf::property::Toggle enabled = uf::property::Toggle::AUTO; // ("auto": where the renderer streams)
+					bool textures = true;
+					int32_t texturesPerReload = 0;
+					bool detail = false;
+					int32_t detailPerReload = 16;
+					bool animations = true;
+					float radius = 50.0f; // (none: not streamed)
+					float every = 1.0f;
+				} said;
+
 				bool enabled = false;
 
 				float radius = 64.0f;
@@ -123,7 +195,62 @@ namespace pod {
 				float lastUpdate = 0;
 			} stream;
 			bool minified = false; // a saved graph's meshes read minified (the renderer's caps().minified when it was read)
+
+			// what a change of a property makes again (uf::property)
+			enum Changes : uint32_t { REDRAW = 1, SKIN = 2, RIG = 4, ANIMATE = 8, WAKE = 16, BAKE = 32 };
+			static const uf::property::Table& properties(); // (by its description's keys: `renderer.skinned`)
 		} settings;
+
+		// how its source is read: what its importer is told (its description's, read as its import starts: uf::graph::importerOf), not in its export
+		struct UF_API Importer {
+			enum Unwrap : uint8_t { NONE, ALL, MESHES };
+			uint8_t unwrap = MESHES; // `exporter.unwrap`: its meshes laid out for its lightmaps: all (true), none (false), those its `meshes.<id>.unwrap` says
+			uf::stl::string unwrapper = ""; // `baking.unwrapper`: "xatlas" (where it is built), else the engine's
+			uint32_t page = 0; // `baking.resolution`: a lightmap page's texels a side as it is laid out (0: 2048, xatlas's own)
+			struct { uint32_t padding = 0; float texelsPerUnit = 0; float angle = 45; } unwrapping; // `baking.unwrap`: the engine's (uf::mesh::unwrap)
+			// `baking.settings`: xatlas's
+			struct { bool useInputMeshUvs = false; uint32_t maxIterations = 1, maxChartSize = 0, padding = 0; float texelsPerUnit = 0; bool bilinear = true, blockAlign = false, bruteForce = false, createImage = false, rotateChartsToAxis = true, rotateCharts = true; } xatlas;
+			// `exporter.optimize`: its meshes optimized (meshopt): true, or how; each mesh's `meshes.<id>.optimize` over it
+			struct { bool enabled = false; size_t level = SIZE_MAX; float simplify = 1.0f; bool print = false, indicesOnly = false, lods = false; } optimize;
+			struct { bool windingOrder = true, normals = false, tangents = false; } sanitizer; // `sanitizer` (glTF)
+			struct { float epsilon = FLT_EPSILON; bool print = false, clip = true, cleanup = true; } grid; // `grid` as its meshes are cut by it (its size: its settings')
+			struct { bool images = false, samplers = false, textures = false, materials = false, meshes = false, skins = false, animations = false, lights = false; } print; // `debug.print` (glTF)
+			bool parented = true; // `debug.parent node transforms`: a mesh is laid out where its node's parents put it
+			// `valve`: a model's level of detail, scale (none: the game's), body group, skin, its sequences (all, or those named; a ragdoll's own too); a map's chunks
+			struct { int32_t lod = 0; float scale = NAN; int32_t body = 0, skin = 0; bool animations = false; uf::stl::vector<uf::stl::string> sequences; uint32_t chunkTriangles = 4096; float chunkMetres = 32.0f; } valve;
+			struct { bool idle = true; } dark; // `dark.creatures.idle`: a creature stands as its idle motion has it
+		} importer;
+		uf::graph::Exporter exporter; // how it is written as its import ends (its description's `exporter`, read as its import starts)
+
+		// what its importer made of its source beside its parts: read as it is processed and as it runs, written into its export and read back from it
+		// (uf::graph::loadMade, saveMade: its description's keys)
+		struct UF_API Made {
+			// what a surface sounds like at an event: one of its waves, as loud and as high as between its two
+			struct Sound { uf::stl::vector<uf::stl::string> waves; pod::Vector2f volume = { 1, 1 }, pitch = { 1, 1 }; };
+			typedef uf::stl::unordered_map<uf::stl::string, uf::stl::unordered_map<uf::stl::string, Sound>> Sounds; // by surface, by event
+			uf::stl::unordered_map<uf::stl::string, uf::stl::string> surfaces; // `surfaces`: a material's (what it is to walk on and hit), by its name
+			Sounds sounds; // `sounds`
+			uf::stl::vector<uf::stl::string> cubemaps; // `cubemaps`: its textures that are cube maps
+			// `sky`: its cube map (a texture's key: what the scene shows behind it), the fog of its 3D sky (its colour 0-255, start and end, metres)
+			struct { uf::stl::string image; bool fogged = false; pod::Vector3f color = {}; float start = 0, end = 0; } sky;
+			struct { bool said = false; float from = 0, to = 0, most = 1; pod::Vector3f color = { 1, 1, 1 }; } fog; // `fog`: by distance (a scene with none of its own)
+			uf::stl::unordered_map<uf::stl::string, int32_t> lightmaps; // `lightmaps`: its own (a map's), its textures by key
+			// `regions`: what it is cut into (a BSP's clusters): a box or a place, and the runs of them each sees
+			struct Region { int64_t id = 0; bool bounded = false, anchored = false; pod::Vector3f min = {}, max = {}, anchor = {}; uf::stl::vector<std::pair<int64_t, int64_t>> visible; };
+			uf::stl::vector<Region> regions;
+			uf::stl::vector<uf::stl::vector<int64_t>> chunks; // `chunks`: the regions each of its world's chunks is of
+			// `valve.models`: a model's mass, its surface, its collision model's centre, by its mesh
+			struct Model { float mass = 0; uf::stl::string surface; bool centered = false; pod::Vector3f center = {}; };
+			uf::stl::unordered_map<uf::stl::string, Model> models;
+			// `nav`: its mesh (uf::nav::pack, base64), else a file to read it from; the cell one is built at (none: not), where it is built from, its places;
+			// one baked as it runs (`nav bake`) is in its export
+			struct Place { uf::stl::string name; uf::stl::vector<pod::Vector4f> rects; };
+			struct { uf::stl::string mesh, file; float build = 0; uf::stl::vector<pod::Vector3f> seeds; uf::stl::vector<Place> places; bool baked = false; } nav;
+			// `town`: its houses (where each is, its door, which way it faces, its furniture by kind), its sky's cube map (painted again as the day goes)
+			struct House { uf::stl::string name; pod::Vector3f position = {}, door = {}; float yaw = 0; uf::stl::unordered_map<uf::stl::string, pod::Vector3f> furniture; };
+			struct { uf::stl::vector<House> houses; uf::stl::string sky; } town;
+			uf::stl::string cache; // `gi.cache`: what the masks of its static GI are kept under (none: its name)
+		} made;
 
 		struct StreamRegistry {
 			uf::stl::unordered_map<uf::stl::string, pod::AnimationStream> animations;
@@ -188,9 +315,9 @@ namespace pod {
 			pod::AmbientProbes ambientProbes;
 
 			// what each material is to walk on and hit (its surface: by its key here), and each surface's sounds by event, as the graphs in it say them
-			// (their importers': graph.metadata.surfaces and .sounds), put here as each is processed: what uf::graph::soundOf plays
+			// (what their importers made), put here as each is processed: what uf::graph::soundOf plays
 			uf::stl::unordered_map<uf::stl::string, uf::stl::string> surfaces;
-			ext::json::Value sounds;
+			pod::Graph::Made::Sounds sounds;
 			uf::stl::unordered_set<uf::stl::string> ambientFollowers;
 
 			// flattened variants
@@ -285,9 +412,38 @@ namespace uf {
 		// a joint held where its entity was put goes back to the animation
 		bool UF_API letGo( uf::Object& entity );
 
-		inline void metadataChanged( pod::Graph& graph ) { ++graph.metadataRevision; }
 		const pod::Graph::Flags& UF_API flags( pod::Graph& );
-		inline bool skinned( pod::Graph& graph ) { return flags( graph ).skinned; }
+		inline bool skinned( const pod::Graph& graph ) { return graph.settings.renderer.skinned; }
+		// its settings read from its description (graph.metadata: its entity's `graph`, over it what its importer made or its export says), all of them as it
+		// says them (what it does not say: the defaults); its rig made again
+		void UF_API loadSettings( pod::Graph& );
+		// what of its settings is not as `from` (a description of it) says, written into `into` (the rest of it left as it says): an export's, its entity's
+		void UF_API saveSettings( const pod::Graph&, ext::json::Value& into, const ext::json::Value& from );
+		// what its entity says of its graph (`graph`), with what was changed of its settings since it was read written over it (and a navigation mesh baked
+		// as it runs): what an export reads it again with
+		ext::json::Value UF_API descriptionOf( uf::Object& );
+		// how a description says its graph's source is read (what its importer is told: `exporter.unwrap`, `exporter.optimize`, `sanitizer`, `grid`,
+		// `baking.unwrapper`, `.unwrap`, `.settings`, `.resolution`, `debug.print`, `valve`, `dark.creatures`)
+		pod::Graph::Importer UF_API importerOf( const ext::json::Value& description );
+		// what its importer made, as a description says it (an export's), and written into one (an export's): the same keys, read back the same
+		void UF_API loadMade( pod::Graph::Made&, const ext::json::Value& description );
+		void UF_API saveMade( const pod::Graph::Made&, ext::json::Value& description );
+		// (read from its description, which is left without them)
+		void UF_API loadMade( pod::Graph& );
+
+		// what its description says of one of its parts over what its importer made of it, by the part's ID (its place in its graph's list, the same for the
+		// same source) in a block: `nodes` (as its entity's description says it: `metadata`, `transform`, `ignore`, `static`), `materials` (a material's fields),
+		// `meshes` (how one is imported: `grid`, `unwrap`, `lightmap scale`, `optimize`), `images` (`filter`); null when it says none
+		const ext::json::Value& UF_API deltaOf( const pod::Graph&, const char* block, int32_t id );
+		// what tags said (by a name: a node's, a material's, an image's, a mesh's) as those blocks; a pattern (no longer read), what names nothing and what is
+		// no longer read said in `notes`
+		ext::json::Value UF_API deltasOfTags( const pod::Graph&, const ext::json::Value& tags, uf::stl::vector<uf::stl::string>* notes = NULL );
+		// a description from before read as one now (its tags as deltas under what it says by ID); a map's export from before its importer said its world: its world
+		void UF_API upgrade( pod::Graph& );
+		// a material as a delta says it, over what it is (its fields by their names: base, emissive, fRoughness, modeAlpha, iAlbedo (an index, or a texture's key)...)
+		void UF_API applyMaterial( pod::Material&, const ext::json::Value& delta, const pod::Graph::Storage& );
+		// a map's world (its importer's worldspawn): a body of its mesh that does not move (its regions are the map's own: a BSP's clusters, Dark's rooms)
+		void UF_API describeWorld( pod::Node& );
 
 		pod::Matrix4f UF_API local( pod::Graph&, int32_t );
 		pod::Matrix4f UF_API matrix( pod::Graph&, int32_t );
@@ -302,7 +458,7 @@ namespace uf {
 	//	void UF_API process( uf::Object& entity );
 		// a node's drawable (pod::Drawable): the renderer's, made of its mesh (registered once per key) and its draws (their device addresses are written into them)
 		void UF_API initializeGraphics( pod::Graph& graph, uf::Object& entity, uf::Mesh& mesh, uf::stl::vector<pod::Primitive>&, const uf::stl::string& key );
-		// what draws a graph made again, its states read from its metadata again (`renderer`, `shaders`, `baking`): each of the scene's drawables of it; how many
+		// what draws a graph made again, its states as its settings say now (`renderer`, `shaders`, `baking`): each of the scene's drawables of it; how many
 		size_t UF_API redraw( pod::Graph& graph );
 		void UF_API process( pod::Graph& graph );
 		void UF_API process( pod::Graph& graph, int32_t, uf::Object& parent );
@@ -443,8 +599,9 @@ namespace uf {
 		bool UF_API attach( uf::Object&, const uf::Serializer& options = ext::json::null() );
 		void UF_API preprocess( pod::Graph&, const uf::Serializer& = ext::json::null(), const uf::stl::string& = "" ); // applies pre-processing for format importing
 		void UF_API postprocess( pod::Graph& ); // applies post-processing for format importing
-		// the lightmap STs of its meshes that ask for them (`exporter.unwrap`, or a tag's `unwrap mesh`): each lightmap page's (its draws' auxID) triangles, where
-		// they are in the world, laid out by uf::mesh::unwrap (graph.metadata.baking: `resolution`, `unwrap` `padding`, `texelsPerUnit`, `angle`; a tag's `lightmap scale` its mesh's texels a unit to the rest's); how many pages
+		// the lightmap STs of its meshes that ask for them (its importer's `unwrap`, or a mesh's `meshes.<id>.unwrap`): each lightmap page's (its draws' auxID)
+		// triangles, where they are in the world, laid out by uf::mesh::unwrap (its importer's `page` and `unwrapping`; a mesh's `lightmap scale` its texels a
+		// unit to the rest's); how many pages
 		size_t UF_API unwrap( pod::Graph& );
 		void UF_API import( pod::Graph::Storage& to, pod::Graph::Storage& from, bool move = true  ); // moves storage from one to the other
 		size_t UF_API releaseReplacedImages( pod::Graph::Storage& to, pod::Graph::Storage& from, size_t* shared = NULL );
@@ -465,10 +622,10 @@ namespace uf {
 		// in the ranges it says; the surface's, else the default's, else what sounds/surfaces.json says of either; a filename of "" when none has one
 		struct Sound { uf::stl::string filename; float volume = 1.0f, pitch = 1.0f; };
 		uf::stl::string UF_API surfaceOf( pod::Graph& graph, int32_t materialID );
-		// what its minified meshes keep (graph.metadata.minify: `normals`, octahedral, for what is lit by them rather than by its geometry's)
+		// what its minified meshes keep (`minify.normals`, octahedral, for what is lit by them rather than by its geometry's)
 		inline uf::Mesh::Minify minifyOf( const pod::Graph& graph ) {
 			uf::Mesh::Minify options;
-			if ( graph.metadata.contains( "minify" ) && ext::json::isObject( graph.metadata["minify"] ) && graph.metadata["minify"].contains( "normals" ) ) options.normals = graph.metadata["minify"]["normals"].as<bool>( false ); // (read where it is: a const lookup of what is not there aborts)
+			options.normals = graph.settings.renderer.minifyNormals;
 			return options;
 		}
 		// a drawn mesh's collision model (its name in the storage), "" when it has none: a body of it is made of that

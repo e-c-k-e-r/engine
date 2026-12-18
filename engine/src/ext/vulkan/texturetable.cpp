@@ -1,6 +1,7 @@
 #if UF_USE_VULKAN
 
 #include <uf/ext/vulkan/texturetable.h>
+#include <uf/engine/scene/settings.h>
 #include <uf/ext/vulkan/device.h>
 #include <uf/ext/vulkan/texture.h>
 #include <uf/engine/ext.h>
@@ -28,9 +29,8 @@ void ext::vulkan::TextureTable::initialize( Device& device ) {
 	std::lock_guard<std::mutex> lock( m_mutex );
 	if ( layout != VK_NULL_HANDLE ) return;
 	m_device = &device;
-	auto& max = uf::config["engine"]["scenes"]["textures"]["max"];
-	m_limit2D = std::max<uint32_t>( 1, max["2D"].as<uint32_t>( 4096 ) );
-	m_limitCube = std::max<uint32_t>( 1, max["cube"].as<uint32_t>( 256 ) );
+	m_limit2D = std::max<uint32_t>( 1, uf::scene::settings.max.textures2D );
+	m_limitCube = std::max<uint32_t>( 1, uf::scene::settings.max.texturesCube );
 
 	VkDescriptorSetLayoutBinding bindings[2] = {};
 	bindings[0].binding = BINDING_CUBEMAPS; bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; bindings[0].descriptorCount = m_limitCube; bindings[0].stageFlags = VK_SHADER_STAGE_ALL;

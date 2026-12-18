@@ -69,8 +69,8 @@ TEST(Vrm_ASpringBoneOfVersionOneHasItsJointsOwnNumbersAndItsColliderGroups, {
 TEST(Vrm_AModelsSpringBonesRunOnItsNodesAndHangFromTheirHead, {
 	Vrm model( R"({"VRM":{"secondaryAnimation":{"boneGroups":[{"stiffiness":0.2,"gravityPower":1.0,"gravityDir":{"x":0,"y":-1,"z":0},"dragForce":0.4,"hitRadius":0.0,"bones":[1],"colliderGroups":[]}],"colliderGroups":[]}}})" );
 	auto& graph = model.graph;
-	graph.metadata["renderer"]["skinned"] = true;
-	uf::graph::metadataChanged( graph );
+	graph.settings.renderer.skinned = true;
+	graph.rig.stale = true;
 	// hair already hangs down, gravity and stiffness hold it: it does not move
 	for ( int i = 0; i < 120; ++i ) uf::graph::updateAnimation( graph, 1.0f / 60.0f );
 	EXPECT_NEAR( uf::vector::norm( graph.nodes[1].transform.orientation - pod::Quaternion<>{ 0, 0, 0, 1 } ), 0.0f, 1.0e-3f );
@@ -128,5 +128,47 @@ TEST(Gltf_AMaterialHasWhatGoesThroughItAndWhatBendsItFromItsExtensions, {
 	EXPECT_NEAR( model[1].factorIor, 1.5f, 1.0e-6f );
 	EXPECT_NEAR( model[1].factorThickness, 0.0f, 1.0e-6f );
 	EXPECT_TRUE( model[2].indexTransmission == 0 );
+})
+
+// a node's extras (Blender's custom properties) are its description (its metadata), a material's are said of it as a delta; what places the model says of
+// them by their index is put over them as it is processed (`test Gltf`)
+TEST(Gltf_ANodesExtrasAreItsDescriptionAndAMaterialsAreItsDeltaUnderWhatIsSaidByIndex, {
+	pod::Graph graph;
+	const uf::stl::string path = FMT_FORMAT( "/tmp/uf_extras_test_{}.gltf", (int) ( (size_t) &graph & 0xFFFFFF ) );
+	std::ofstream( path.c_str() ) << R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+		"nodes":[{"name":"crate","extras":{"physics":{"type":"obb","mass":10,"extent":[0.4,0.4,0.4]},"label":"box"}},{"name":"plain"}],
+		"materials":[{"name":"lamp","emissiveFactor":[1,1,1],"extras":{"emissive":[14,13,11,1],"fRoughness":0.25,"note":"not a field"}}]})";
+	uf::Serializer metadata;
+	metadata["exporter"]["enabled"] = false;
+	metadata["nodes"]["0"]["metadata"]["physics"]["mass"] = 2; // (what places it)
+	metadata["materials"]["0"]["fRoughness"] = 0.75;
+	ext::gltf::load( graph, path, metadata );
+	std::remove( path.c_str() );
+	EXPECT_TRUE( graph.nodes.size() == 2 && graph.materials.size() == 1 );
+	if ( graph.nodes.size() == 2 && graph.materials.size() == 1 ) {
+		EXPECT_EQ( graph.nodes[0].metadata["physics"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "obb" ) );
+		EXPECT_NEAR( graph.nodes[0].metadata["physics"]["extent"][1].as<float>( 0 ), 0.4f, 1.0e-6f );
+		EXPECT_EQ( graph.nodes[0].metadata["label"].as<uf::stl::string>( "" ), uf::stl::string( "box" ) );
+		EXPECT_FALSE( ext::json::isObject( graph.nodes[1].metadata["physics"] ) );
+		auto& storage = uf::graph::getStorage( graph );
+		auto& material = storage.materials[graph.materials[0]];
+		EXPECT_NEAR( material.colorEmissive.x, 14.0f, 1.0e-5f ); // (its extras' radiance, over its factor of one)
+		EXPECT_NEAR( material.colorEmissive.w, 1.0f, 1.0e-6f );
+		EXPECT_NEAR( material.factorRoughness, 0.25f, 1.0e-6f );
+		// what places it, over them
+		uf::graph::applyMaterial( material, uf::graph::deltaOf( graph, "materials", 0 ), storage );
+		EXPECT_NEAR( material.factorRoughness, 0.75f, 1.0e-6f );
+		EXPECT_NEAR( material.colorEmissive.y, 13.0f, 1.0e-5f );
+		uf::Object parent;
+		uf::graph::process( graph, 0, parent );
+		EXPECT_TRUE( graph.nodes[0].entity != NULL );
+		if ( graph.nodes[0].entity ) {
+			ext::json::Value said = graph.nodes[0].entity->getComponent<uf::Serializer>(); // (a copy: a missing key is null)
+			EXPECT_NEAR( said["physics"]["mass"].as<float>( 0 ), 2.0f, 1.0e-6f );
+			EXPECT_EQ( said["physics"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "obb" ) );
+		}
+		for ( auto* child : uf::Entity::container_t( parent.getChildren() ) ) { parent.removeChild( *child ); delete (uf::Object*) child; }
+	}
+	if ( graph.storage ) delete graph.storage;
 })
 #endif

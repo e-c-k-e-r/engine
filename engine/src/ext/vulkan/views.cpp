@@ -1,5 +1,6 @@
 #if UF_USE_VULKAN
 #include <uf/ext/vulkan/vulkan.h>
+#include <uf/engine/scene/settings.h>
 #include "backend.h"
 #include <uf/ext/vulkan/rendermodes/deferred.h>
 #include <uf/ext/vulkan/texturetable.h>
@@ -271,7 +272,7 @@ namespace {
 		const auto& rt = view.rt.settings;
 		const auto& settings = view.settings;
 		const auto& camera = view.camera;
-		const uint32_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<uint32_t>( 4096 );
+		const uint32_t maxTextures2D = uf::scene::settings.max.textures2D;
 
 		const float bloomThreshold = view.settings.bloom.threshold;
 		// (when it changed: its weights)

@@ -1,4 +1,4 @@
-// what moves (props.shapes): crates with box bodies, a ball with a sphere's
+// what moves (props.shapes, each shape with its body): crates with box bodies, a ball with a sphere's
 {
 	"import": "/model.json",
 	"assets": [ { "filename": "./props.shapes" } ],
@@ -6,11 +6,7 @@
 		"graph": {
 			"renderer": { "separate": false },
 			"exporter": { "enabled": false },
-			"baking": { "enabled": false },
-			"tags": {
-				"/^crate/": { "physics": { "type": "obb", "mass": 10, "extent": [ 0.4, 0.4, 0.4 ] } },
-				"ball": { "physics": { "type": "sphere", "mass": 5, "radius": 0.4 } }
-			}
+			"baking": { "enabled": false }
 		}
 	}
 }

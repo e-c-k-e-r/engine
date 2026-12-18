@@ -1,6 +1,7 @@
 #if UF_USE_VALVE
 #include <uf/ext/valve/bsp.h>
 #include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/settings/settings.h>
 #include <uf/ext/valve/mdl.h>
 #include <uf/ext/valve/vtf.h>
 #include <uf/ext/valve/sky.h>
@@ -22,6 +23,23 @@
 #include <uf/engine/ext.h>
 #include <uf/utils/memory/unordered_set.h>
 #include <uf/utils/memory/memcpy.h>
+
+namespace {
+	// engine.ext.valve as a map's importer reads it (a block of uf::settings): its water's shader, and how a reflective material is made glossier
+	struct ValveSettings {
+		uf::stl::string water = "/graph/water/frag.spv";
+		ext::json::Value envmap; // { roughness, metallic, shaders } (none: not made glossier)
+		static const uf::property::Table& properties() {
+			using Self = ValveSettings;
+			static const auto table = uf::property::table<Self>( "valve", {
+				UF_PROPERTY( water, "water.shader", "the fragment shader a map's water is drawn with" ),
+				UF_PROPERTY( envmap, "envmap", "a reflective material (its $envmap) made glossier: { roughness, metallic, shaders (none: vertexlitgeneric's) } (none: not)" ),
+			} );
+			return table;
+		}
+	} valveSettings;
+	static uf::StaticInitialization valveBlock( []{ uf::settings::add( "engine.ext.valve", ::valveSettings ); } );
+}
 
 namespace impl {
 	struct RGBE {
@@ -777,7 +795,7 @@ namespace impl {
 		for ( const auto& cube : context.cubemaps ) {
 			auto matName = FMT_FORMAT("maps/{}/c{}_{}_{}", mapName, cube.origin.x, cube.origin.y, cube.origin.z);
 			auto vtfPath = FMT_FORMAT("materials/{}.vtf", matName);
-			graph.metadata["cubemaps"].emplace_back( matName );
+			graph.made.cubemaps.emplace_back( matName );
 
 			int32_t textureID = -1;
 			impl::addMaterial( graph, matName, textureID );
@@ -807,8 +825,8 @@ namespace impl {
 			const auto key = FMT_FORMAT( "skybox/{}", skyname );
 			int32_t textureID = -1;
 			impl::addMaterial( graph, key, textureID );
-			graph.metadata["cubemaps"].emplace_back( key );
-			graph.metadata["sky"]["image"] = key;
+			graph.made.cubemaps.emplace_back( key );
+			graph.made.sky.image = key;
 			storage.images[key].data.loadFromBuffer( pixels, { size, size * 6 }, 8, 4 );
 			storage.images[key].kind = uf::renderer::TextureKind::CUBE;
 		};
@@ -1002,21 +1020,23 @@ namespace impl {
 			const pod::Vector3f b = impl::convertPos( pod::Vector3f{ (float) leaf.maxs[0], (float) leaf.maxs[1], (float) leaf.maxs[2] } );
 			boxes[leaf.cluster].add( a ); boxes[leaf.cluster].add( b );
 		}
-		auto& regions = graph.metadata["regions"];
+		auto& regions = graph.made.regions;
 		size_t listed = 0, runsTotal = 0;
 		for ( int32_t cluster = 0; cluster < clusters; ++cluster ) {
 			if ( !boxes[cluster].valid ) continue;
-			auto& entry = regions[listed++];
-			entry["id"] = cluster;
-			entry["bounds"][0] = uf::vector::encode( boxes[cluster].lo );
-			entry["bounds"][1] = uf::vector::encode( boxes[cluster].hi );
+			auto& entry = regions.emplace_back();
+			++listed;
+			entry.id = cluster;
+			entry.bounded = true;
+			entry.min = boxes[cluster].lo;
+			entry.max = boxes[cluster].hi;
 			const auto seen = impl::clustersSeenFrom( context, cluster, clusters );
 			size_t runs = 0;
 			for ( int32_t c = 0; c < clusters; ) {
 				if ( !seen[c] || !boxes[c].valid ) { ++c; continue; }
 				int32_t last = c;
 				while ( last + 1 < clusters && seen[last + 1] && boxes[last + 1].valid ) ++last;
-				entry["visible"][runs][0] = c; entry["visible"][runs][1] = last; ++runs;
+				entry.visible.emplace_back( c, last ); ++runs;
 				c = last + 1;
 			}
 			runsTotal += runs;
@@ -1056,11 +1076,12 @@ namespace impl {
 			auto& metadataValve = node.metadata["valve"];
 			if ( metadataValve["classname"].as<uf::stl::string>("") != "env_fog_controller" || metadataValve["fogenable"].as<int>( 0 ) == 0 ) continue;
 			const auto colour = impl::str2vec<pod::Vector3f>( metadataValve["fogcolor"].as<uf::stl::string>( "255 255 255" ) ) / 255.0f;
-			auto& fog = graph.metadata["fog"];
-			fog["from"] = metadataValve["fogstart"].as<float>( 0.0f ) * impl::sourceToMeters;
-			fog["to"] = metadataValve["fogend"].as<float>( 0.0f ) * impl::sourceToMeters;
-			fog["most"] = metadataValve["fogmaxdensity"].as<float>( 1.0f );
-			fog["color"] = uf::vector::encode( colour );
+			auto& fog = graph.made.fog;
+			fog.said = true;
+			fog.from = metadataValve["fogstart"].as<float>( 0.0f ) * impl::sourceToMeters;
+			fog.to = metadataValve["fogend"].as<float>( 0.0f ) * impl::sourceToMeters;
+			fog.most = metadataValve["fogmaxdensity"].as<float>( 1.0f );
+			fog.color = colour;
 			return;
 		}
 	}
@@ -1075,10 +1096,11 @@ namespace impl {
 			skyCameraOrigin = impl::str2vec<pod::Vector3f>( originStr );
 			if ( metadataValve["fogenable"].as<int>( 0 ) != 0 ) {
 				const auto colour = impl::str2vec<pod::Vector3f>( metadataValve["fogcolor"].as<uf::stl::string>( "255 255 255" ) );
-				auto& fog = graph.metadata["sky"]["fog"];
-				for ( size_t i = 0; i < 3; ++i ) fog["color"][i] = colour[i];
-				fog["start"] = metadataValve["fogstart"].as<float>( 0.0f ) * impl::sourceToMeters;
-				fog["end"] = metadataValve["fogend"].as<float>( 0.0f ) * impl::sourceToMeters;
+				auto& sky = graph.made.sky;
+				sky.fogged = true;
+				sky.color = colour;
+				sky.start = metadataValve["fogstart"].as<float>( 0.0f ) * impl::sourceToMeters;
+				sky.end = metadataValve["fogend"].as<float>( 0.0f ) * impl::sourceToMeters;
 			}
 			break;
 		}
@@ -1269,7 +1291,7 @@ namespace impl {
 			if ( !name.ends_with( FULLBRIGHT ) ) continue;
 			const auto base = name.substr( 0, name.size() - uf::stl::string( FULLBRIGHT ).size() );
 			auto material = storage.materials[base];
-			if ( ext::json::isObject( graph.metadata["surfaces"] ) && graph.metadata["surfaces"].contains( base ) ) graph.metadata["surfaces"][name] = graph.metadata["surfaces"][base]; // (walked on as it is)
+			if ( auto found = graph.made.surfaces.find( base ); found != graph.made.surfaces.end() ) { const auto surface = found->second; graph.made.surfaces[name] = surface; } // (walked on as it is)
 			// (one that is already lights itself, or is added to what is behind it, the same)
 			if ( material.modeAlpha != pod::Material::AlphaMode::ADDITIVE ) {
 				material.colorEmissive = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -1291,8 +1313,8 @@ namespace impl {
 		if ( context.visibility.size() < 8 || context.leafs.empty() ) return chunks;
 		const int32_t clusters = *(const int32_t*) context.visibility.data();
 		if ( clusters <= 0 ) return chunks;
-		const size_t triangles = graph.metadata["valve"]["chunks"]["triangles"].as<size_t>( 4096 );
-		const float metres = graph.metadata["valve"]["chunks"]["metres"].as<float>( 32.0f );
+		const size_t triangles = graph.importer.valve.chunkTriangles;
+		const float metres = graph.importer.valve.chunkMetres;
 
 		struct Cluster { int32_t area = -1; pod::Vector3f lo = {}, hi = {}; bool any = false; size_t triangles = 0; int32_t chunk = -1; };
 		uf::stl::vector<Cluster> all( clusters );
@@ -1394,8 +1416,9 @@ namespace impl {
 				mlet.primitive.instance.auxID = found != chunks.ofFace.end() ? found->second : 0;
 				partitioned.emplace_back( std::move( mlet ) );
 			}
-			auto& said = graph.metadata["chunks"];
-			for ( size_t chunk = 0; chunk < chunks.clusters.size(); ++chunk ) for ( int32_t cluster : chunks.clusters[chunk] ) said[chunk]["clusters"].emplace_back( cluster );
+			auto& said = graph.made.chunks;
+			said.resize( chunks.clusters.size() );
+			for ( size_t chunk = 0; chunk < chunks.clusters.size(); ++chunk ) for ( int32_t cluster : chunks.clusters[chunk] ) said[chunk].emplace_back( cluster );
 		} else partitioned = uf::meshgrid::partition( grid, mlets, EPS, true, true );
 
 		uf::stl::unordered_map<size_t, uf::stl::vector<impl::Meshlet>> nodeGroups;
@@ -1436,7 +1459,7 @@ namespace impl {
 				storage.textures[textureKey].index = imageID;
 				impl::recordLightLayers( storage, imageKey, nodeAtlas, faceLightmaps, uniqueFaces );
 
-				graph.metadata["lightmaps"][lightmapKey] = textureID;
+				graph.made.lightmaps[lightmapKey] = textureID;
 			}
 
 			uf::stl::unordered_map<uint32_t, impl::Meshlet> mergedMeshlets;
@@ -1514,7 +1537,7 @@ namespace impl {
 			storage.textures[textureKey].index = imageID;
 			impl::recordLightLayers( storage, imageKey, modelAtlas, faceLightmaps, uniqueFaces );
 
-			graph.metadata["lightmaps"][lightmapKey] = textureID;
+			graph.made.lightmaps[lightmapKey] = textureID;
 		}
 
 		uf::stl::unordered_map<uint32_t, impl::Meshlet> mergedMeshlets;
@@ -1620,7 +1643,7 @@ namespace impl {
 		node.name = "water";
 		node.mesh = (int32_t)(graph.meshes.size() - 1);
 		node.metadata["water"]["map"] = true;
-		node.metadata["graph"]["shaders"]["fragment"] = uf::config["engine"]["ext"]["valve"]["water"]["shader"].as<uf::stl::string>( "/graph/water/frag.spv" );
+		node.metadata["graph"]["shaders"]["fragment"] = ::valveSettings.water;
 		graph.root.children.emplace_back(nodeID);
 	}
 
@@ -2231,6 +2254,7 @@ namespace impl {
 			if ( model.length() > 4 && model.ends_with(".mdl") && origin != "" ) impl::attachAmbient( context, node.metadata, impl::str2vec<pod::Vector3f>( origin ) );
 			if ( classname == "worldspawn" ) {
 				node.mesh = context.modelToMesh[0]; // implicitly bind to model 0
+				uf::graph::describeWorld( node ); // (a body of its mesh that does not move; its regions are its clusters)
 			} else if ( model.starts_with("*") ) {
 				int modelID = std::stoi( model.substr(1) );
 				if ( 0 <= modelID && modelID < context.modelToMesh.size() ) {
@@ -2430,7 +2454,7 @@ namespace impl {
 			bool liquid = false;
 			if ( !ext::valve::loadVmt( vmt, vmtPath ) ) goto PEETAH;
 			// (what it is to walk on and hit: a model's own over it, see loadMdl)
-			if ( !graph.metadata["surfaces"].contains( matName ) ) graph.metadata["surfaces"][matName] = vmt["$surfaceprop"].is<uf::stl::string>() ? uf::string::lowercase( vmt["$surfaceprop"].as<uf::stl::string>() ) : uf::stl::string( "default" ); // (the game's, as it does for one that says none)
+			if ( !graph.made.surfaces.count( matName ) ) graph.made.surfaces[matName] = vmt["$surfaceprop"].is<uf::stl::string>() ? uf::string::lowercase( vmt["$surfaceprop"].as<uf::stl::string>() ) : uf::stl::string( "default" ); // (the game's, as it does for one that says none)
 
 			material.factorMetallic = vmt["$metalness"].as<float>(0.0f);
 			material.factorRoughness = vmt["$roughness"].as<float>(1.0f);
@@ -2470,8 +2494,8 @@ namespace impl {
 				material.factorThickness = 0.0f;
 				material.factorAbsorption = { water.absorption[0], water.absorption[1], water.absorption[2], water.fogEnd };
 				material.modeCull = pod::Material::CullMode::DEFAULT;
-				if ( graph.metadata["sky"]["image"].is<uf::stl::string>() ) {
-					const auto sky = graph.metadata["sky"]["image"].as<uf::stl::string>();
+				if ( !graph.made.sky.image.empty() ) {
+					const auto& sky = graph.made.sky.image;
 					const auto it = std::find( graph.textures.begin(), graph.textures.end(), sky );
 					if ( it != graph.textures.end() ) material.indexCubemap = (int32_t) std::distance( graph.textures.begin(), it );
 				}
@@ -2482,15 +2506,15 @@ namespace impl {
 			// cubemap
 			if ( vmt["$envmap"].as<uf::stl::string>() != "" ) {
 				// reflective materials are glossier, `engine.ext.valve.envmap` { roughness, metallic, shaders }
-				auto& envmap = uf::config["engine"]["ext"]["valve"]["envmap"];
+				const auto& envmap = ::valveSettings.envmap;
 				bool envmapShader = false;
 				if ( ext::json::isObject( envmap ) ) {
 					const auto shader = vmt["shader"].as<uf::stl::string>();
-					if ( ext::json::isArray( envmap["shaders"] ) ) ext::json::forEach( envmap["shaders"], [&]( const ext::json::Value& value ) { if ( value.as<uf::stl::string>() == shader ) envmapShader = true; } );
+					if ( envmap.contains( "shaders" ) && ext::json::isArray( envmap["shaders"] ) ) ext::json::forEach( envmap["shaders"], [&]( const ext::json::Value& value ) { if ( value.as<uf::stl::string>() == shader ) envmapShader = true; } );
 					else envmapShader = shader == "vertexlitgeneric";
 				}
 				if ( envmapShader ) {
-					const auto glossy = ext::valve::envmapMaterial( ext::valve::envmapTint( vmt["$envmaptint"].as<uf::stl::string>() ), envmap["roughness"].as<float>( 0.35f ), envmap["metallic"].as<float>( 2.0f ), material.factorRoughness, material.factorMetallic );
+					const auto glossy = ext::valve::envmapMaterial( ext::valve::envmapTint( vmt["$envmaptint"].as<uf::stl::string>() ), envmap.contains( "roughness" ) ? envmap["roughness"].as<float>( 0.35f ) : 0.35f, envmap.contains( "metallic" ) ? envmap["metallic"].as<float>( 2.0f ) : 2.0f, material.factorRoughness, material.factorMetallic );
 					material.factorRoughness = glossy.roughness;
 					material.factorMetallic = glossy.metallic;
 				}
@@ -2505,7 +2529,7 @@ namespace impl {
 				} else {
 					int32_t textureID = -1;
 					impl::addMaterial( graph, matName, textureID );
-					graph.metadata["cubemaps"].emplace_back( matName );
+					graph.made.cubemaps.emplace_back( matName );
 					
 					auto& image = storage.images[matName].data;
 					storage.images[matName].kind = uf::renderer::TextureKind::CUBE;
@@ -2623,11 +2647,10 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 		if ( !nav.empty() && uf::io::readAsBuffer( bytes, nav ) ) {
 			if ( ext::valve::loadNav( bytes, mesh, error ) ) {
 				const auto packed = uf::nav::pack( mesh );
-				graph.metadata["nav"]["mesh"] = uf::base64::encode( packed.data(), packed.size() );
-				graph.metadata["nav"]["source"] = nav;
+				graph.made.nav.mesh = uf::base64::encode( packed.data(), packed.size() );
 			} else {
 				UF_MSG_ERROR( "Nav: {}: {}", nav, error );
-				graph.metadata["nav"]["file"] = nav; // what the scene's behavior may still try
+				graph.made.nav.file = nav; // what the scene's behavior may still try
 			}
 		}
 	}
@@ -2658,8 +2681,8 @@ void ext::valve::loadBsp( pod::Graph& graph, const uf::stl::string& filename, co
 	graph.source = pakfile; // (its cubemaps and packed files read again as pakfile://<map>/... while the map is loaded)
 
 	// disable postprocessing flags
-	if ( filename.starts_with("valve://") && !graph.metadata["exporter"]["path"].is<uf::stl::string>() ) graph.metadata["exporter"]["enabled"] = false; // disable exporting if loaded from a VPK (unless to an `exporter.path`)
-	graph.metadata["exporter"]["unwrap"] = false; // do not unwrap UVs for baking (we already have those)
+	if ( filename.starts_with("valve://") && graph.exporter.path.empty() ) graph.exporter.enabled = false; // disable exporting if loaded from a VPK (unless to an `exporter.path`)
+	graph.importer.unwrap = pod::Graph::Importer::NONE; // do not unwrap UVs for baking (we already have those)
 	graph.metadata["baking"]["enabled"] = false; // disable lightmap baking (we already have those)
 
 	uf::graph::postprocess( graph );

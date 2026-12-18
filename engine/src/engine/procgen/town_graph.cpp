@@ -213,7 +213,7 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 	struct Door { V hinge; uint8_t rotation; };
 	uf::stl::vector<Door> doors;
 	uf::stl::vector<V> lights;
-	auto& places = graph.metadata["town"]["houses"];
+	auto& places = graph.made.town.houses;
 	for ( int32_t z = 0; z < town.depth; ++z ) for ( int32_t x = 0; x < town.width; ++x ) {
 		const auto& plot = town.at( x, z );
 		shapes.chunk = ( z / CHUNK ) * chunks + x / CHUNK;
@@ -239,16 +239,17 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 			lights.push_back( place( 0.0f, WALL_HEIGHT - 0.5f, 0.0f ) );
 			doors.push_back( { place( -DOORWAY, 0.03f, hd - 0.125f ), plot.rotation } );
 			if ( !shop ) {
-				auto& entry = places[houses++];
-				entry["x"] = x; entry["z"] = z; entry["position"] = uf::vector::encode( place.centre );
-				entry["door"] = uf::vector::encode( place( 0.0f, 0.0f, hd + 0.6f ) ); // a little way out from it
+				auto& entry = places.emplace_back();
+				++houses;
+				entry.position = place.centre;
+				entry.door = place( 0.0f, 0.0f, hd + 0.6f ); // a little way out from it
 				// where it lies and sits for those living in it: middle of the bed, floor at the chair (poses carry furniture height), facing the back wall
 				const float hw2 = cell * 0.5f * spec.width, hd2 = cell * 0.5f * spec.depth, t2 = 0.25f;
 				const V back = place( 0.0f, 0.0f, -1.0f ), mid = place( 0.0f, 0.0f, 0.0f );
-				entry["name"] = FMT_FORMAT( "House {}", houses );
-				entry["yaw"] = std::atan2( back.x - mid.x, back.z - mid.z );
-				entry["bed"] = uf::vector::encode( place( -hw2 + t2 + 0.6f, 0.03f, -hd2 + t2 + 1.1f ) );
-				entry["chair"] = uf::vector::encode( place( hw2 - t2 - 0.7f, 0.03f, -hd2 + t2 + 1.4f ) );
+				entry.name = FMT_FORMAT( "House {}", houses );
+				entry.yaw = std::atan2( back.x - mid.x, back.z - mid.z );
+				entry.furniture["bed"] = place( -hw2 + t2 + 0.6f, 0.03f, -hd2 + t2 + 1.1f );
+				entry.furniture["chair"] = place( hw2 - t2 - 0.7f, 0.03f, -hd2 + t2 + 1.4f );
 			}
 		} else if ( plot.kind == "tree" ) {
 			const float tx = ( unit( hash ) - 0.5f ) * cell * 0.4f, tz = ( unit( hash >> 8 ) - 0.5f ) * cell * 0.4f;
@@ -288,11 +289,8 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 			if ( plot.road() ) add( z == town.depth / 2 ? "Main Street" : ( x == town.width / 2 ? "Center Avenue" : "Side Street" ), x, z );
 			else if ( plot.kind != "house" && plot.kind != "shop" ) add( "Meadow", x, z );
 		}
-		auto& list = graph.metadata["nav"]["places"];
-		for ( size_t i = 0; i < named.size(); ++i ) {
-			list[i]["name"] = named[i].name;
-			for ( size_t r = 0; r < named[i].rects.size(); ++r ) list[i]["rects"][r] = uf::vector::encode( named[i].rects[r] );
-		}
+		auto& list = graph.made.nav.places;
+		for ( auto& n : named ) list.push_back( { n.name, n.rects } );
 	}
 
 	// the shapes as one mesh, a slice of the world to each chunk (the index of the graph's mesh)
@@ -366,13 +364,10 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 		}
 	}
 
-	graph.metadata["nav"]["build"] = 0.5f;
-	graph.metadata["nav"]["seeds"][0] = uf::vector::encode( V{ x0 + ( town.width / 2 + 0.5f ) * cell + 3.0f, base( town.width / 2, town.depth / 2 ) + 0.04f, z0 + ( town.depth / 2 + 0.5f ) * cell + 3.0f } );
-	graph.metadata["town"]["seed"] = town.seed;
-	graph.metadata["town"]["relief"] = relief;
-	graph.metadata["town"]["width"] = town.width; graph.metadata["town"]["depth"] = town.depth; graph.metadata["town"]["cell"] = cell;
-	graph.metadata["exporter"]["enabled"] = false;
-	graph.metadata["exporter"]["unwrap"] = false;
+	graph.made.nav.build = 0.5f;
+	graph.made.nav.seeds = { V{ x0 + ( town.width / 2 + 0.5f ) * cell + 3.0f, base( town.width / 2, town.depth / 2 ) + 0.04f, z0 + ( town.depth / 2 + 0.5f ) * cell + 3.0f } };
+	graph.exporter.enabled = false;
+	graph.importer.unwrap = pod::Graph::Importer::NONE;
 	graph.metadata["baking"]["enabled"] = false;
 	// the sky cube map, made for noon and remade as the day goes (see ext::DaySkyBehavior)
 	{
@@ -382,13 +377,13 @@ void uf::procgen::makeTown( pod::Graph& graph, const Town& town, float cell, flo
 		graph.images.emplace_back( key ); graph.textures.emplace_back( key ); graph.materials.emplace_back( key );
 		storage.textures[key].index = graph.images.size() - 1;
 		storage.materials[key].colorBase = { 1.0f, 1.0f, 1.0f, 1.0f };
-		graph.metadata["cubemaps"].emplace_back( key );
-		graph.metadata["sky"]["image"] = key;
-		graph.metadata["town"]["sky"] = key;
+		graph.made.cubemaps.emplace_back( key );
+		graph.made.sky.image = key;
+		graph.made.town.sky = key;
 		storage.images[key].data.loadFromBuffer( pixels, { uf::procgen::SKY_SIZE, uf::procgen::SKY_SIZE * 6 }, 8, 4 );
 		storage.images[key].kind = uf::renderer::TextureKind::CUBE;
 	}
-	graph.metadata["gi"]["cache"] = FMT_FORMAT( "seed{} {}x{} cell{} relief{} {}", town.seed, town.width, town.depth, cell, relief, town.plots.size() );
+	graph.made.cache = FMT_FORMAT( "seed{} {}x{} cell{} relief{} {}", town.seed, town.width, town.depth, cell, relief, town.plots.size() );
 	graph.metadata["lights"]["lightmap"] = false;
 }
 
@@ -406,7 +401,7 @@ void uf::procgen::loadTown( pod::Graph& graph, const uf::stl::string& filename, 
 	else { UF_MSG_INFO( "Town: seed {} ({} tried): {}x{} plots, {} houses, {} trees", town.seed, town.tried, town.width, town.depth, town.count( "house" ), town.count( "tree" ) ); }
 	if ( town.plots.empty() ) return;
 	makeTown( graph, town, cell, relief );
-	{ auto& first = graph.metadata["town"]["houses"][0]; UF_MSG_INFO( "Town: the first house is at {} {} {}, its door a little way out from it at {} {} {}", first["position"][0].as<float>(), first["position"][1].as<float>(), first["position"][2].as<float>(), first["door"][0].as<float>(), first["door"][1].as<float>(), first["door"][2].as<float>() ); }
+	if ( !graph.made.town.houses.empty() ) { const auto& first = graph.made.town.houses.front(); UF_MSG_INFO( "Town: the first house is at {} {} {}, its door a little way out from it at {} {} {}", first.position.x, first.position.y, first.position.z, first.door.x, first.door.y, first.door.z ); }
 	uf::graph::postprocess( graph );
 }
 // read as a graph by uf::graph::load and the asset system

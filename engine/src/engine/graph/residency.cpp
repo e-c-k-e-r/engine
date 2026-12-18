@@ -33,12 +33,6 @@ namespace {
 		return false;
 	}
 
-	// whether a `physics` entry says a body is made of the mesh it's on
-	bool meshBodyType( ext::json::Value& json ) {
-		if ( !ext::json::isObject( json ) ) return false;
-		const auto type = json["type"].as<uf::stl::string>( "" );
-		return type == "mesh" || type == "hull";
-	}
 }
 
 bool uf::graph::isStaticWorld( pod::Node& node ) {
@@ -82,7 +76,7 @@ bool uf::graph::canEvictMesh( pod::Graph& graph, int32_t meshID, uf::stl::string
 		if ( node.mesh != meshID || node.object == uf::graph::OBJECT_GIVEN_BACK ) continue;
 		if ( uf::graph::isStaticWorld( node ) ) return say( why, node.name == "worldspawn" ? "world" : "static" );
 		if ( 0 <= node.skin ) return say( why, "skinned" );
-		if ( meshBodyType( node.metadata["tag"]["physics"] ) && uf::graph::colliderOf( graph, key ).empty() ) return say( why, "mesh body" ); // (one with a collision model is made of that)
+		if ( node.meshBody && uf::graph::colliderOf( graph, key ).empty() ) return say( why, "mesh body" ); // (one with a collision model is made of that)
 	}
 	// hide every instance of it in any graph, not of the world or of what the grid and physics read
 	auto rows = storage.instances.map.find( graph.primitives[meshID] );
@@ -95,11 +89,8 @@ bool uf::graph::canEvictMesh( pod::Graph& graph, int32_t meshID, uf::stl::string
 		if ( entityIt == storage.entities.map.end() || !entityIt->second ) continue;
 		auto& entity = *entityIt->second;
 		if ( entity.getName() == "worldspawn" || entity.getName() == "skybox" ) return say( why, "world" );
-		if ( entity.hasComponent<uf::Serializer>() ) {
-			auto& json = entity.getComponent<uf::Serializer>();
-			if ( json["gi"]["static"].as<bool>( false ) ) return say( why, "static" );
-			if ( meshBodyType( json["physics"] ) && uf::graph::colliderOf( graph, key ).empty() ) return say( why, "mesh body" );
-		}
+		if ( entity.hasComponent<uf::Serializer>() && entity.getComponent<uf::Serializer>()["gi"]["static"].as<bool>( false ) ) return say( why, "static" );
+		if ( uf::ObjectBehavior::physicsOf( entity.as<uf::Object>() ).ofItsMesh() && uf::graph::colliderOf( graph, key ).empty() ) return say( why, "mesh body" );
 	}
 	// a body that has it for a collider, whatever made it: what the step reads triangles from
 	const pod::World* asked = world;

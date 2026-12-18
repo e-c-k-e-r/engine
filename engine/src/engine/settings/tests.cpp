@@ -6,8 +6,41 @@
 #include <uf/utils/tests/tests.h>
 #include <uf/utils/io/inputs.h>
 
+#include <uf/utils/io/vfs.h>
+#include <uf/utils/string/ext.h>
+#if !UF_ENV_DREAMCAST
+#include <filesystem>
+#endif
+
 namespace {
 	template<typename T> ext::json::Value json( const T& x ) { ext::json::Value v; v = x; return v; }
+	// a block of the tests' own (tests.block): what a subsystem's settings are
+	struct Block {
+		int32_t number = 0;
+		uf::stl::string name = "code";
+		bool flag = false;
+		pod::Vector3f vector = { 1, 2, 3 };
+		float view = 0, renderer = 0, launch = 0;
+		static const uf::property::Table& properties() {
+			using Self = Block;
+			static const auto table = uf::property::table<Self>( "block", {
+				UF_PROPERTY( number, "number", "a number" ).range( 0, 10 ).effects( uf::settings::MENU ),
+				UF_PROPERTY( name, "name", "a name" ),
+				UF_PROPERTY( flag, "flag", "a flag" ),
+				UF_PROPERTY( vector, "vector", "a vector" ),
+				UF_PROPERTY( view, "apply.view", "the view's" ).effects( uf::settings::VIEW_AGAIN ),
+				UF_PROPERTY( renderer, "apply.renderer", "the renderer's" ).effects( uf::settings::RENDERER_AGAIN ),
+				UF_PROPERTY( launch, "apply.launch", "the next launch's" ).effects( uf::settings::NEXT_LAUNCH ),
+			} );
+			return table;
+		}
+	};
+	bool says( const uf::stl::string& file, const uf::stl::string& name, ext::json::Value& value ) {
+		uf::stl::string text;
+		if ( !uf::io::readAsString( text, file ) ) return false;
+		for ( const auto& line : uf::string::split( text, "\n" ) ) { uf::stl::string n; if ( uf::settings::parse( line, n, value ) && n == name ) return true; }
+		return false;
+	}
 }
 
 // a line of user.cfg is `name value`: the name quoted if it has a space, the value JSON or else a word (`test Settings`)
@@ -121,4 +154,128 @@ TEST(Settings_ABindsKeyIsAKeysOrAPadButtonsName, {
 	EXPECT_TRUE( uf::inputs::bindable( "r_trigger", &name ) ); EXPECT_EQ( name, uf::stl::string( "R_TRIGGER" ) );
 	EXPECT_TRUE( uf::inputs::bindable( "Mouse2" ) );
 	EXPECT_FALSE( uf::inputs::bindable( "Nope" ) );
+})
+
+#if !UF_ENV_DREAMCAST
+// a block is read from uf::config as the realms lay it: what ships (its files in name order), the user's over it, the launch's over that; what none says is its default (`test Settings`)
+TEST(Settings_ABlockIsReadAsTheRealmsLayIt, {
+	const uf::stl::string folder = "user://tmp/settings_realms/", user = "user://tmp/settings_realms.cfg";
+	std::filesystem::remove_all( uf::vfs::resolveBase( folder ).c_str() );
+	EXPECT_TRUE( uf::vfs::mkdir( folder ) );
+	uf::io::write( folder + "a.json", uf::stl::string( R"({ "tests": { "block": { "number": 1, "name": "shipped", "vector": [ 4, 5, 6 ] } } })" ) );
+	uf::io::write( folder + "b.json", uf::stl::string( R"({ "tests": { "block": { "flag": true, "number": 3 } } })" ) ); // (after a.json: over it)
+	uf::io::write( user, uf::stl::string( "// the user's\ntests.block.number 7\n" ) );
+	uf::stl::map<uf::stl::string, ext::json::Value> users;
+	auto tree = uf::settings::layered( folder, user, { "--tests.block.name=launch", "--tests.block.vector=[7,8]", "unsaid" }, &users );
+	EXPECT_EQ( (int) users.size(), 1 );
+
+	uf::config["tests"] = tree["tests"];
+	Block block;
+	uf::settings::add( "tests.block", block );
+	EXPECT_EQ( block.number, 7 ); // (the user's over b.json's over a.json's)
+	EXPECT_EQ( block.name, uf::stl::string( "launch" ) ); // (the launch's over what ships)
+	EXPECT_TRUE( block.flag );
+	EXPECT_FLOAT_EQ( block.vector.x, 7.0f ); EXPECT_FLOAT_EQ( block.vector.y, 8.0f ); EXPECT_FLOAT_EQ( block.vector.z, 3.0f ); // (the launch's replaced what shipped: its rest the default's)
+	EXPECT_FLOAT_EQ( block.view, 0.0f );
+	EXPECT_EQ( uf::settings::get( "tests.block.number" ).as<int>(), 7 );
+
+	// what uf::config says, read again: what it no longer says is its default
+	uf::config["tests"]["block"].erase( "flag" );
+	uf::settings::refresh( "tests.block.flag" );
+	EXPECT_FALSE( block.flag );
+
+	uf::settings::remove( &block );
+	EXPECT_TRUE( uf::settings::find( "tests.block.number" ) == NULL );
+	uf::config.erase( "tests" );
+	std::filesystem::remove_all( uf::vfs::resolveBase( folder ).c_str() );
+	std::filesystem::remove( uf::vfs::resolveBase( user ).c_str() );
+})
+#endif
+
+// a block's property set is its struct's at once, kept in the user's file as `name value` (read back as it was), and a reset takes it out: its default again (`test Settings`)
+TEST(Settings_ABlocksSetIsKeptAsTheUsersAndAResetTakesItOut, {
+	const auto user = uf::settings::user;
+	uf::settings::user = "user://tmp/settings_block.cfg";
+	Block block;
+	uf::settings::add( "tests.block", block );
+
+	EXPECT_FALSE( uf::settings::set( "tests.block.number", ::json( 11 ) ).empty() ); // (out of its range)
+	EXPECT_FALSE( uf::settings::set( "tests.block.flag", ::json( "loud" ) ).empty() ); // (not one of its kind)
+	EXPECT_FALSE( block.flag ); EXPECT_EQ( block.number, 0 );
+	EXPECT_EQ( uf::settings::set( "tests.block.number", ::json( 5 ) ), uf::stl::string( "" ) );
+	EXPECT_EQ( block.number, 5 );
+	EXPECT_TRUE( uf::settings::changed( "tests.block.number" ) );
+	ext::json::Value saved;
+	EXPECT_TRUE( ::says( uf::settings::user, "tests.block.number", saved ) );
+	EXPECT_EQ( saved.as<int>( -1 ), 5 );
+	EXPECT_EQ( uf::settings::set( "tests.block.vector", ext::json::decode( saved, uf::stl::string( "[ 0, 1 ]" ) ) ), uf::stl::string( "" ) );
+	EXPECT_FLOAT_EQ( block.vector.y, 1.0f ); EXPECT_FLOAT_EQ( block.vector.z, 3.0f );
+
+	uf::settings::reset( "tests.block.number" );
+	uf::settings::reset( "tests.block.vector" );
+	EXPECT_EQ( block.number, 0 ); EXPECT_FLOAT_EQ( block.vector.y, 2.0f ); // (nothing ships them: their defaults)
+	EXPECT_FALSE( uf::settings::changed( "tests.block.number" ) );
+	EXPECT_FALSE( ::says( uf::settings::user, "tests.block.number", saved ) );
+	EXPECT_EQ( uf::settings::fallback( "tests.block.name" ).as<uf::stl::string>( "" ), uf::stl::string( "code" ) ); // (not shipped: its default)
+
+	uf::settings::remove( &block );
+	uf::config.erase( "tests" );
+	uf::settings::user = user;
+})
+
+// a change of a block's property takes as its apply says (the view, the renderer made again: a backend's own only while it draws) and is told: its block's, its hook;
+// the menu's are declared, and a declared one a block has is its property (`test Settings`)
+TEST(Settings_ABlocksPropertyTakesAsItsApplySays, {
+	const auto user = uf::settings::user;
+	uf::settings::user = "";
+	Block block, elsewhere;
+	uf::stl::vector<uf::stl::string> told;
+	uf::settings::add( { "tests.block", &Block::properties(), &block, "", [&]( const uf::property::Property& p ){ told.emplace_back( p.name ); } } );
+	uf::settings::add( { "tests.elsewhere", &Block::properties(), &elsewhere, "no such backend", {} } );
+	ext::json::Value heard;
+	size_t hook = uf::hooks.addHook( "settings:tests.block.apply.view", [&]( ext::json::Value& payload ){ heard = payload; } );
+	uf::stl::string name;
+	uf::renderer::restartAsked( name ); // (none asked before)
+
+	const bool resized = uf::renderer::states::resized;
+	uf::renderer::states::resized = false;
+	EXPECT_EQ( uf::settings::set( "tests.block.apply.view", ::json( 1 ), false ), uf::stl::string( "" ) );
+	EXPECT_TRUE( uf::renderer::states::resized );
+	EXPECT_FALSE( uf::renderer::restartAsked( name ) );
+	EXPECT_EQ( (int) told.size(), 1 ); if ( !told.empty() ) EXPECT_EQ( told[0], uf::stl::string( "apply.view" ) );
+	EXPECT_FLOAT_EQ( heard["value"].as<float>(), 1.0f ); EXPECT_FLOAT_EQ( heard["previous"].as<float>( -1.0f ), 0.0f );
+	uf::renderer::states::resized = false;
+	EXPECT_EQ( uf::settings::set( "tests.block.apply.renderer", ::json( 1 ), false ), uf::stl::string( "" ) );
+	EXPECT_TRUE( uf::renderer::restartAsked( name ) ); // (asked, and forgotten here)
+	EXPECT_EQ( uf::settings::set( "tests.elsewhere.apply.renderer", ::json( 1 ), false ), uf::stl::string( "" ) );
+	EXPECT_FALSE( uf::renderer::restartAsked( name ) ); // (another backend's)
+	EXPECT_EQ( uf::settings::set( "tests.block.apply.launch", ::json( 1 ), false ), uf::stl::string( "" ) );
+	EXPECT_FALSE( uf::renderer::restartAsked( name ) ); EXPECT_FALSE( uf::renderer::states::resized );
+	EXPECT_TRUE( uf::settings::find( "tests.block.apply.launch" ) && uf::settings::find( "tests.block.apply.launch" )->apply == uf::settings::Apply::LAUNCH );
+	EXPECT_EQ( uf::settings::set( "tests.block.apply.launch", ::json( 1 ), false ), uf::stl::string( "" ) ); // (the same: nothing told)
+	EXPECT_EQ( (int) told.size(), 3 );
+	uf::renderer::states::resized = resized;
+
+	// the menu's
+	EXPECT_TRUE( uf::settings::find( "tests.block.number" ) && uf::settings::find( "tests.block.number" )->menu );
+	EXPECT_TRUE( uf::settings::find( "tests.block.name" ) && !uf::settings::find( "tests.block.name" )->menu );
+	bool number = false, other = false;
+	for ( const auto* setting : uf::settings::declared() ) { number = number || setting->name == "tests.block.number"; other = other || setting->name == "tests.block.name"; }
+	EXPECT_TRUE( number ); EXPECT_FALSE( other );
+	// a declared one a block has: its hook bound, the rest its property's
+	int calls = 0;
+	uf::settings::declare( { "tests.block.name", "another's" }, [&]( ext::json::Value& ){ ++calls; } );
+	EXPECT_EQ( uf::settings::find( "tests.block.name" )->description, uf::stl::string( "a name" ) );
+	EXPECT_EQ( uf::settings::set( "tests.block.name", ::json( "x" ), false ), uf::stl::string( "" ) );
+	EXPECT_EQ( calls, 1 ); EXPECT_EQ( block.name, uf::stl::string( "x" ) );
+	uf::settings::undeclare( "tests.block.name" );
+	EXPECT_TRUE( uf::settings::find( "tests.block.name" ) != NULL );
+	EXPECT_EQ( uf::settings::set( "tests.block.name", ::json( "y" ), false ), uf::stl::string( "" ) );
+	EXPECT_EQ( calls, 1 );
+
+	uf::hooks.removeHook( "settings:tests.block.apply.view", hook );
+	uf::settings::remove( &block );
+	uf::settings::remove( &elsewhere );
+	uf::config.erase( "tests" );
+	uf::settings::user = user;
 })

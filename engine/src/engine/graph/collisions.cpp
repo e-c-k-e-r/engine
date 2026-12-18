@@ -1,4 +1,6 @@
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/settings/settings.h>
+#include <uf/utils/singletons/pre_main.h>
 #include <uf/engine/object/object.h>
 #include <uf/engine/asset/asset.h>
 #include <uf/engine/ext.h>
@@ -8,24 +10,26 @@
 
 // what bodies of graphs sound like as they hit and slide along what they touch (graph.h)
 namespace {
-	// engine.audio.collisions: how fast (m/s) a body meets what it hits for a sound (`minimum`), for its hard one, for its loudest, and how often one body
-	// sounds at most (s); how fast it slides along it for a scrape, for its rough one, for its loudest
+	// engine.audio.collisions (a block of uf::settings): how fast (m/s) a body meets what it hits for a sound (`minimum`), for its hard one, for its loudest, and how
+	// often one body sounds at most (s); how fast it slides along it for a scrape, for its rough one, for its loudest
 	struct Settings {
 		float impactMinimum = 1.0f, impactHard = 4.0f, impactLoudest = 8.0f, impactEvery = 0.1f;
 		float scrapeMinimum = 0.5f, scrapeRough = 3.0f, scrapeLoudest = 5.0f;
-	};
-	Settings settingsOf() {
-		Settings s;
-		ext::json::Value json = uf::config["engine"]["audio"]["collisions"]; // (a copy: what a config does not say is read as nothing, not looked into)
-		s.impactMinimum = json["impact"]["minimum"].as<float>( s.impactMinimum );
-		s.impactHard = json["impact"]["hard"].as<float>( s.impactHard );
-		s.impactLoudest = json["impact"]["loudest"].as<float>( s.impactLoudest );
-		s.impactEvery = json["impact"]["every"].as<float>( s.impactEvery );
-		s.scrapeMinimum = json["scrape"]["minimum"].as<float>( s.scrapeMinimum );
-		s.scrapeRough = json["scrape"]["rough"].as<float>( s.scrapeRough );
-		s.scrapeLoudest = json["scrape"]["loudest"].as<float>( s.scrapeLoudest );
-		return s;
-	}
+		static const uf::property::Table& properties() {
+			using Self = Settings;
+			static const auto table = uf::property::table<Self>( "collisions", {
+				UF_PROPERTY( impactMinimum, "impact.minimum", "how fast a body meets what it hits for a sound, m/s" ).min( 0 ),
+				UF_PROPERTY( impactHard, "impact.hard", "how fast for its hard sound, m/s" ).min( 0 ),
+				UF_PROPERTY( impactLoudest, "impact.loudest", "how fast for its loudest, m/s" ).min( 0 ),
+				UF_PROPERTY( impactEvery, "impact.every", "how often one body sounds at most, seconds" ).min( 0 ),
+				UF_PROPERTY( scrapeMinimum, "scrape.minimum", "how fast a body slides along what it touches for a scrape, m/s" ).min( 0 ),
+				UF_PROPERTY( scrapeRough, "scrape.rough", "how fast for its rough scrape, m/s" ).min( 0 ),
+				UF_PROPERTY( scrapeLoudest, "scrape.loudest", "how fast for its loudest, m/s" ).min( 0 ),
+			} );
+			return table;
+		}
+	} settings;
+	static uf::StaticInitialization settingsBlock( []{ uf::settings::add( "engine.audio.collisions", ::settings ); } );
 
 	// a body's: the graph and material it sounds as (found once: -1 none), when it last sounded an impact, the scrape it plays
 	struct Held {
@@ -116,7 +120,7 @@ namespace {
 }
 
 void uf::graph::soundCollisions( pod::World& world ) {
-	static const Settings settings = ::settingsOf();
+	const auto& settings = ::settings;
 	static State state;
 	if ( state.world != &world || state.revision != world.bodiesRevision ) {
 		// bodies came or went: what was found of them is found again (a scrape of one that is gone went with its entity)

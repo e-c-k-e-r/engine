@@ -1,5 +1,6 @@
 
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/scene/settings.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/gi/static.h>
 #include <uf/utils/debug/profile.h>
@@ -42,7 +43,7 @@ static uf::stl::vector<uint8_t> emittersOf( const uf::stl::vector<pod::Instance>
 		total += weight * float( triangles[i] );
 		list.push_back( Emitter{ uint32_t( i ), triangles[i], total, weight } );
 	}
-	if ( !uf::config["engine"]["scenes"]["rt"]["emitters"].as<bool>( true ) ) { list.resize( 1 ); total = 0.0f; }
+	if ( !uf::scene::settings.rt.emitters ) { list.resize( 1 ); total = 0.0f; }
 	list[0] = Emitter{ uint32_t( list.size() - 1 ), 0, total, 0.0f };
 	uf::stl::vector<uint8_t> bytes( list.size() * sizeof(Emitter) );
 	std::memcpy( bytes.data(), list.data(), bytes.size() );

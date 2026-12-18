@@ -174,6 +174,26 @@ bool uf::editor::append( uf::stl::string& text, const uf::stl::vector<uf::stl::s
 	::insert( text, items, value );
 	return true;
 }
+namespace {
+	// an item (an array's value, an object's member) taken out with its comma, and its line when nothing else is on it
+	void cut( uf::stl::string& text, const Span& span, size_t k ) {
+		const auto [ from, to ] = span.items[k];
+		// it and its comma; the last one's comma is the one before it (taken out after it, being before it)
+		size_t begin = from, end = to, before = uf::stl::string::npos;
+		Scanner after{ text, to };
+		after.skip();
+		if ( after.i < text.size() && text[after.i] == ',' ) end = after.i + 1;
+		else if ( k > 0 ) { const size_t comma = text.rfind( ',', from ); if ( comma != uf::stl::string::npos && comma >= span.items[k - 1].second ) before = comma; }
+		const size_t lineStart = text.rfind( '\n', begin ) == uf::stl::string::npos ? 0 : text.rfind( '\n', begin ) + 1;
+		size_t lineEnd = text.find( '\n', end );
+		if ( lineEnd == uf::stl::string::npos ) lineEnd = text.size();
+		const auto blank = [&]( size_t a, size_t b ) { for ( size_t i = a; i < b; ++i ) if ( !std::isspace( (unsigned char) text[i] ) ) return false; return true; };
+		if ( blank( lineStart, begin ) && blank( end, lineEnd ) && lineEnd < text.size() ) { begin = lineStart; end = lineEnd + 1; }
+		else if ( before != uf::stl::string::npos ) { begin = before; before = uf::stl::string::npos; } // (on one line: from the comma)
+		text.erase( begin, end - begin );
+		if ( before != uf::stl::string::npos ) text.erase( before, 1 );
+	}
+}
 bool uf::editor::erase( uf::stl::string& text, const uf::stl::vector<uf::stl::string>& path, const std::function<bool( const ext::json::Value& )>& which ) {
 	size_t start = 0;
 	if ( !::valueAt( text, path, start ) ) return false;
@@ -185,23 +205,19 @@ bool uf::editor::erase( uf::stl::string& text, const uf::stl::vector<uf::stl::st
 		ext::json::Value value;
 		ext::json::decode( value, text.substr( from, to - from ) );
 		if ( !which( value ) ) continue;
-		// it and its comma; the last one's comma is the one before it (taken out after it, being before it)
-		size_t begin = from, end = to, before = uf::stl::string::npos;
-		Scanner after{ text, to };
-		after.skip();
-		if ( after.i < text.size() && text[after.i] == ',' ) end = after.i + 1;
-		else if ( k > 0 ) { const size_t comma = text.rfind( ',', from ); if ( comma != uf::stl::string::npos && comma >= items.items[k - 1].second ) before = comma; }
-		// and its line, when nothing else is on it
-		const size_t lineStart = text.rfind( '\n', begin ) == uf::stl::string::npos ? 0 : text.rfind( '\n', begin ) + 1;
-		size_t lineEnd = text.find( '\n', end );
-		if ( lineEnd == uf::stl::string::npos ) lineEnd = text.size();
-		const auto blank = [&]( size_t a, size_t b ) { for ( size_t i = a; i < b; ++i ) if ( !std::isspace( (unsigned char) text[i] ) ) return false; return true; };
-		if ( blank( lineStart, begin ) && blank( end, lineEnd ) && lineEnd < text.size() ) { begin = lineStart; end = lineEnd + 1; }
-		else if ( before != uf::stl::string::npos ) { begin = before; before = uf::stl::string::npos; } // (on one line: from the comma)
-		text.erase( begin, end - begin );
-		if ( before != uf::stl::string::npos ) text.erase( before, 1 );
+		::cut( text, items, k );
 		return true;
 	}
+	return false;
+}
+bool uf::editor::erase( uf::stl::string& text, const uf::stl::vector<uf::stl::string>& path ) {
+	if ( path.empty() ) return false;
+	size_t start = 0;
+	if ( !::valueAt( text, { path.begin(), path.end() - 1 }, start ) ) return false;
+	Scanner scanner{ text, start };
+	Members object;
+	if ( !scanner.object( object ) ) return false;
+	for ( size_t k = 0; k < object.members.size(); ++k ) if ( object.members[k].key == path.back() ) { ::cut( text, ::spanOf( object ), k ); return true; }
 	return false;
 }
 

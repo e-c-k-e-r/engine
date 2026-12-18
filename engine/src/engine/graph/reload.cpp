@@ -2,7 +2,6 @@
 #include <uf/engine/scene/scene.h>
 #include <uf/engine/gi/static.h>
 #include <uf/utils/math/physics.h>
-#include <uf/utils/math/physics/material.h>
 #include <uf/utils/math/hash.h>
 #include <uf/utils/debug/profile.h>
 #include <uf/utils/thread/thread.h>
@@ -49,20 +48,17 @@ void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
 	if ( !node.entity || node.object == uf::graph::OBJECT_GIVEN_BACK ) return;
 	auto& scene = uf::scene::getCurrentScene();
 	auto& storage = uf::graph::getStorage( graph );
-	auto& graphMetadataJson = graph.metadata;
 
 	auto& entity = node.entity->as<uf::Object>();
-	auto& metadataJson = entity.getComponent<uf::Serializer>();
 	auto& primitives = storage.primitives.map[graph.primitives[node.mesh]];
-	auto& tag = node.metadata["tag"];
 
 	auto meshName = graph.meshes[node.mesh];
 	// decision at queue time may be stale, a mesh given up in between has no data
 	if ( graphdetail::layoutOf( storage ).meshes.count( meshName ) > 0 ) return;
 	auto& mesh = storage.meshes.map[meshName];
 
-	bool graphicOwner = graphMetadataJson["renderer"]["render"].as<bool>();
-	bool isSkinned = graphMetadataJson["renderer"]["skinned"].as<bool>() && !graphMetadataJson["renderer"]["shared skins"].as<bool>();
+	bool graphicOwner = graph.settings.renderer.render;
+	bool isSkinned = graph.settings.renderer.skinned && !graph.settings.renderer.sharedSkins;
 	if ( graphicOwner ) {
 		if ( isSkinned ) {
 			graphicOwner = true;
@@ -83,51 +79,27 @@ void uf::graph::reload( pod::Graph& graph, pod::Node& node ) {
 		uf::graph::touch( storage, graph.primitives[node.mesh] );
 	}
 
-	// bind mesh to physics state
-	{
-		auto& phyziks = tag["physics"];
-		if ( !ext::json::isObject( phyziks ) ) phyziks = metadataJson["physics"];
-		else {
-			// (what process fitted a box to, its mesh's bounds, stays where the tag does not say)
-			ext::json::Value fitted = metadataJson["physics"];
-			metadataJson["physics"] = phyziks;
-			if ( ext::json::isObject( fitted ) ) for ( const char* key : { "center", "extent", "min", "max" } ) if ( fitted.contains( key ) && !phyziks.contains( key ) ) metadataJson["physics"][key] = fitted[key];
+	// its body, of its mesh or of its collision model, as its entity says (uf::ObjectBehavior; a shape's is made by the entity)
+	if ( const auto& physics = uf::ObjectBehavior::physicsOf( entity ); physics.ofItsMesh() ) {
+		const auto collider = uf::graph::colliderOf( graph, meshName );
+		auto& bvh = storage.bvhs[collider.empty() ? meshName : collider];
+		const uf::Mesh& shape = collider.empty() ? mesh : storage.meshes.map[collider];
+		auto created = entity.hasComponent<pod::PhysicsBody>();
+		auto& body = entity.getComponent<pod::PhysicsBody>();
+		if ( !created ) uf::physics::create( entity, physics.mass, uf::vector::isValid( physics.center ) ? physics.center : pod::Vector3f{} );
+		bool initialized = false;
+		// to-do: find a better initialization marker
+		switch ( body.collider.type ) {
+			case pod::ShapeType::MESH:
+			case pod::ShapeType::CONVEX_HULL:
+				initialized = true;
+			break;
 		}
-
-		if ( ext::json::isObject( phyziks ) ) {
-			uf::stl::string type = phyziks["type"].as<uf::stl::string>();
-			bool isMesh = type == "mesh" || type == "hull";
-			// cringe
-			if ( isMesh ) {	
-				// (its collision model's, when it has one)
-				const auto collider = uf::graph::colliderOf( graph, meshName );
-				auto& bvh = storage.bvhs[collider.empty() ? meshName : collider];
-				const uf::Mesh& shape = collider.empty() ? mesh : storage.meshes.map[collider];
-				float mass = phyziks["mass"].as(0.0f);
-				auto created = entity.hasComponent<pod::PhysicsBody>();
-				auto& body = entity.getComponent<pod::PhysicsBody>();
-				if ( !created ) {
-					auto center = uf::vector::decode( phyziks["center"], pod::Vector3f{} );
-					uf::physics::create( entity, mass, center );
-				}
-				bool initialized = false;
-				// to-do: find a better initialization marker
-				switch ( body.collider.type ) {
-					case pod::ShapeType::MESH:
-					case pod::ShapeType::CONVEX_HULL:
-						initialized = true;
-					break;
-				}
-				if ( !initialized ) {
-					uf::physics::initialize( body, shape, bvh, type != "mesh" );
-
-					uf::physics::configureMaterial( body, phyziks );
-					body.inverseInertiaTensor = uf::vector::decode( phyziks["inertia"], body.inverseInertiaTensor );
-					body.gravity = uf::vector::decode( phyziks["gravity"], body.gravity );
-				} else {
-					uf::physics::update( body );
-				}
-			}
+		if ( !initialized ) {
+			uf::physics::initialize( body, shape, bvh, physics.type != uf::ObjectBehavior::MESH );
+			uf::ObjectBehavior::configure( body, physics );
+		} else {
+			uf::physics::update( body );
 		}
 	}
 }

@@ -32,8 +32,8 @@ namespace ext {
 			uf::stl::string encoding = "";
 		};
 
-		//
-		ext::json::Value find( const uf::stl::string& needle, const ext::json::Value& haystack );
+		// `delta` put over `into`, member by member: an object into an object, the rest (an array too) as it says
+		void UF_API overlay( ext::json::Value& into, const ext::json::Value& delta );
 
 		// cares not about breaking
 		void UF_API forEach( ext::json::Value& json, const std::function<void(ext::json::Value&)>& function );

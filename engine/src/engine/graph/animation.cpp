@@ -292,7 +292,7 @@ void uf::graph::animate( pod::Graph& graph, const uf::stl::string& _name, float 
 	auto& storage = uf::graph::getStorage( graph );
 
 	if ( !uf::graph::skinned( graph ) ) return;
-	uf::stl::string key = graph.metadata["key"].as<uf::stl::string>("");
+	uf::stl::string key = graph.settings.key;
 	if ( key != "" ) key += ":";
 	uf::stl::string name = key + _name;
 
@@ -552,7 +552,7 @@ namespace {
 		return found[key] = &mesh;
 	}
 
-	// which joints get a body and which body each follows, unless graph.metadata["ragdoll"] says
+	// which joints get a body and which body each follows, unless its settings' ragdoll says
 	struct Rig {
 		uf::stl::vector<bool> hasBody; // per joint of the skin
 		uf::stl::vector<int32_t> owner;
@@ -695,7 +695,7 @@ void uf::graph::rigRagdoll( pod::Graph& graph, pod::Node& node ) {
 	auto& name = graph.skins[node.skin];
 	auto& skin = storage.skins[name];
 
-	ext::json::Value described = graph.metadata["ragdoll"];
+	ext::json::Value described = graph.settings.ragdoll; // (a copy: what is read of it that it does not say is made in this)
 	auto rig = ::makeRig( graph, skin, described );
 	auto shapes = ::limbShapes( graph, node, rig );
 
@@ -721,7 +721,7 @@ void uf::graph::rigRagdoll( pod::Graph& graph, pod::Node& node ) {
 
 	// starting pose can be a frame of one of the graph's animations
 	if ( described["animation"].is<uf::stl::string>() ) {
-		uf::stl::string key = graph.metadata["key"].as<uf::stl::string>( "" );
+		uf::stl::string key = graph.settings.key;
 		if ( key != "" ) key += ":";
 		auto found = storage.animations.map.find( key + described["animation"].as<uf::stl::string>() );
 		if ( found == storage.animations.map.end() ) {
@@ -792,7 +792,7 @@ void uf::graph::rigRagdoll( pod::Graph& graph, pod::Node& node ) {
 		pod::Vector3f hullCenter = {};
 		if ( hulls && shape.skinned && ext::json::isObject( says.hull ) && ext::json::isArray( says.hull["points"] ) ) {
 			hullCenter = uf::vector::decode( says.hull["center"], pod::Vector3f{} );
-			hull = ::hullMesh( graph.name + "|" + graph.metadata["key"].as<uf::stl::string>( "" ) + "|" + jointNode.name, says.hull, hullCenter );
+			hull = ::hullMesh( graph.name + "|" + graph.settings.key + "|" + jointNode.name, says.hull, hullCenter );
 			if ( hull ) offset = hullCenter;
 		}
 

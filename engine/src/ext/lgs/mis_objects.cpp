@@ -362,7 +362,7 @@ namespace impl {
 					uf::stl::string tags;
 					ctx.findInheritedProperty( objectID, ctx.properties.motActorTags, tags );
 					tags += tags.empty() ? "stand" : ", stand";
-					if ( graph.metadata["dark"]["creatures"]["idle"].as<bool>( true ) && ctx.motions.find( impl::actorOfCreature( ctx.creatures.at( objectID ).type ), tags, idle ) && impl::readClip( idle, clip ) ) {
+					if ( graph.importer.dark.idle && ctx.motions.find( impl::actorOfCreature( ctx.creatures.at( objectID ).type ), tags, idle ) && impl::readClip( idle, clip ) ) {
 						for ( const auto& [joint, track] : clip.rotations ) rotations[joint] = track.front();
 						posed = true;
 					}

@@ -114,12 +114,12 @@ void client::initialize() {
 			
 			if ( payload.invoker != "os" ) client::window->setSize(payload.window.size);
 			// Update viewport
-			auto& configRenderJson = uf::config["engine"]["ext"][ uf::renderer::backend->name ];
 		#if UF_USE_OPENVR
 			if ( ext::openvr::enabled ) return;
 		#endif
 
-			if ( !ext::json::isArray( configRenderJson["framebuffer"]["size"] ) ) {
+			// (a backend drawn at a size of its own does not follow the window)
+			if ( !ext::json::isArray( uf::settings::get( uf::stl::string( "engine.ext." ) + uf::renderer::backend->name + ".framebuffer.size" ) ) ) {
 				uf::renderer::settings::width = payload.window.size.x;
 				uf::renderer::settings::height = payload.window.size.y;
 			}

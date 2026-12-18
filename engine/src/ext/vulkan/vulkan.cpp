@@ -13,6 +13,9 @@
 #include <uf/utils/graphic/graphic.h>
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/io/fmt.h>
+#include <uf/ext/vulkan/configuration.h>
+#include <uf/engine/settings/settings.h>
+#include <uf/utils/singletons/pre_main.h>
 
 #include <uf/ext/openvr/openvr.h>
 #if UF_USE_OPENVR
@@ -1250,104 +1253,133 @@ ext::vulkan::enums::Format::type_t ext::vulkan::formatFromString( const uf::stl:
 	return table[string];
 }
 
+UF_API ext::vulkan::Configuration ext::vulkan::configuration;
+
+const uf::property::Table& ext::vulkan::Configuration::properties() {
+	using Self = ext::vulkan::Configuration;
+	using uf::settings::MENU;
+	using uf::settings::RENDERER_AGAIN;
+	const auto json = []( const char* text ) { ext::json::Value value; ext::json::decode( value, uf::stl::string( text ) ); return value; };
+	static const auto table = uf::property::table<Self>( "vulkan", {
+		UF_PROPERTY( version, "version", "the Vulkan version asked for (what of `versions` is asked)" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( gpu, "gpu", "its device's ID (auto: the one that has the most of what is asked)" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( timeout, "timeout", "seconds a wait for the GPU takes before it counts as a lost device (0: forever)" ).min( 0 ).effects( RENDERER_AGAIN | MENU ),
+		UF_PROPERTY( validation.enabled, "validation.enabled", "the validation layer" ).among( json( "[true,false]" ) ).effects( RENDERER_AGAIN | MENU ),
+		UF_PROPERTY( validation.messages, "validation.messages", "what the validation layer says is printed" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( validation.checkpoints, "validation.checkpoints", "checkpoints marked in the command buffers (a lost device says where)" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( validation.filters, "validation.filters", "the validation messages not printed, by their IDs" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( framebuffer.msaa, "framebuffer.msaa", "samples a pixel" ).among( json( "[1,2,4,8]" ) ).effects( RENDERER_AGAIN | MENU ),
+		UF_PROPERTY( framebuffer.size, "framebuffer.size", "what is drawn at: a share of the window, or [ w, h, the filter it is scaled up with ]" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( experimental.rebuildOnTickBegin, "experimental.rebuild on tick begin", "the command buffers made again as a tick begins" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( experimental.batchQueueSubmissions, "experimental.batch queue submissions", "a frame's submissions made as one" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( experimental.memoryBudget, "experimental.memory budget", "the memory budget extension" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( experimental.registerRenderModes, "experimental.register render modes", "the render modes made as the renderer starts" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( experimental.skipRenderOnRebuild, "experimental.skip render on rebuild", "a frame whose command buffers are made again is not drawn" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( invariant.stageBuffers, "invariant.default stage buffers", "buffers are written through a staging buffer" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( invariant.deferBufferDestroy, "invariant.default defer buffer destroy", "a buffer let go is destroyed once no frame uses it" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( invariant.commandBufferImmediate, "invariant.default command buffer immediate", "a one-off command buffer is waited on" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( invariant.nBufferedUniform, "invariant.n-buffered uniform", "a uniform buffer for each frame in flight" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( invariant.multithreadedRecording, "invariant.multithreaded recording", "the render modes record on threads" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( invariant.waitOnRenderEnd, "invariant.wait on render end", "the CPU waits for each frame" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( invariant.individualPipelines, "invariant.individual pipelines", "each graphic has pipelines of its own" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( invariant.deferredMode, "invariant.deferred mode", "how the deferred pass is made (none: its own)" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( pipelines.deferred, "pipelines.deferred", "the frame is shaded deferred" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( pipelines.vsync, "pipelines.vsync", "frames wait for the display" ).among( json( "[true,false]" ) ).effects( RENDERER_AGAIN | MENU ),
+		UF_PROPERTY( pipelines.hdr, "pipelines.hdr", "the frame is drawn in a wide range and toned" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( pipelines.culling, "pipelines.culling", "the draws of a graphic that has many are culled by each view first" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( pipelines.occlusion, "pipelines.occlusion", "what the frame before drew in front of a draw hides it (needs culling)" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( pipelines.bloom, "pipelines.bloom", "bright light bleeds" ).among( json( "[true,false]" ) ).effects( RENDERER_AGAIN | MENU ),
+		UF_PROPERTY( pipelines.dof, "pipelines.dof", "what is out of focus is blurred (depth of field)" ).among( json( "[true,false]" ) ).effects( RENDERER_AGAIN | MENU ),
+		UF_PROPERTY( pipelines.rt, "pipelines.rt", "rays traced from what is drawn: the lights' shadows, and the bounced light by paths (a device that traces rays)" ).among( json( "[true,false]" ) ).effects( RENDERER_AGAIN | MENU ),
+		UF_PROPERTY( pipelines.fsr, "pipelines.fsr", "the frame is upscaled (FSR)" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( pipelines.postProcess, "pipelines.postProcess", "a post process over the frame (a shader's name, or true)" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( formats.color, "formats.color", "the colour attachments' format (none: its own)" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( formats.depth, "formats.depth", "the depth attachments' format (none: its own)" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( versions, "versions", "by version: the instance's and device's extensions, the features and the feature chain asked for" ).effects( RENDERER_AGAIN ),
+		UF_PROPERTY( post, "post", "the post passes over the frame, in their order (a scene's `post` adds to them or changes the one of its name)" ).effects( uf::settings::VIEW_AGAIN ),
+	} );
+	return table;
+}
+
 namespace {
-	// engine.ext.vulkan, read once before initialize
-	void configure( ext::json::Value& configRenderJson ) {
-		auto& configRenderInvariantJson = configRenderJson["invariant"];
-		auto& configRenderExperimentalJson = configRenderJson["experimental"];
-		auto& configRenderPipelinesJson = configRenderJson["pipelines"];
+	static uf::StaticInitialization configurationBlock( []{ uf::settings::add( "engine.ext.vulkan", ext::vulkan::configuration, "vulkan" ); } );
 
-		// how long a wait for the GPU may take before it is taken for a hang (the device lost): seconds, 0 or none: forever
-		if ( configRenderJson["timeout"].as<double>( 0 ) > 0 ) ext::vulkan::settings::defaultTimeout = (size_t) ( configRenderJson["timeout"].as<double>() * 1.0e9 );
-		ext::vulkan::settings::validation::messages = configRenderJson["validation"]["messages"].as( ext::vulkan::settings::validation::messages );
-		ext::vulkan::settings::validation::checkpoints = configRenderJson["validation"]["checkpoints"].as( ext::vulkan::settings::validation::checkpoints );
-		ext::vulkan::settings::experimental::batchQueueSubmissions = configRenderExperimentalJson["batch queue submissions"].as( ext::vulkan::settings::experimental::batchQueueSubmissions );
-		ext::vulkan::settings::defaultStageBuffers = configRenderInvariantJson["default stage buffers"].as( ext::vulkan::settings::defaultStageBuffers );
-		ext::vulkan::settings::defaultDeferBufferDestroy = configRenderInvariantJson["default defer buffer destroy"].as( ext::vulkan::settings::defaultDeferBufferDestroy );
-		ext::vulkan::settings::defaultCommandBufferImmediate = configRenderInvariantJson["default command buffer immediate"].as( ext::vulkan::settings::defaultCommandBufferImmediate );
-		ext::vulkan::settings::nBufferedUbos = configRenderInvariantJson["n-buffered uniform"].as( ext::vulkan::settings::nBufferedUbos );
-		ext::vulkan::settings::invariant::multithreadedRecording = configRenderInvariantJson["multithreaded recording"].as( ext::vulkan::settings::invariant::multithreadedRecording );
-		ext::vulkan::settings::invariant::waitOnRenderEnd = configRenderInvariantJson["wait on render end"].as( ext::vulkan::settings::invariant::waitOnRenderEnd );
-		ext::vulkan::settings::invariant::individualPipelines = configRenderInvariantJson["individual pipelines"].as( ext::vulkan::settings::invariant::individualPipelines );
+	// the renderer's settings as engine.ext.vulkan says (ext::vulkan::configuration), as it starts
+	void configure( ext::json::Value& ) {
+		const auto& said = ext::vulkan::configuration;
+		namespace settings = ext::vulkan::settings;
 
-		ext::vulkan::settings::validation::enabled = configRenderJson["validation"]["enabled"].as( ext::vulkan::settings::validation::enabled );
+		// how long a wait for the GPU may take before it is taken for a hang (the device lost): seconds, 0: forever
+		settings::defaultTimeout = said.timeout > 0 ? (size_t) ( said.timeout * 1.0e9 ) : UINT64_MAX;
+		settings::validation::enabled = said.validation.enabled;
+		settings::validation::messages = said.validation.messages;
+		settings::validation::checkpoints = said.validation.checkpoints;
+		settings::validation::filters = said.validation.filters;
+		settings::experimental::batchQueueSubmissions = said.experimental.batchQueueSubmissions;
+		settings::experimental::memoryBudgetBit = said.experimental.memoryBudget;
+		settings::experimental::registerRenderMode = said.experimental.registerRenderModes;
+		settings::experimental::rebuildOnTickBegin = said.experimental.rebuildOnTickBegin;
+		settings::experimental::skipRenderOnRebuild = said.experimental.skipRenderOnRebuild;
+		settings::defaultStageBuffers = said.invariant.stageBuffers;
+		settings::defaultDeferBufferDestroy = said.invariant.deferBufferDestroy;
+		settings::defaultCommandBufferImmediate = said.invariant.commandBufferImmediate;
+		settings::nBufferedUbos = said.invariant.nBufferedUniform;
+		settings::invariant::multithreadedRecording = said.invariant.multithreadedRecording;
+		settings::invariant::waitOnRenderEnd = said.invariant.waitOnRenderEnd;
+		settings::invariant::individualPipelines = said.invariant.individualPipelines;
+		settings::invariant::deferredMode = said.invariant.deferredMode;
+		uf::renderer::settings::msaa = said.framebuffer.msaa;
 
-		if ( ext::json::isArray( configRenderJson["framebuffer"]["size"] ) ) {
-			uf::stl::string filter = uf::string::lowercase( configRenderJson["framebuffer"]["size"][2].as<uf::stl::string>() );
-
-			if ( filter == "nearest" ) ext::vulkan::settings::swapchainUpscaleFilter = ext::vulkan::enums::Filter::NEAREST;
-			else if ( filter == "linear" ) ext::vulkan::settings::swapchainUpscaleFilter = ext::vulkan::enums::Filter::LINEAR;
+		if ( ext::json::isArray( said.framebuffer.size ) && said.framebuffer.size.size() > 2 && said.framebuffer.size[2].is<uf::stl::string>() ) {
+			const uf::stl::string filter = uf::string::lowercase( said.framebuffer.size[2].as<uf::stl::string>() );
+			if ( filter == "nearest" ) settings::swapchainUpscaleFilter = ext::vulkan::enums::Filter::NEAREST;
+			else if ( filter == "linear" ) settings::swapchainUpscaleFilter = ext::vulkan::enums::Filter::LINEAR;
 		}
 
-		ext::vulkan::settings::version = configRenderJson["version"].as<float>(1.3);
+		settings::version = said.version;
+		settings::gpuID = said.gpu.is<size_t>() ? said.gpu.as<size_t>() : (size_t) -1; // ("auto", or none)
 
-		if ( configRenderJson["gpu"].as<uf::stl::string>() == "auto" ) {
-			ext::vulkan::settings::gpuID = -1;
-		} else {
-			ext::vulkan::settings::gpuID = configRenderJson["gpu"].as(ext::vulkan::settings::gpuID);
-		}
-		for ( int i = 0; i < configRenderJson["validation"]["filters"].size(); ++i ) {
-			ext::vulkan::settings::validation::filters.emplace_back( configRenderJson["validation"]["filters"][i].as<uf::stl::string>() );
-		}
-
-		#define VK_LOAD_VERSION_LEVEL(VERSION) if ( VERSION <= ext::vulkan::settings::version ) {\
-			auto& configVersionLevel = configRenderJson["versions"][#VERSION];\
-			for ( int i = 0; i < configVersionLevel["extensions"]["device"].size(); ++i ) {\
-				ext::vulkan::settings::requested::deviceExtensions.emplace_back( configVersionLevel["extensions"]["device"][i].as<uf::stl::string>() );\
-			}\
-			for ( int i = 0; i < configVersionLevel["extensions"]["instance"].size(); ++i ) {\
-				ext::vulkan::settings::requested::instanceExtensions.emplace_back( configVersionLevel["extensions"]["instance"][i].as<uf::stl::string>() );\
-			}\
-			for ( int i = 0; i < configVersionLevel["features"].size(); ++i ) {\
-				ext::vulkan::settings::requested::deviceFeatures.emplace_back( configVersionLevel["features"][i].as<uf::stl::string>() );\
-			}\
-			for ( int i = 0; i < configVersionLevel["featureChain"].size(); ++i ) {\
-				uf::stl::string key = configVersionLevel["featureChain"][i].as<uf::stl::string>();\
-				ext::vulkan::settings::requested::featureChain[key] = true;\
-			}\
+		// what each version up to its own asks for (made again: a restart's is the same as the first's)
+		settings::requested::deviceExtensions.clear();
+		settings::requested::instanceExtensions.clear();
+		settings::requested::deviceFeatures.clear();
+		settings::requested::featureChain = ext::json::object();
+		const auto strings = []( const ext::json::Value& level, const char* key, const char* inner, uf::stl::vector<uf::stl::string>& into ) {
+			if ( !ext::json::isObject( level ) || !level.contains( key ) ) return;
+			const ext::json::Value* list = &level[key];
+			if ( inner ) { if ( !ext::json::isObject( *list ) || !list->contains( inner ) ) return; list = &(*list)[inner]; }
+			ext::json::forEach( *list, [&]( const ext::json::Value& name ) { if ( name.is<uf::stl::string>() ) into.emplace_back( name.as<uf::stl::string>() ); } );
+		};
+		for ( const char* version : { "1.0", "1.1", "1.2", "1.3" } ) {
+			if ( std::atof( version ) > settings::version || !ext::json::isObject( said.versions ) || !said.versions.contains( version ) ) continue;
+			const auto& level = said.versions[version];
+			strings( level, "extensions", "device", settings::requested::deviceExtensions );
+			strings( level, "extensions", "instance", settings::requested::instanceExtensions );
+			strings( level, "features", NULL, settings::requested::deviceFeatures );
+			uf::stl::vector<uf::stl::string> chain;
+			strings( level, "featureChain", NULL, chain );
+			for ( const auto& key : chain ) settings::requested::featureChain[key] = true;
 		}
 
-		VK_LOAD_VERSION_LEVEL(1.0);
-		VK_LOAD_VERSION_LEVEL(1.1);
-		VK_LOAD_VERSION_LEVEL(1.2);
-		VK_LOAD_VERSION_LEVEL(1.3);
+		settings::invariant::deviceAddressing = settings::requested::featureChain["physicalDeviceVulkan12"].as<bool>(false) || settings::requested::featureChain["bufferDeviceAddress"].as<bool>(false);
 
-		ext::vulkan::settings::invariant::deviceAddressing = ext::vulkan::settings::requested::featureChain["physicalDeviceVulkan12"].as<bool>(false) || ext::vulkan::settings::requested::featureChain["bufferDeviceAddress"].as<bool>(false);
-		ext::vulkan::settings::experimental::memoryBudgetBit = configRenderExperimentalJson["memory budget"].as( ext::vulkan::settings::experimental::memoryBudgetBit );
-		ext::vulkan::settings::experimental::registerRenderMode = configRenderExperimentalJson["register render modes"].as( ext::vulkan::settings::experimental::registerRenderMode );
-
-		ext::vulkan::settings::experimental::rebuildOnTickBegin = configRenderExperimentalJson["rebuild on tick begin"].as( ext::vulkan::settings::experimental::rebuildOnTickBegin );
-		ext::vulkan::settings::experimental::skipRenderOnRebuild = configRenderExperimentalJson["skip render on rebuild"].as( ext::vulkan::settings::experimental::skipRenderOnRebuild );
-
-		ext::vulkan::settings::invariant::deferredMode = configRenderInvariantJson["deferred mode"].as( ext::vulkan::settings::invariant::deferredMode );
-	
-		ext::vulkan::settings::pipelines::vsync = configRenderPipelinesJson["vsync"].as( ext::vulkan::settings::pipelines::vsync );
-		ext::vulkan::settings::pipelines::culling = configRenderPipelinesJson["culling"].as( ext::vulkan::settings::pipelines::culling );
-
-		ext::vulkan::settings::pipelines::occlusion = ext::vulkan::settings::pipelines::culling && configRenderPipelinesJson["occlusion"].as( ext::vulkan::settings::pipelines::occlusion );
-		ext::vulkan::settings::pipelines::deferred = configRenderPipelinesJson["deferred"].as( ext::vulkan::settings::pipelines::deferred );
-		ext::vulkan::settings::pipelines::hdr = configRenderPipelinesJson["hdr"].as( ext::vulkan::settings::pipelines::hdr );
-		ext::vulkan::settings::pipelines::bloom = configRenderPipelinesJson["bloom"].as( ext::vulkan::settings::pipelines::bloom );
-		ext::vulkan::settings::pipelines::dof = configRenderPipelinesJson["dof"].as( ext::vulkan::settings::pipelines::dof );
-		ext::vulkan::settings::pipelines::rt = configRenderPipelinesJson["rt"].as( ext::vulkan::settings::pipelines::rt );
-		ext::vulkan::settings::pipelines::postProcess = configRenderPipelinesJson["postProcess"].as( ext::vulkan::settings::pipelines::postProcess );
-		
-		if ( configRenderPipelinesJson["postProcess"].is<uf::stl::string>() ) {
-			ext::vulkan::settings::pipelines::postProcess = true;
-		}
-
+		settings::pipelines::vsync = said.pipelines.vsync;
+		settings::pipelines::culling = said.pipelines.culling;
+		settings::pipelines::occlusion = said.pipelines.culling && said.pipelines.occlusion;
+		settings::pipelines::deferred = said.pipelines.deferred;
+		settings::pipelines::hdr = said.pipelines.hdr;
+		settings::pipelines::bloom = said.pipelines.bloom;
+		settings::pipelines::dof = said.pipelines.dof;
+		settings::pipelines::rt = said.pipelines.rt;
+		settings::pipelines::postProcess = said.pipelines.postProcess.is<uf::stl::string>() || said.pipelines.postProcess.as<bool>( false );
 	#if UF_USE_FFX_FSR || UF_USE_FFX_SDK
-		ext::vulkan::settings::pipelines::fsr = configRenderPipelinesJson["fsr"].as( ext::vulkan::settings::pipelines::fsr );
+		settings::pipelines::fsr = said.pipelines.fsr;
 	#endif
-	
-	#define JSON_TO_FORMAT( key ) if ( configRenderJson["formats"][#key].is<uf::stl::string>() ) {\
-			uf::stl::string format = configRenderJson["formats"][#key].as<uf::stl::string>();\
-			format = uf::string::replace( uf::string::uppercase(format), " ", "_" );\
-			ext::vulkan::settings::formats::key = ext::vulkan::formatFromString( format );\
-		}
 
-		JSON_TO_FORMAT(color);
-		JSON_TO_FORMAT(depth);
+		for ( const auto& [format, into] : { std::pair<const uf::stl::string*, ext::vulkan::enums::Format::type_t*>{ &said.formats.color, &settings::formats::color }, { &said.formats.depth, &settings::formats::depth } } ) {
+			if ( format->empty() ) continue;
+			*into = ext::vulkan::formatFromString( uf::string::replace( uf::string::uppercase( *format ), " ", "_" ) );
+		}
 
 	#if UF_USE_OPENVR
 		// VR: its resolution is the window's before the renderer starts; its runtime is started once a process (it stops with the engine), its render mode is made with the renderer (initialize)

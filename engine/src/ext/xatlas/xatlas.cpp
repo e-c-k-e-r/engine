@@ -34,20 +34,11 @@ size_t ext::xatlas::unwrap( pod::Graph& graph ) {
 		auto& mesh = /*graph.storage*/storage.meshes[name];
 		auto& source = sources[index];
 
-		bool should = false;
-		if ( graph.metadata["exporter"]["unwrap"].is<bool>() && graph.metadata["exporter"]["unwrap"].as<bool>() ) {
-			should = true;
-		} else {
-			ext::json::forEach( graph.metadata["tags"], [&]( const uf::stl::string& key, ext::json::Value& value ) {
-				if ( uf::string::isRegex( key ) ) {
-					if ( !uf::string::matched( name, key ) ) return;
-				} else if ( name != key ) return;
-
-				if ( ext::json::isNull( value["unwrap mesh"] ) ) return;
-				if ( !value["unwrap mesh"].as<bool>(false) ) return;
-
-				should = true;
-			});
+		// all of them (its importer's `unwrap`), else one its `meshes.<id>.unwrap` says
+		bool should = graph.importer.unwrap == pod::Graph::Importer::ALL;
+		if ( !should && graph.importer.unwrap == pod::Graph::Importer::MESHES ) {
+			const auto& said = uf::graph::deltaOf( graph, "meshes", (int32_t) index );
+			should = ext::json::isObject( said ) && said.contains( "unwrap" ) && said["unwrap"].as<bool>( false );
 		}
 		if ( !should ) continue;
 
@@ -97,21 +88,23 @@ size_t ext::xatlas::unwrap( pod::Graph& graph ) {
 		}
 	}
 
+	// (its importer's `xatlas`: its description's `baking.settings`)
+	const auto& said = graph.importer.xatlas;
 	::xatlas::ChartOptions chartOptions{};
-	chartOptions.useInputMeshUvs = graph.metadata["baking"]["settings"]["useInputMeshUvs"].as(chartOptions.useInputMeshUvs);
-	chartOptions.maxIterations = graph.metadata["baking"]["settings"]["maxIterations"].as(chartOptions.maxIterations);
+	chartOptions.useInputMeshUvs = said.useInputMeshUvs;
+	chartOptions.maxIterations = said.maxIterations;
 
 	::xatlas::PackOptions packOptions{};
-	packOptions.maxChartSize = graph.metadata["baking"]["settings"]["maxChartSize"].as(packOptions.maxChartSize);
-	packOptions.padding = graph.metadata["baking"]["settings"]["padding"].as(packOptions.padding);
-	packOptions.texelsPerUnit = graph.metadata["baking"]["settings"]["texelsPerUnit"].as(packOptions.texelsPerUnit);
-	packOptions.bilinear = graph.metadata["baking"]["settings"]["bilinear"].as(packOptions.bilinear);
-	packOptions.blockAlign = graph.metadata["baking"]["settings"]["blockAlign"].as(packOptions.blockAlign);
-	packOptions.bruteForce = graph.metadata["baking"]["settings"]["bruteForce"].as(packOptions.bruteForce);
-	packOptions.createImage = graph.metadata["baking"]["settings"]["createImage"].as(packOptions.createImage);
-	packOptions.rotateChartsToAxis = graph.metadata["baking"]["settings"]["rotateChartsToAxis"].as(packOptions.rotateChartsToAxis);
-	packOptions.rotateCharts = graph.metadata["baking"]["settings"]["rotateCharts"].as(packOptions.rotateCharts);
-	packOptions.resolution = graph.metadata["baking"]["resolution"].as(packOptions.resolution);
+	packOptions.maxChartSize = said.maxChartSize;
+	packOptions.padding = said.padding;
+	packOptions.texelsPerUnit = said.texelsPerUnit;
+	packOptions.bilinear = said.bilinear;
+	packOptions.blockAlign = said.blockAlign;
+	packOptions.bruteForce = said.bruteForce;
+	packOptions.createImage = said.createImage;
+	packOptions.rotateChartsToAxis = said.rotateChartsToAxis;
+	packOptions.rotateCharts = said.rotateCharts;
+	packOptions.resolution = graph.importer.page;
 
 	// add mesh decls to mesh atlases
 	// done after the fact since we'll know the total amount of meshes added

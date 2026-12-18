@@ -10,6 +10,8 @@
 #include "../scene/behavior.h"
 #include "../light/behavior.h"
 #include <uf/utils/time/time.h>
+#include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/property/entity.h>
 #include <limits>
 
 #define UF_BAKER_SAVE_MULTITHREAD 0 // really slow
@@ -38,30 +40,16 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 	sceneMetadata.shadow.world.covers = true; // (its box: the scene's models', as they come in, see the start)
 	UF_MSG_DEBUG_IN(Scene, "Temporarily altering shadow limits...");
 
+	UF_BEHAVIOR_METADATA_BIND_SERIALIZER_HOOKS(metadata, metadataJson); // (read after the scene's limits are set: those are its defaults', not what its `shadows` says)
+
 	this->addHook( "entity:PostInitialization.%UID%", [&](){
 		auto& scene = uf::scene::getCurrentScene();
 		auto& sceneMetadata = scene.getComponent<ext::ExtSceneBehavior::Metadata>();
-		metadata.output = this->resolveURI( metadataJson["baking"]["output"].as<uf::stl::string>(), metadataJson["baking"]["root"].as<uf::stl::string>() );
+		metadata.output = this->resolveURI( metadata.file, metadata.root );
 
-		metadata.trigger.mode = metadataJson["baking"]["trigger"]["mode"].as( metadata.trigger.mode );
-		metadata.trigger.value = metadataJson["baking"]["trigger"]["value"].as( metadata.trigger.value );
-		metadata.trigger.quits = metadataJson["baking"]["trigger"]["quits"].as( metadata.trigger.quits );
-
-		if ( metadataJson["baking"]["resolution"].is<size_t>() )
-			metadata.size = { metadataJson["baking"]["resolution"].as<size_t>(), metadataJson["baking"]["resolution"].as<size_t>() };
-
-		metadata.max.shadows = metadataJson["baking"]["shadows"].as<size_t>(metadata.max.shadows);
-		metadata.max.layers = std::max<size_t>( metadataJson["baking"]["layers"].as<size_t>(metadata.max.layers), 1 );
-
-		metadata.cull = metadataJson["baking"]["cull"].as<bool>();
-
-		uf::renderer::BakeDesc desc;
+		uf::renderer::BakeDesc desc = metadata.desc;
 		desc.size = metadata.size;
 		desc.layers = metadata.max.layers;
-		desc.samples = metadataJson["baking"]["samples"].as<uint32_t>( desc.samples );
-		desc.bounces = metadataJson["baking"]["bounces"].as<uint32_t>( desc.bounces );
-		desc.frame = metadataJson["baking"]["frame"].as<uint32_t>( desc.frame );
-		desc.rays = metadataJson["baking"]["rays"].as<bool>( desc.rays );
 		metadata.bake = uf::renderer::bake( uf::graph::getStorage( scene ).scene, desc );
 		if ( !metadata.bake ) { UF_MSG_WARNING( "lightmap baking: the renderer did not start it" ); }
 		else { UF_MSG_DEBUG_IN(Scene, "Baking {} lightmaps", metadata.max.layers); }
@@ -76,8 +64,6 @@ void ext::BakingBehavior::initialize( uf::Object& self ) {
 	});
 
 	metadata.start.at = uf::time::current + 2.0;
-	metadata.start.settle = metadataJson["baking"]["settle"].as<float>( metadata.start.settle );
-	metadata.start.wait = metadataJson["baking"]["wait"].as<float>( metadata.start.wait );
 }
 void ext::BakingBehavior::tick( uf::Object& self ) {
 	auto& metadata = this->getComponent<ext::BakingBehavior::Metadata>();
@@ -136,8 +122,7 @@ void ext::BakingBehavior::tick( uf::Object& self ) {
 	uf::renderer::destroyBake( metadata.bake );
 	metadata.bake = 0;
 	// (what is between charts and past their slanted edges, as the light beside it: `baking.dilate` texels out)
-	const size_t dilate = this->getComponent<uf::Serializer>()["baking"]["dilate"].as<size_t>( 2 );
-	for ( auto& image : images ) uf::lightmap::dilate( image, dilate );
+	for ( auto& image : images ) uf::lightmap::dilate( image, metadata.dilate );
 
 	// the light about places, from what they say of the surfaces of the models they are of (beside them, `<model>.probes`, read with them), for what moves;
 	// before they are written (the Dreamcast's copy is made in them)
@@ -199,6 +184,52 @@ void ext::BakingBehavior::destroy( uf::Object& self ){
 	uf::renderer::destroyBake( metadata.bake );
 	metadata.bake = 0;
 }
-void ext::BakingBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {}
-void ext::BakingBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {}
 #undef this
+const uf::property::Table& ext::BakingBehavior::Metadata::properties() {
+	using Self = ext::BakingBehavior::Metadata;
+	static const auto table = uf::property::table<Self>( "baking", {
+		UF_PROPERTY( size, "baking.resolution", "its lightmaps' size, texels" ),
+		UF_PROPERTY( max.layers, "baking.layers", "how many lightmaps it bakes" ).min( 1 ),
+		UF_PROPERTY( file, "baking.output", "where its lightmaps are written (%i: a layer's)" ),
+		UF_PROPERTY( root, "baking.root", "what its output is from (its graph's folder)" ),
+		UF_PROPERTY( desc.samples, "baking.samples", "paths a texel, where the device traces rays" ),
+		UF_PROPERTY( desc.bounces, "baking.bounces", "places a path goes (0: the lights alone)" ),
+		UF_PROPERTY( desc.frame, "baking.frame", "milliseconds a frame of it aims at" ).min( 1 ),
+		UF_PROPERTY( desc.rays, "baking.rays", "it traces rays where the device can (else the lights' shadow maps, and no paths)" ),
+		UF_PROPERTY( dilate, "baking.dilate", "texels its lightmaps are grown out by, past their charts" ),
+		UF_PROPERTY( max.shadows, "baking.shadows", "the most shadows it is lit by" ),
+		UF_PROPERTY( trigger.mode, "baking.trigger.mode", "when its lightmaps are written: once they are rendered, or at a key" ).among( { "rendered", "key" } ),
+		UF_PROPERTY( trigger.value, "baking.trigger.value", "the key" ),
+		UF_PROPERTY( trigger.quits, "baking.trigger.quits", "the engine quits once they are written" ),
+		UF_PROPERTY( start.settle, "baking.settle", "seconds its lights stay as they are before it starts" ).min( 0 ),
+		UF_PROPERTY( start.wait, "baking.wait", "seconds it waits for them at most" ).min( 0 ),
+		UF_PROPERTY( cull, "baking.cull", "what is not seen is not baked" ),
+	} );
+	return table;
+}
+namespace {
+	// what an older file says, as the table reads it: a number for a square page, `trigger.quit` for its quits
+	ext::json::Value upgraded( const ext::json::Value& json ) {
+		ext::json::Value out;
+		if ( !json.is_object() || !json.contains( "baking" ) || !json["baking"].is_object() ) return out;
+		out["baking"] = json["baking"];
+		auto& baking = out["baking"];
+		if ( baking.contains( "resolution" ) && baking["resolution"].is_number() ) {
+			const auto r = baking["resolution"].as<uint32_t>();
+			baking["resolution"] = ext::json::Value();
+			baking["resolution"].emplace_back( r );
+			baking["resolution"].emplace_back( r );
+		}
+		if ( baking.contains( "trigger" ) && baking["trigger"].is_object() && baking["trigger"].contains( "quit" ) && !baking["trigger"].contains( "quits" ) ) baking["trigger"]["quits"] = baking["trigger"]["quit"];
+		return out;
+	}
+	static uf::StaticInitialization bakingProperties( []{ uf::property::bind<ext::BakingBehavior::Metadata>(); } );
+}
+// written out as its table says (all of it), read in from what is said (an older file's keys made as the table reads them); what it is is taken as it starts
+void ext::BakingBehavior::Metadata::serialize( uf::Object& self, uf::Serializer& serializer ) {
+	uf::property::save( properties(), this, serializer, true );
+}
+void ext::BakingBehavior::Metadata::deserialize( uf::Object& self, uf::Serializer& serializer ) {
+	uf::property::load( properties(), this, ::upgraded( serializer ) );
+	max.layers = std::max<size_t>( max.layers, 1 );
+}

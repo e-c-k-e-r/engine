@@ -1,5 +1,6 @@
 // the console's `materials`: what each material draws with, and which have nothing
 #include <uf/engine/graph/graph.h>
+#include <uf/engine/scene/settings.h>
 #include <uf/engine/graph/residency.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/io/console.h>
@@ -19,7 +20,7 @@ namespace {
 		const auto key = uf::graph::imageOf( storage, slots, place, false );
 		if ( key.empty() ) { problem = true; return "NO IMAGE (place " + std::to_string( place ) + ")"; }
 		// shader arrays are `engine.scenes.textures.max.2D` long, an image past it draws as the empty (white) texture
-		const size_t limit = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>( 4096 );
+		const size_t limit = uf::scene::settings.max.textures2D;
 		const size_t slot = size_t( std::find( slots.flat.begin(), slots.flat.end(), key ) - slots.flat.begin() );
 		if ( slot >= limit ) problem = true;
 		const uf::stl::string where = " [slot " + std::to_string( slot ) + ( slot >= limit ? ", PAST THE " + std::to_string( limit ) + " THE SHADERS HAVE" : "" ) + "]";
@@ -86,7 +87,7 @@ namespace {
 			if ( !filter.empty() ) out << "\n    colour " << material.colorBase[0] << " " << material.colorBase[1] << " " << material.colorBase[2] << " " << material.colorBase[3] << ", metallic " << material.factorMetallic << ", roughness " << material.factorRoughness << ", occlusion " << material.factorOcclusion << ", alpha mode " << (int) material.modeAlpha << " cutoff " << material.factorAlphaCutoff << ", cull " << (int) material.modeCull << ", emissive colour " << material.colorEmissive[0] << " " << material.colorEmissive[1] << " " << material.colorEmissive[2] << ", transmission " << material.factorTransmission << ", cubemap " << material.indexCubemap << ", mr " << material.indexMetallicRoughness;
 			out << "\n";
 		}
-		out << slots.flat.size() << " 2D image slots (the shaders have " << uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>( 4096 ) << "), " << total << " materials, " << problems << " with a texture that has no image, " << untextured << " with no albedo texture\n";
+		out << slots.flat.size() << " 2D image slots (the shaders have " << uf::scene::settings.max.textures2D << "), " << total << " materials, " << problems << " with a texture that has no image, " << untextured << " with no albedo texture\n";
 		return out.str();
 	}
 	static uf::StaticInitialization MaterialsCommand( []{

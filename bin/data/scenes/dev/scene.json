@@ -27,7 +27,8 @@
 		{ "filename": "./io/track_c.json", "delay": 2 },
 		{ "filename": "./io/track_d.json", "delay": 2 },
 		{ "filename": "./io/track_e.json", "delay": 2 },
-		{ "filename": "./io/train.json", "delay": 2 }
+		{ "filename": "./io/train.json", "delay": 2 },
+		{ "filename": "./io/door.json", "delay": 2 }
 	],
 	"metadata": {
 		"rt": { "lightClearance": 0.05 },

@@ -45,14 +45,14 @@ namespace {
 void uf::gui::initialize() {
 	if ( ::initialized ) return;
 	::initialized = true;
-	if ( uf::config["engine"]["gui"]["scale"].is<float>() ) uf::gui::scale( uf::config["engine"]["gui"]["scale"].as<float>() );
-	if ( uf::config["engine"]["gui"]["skin"].is<uf::stl::string>() ) uf::gui::useSkin( uf::config["engine"]["gui"]["skin"].as<uf::stl::string>() );
 	uf::settings::declare( { "engine.gui.scale", "how big the Gui is: a number, or \"auto\" (the height over 1080)" }, []( ext::json::Value& json ){
 		uf::gui::scale( json["value"].is<float>() ? json["value"].as<float>() : 0.0f );
 	} );
 	uf::settings::declare( { "engine.gui.skin", "how the panels look: skins/<name>.json" }, []( ext::json::Value& json ){
 		if ( !uf::gui::useSkin( json["value"].as<uf::stl::string>() ) ) UF_MSG_WARNING( "settings: no skin at skins/{}.json", json["value"].as<uf::stl::string>() );
 	} );
+	if ( const auto scale = uf::settings::get( "engine.gui.scale" ); scale.is<float>() ) uf::gui::scale( scale.as<float>() );
+	if ( const auto skin = uf::settings::get( "engine.gui.skin" ); skin.is<uf::stl::string>() ) uf::gui::useSkin( skin.as<uf::stl::string>() );
 
 	uf::console::registerCommand( "perf", "The frame's and the threads' cost on screen (F3): `perf [off|on|timeline]`", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const auto& what = arguments.empty() ? uf::stl::string() : arguments[0];

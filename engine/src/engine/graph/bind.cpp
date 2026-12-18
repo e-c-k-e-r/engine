@@ -1,6 +1,5 @@
 #include <uf/engine/graph/graph.h>
 #include <uf/utils/math/physics.h>
-#include <uf/utils/math/physics/material.h>
 #include <uf/utils/math/hash.h>
 #include <uf/utils/debug/profile.h>
 #include <uf/utils/thread/thread.h>

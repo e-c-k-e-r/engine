@@ -1,5 +1,7 @@
 #include <uf/engine/editor/editor.h>
 #include <uf/engine/property/property.h>
+#include <uf/engine/settings/settings.h>
+#include <uf/utils/singletons/pre_main.h>
 #include <uf/engine/scene/scene.h>
 #include <uf/utils/camera/camera.h>
 #include <uf/utils/math/physics.h>
@@ -19,6 +21,7 @@
 #include <uf/engine/graph/graph.h>
 #include <uf/engine/graph/spawn.h>
 #include <uf/engine/asset/pack.h>
+#include <cfloat>
 #include <climits>
 #include <uf/engine/asset/asset.h>
 #include <uf/engine/scene/behavior.h>
@@ -555,6 +558,20 @@ namespace {
 
 	// how what is selected is shown (`engine.editor.selection`): its shape (`volume`), a line round its pixels (the renderer's `outline` post pass), or both
 	enum class Look : uint8_t { SHAPE, OUTLINE, BOTH } look = Look::OUTLINE;
+	// engine.editor as it is read (a block of uf::settings): what can be added, how what is selected is shown as it is opened
+	struct EditorSettings {
+		ext::json::Value add;
+		uf::stl::string selection = "outline";
+		static const uf::property::Table& properties() {
+			using Self = EditorSettings;
+			static const auto table = uf::property::table<Self>( "editor", {
+				UF_PROPERTY( add, "add", "what can be added (Shift+A, the bar's Add): each a name and a file imported, or a definition" ),
+				UF_PROPERTY( selection, "selection", "how what is selected is shown: its body and its meshes' boxes, the outline post pass, or both" ).among( { "shape", "outline", "both" } ),
+			} );
+			return table;
+		}
+	} editorSettings;
+	static uf::StaticInitialization editorBlock( []{ uf::settings::add( "engine.editor", ::editorSettings ); } );
 	const char* nameOf( Look look ) { return look == Look::SHAPE ? "shape" : look == Look::OUTLINE ? "outline" : "both"; }
 	bool lookOf( const uf::stl::string& name ) {
 		for ( auto l : { Look::SHAPE, Look::OUTLINE, Look::BOTH } ) if ( name == ::nameOf( l ) ) { ::look = l; return true; }
@@ -612,7 +629,9 @@ namespace {
 	// what was changed, by entity: as it was before (to revert to), and where (to save)
 	struct Edits {
 		pod::Transform<> transform;
-		ext::json::Value metadata;
+		uf::stl::vector<std::pair<uf::stl::string, ext::json::Value>> properties; // each of its properties changed (uf::property, by name), as it was
+		ext::json::Value metadata; // its metadata as it was, written out: only once what no table declares was changed (`whole`)
+		bool whole = false;
 		bool moved = false;
 		uf::stl::vector<uf::stl::vector<uf::stl::string>> paths;
 	};
@@ -622,8 +641,17 @@ namespace {
 		if ( it != ::edits.end() ) return it->second;
 		auto& made = ::edits[entity.getUid()];
 		if ( entity.hasComponent<pod::Transform<>>() ) made.transform = entity.getComponent<pod::Transform<>>();
-		if ( entity.hasComponent<uf::Serializer>() ) made.metadata = entity.getComponent<uf::Serializer>();
 		return made;
+	}
+	// a property as it was before its first change, and its metadata as it was before the first change of what no table declares
+	void kept( Edits& made, const uf::stl::string& name, const ext::json::Value& was ) {
+		for ( const auto& p : made.properties ) if ( p.first == name ) return;
+		made.properties.emplace_back( name, was );
+	}
+	void keptWhole( Edits& made, const ext::json::Value& was ) {
+		if ( made.whole ) return;
+		made.metadata = was;
+		made.whole = true;
 	}
 	void moved( uf::Object& entity, const pod::Transform<>& before ) {
 		const auto& now = entity.getComponent<pod::Transform<>>();
@@ -633,14 +661,14 @@ namespace {
 		if ( first ) made.transform = before;
 		made.moved = true;
 	}
-	// what was built from its metadata (a body, a shadow map, a graph's copy of it) made again where it was changed: `object:MetadataChanged` with the path
+	// what was built from its metadata made again where it was changed: `object:MetadataChanged` with the path
 	void changed( uf::Object& entity, const uf::stl::vector<uf::stl::string>& path ) {
 		ext::json::Value payload;
 		payload["path"] = ext::json::array();
 		for ( const auto& key : path ) payload["path"].emplace_back( key );
 		entity.callHook( "object:MetadataChanged.%UID%", payload );
 	}
-	// all of it put back (a revert, an undo): each of its top keys that is not what it was (a graph's by its own keys: its copy is kept by them)
+	// all of it put back (a revert, an undo): each of its top keys that is not what it was
 	void changedBetween( uf::Object& entity, const ext::json::Value& before, const ext::json::Value& after ) {
 		const auto differs = []( const ext::json::Value& a, const ext::json::Value& b, const uf::stl::string& key ) {
 			const bool inA = a.contains( key ), inB = b.contains( key );
@@ -650,12 +678,6 @@ namespace {
 		for ( const auto* side : { &before, &after } ) if ( ext::json::isObject( *side ) ) ext::json::forEach( *side, [&]( const uf::stl::string& key, const ext::json::Value& ) { keys.insert( key ); } );
 		for ( const auto& key : keys ) {
 			if ( key == "system" || !differs( before, after, key ) ) continue;
-			if ( key == "graph" && before.contains( key ) && after.contains( key ) && ext::json::isObject( before[key] ) && ext::json::isObject( after[key] ) ) {
-				uf::stl::unordered_set<uf::stl::string> inner;
-				for ( const auto* side : { &before[key], &after[key] } ) ext::json::forEach( *side, [&]( const uf::stl::string& k, const ext::json::Value& ) { inner.insert( k ); } );
-				for ( const auto& k : inner ) if ( differs( before[key], after[key], k ) ) ::changed( entity, { key, k } );
-				continue;
-			}
 			::changed( entity, { key } );
 		}
 	}
@@ -668,20 +690,23 @@ namespace {
 			transform = it->second.transform;
 			transform.reference = reference;
 		}
-		if ( entity.hasComponent<uf::Serializer>() ) {
+		if ( it->second.whole && entity.hasComponent<uf::Serializer>() ) {
 			const ext::json::Value was = entity.getComponent<uf::Serializer>();
 			(ext::json::Value&) entity.getComponent<uf::Serializer>() = it->second.metadata;
 			entity.callHook( "object:Deserialize.%UID%" );
 			::changedBetween( entity, was, it->second.metadata );
 		}
+		for ( const auto& [ name, was ] : it->second.properties ) uf::property::set( entity, name, was ); // (after its metadata: what that says of them is older)
 		uf::graph::letGo( entity ); // (a bone that was put somewhere goes back to its animation)
 		::edits.erase( it );
 	}
 
-	// the history (Ctrl+Z, Ctrl+Y): a change is an entity as it was before and after one thing done to it (a drag of a handle, a field from its first edit until none is being edited, a console set, a revert)
+	// the history (Ctrl+Z, Ctrl+Y): a change is an entity as it was before and after one thing done to it (a drag of a handle, a field from its first edit until none is being edited, a console set, a revert):
+	// its transform, each property changed (uf::property: set again on what holds it), and its metadata whole only when what no table declares was changed
 	struct State {
 		pod::Transform<> transform;
-		ext::json::Value metadata;
+		ext::json::Value metadata; // its behaviors' written out: only `whole`
+		bool whole = false;
 		bool held = false; // a bone held where it was put
 	};
 	// an entity added or taken out: how it is made again (its definition, its file, or its graph's node) and where the files say it is
@@ -694,10 +719,13 @@ namespace {
 		bool added = false; // added and not saved yet
 		bool stated = false; State state; // as it was
 	};
+	// a property before and after (by its name): what an undo or a redo sets
+	struct Delta { uf::stl::string name; ext::json::Value before, after; };
 	struct Change {
 		enum Kind : uint8_t { CHANGED, ADDED, REMOVED } kind = CHANGED;
 		size_t uid = 0;
 		State before, after;
+		uf::stl::vector<Delta> deltas;
 		bool moved = false;
 		uf::stl::vector<uf::stl::vector<uf::stl::string>> paths; // (what a save would write, should it be done again)
 		Made made; // an added or a removed one's
@@ -708,23 +736,23 @@ namespace {
 	uf::stl::vector<Change> undos, redos;
 	Change pending;
 	bool open = false;
-	State stateOf( uf::Object& entity ) {
+	State stateOf( uf::Object& entity, bool whole = false ) {
 		State state;
 		if ( entity.hasComponent<pod::Transform<>>() ) state.transform = entity.getComponent<pod::Transform<>>();
-		if ( entity.hasComponent<uf::Serializer>() ) { entity.callHook( "object:Serialize.%UID%" ); state.metadata = entity.getComponent<uf::Serializer>(); } // (what its behaviors hold, written out)
+		if ( whole && entity.hasComponent<uf::Serializer>() ) { entity.callHook( "object:Serialize.%UID%" ); state.metadata = entity.getComponent<uf::Serializer>(); state.whole = true; } // (what its behaviors hold, written out)
 		const auto* node = uf::graph::nodeOf( entity );
 		state.held = node && node->holding;
 		return state;
 	}
 	bool same( const State& a, const State& b ) {
-		return a.transform.position == b.transform.position && a.transform.orientation == b.transform.orientation && a.transform.scale == b.transform.scale && a.metadata == b.metadata && a.held == b.held;
+		return a.transform.position == b.transform.position && a.transform.orientation == b.transform.orientation && a.transform.scale == b.transform.scale && a.whole == b.whole && ( !a.whole || a.metadata == b.metadata ) && a.held == b.held;
 	}
 	void restore( uf::Object& entity, const State& state ) {
 		if ( entity.hasComponent<pod::Transform<>>() ) {
 			auto& transform = entity.getComponent<pod::Transform<>>();
 			transform.position = state.transform.position; transform.orientation = state.transform.orientation; transform.scale = state.transform.scale;
 		}
-		if ( entity.hasComponent<uf::Serializer>() ) {
+		if ( state.whole && entity.hasComponent<uf::Serializer>() ) {
 			const ext::json::Value was = entity.getComponent<uf::Serializer>();
 			(ext::json::Value&) entity.getComponent<uf::Serializer>() = state.metadata;
 			entity.callHook( "object:Deserialize.%UID%" );
@@ -732,14 +760,42 @@ namespace {
 		}
 		if ( !state.held ) uf::graph::letGo( entity );
 	}
+	// the names its tables declare
+	uf::stl::unordered_set<uf::stl::string> declaredNames( uf::Object& entity ) {
+		uf::stl::unordered_set<uf::stl::string> names;
+		for ( const auto& bound : uf::property::of( entity ) ) for ( const auto& property : bound.binding->table->properties ) names.insert( property.name );
+		return names;
+	}
+	// the same but for what is declared (a property, compared as itself); a key that is not there is an empty object
+	bool alike( const ext::json::Value& a, const ext::json::Value& b, const uf::stl::unordered_set<uf::stl::string>& declared, const uf::stl::string& at = "" ) {
+		static const ext::json::Value none = ext::json::object();
+		const bool objects = ( ext::json::isObject( a ) || ext::json::isObject( b ) ) && ( ext::json::isObject( a ) || ext::json::isNull( a ) ) && ( ext::json::isObject( b ) || ext::json::isNull( b ) );
+		if ( !objects ) return a == b;
+		bool same = true;
+		for ( const auto* side : { &a, &b } ) if ( ext::json::isObject( *side ) ) ext::json::forEach( *side, [&]( const uf::stl::string& key, const ext::json::Value& ) {
+			const auto here = at.empty() ? key : at + "." + key;
+			if ( same && !declared.count( here ) ) same = ::alike( ext::json::isObject( a ) && a.contains( key ) ? a[key] : none, ext::json::isObject( b ) && b.contains( key ) ? b[key] : none, declared, here );
+		} );
+		return same;
+	}
+	// back to what was loaded: its transform, each property changed and what no table declares
+	bool loaded( uf::Object& entity, const Edits& made ) {
+		const auto now = ::stateOf( entity, made.whole );
+		if ( now.held || !( now.transform.position == made.transform.position && now.transform.orientation == made.transform.orientation && now.transform.scale == made.transform.scale ) ) return false;
+		for ( const auto& [ name, was ] : made.properties ) if ( uf::property::get( entity, name ) != was ) return false;
+		return !made.whole || ::alike( now.metadata, made.metadata, ::declaredNames( entity ) );
+	}
 	uf::Object* byUid( size_t uid );
 	void commit() {
 		if ( !::open ) return;
 		::open = false;
 		auto* entity = ::byUid( ::pending.uid ); // (the scene too: a graph it has is changed as its)
 		if ( !entity ) return;
-		::pending.after = ::stateOf( *entity );
-		if ( ::same( ::pending.before, ::pending.after ) ) return;
+		::pending.after = ::stateOf( *entity, ::pending.before.whole );
+		auto& deltas = ::pending.deltas;
+		for ( auto& d : deltas ) d.after = uf::property::get( *entity, d.name );
+		deltas.erase( std::remove_if( deltas.begin(), deltas.end(), []( const Delta& d ) { return d.before == d.after; } ), deltas.end() ); // (back to what it was)
+		if ( ::same( ::pending.before, ::pending.after ) && deltas.empty() ) return;
 		::undos.emplace_back( std::move( ::pending ) );
 		if ( ::undos.size() > 256 ) ::undos.erase( ::undos.begin() );
 		::redos.clear();
@@ -757,6 +813,21 @@ namespace {
 		::pending.moved = ::pending.moved || moved;
 		if ( path && std::find( ::pending.paths.begin(), ::pending.paths.end(), *path ) == ::pending.paths.end() ) ::pending.paths.emplace_back( *path );
 	}
+	// in the change begun: a property as it was at its first change in it, and its metadata as it was before what no table declares was changed in it
+	void touchedProperty( const uf::stl::string& name, const ext::json::Value& was ) {
+		for ( const auto& d : ::pending.deltas ) if ( d.name == name ) return;
+		::pending.deltas.push_back( { name, was, {} } );
+	}
+	void touchedWhole( const ext::json::Value& was ) {
+		if ( ::pending.before.whole ) return;
+		::pending.before.metadata = was;
+		::pending.before.whole = true;
+	}
+	// both kept (the change begun's and the edits'): what no table declares is changed again without either taken again
+	bool wholeKept( uf::Object& entity ) {
+		const auto it = ::edits.find( entity.getUid() );
+		return ::open && ::pending.uid == entity.getUid() && ::pending.before.whole && it != ::edits.end() && it->second.whole;
+	}
 	// back a change, or on again; what is changed then is unsaved, unless it is back to what was loaded
 	void step( bool back ) {
 		::commit();
@@ -771,9 +842,12 @@ namespace {
 		auto& made = ::edited( *entity );
 		made.moved = made.moved || change.moved;
 		for ( const auto& path : change.paths ) if ( std::find( made.paths.begin(), made.paths.end(), path ) == made.paths.end() ) made.paths.emplace_back( path );
+		// (as it was loaded, of what this changes: as it is now, where nothing was changed yet)
+		for ( const auto& d : change.deltas ) ::kept( made, d.name, uf::property::get( *entity, d.name ) );
+		if ( change.before.whole && !made.whole ) ::keptWhole( made, ::stateOf( *entity, true ).metadata );
 		::restore( *entity, back ? change.before : change.after );
-		const auto now = ::stateOf( *entity );
-		if ( now.transform.position == made.transform.position && now.transform.orientation == made.transform.orientation && now.transform.scale == made.transform.scale && now.metadata == made.metadata && !now.held ) ::edits.erase( entity->getUid() );
+		for ( const auto& d : change.deltas ) uf::property::set( *entity, d.name, back ? d.before : d.after ); // (after its metadata: what that says of them is older)
+		if ( ::loaded( *entity, made ) ) ::edits.erase( entity->getUid() );
 		to.emplace_back( std::move( change ) );
 	}
 	// a revert is a change too
@@ -781,6 +855,8 @@ namespace {
 		auto it = ::edits.find( entity.getUid() );
 		if ( it == ::edits.end() ) return;
 		::begin( entity );
+		if ( it->second.whole ) ::touchedWhole( ::stateOf( entity, true ).metadata );
+		for ( const auto& [ name, was ] : it->second.properties ) ::touchedProperty( name, uf::property::get( entity, name ) );
 		::pending.moved = it->second.moved;
 		::pending.paths = it->second.paths;
 		::revert( entity );
@@ -975,7 +1051,7 @@ namespace {
 		made.parent = entity.hasParent() ? entity.getParent().getUid() : 0;
 		bool added = false;
 		for ( auto it = ::structure.begin(); it != ::structure.end(); ++it ) if ( it->added && it->uid == entity.getUid() ) { made = it->made; ::structure.erase( it ); added = true; break; }
-		made.state = ::stateOf( entity ); made.stated = true;
+		made.state = ::stateOf( entity, true ); made.stated = true;
 		if ( !added ) {
 			uf::Object* owner = NULL; int32_t index = -1;
 			if ( ::nodeOf( entity, owner, index ) ) {
@@ -1012,7 +1088,7 @@ namespace {
 		} else {
 			auto* entity = ::byUid( change.uid );
 			if ( !entity ) return;
-			change.made.state = ::stateOf( *entity ); change.made.stated = true;
+			change.made.state = ::stateOf( *entity, true ); change.made.stated = true;
 			::structure.erase( std::remove_if( ::structure.begin(), ::structure.end(), [&]( const Structural& s ) { return s.uid == change.uid; } ), ::structure.end() );
 			if ( !change.made.added ) ::structure.push_back( { false, change.uid, change.made } );
 			::takeOut( *entity, change.made );
@@ -1040,6 +1116,41 @@ namespace {
 		}
 		return at;
 	}
+	ext::json::Value* memberAt( ext::json::Value& root, const uf::stl::vector<uf::stl::string>& path ) {
+		ext::json::Value* at = &root;
+		for ( const auto& key : path ) {
+			if ( ext::json::isArray( *at ) ) { const size_t i = std::strtoul( key.c_str(), NULL, 10 ); if ( i >= at->size() ) return NULL; at = &(*at)[i]; }
+			else if ( ext::json::isObject( *at ) && at->contains( key ) ) at = &(*at)[key];
+			else return NULL;
+		}
+		return at;
+	}
+	// the property (uf::property) a path of its metadata is, or is in (a list's element, an object's member): its name and how many of the path's keys it is (0: none)
+	std::pair<uf::stl::string, size_t> declaredOf( uf::Object& entity, const uf::stl::vector<uf::stl::string>& where ) {
+		for ( size_t n = where.size(); n > 0; --n ) if ( auto name = ::dotted( { where.begin(), where.begin() + n } ); uf::property::find( entity, name ).binding ) return { name, n };
+		return { "", 0 };
+	}
+	// a value set at a path that is a property or in one: the whole of it set on what holds it, as it was kept for the change begun and for revert, its path to be
+	// saved; "" or why not
+	uf::stl::string setDeclared( uf::Object& entity, const uf::stl::string& name, size_t depth, const uf::stl::vector<uf::stl::string>& where, const ext::json::Value& value ) {
+		const ext::json::Value was = uf::property::get( entity, name );
+		ext::json::Value whole = value;
+		if ( depth < where.size() ) {
+			whole = was;
+			auto* at = ::memberAt( whole, { where.begin() + depth, where.end() } );
+			if ( !at ) return FMT_FORMAT( "{} has no {}", name, ::dotted( { where.begin() + depth, where.end() } ) );
+			if ( at->is<int64_t>( true ) && value.is<double>( true ) ) *at = (int64_t) std::llround( value.as<double>( 0.0 ) ); else *at = value; // (a number stays the kind of number it was)
+		}
+		const auto why = uf::property::set( entity, name, whole );
+		if ( !why.empty() ) return why;
+		const uf::stl::vector<uf::stl::string> path( where.begin(), where.begin() + depth );
+		::touchedProperty( name, was );
+		::touched( false, &path );
+		auto& made = ::edited( entity );
+		::kept( made, name, was );
+		if ( std::find( made.paths.begin(), made.paths.end(), path ) == made.paths.end() ) made.paths.emplace_back( path );
+		return "";
+	}
 	ext::json::Value get( uf::Object& entity, const uf::stl::vector<uf::stl::string>& path ) {
 		if ( path.size() == 2 && path[0] == "transform" && entity.hasComponent<pod::Transform<>>() ) {
 			const auto& transform = entity.getComponent<pod::Transform<>>();
@@ -1048,9 +1159,15 @@ namespace {
 			if ( path[1] == "orientation" ) return uf::vector::encode( transform.orientation );
 			if ( path[1] == "rotation" ) return uf::vector::encode( uf::editor::eulerOf( transform.orientation ) * ( 180.0f / PI ) );
 		}
+		// a property, or a member of one: as what holds it has it
 		if ( path.size() > 1 && path[0] == "metadata" ) {
-			const auto name = ::dotted( { path.begin() + 1, path.end() } );
-			if ( uf::property::find( entity, name ).binding ) return uf::property::get( entity, name );
+			const uf::stl::vector<uf::stl::string> where( path.begin() + 1, path.end() );
+			if ( const auto [ name, depth ] = ::declaredOf( entity, where ); depth ) {
+				auto value = uf::property::get( entity, name );
+				if ( depth == where.size() ) return value;
+				const auto* at = ::memberAt( value, { where.begin() + depth, where.end() } );
+				return at ? *at : ext::json::null();
+			}
 		}
 		entity.callHook( "object:Serialize.%UID%" ); // (what its behaviors hold, written out)
 		auto* at = ::metadataAt( entity, path, false );
@@ -1060,10 +1177,11 @@ namespace {
 	bool set( uf::Object& entity, const uf::stl::vector<uf::stl::string>& path, const ext::json::Value& value ) {
 		::begin( entity );
 		const bool done = ::assign( entity, path, value );
-		if ( done ) { const uf::stl::vector<uf::stl::string> where( path.begin() + 1, path.end() ); ::touched( path[0] == "transform", path[0] == "metadata" ? &where : NULL ); }
+		if ( done && path[0] == "transform" ) ::touched( true, NULL );
 		::commit();
 		return done;
 	}
+	// (in the change begun)
 	bool assign( uf::Object& entity, const uf::stl::vector<uf::stl::string>& path, const ext::json::Value& value ) {
 		if ( path.size() == 2 && path[0] == "transform" && entity.hasComponent<pod::Transform<>>() ) {
 			auto& transform = entity.getComponent<pod::Transform<>>();
@@ -1079,27 +1197,20 @@ namespace {
 			made.moved = true;
 			return true;
 		}
-		// a property of one of its behaviors (uf::property): set on what holds it, which makes again what it is made into
-		if ( path.size() > 1 && path[0] == "metadata" && uf::property::find( entity, ::dotted( { path.begin() + 1, path.end() } ) ).binding ) {
-			const bool first = !::edits.count( entity.getUid() );
-			const ext::json::Value was = first ? ::stateOf( entity ).metadata : ext::json::Value();
-			if ( !uf::property::set( entity, ::dotted( { path.begin() + 1, path.end() } ), value ).empty() ) return false;
-			auto& made = ::edited( entity );
-			if ( first ) made.metadata = was;
-			const uf::stl::vector<uf::stl::string> where( path.begin() + 1, path.end() );
-			if ( std::find( made.paths.begin(), made.paths.end(), where ) == made.paths.end() ) made.paths.emplace_back( where );
-			return true;
-		}
+		if ( path.size() < 2 || path[0] != "metadata" ) return false;
+		const uf::stl::vector<uf::stl::string> where( path.begin() + 1, path.end() );
+		// a property of one of its behaviors (uf::property), or a member of one: set on what holds it, which makes again what it is made into
+		if ( const auto [ name, depth ] = ::declaredOf( entity, where ); depth ) return ::setDeclared( entity, name, depth, where, value ).empty();
 		entity.callHook( "object:Serialize.%UID%" ); // (what its behaviors hold now, so what is read back in is not an older one)
 		if ( !::metadataAt( entity, path, false ) && !::metadataAt( entity, { path.begin(), path.end() - 1 }, false ) && path.size() > 2 ) return false;
-		const bool first = !::edits.count( entity.getUid() );
-		const ext::json::Value was = first && entity.hasComponent<uf::Serializer>() ? (ext::json::Value) entity.getComponent<uf::Serializer>() : ext::json::Value();
+		const bool whole = !::wholeKept( entity );
+		const ext::json::Value was = whole && entity.hasComponent<uf::Serializer>() ? (ext::json::Value) entity.getComponent<uf::Serializer>() : ext::json::Value();
 		auto* at = ::metadataAt( entity, path, true );
 		if ( !at ) return false;
 		*at = value;
 		auto& made = ::edited( entity );
-		if ( first ) made.metadata = was;
-		const uf::stl::vector<uf::stl::string> where( path.begin() + 1, path.end() );
+		if ( whole ) { ::touchedWhole( was ); ::keptWhole( made, was ); }
+		::touched( false, &where );
 		if ( std::find( made.paths.begin(), made.paths.end(), where ) == made.paths.end() ) made.paths.emplace_back( where );
 		entity.callHook( "object:Deserialize.%UID%" );
 		::changed( entity, where );
@@ -1118,12 +1229,13 @@ namespace {
 		});
 		return out;
 	}
-	// where an entity's changes are written: its own file, or the file of the graph it is a node of (`metadata.graph.tags`, by its name), or nowhere
+	// where an entity's changes are written: its own file, or the file of the graph it is a node of (`metadata.graph.nodes.<its index>`, its delta as an
+	// entity's description says it), or nowhere
 	struct Target {
 		uf::stl::string file;
 		uf::stl::vector<uf::stl::string> prefix; // to its transform and metadata in that file
 		uf::stl::string node; // a graph's node's name
-		uf::Object* owner = NULL; // and its graph's entity, whose metadata has the tags as they were put together from the file and what it imports
+		uf::Object* owner = NULL; // and its graph's entity
 		uf::stl::string why; // why there is none
 	};
 	Target targetOf( uf::Object& entity ) {
@@ -1139,7 +1251,7 @@ namespace {
 				target.file = file;
 				target.node = node.name;
 				target.owner = (uf::Object*) at;
-				target.prefix = { "metadata", "graph", "tags", node.name };
+				target.prefix = { "metadata", "graph", "nodes", FMT_FORMAT( "{}", &node - graph.nodes.data() ) };
 				return target;
 			}
 		}
@@ -1168,7 +1280,7 @@ namespace {
 			return &( texts[file] = uf::stl::string( bytes.begin(), bytes.end() ) );
 		};
 		// what was added: its file (what it was made from, where it is now; what was changed of it is written over it below), listed where it is to be
-		// what was taken out: its entry where it is listed gone, or its graph's node's tag ignored
+		// what was taken out: its entry where it is listed gone, or its graph's node's delta ignoring it (by its index)
 		uf::stl::vector<Structural> unwritten;
 		for ( auto& s : ::structure ) {
 			if ( s.added ) {
@@ -1191,7 +1303,7 @@ namespace {
 				if ( entity && !into ) ::filed( *entity, s.made.file );
 			} else if ( s.made.node >= 0 ) {
 				auto* text = textOf( s.made.file );
-				if ( !text || !uf::editor::patch( *text, { "metadata", "graph", "tags", s.made.name, "ignore" }, "true" ) ) { said.emplace_back( FMT_FORMAT( "{}: its taking out not saved, {} can't be written", s.made.name, s.made.file ) ); unwritten.emplace_back( s ); continue; }
+				if ( !text || !uf::editor::patch( *text, { "metadata", "graph", "nodes", FMT_FORMAT( "{}", s.made.node ), "ignore" }, "true" ) ) { said.emplace_back( FMT_FORMAT( "{}: its taking out not saved, {} can't be written", s.made.name, s.made.file ) ); unwritten.emplace_back( s ); continue; }
 				said.emplace_back( FMT_FORMAT( "took {} out of {}", s.made.name, s.made.file ) );
 			} else {
 				auto* text = s.made.listing.empty() ? NULL : textOf( s.made.listing );
@@ -1211,6 +1323,34 @@ namespace {
 			if ( sceneFolder.empty() ) return true; // (nowhere else to put it)
 			return uf::io::normalize( uf::vfs::resolveBase( file ) ).starts_with( uf::io::normalize( uf::vfs::resolveBase( sceneFolder ) ) );
 		};
+		// what a scene's file said of its graph with tags (by a name), written as its parts' deltas by ID under what it says by them, the tags taken out (one
+		// that an imported file says is left: another graph's parts have other IDs)
+		scene.process( [&]( uf::Entity* e ) {
+			if ( !e->hasComponent<pod::Graph>() || !e->hasComponent<uf::ObjectBehavior::Metadata>() ) return;
+			const auto file = e->getComponent<uf::ObjectBehavior::Metadata>().system.filename;
+			if ( file.empty() || !inScene( file ) || !::writable( file ) ) return;
+			ext::json::Value json; // (not const: a const index of a key that is not there asserts)
+			if ( texts.count( file ) ) ext::json::decode( json, texts[file] );
+			else json = ::fileJson( file );
+			if ( !ext::json::isObject( json["metadata"]["graph"]["tags"] ) ) return;
+			auto* text = textOf( file );
+			if ( !text ) return;
+			uf::stl::vector<uf::stl::string> notes;
+			const auto converted = uf::graph::deltasOfTags( e->getComponent<pod::Graph>(), json["metadata"]["graph"]["tags"], &notes );
+			bool ok = true;
+			for ( const char* block : { "nodes", "materials", "meshes", "images" } ) {
+				if ( !ext::json::isObject( converted ) || !converted.contains( block ) ) continue;
+				ext::json::forEach( converted[block], [&]( const uf::stl::string& id, const ext::json::Value& delta ) {
+					ext::json::Value merged = delta;
+					ext::json::overlay( merged, json["metadata"]["graph"][block][id] ); // (what it says by ID wins)
+					ok = uf::editor::patch( *text, { "metadata", "graph", block, id }, uf::editor::dump( merged ) ) && ok;
+				});
+			}
+			ok = uf::editor::erase( *text, { "metadata", "graph", "tags" } ) && ok;
+			if ( !ok ) { said.emplace_back( FMT_FORMAT( "{}: its tags not written as deltas, it is not what was expected", file ) ); texts.erase( file ); return; }
+			said.emplace_back( FMT_FORMAT( "{}: its tags written as its graph's deltas by ID", file ) );
+			for ( const auto& note : notes ) said.emplace_back( FMT_FORMAT( "{}: {}", file, note ) );
+		});
 		for ( auto& [ uid, edit ] : ::edits ) {
 			auto* entity = ::byUid( uid );
 			if ( !entity ) { saved.emplace_back( uid ); continue; } // (gone)
@@ -1265,14 +1405,6 @@ namespace {
 				path.insert( path.begin(), target.prefix.begin(), target.prefix.end() );
 				ok = uf::editor::patch( text, path, uf::editor::dump( value ) ) && ok;
 			};
-			// a node's tag is the whole of what its name is given: one that a pattern gave it is copied in first, or it would lose it
-			if ( target.owner && target.owner->hasComponent<uf::Serializer>() ) {
-				auto tags = target.owner->getComponent<uf::Serializer>()["graph"]["tags"];
-				if ( !ext::json::isObject( tags ) || !tags.contains( target.node ) ) {
-					auto matched = ext::json::find( target.node, tags );
-					if ( ext::json::isObject( matched ) ) put( {}, matched );
-				}
-			}
 			if ( edit.moved && entity->hasComponent<pod::Transform<>>() ) {
 				const auto& transform = entity->getComponent<pod::Transform<>>();
 				put( { "transform", "position" }, uf::vector::encode( transform.position ) );
@@ -1289,17 +1421,10 @@ namespace {
 					put( { "transform", "rotation" }, rotation );
 				}
 			}
+			// (a graph's node's as its own file's: its delta is said as an entity's description says it, put over what its entity is made with)
 			for ( const auto& path : edit.paths ) {
 				uf::stl::vector<uf::stl::string> full = { "metadata" };
 				full.insert( full.end(), path.begin(), path.end() );
-				if ( !target.node.empty() ) {
-					// a graph's node's: into its tag, its body and its light as the tag says them (what the graph makes them from), the rest under the tag's
-					// `metadata`, which is put over what the node's entity is made with
-					const bool understood = !path.empty() && ( path[0] == "physics" || path[0] == "light" );
-					uf::stl::vector<uf::stl::string> into = understood ? path : full;
-					put( into, ::said( ::get( *entity, full ) ) );
-					continue;
-				}
 				put( full, ::said( ::get( *entity, full ) ) );
 			}
 			if ( !ok ) { said.emplace_back( FMT_FORMAT( "{}: not saved, {} is not what was expected", entity->getName(), target.file ) ); texts.erase( target.file ); continue; }
@@ -1367,9 +1492,7 @@ namespace {
 				] },
 				{ "name": "bakePage", "title": "Bake", "padding": [ 0, 6, 0, 0 ], "scroll": true, "children": [
 					{ "kind": "label", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 8 ], "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "A scene's lightmap (requires `exporter.unwrap`)" },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Resolution", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.resolution", "integer": true, "speed": 4, "min": 64, "max": 8192, "dock": "fill", "tooltip": "Lightmap size" } ] },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Frames", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.frames", "integer": true, "speed": 1, "min": 1, "max": 4096, "dock": "fill", "tooltip": "Baking iterations" } ] },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "Lights", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.lights", "integer": true, "speed": 1, "min": 1, "max": 8192, "dock": "fill", "tooltip": "Maximum light / shadow count" } ] },
+					{ "name": "bake.settings", "dock": "top", "fit": true, "margin": [ 0, 0, 0, 10 ] },
 					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Grid (cells)", "dock": "left", "width": "45%" }, { "kind": "number", "name": "bake.grid.x", "integer": true, "speed": 1, "min": 1, "max": 64, "dock": "left", "width": "18%", "tooltip": "Cells along x: each a lightmap of its own" }, { "kind": "number", "name": "bake.grid.y", "integer": true, "speed": 1, "min": 1, "max": 64, "dock": "left", "width": "18%", "tooltip": "Cells along y" }, { "kind": "number", "name": "bake.grid.z", "integer": true, "speed": 1, "min": 1, "max": 64, "dock": "fill", "tooltip": "Cells along z" } ] },
 					{ "kind": "label", "name": "bake.target", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 6 ] },
 					{ "kind": "button", "name": "bake.go", "text": "Bake", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 8 ] },
@@ -1377,10 +1500,7 @@ namespace {
 					{ "kind": "button", "name": "bake.reload", "text": "Reload Scene", "dock": "top", "height": 30, "visible": false }
 				] },
 				{ "name": "exportPage", "title": "Export", "padding": [ 0, 6, 0, 0 ], "scroll": true, "children": [
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Packed", "dock": "left", "width": "45%" }, { "kind": "checkbox", "name": "export.pack", "dock": "left", "tooltip": "Exports as {name}.pack" } ] },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Materials", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.materials", "items": [ "inside", "apart" ], "dock": "fill", "tooltip": "Materials are owned, or shared" } ] },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "children": [ { "kind": "label", "text": "Apart, under", "dock": "left", "width": "45%" }, { "kind": "entry", "name": "export.root", "dock": "fill", "tooltip": "Material export path" } ] },
-					{ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 10 ], "children": [ { "kind": "label", "text": "Variants", "dock": "left", "width": "45%" }, { "kind": "dropdown", "name": "export.target", "items": [ "both", "pc", "dreamcast" ], "dock": "fill", "tooltip": "Platform-variants kept" } ] },
+					{ "name": "export.settings", "dock": "top", "fit": true, "margin": [ 0, 0, 0, 10 ] },
 					{ "kind": "button", "name": "export.go", "text": "Export its models", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 4 ], "tooltip": "Each model it loads, as a file of its own" },
 					{ "kind": "button", "name": "export.whole", "text": "Export the scene as one file", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 4 ], "tooltip": "All of it, as scenes/{name}.pack" },
 					{ "kind": "button", "name": "export.prefab", "text": "Export the selection as a prefab", "dock": "top", "height": 32, "margin": [ 0, 0, 0, 4 ], "tooltip": "As entities/prefabs/{name}.pack, its models each a file of its own" },
@@ -1411,6 +1531,11 @@ namespace {
 				{ "name": "materialsPage", "title": "Materials", "padding": [ 0, 6, 0, 0 ], "children": [
 					{ "kind": "label", "name": "materials.none", "dock": "top", "wrap": true, "textColor": [ 0.55, 0.57, 0.62, 1 ], "text": "Nothing selected" },
 					{ "name": "materials.list", "dock": "fill", "scroll": true, "padding": [ 0, 0, 4, 0 ] }
+				] },
+				{ "name": "settingsPage", "title": "Settings", "padding": [ 0, 6, 0, 0 ], "children": [
+					{ "kind": "entry", "name": "settings.filter", "hint": "filter", "dock": "top", "margin": [ 0, 0, 0, 6 ] },
+					{ "kind": "label", "name": "settings.result", "dock": "top", "wrap": true, "margin": [ 0, 0, 0, 6 ] },
+					{ "name": "settings.list", "dock": "fill", "scroll": true, "padding": [ 0, 0, 4, 0 ] }
 				] }
 			] }
 		] }
@@ -1498,26 +1623,39 @@ namespace {
 		}
 	}
 
-	// the selection: its name, file, transform and metadata, to change
-	struct Bound { uint32_t id = 0; uf::stl::vector<uf::stl::string> path; };
-	uf::stl::vector<Bound> bound; // a metadata's field, and where in it
+	// the selection: its name, file, transform, its behaviors' properties (a section a table) and what else its metadata says, to change
+	// a field and where it is in its metadata (`declared`: how many of the path's keys are a property's, 0: in its JSON); a property's row: its name and its reset
+	struct Bound { uint32_t id = 0; uf::stl::vector<uf::stl::string> path; size_t declared = 0; uint32_t label = 0, reset = 0; };
+	uf::stl::vector<Bound> bound;
 	struct { size_t uid = 0, shape = 0; bool transform = false; } inspected;
 	uf::stl::unordered_set<uf::stl::string> openPaths; // its metadata's sections that are open
+	uf::stl::unordered_set<uf::stl::string> closedTables; // its tables' sections that are closed (open until they are)
 	pod::Vector3f degrees = {}; // held while they are dragged (going back from the rotation jumps about at a right angle)
-	size_t shapeOf( const ext::json::Value& value, bool top = true ) {
+	// a value's kind, an object's keys and an array's length, all the way down (what its rows are made from); what `declared` names left out
+	size_t shapeOf( const ext::json::Value& value, bool top = true, const uf::stl::unordered_set<uf::stl::string>* declared = NULL, const uf::stl::string& at = "" ) {
 		size_t seed = ext::json::isObject( value ) ? 1 : ext::json::isArray( value ) ? 2 : value.is<bool>() ? 3 : value.is<int64_t>( true ) ? 4 : value.is<double>( true ) ? 5 : value.is<uf::stl::string>() ? 6 : 7;
-		if ( ext::json::isObject( value ) ) ext::json::forEach( value, [&]( const uf::stl::string& key, const ext::json::Value& member ) { if ( top && key == "system" ) return; ::mix( seed, std::hash<uf::stl::string>{}( key ) ); ::mix( seed, ::shapeOf( member, false ) ); } );
+		if ( ext::json::isObject( value ) ) ext::json::forEach( value, [&]( const uf::stl::string& key, const ext::json::Value& member ) {
+			if ( top && key == "system" ) return;
+			const auto here = declared ? ( at.empty() ? key : at + "." + key ) : uf::stl::string();
+			if ( declared && declared->count( here ) ) return;
+			::mix( seed, std::hash<uf::stl::string>{}( key ) ); ::mix( seed, ::shapeOf( member, false, declared, here ) );
+		} );
 		else if ( ext::json::isArray( value ) ) { ::mix( seed, value.size() ); for ( size_t i = 0; i < std::min<size_t>( value.size(), 64 ); ++i ) ::mix( seed, ::shapeOf( value[i], false ) ); }
 		return seed;
 	}
-	ext::json::Value* memberAt( ext::json::Value& root, const uf::stl::vector<uf::stl::string>& path ) {
-		ext::json::Value* at = &root;
-		for ( const auto& key : path ) {
-			if ( ext::json::isArray( *at ) ) { const size_t i = std::strtoul( key.c_str(), NULL, 10 ); if ( i >= at->size() ) return NULL; at = &(*at)[i]; }
-			else if ( ext::json::isObject( *at ) && at->contains( key ) ) at = &(*at)[key];
-			else return NULL;
+	// what its inspector is made from: its tables (their lists' and objects' members too), and what of its metadata they do not declare
+	size_t inspectedShape( uf::Object& entity ) {
+		size_t seed = 0;
+		uf::stl::unordered_set<uf::stl::string> declared;
+		for ( const auto& b : uf::property::of( entity ) ) {
+			::mix( seed, (size_t) b.binding->table );
+			for ( const auto& property : b.binding->table->properties ) {
+				declared.insert( property.name );
+				if ( property.codec->kind == uf::property::Kind::LIST || property.codec->kind == uf::property::Kind::OTHER ) ::mix( seed, ::shapeOf( uf::property::get( *b.binding->table, b.object, property.name ), false ) );
+			}
 		}
-		return at;
+		if ( entity.hasComponent<uf::Serializer>() ) ::mix( seed, ::shapeOf( (const ext::json::Value&) entity.getComponent<uf::Serializer>(), true, &declared ) );
+		return seed;
 	}
 	// what was written to its transform: an edit begun (or gone on with), and made
 	void transformed( uf::Object& entity, const pod::Transform<>& before ) {
@@ -1530,25 +1668,16 @@ namespace {
 		if ( first ) made.transform = before;
 		made.moved = true;
 	}
-	// what was written to its metadata at a path: as it was before, for the edit (the old value put back where it changed)
+	// what was written to its metadata at a path, in an edit begun (or gone on with): a property of one of its behaviors, or a member of one, set on what holds it;
+	// the rest into its JSON, read back in by its behaviors, as it was kept whole (the old value put back where it changed)
 	void rewritten( uf::Object& entity, const uf::stl::vector<uf::stl::string>& where, const ext::json::Value& value ) {
-		// a property of one of its behaviors: set on what holds it (as it was, for the edit)
-		if ( const auto name = ::dotted( where ); uf::property::find( entity, name ).binding ) {
-			const ext::json::Value old = uf::property::get( entity, name );
-			const bool first = !::edits.count( entity.getUid() );
-			const bool starting = !::open || ::pending.uid != entity.getUid();
-			if ( !uf::property::set( entity, name, value ).empty() ) return;
-			if ( first || starting ) {
-				auto was = ::stateOf( entity );
-				if ( auto* back = ::memberAt( was.metadata, where ) ) *back = old;
-				if ( starting ) ::begin( entity, &was );
-				if ( first ) ::edited( entity ).metadata = was.metadata;
-			}
-			::touched( false, &where );
-			auto& made = ::edited( entity );
-			if ( std::find( made.paths.begin(), made.paths.end(), where ) == made.paths.end() ) made.paths.emplace_back( where );
+		const bool starting = !::open || ::pending.uid != entity.getUid();
+		if ( const auto [ name, depth ] = ::declaredOf( entity, where ); depth ) {
+			if ( starting ) ::begin( entity );
+			::setDeclared( entity, name, depth, where, value );
 			return;
 		}
+		if ( !entity.hasComponent<uf::Serializer>() ) return;
 		entity.callHook( "object:Serialize.%UID%" ); // (what its behaviors hold now, so what is read back in is not an older one)
 		auto& metadata = (ext::json::Value&) entity.getComponent<uf::Serializer>();
 		auto* at = ::memberAt( metadata, where );
@@ -1556,13 +1685,11 @@ namespace {
 		const ext::json::Value old = *at;
 		// (a number stays the kind of number it was)
 		if ( old.is<int64_t>( true ) && value.is<double>( true ) ) *at = (int64_t) std::llround( value.as<double>( 0.0 ) ); else *at = value;
-		const bool first = !::edits.count( entity.getUid() );
-		const bool starting = !::open || ::pending.uid != entity.getUid();
-		if ( first || starting ) {
-			auto was = ::stateOf( entity );
+		if ( starting || !::wholeKept( entity ) ) {
+			auto was = ::stateOf( entity, true );
 			if ( auto* back = ::memberAt( was.metadata, where ) ) *back = old;
-			if ( starting ) ::begin( entity, &was );
-			if ( first ) ::edited( entity ).metadata = was.metadata;
+			if ( starting ) ::begin( entity, &was ); else ::touchedWhole( was.metadata );
+			::keptWhole( ::edited( entity ), was.metadata );
 		}
 		::touched( false, &where );
 		auto& made = ::edited( entity );
@@ -1571,8 +1698,8 @@ namespace {
 		::changed( entity, where );
 	}
 	uf::stl::string joined( const uf::stl::vector<uf::stl::string>& path ) { uf::stl::string out; for ( const auto& k : path ) out += "/" + k; return out; }
-	// a value's widget, beside its key: a box to check, a number, a line of text, numbers side by side, a colour
-	void field( uf::gui::Panel& into, const uf::stl::string& key, const ext::json::Value& value, const uf::stl::vector<uf::stl::string>& path ) {
+	// a value's widget, beside its key: a box to check, a number, a line of text, numbers side by side, a colour (`declared`: as Bound's)
+	void field( uf::gui::Panel& into, const uf::stl::string& key, const ext::json::Value& value, const uf::stl::vector<uf::stl::string>& path, size_t declared = 0 ) {
 		auto* row = ::made( into, R"({ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ] })" );
 		auto* label = ::made( *row, R"({ "kind": "label", "dock": "left", "width": "38%", "clip": true })" );
 		label->set( "text", ::parsed( "\"\"" ) ); ( (uf::gui::Label*) label )->text = key;
@@ -1590,12 +1717,14 @@ namespace {
 		else { into.remove( row ); return; }
 		widget->set( value.is<bool>() ? "checked" : value.is<uf::stl::string>() ? "text" : "value", value );
 		widget->on( "change", [path]( uf::gui::Panel&, const uf::gui::Event& e ) { if ( auto* entity = ::selection() ) ::rewritten( *entity, path, e.value ); } );
-		::bound.push_back( { widget->id, path } );
+		::bound.push_back( { widget->id, path, declared } );
 	}
-	// the metadata's members: objects and arrays as sections (closed, until opened), the rest as fields
-	void members( uf::gui::Panel& into, const ext::json::Value& value, uf::stl::vector<uf::stl::string>& path ) {
+	// the metadata's members: objects and arrays as sections (closed, until opened), the rest as fields; what `declared` names is left out (its table's row has it),
+	// and a section that leaves empty (`depth`: the keys of the path that are a property's, whose members these are)
+	void members( uf::gui::Panel& into, const ext::json::Value& value, uf::stl::vector<uf::stl::string>& path, const uf::stl::unordered_set<uf::stl::string>* declared = NULL, size_t depth = 0 ) {
 		const auto one = [&]( const uf::stl::string& key, const ext::json::Value& member ) {
 			path.emplace_back( key );
+			if ( declared && declared->count( ::dotted( path ) ) ) { path.pop_back(); return; }
 			const bool branch = ext::json::isObject( member ) || ( ext::json::isArray( member ) && !( 2 <= member.size() && member.size() <= 4 && member[0].is<double>( true ) ) );
 			if ( branch ) {
 				const auto at = ::joined( path );
@@ -1603,9 +1732,9 @@ namespace {
 				section->title = key + ( ext::json::isArray( member ) ? FMT_FORMAT( " [{}]", member.size() ) : uf::stl::string() );
 				section->open = ::openPaths.count( at ) > 0;
 				section->on( "change", [at]( uf::gui::Panel&, const uf::gui::Event& e ) { if ( e.value.as<bool>( false ) ) ::openPaths.insert( at ); else ::openPaths.erase( at ); } );
-				::members( *section, member, path );
-				section->arrange();
-			} else if ( !ext::json::isNull( member ) ) ::field( into, key, member, path ); // (null: what a behavior wrote nothing to)
+				::members( *section, member, path, declared, depth );
+				if ( section->children.empty() && !member.empty() ) into.remove( section ); else section->arrange();
+			} else if ( !ext::json::isNull( member ) ) ::field( into, key, member, path, depth ); // (null: what a behavior wrote nothing to)
 			path.pop_back();
 		};
 		if ( ext::json::isObject( value ) ) ext::json::forEach( value, [&]( const uf::stl::string& key, const ext::json::Value& member ) { if ( path.empty() && key == "system" ) return; one( key, member ); } );
@@ -1614,6 +1743,150 @@ namespace {
 			for ( size_t i = 0; i < shown; ++i ) one( std::to_string( i ), value[i] );
 			if ( shown < value.size() ) ::made( into, FMT_FORMAT( R"({{ "kind": "label", "dock": "top", "text": "{} more", "textColor": [ 0.55, 0.57, 0.62, 1 ] }})", value.size() - shown ) );
 		}
+	}
+	// a widget shows a value (a dropdown by the item that is it, else its JSON as a hint)
+	void display( uf::gui::Panel& p, const ext::json::Value& value ) {
+		if ( p.kind == "checkbox" ) ( (uf::gui::Checkbox&) p ).checked = value.as<bool>( false );
+		else if ( p.kind == "entry" ) ( (uf::gui::Entry&) p ).text = value.as<uf::stl::string>( "" );
+		else if ( p.kind == "label" ) ( (uf::gui::Label&) p ).text = uf::editor::dump( value );
+		else if ( p.kind == "dropdown" ) {
+			auto& dropdown = (uf::gui::Dropdown&) p;
+			int at = -1;
+			for ( size_t i = 0; i < dropdown.items.size() && at < 0; ++i ) if ( dropdown.items[i] == value ) at = (int) i;
+			dropdown.choose( at, false );
+			dropdown.hint = at < 0 ? uf::editor::dump( value ) : uf::stl::string();
+		}
+		else p.set( "value", value );
+	}
+	// a property's name in its table's section: past the table's ("light.power" in "light": power)
+	uf::stl::string labelOf( const uf::property::Table& table, const uf::property::Property& property ) {
+		const auto prefix = table.name + ".";
+		return property.name.size() > prefix.size() && property.name.compare( 0, prefix.size(), prefix ) == 0 ? property.name.substr( prefix.size() ) : property.name;
+	}
+	// numbers side by side: two to four (a null one not said: a body's gravity that is the world's)
+	bool numbersOf( const ext::json::Value& value ) {
+		if ( !ext::json::isArray( value ) || value.size() < 2 || value.size() > 4 ) return false;
+		bool numbers = true;
+		ext::json::forEach( value, [&]( const ext::json::Value& member ) { numbers = numbers && ( member.is<double>( true ) || ext::json::isNull( member ) ); } );
+		return numbers;
+	}
+	// what a property may be, to choose from: its values, a named one's names (the first of each number's: a sun is a directional light)
+	ext::json::Value choicesOf( const uf::property::Property& property ) {
+		if ( property.names.empty() ) return property.values;
+		ext::json::Value items;
+		uf::stl::vector<int64_t> seen;
+		for ( const auto& n : property.names ) if ( std::find( seen.begin(), seen.end(), n.value ) == seen.end() ) { seen.emplace_back( n.value ); items.emplace_back( uf::stl::string( n.name ) ); }
+		return items;
+	}
+	// its description by the mouse, its parts' too (a vector's numbers)
+	void tipped( uf::gui::Panel& p, const uf::stl::string& tip ) { p.tooltip = tip; for ( auto* c : p.children ) ::tipped( *c, tip ); }
+	// what a row is of: an entity by its uid, else the selection
+	uf::Object* ownerOf( size_t uid ) { return uid ? ::byUid( uid ) : ::selection(); }
+	// a vector not said (a script's with no default: null) shown as its numbers at 0, to be said
+	ext::json::Value shownOf( const uf::property::Property& property, const ext::json::Value& value ) {
+		const char* type = property.codec->type;
+		if ( property.codec->kind != uf::property::Kind::VECTOR || !ext::json::isNull( value ) || std::strncmp( type, "vec", 3 ) || type[3] < '2' || type[3] > '4' ) return value;
+		ext::json::Value zeros = ext::json::array();
+		for ( int i = 0; i < type[3] - '0'; ++i ) zeros.emplace_back( 0.0 );
+		return zeros;
+	}
+	// a property's control in its row, as what it is and may be: a choice of its values, a box to check, a number (a slider between two), a line of text, a colour,
+	// numbers side by side, else what it is (not to change here); `event`: what it is changed by
+	uf::gui::Panel* controlOf( uf::gui::Panel& row, const uf::property::Property& property, const ext::json::Value& value, const char*& event ) {
+		using Kind = uf::property::Kind;
+		const auto kind = property.codec->kind;
+		const bool described = kind == Kind::LIST || kind == Kind::OTHER;
+		const bool numbers = ::numbersOf( value );
+		const auto lower = uf::string::lowercase( property.name );
+		const bool colour = numbers && value.size() >= 3 && ( lower.find( "color" ) != uf::stl::string::npos || lower.find( "colour" ) != uf::stl::string::npos );
+		const auto& values = property.values;
+		const bool integer = kind == Kind::INT || kind == Kind::UINT || ( described && value.is<int64_t>( true ) );
+		uf::gui::Panel* widget = NULL;
+		event = "change";
+		if ( ext::json::isArray( values ) ) {
+			widget = ::made( row, R"({ "kind": "dropdown", "dock": "fill" })" );
+			widget->set( "items", ::choicesOf( property ) );
+		} else if ( kind == Kind::BOOL || ( described && value.is<bool>() ) ) widget = ::made( row, R"({ "kind": "checkbox", "dock": "left" })" );
+		else if ( kind == Kind::INT || kind == Kind::UINT || kind == Kind::FLOAT || ( described && value.is<double>( true ) ) ) {
+			const bool least = ext::json::isObject( values ) && values.contains( "min" ), most = ext::json::isObject( values ) && values.contains( "max" );
+			const double low = least ? values["min"].as<double>( 0.0 ) : kind == Kind::UINT ? 0.0 : -DBL_MAX, high = most ? values["max"].as<double>( 0.0 ) : DBL_MAX;
+			if ( least && most ) {
+				// (between two: a slider, to as many places as its span needs)
+				widget = ::made( row, R"({ "kind": "slider", "dock": "fill" })" );
+				auto* slider = (uf::gui::Slider*) widget;
+				slider->min = (float) low; slider->max = (float) high;
+				slider->decimals = integer ? 0 : high - low <= 2.0 ? 3 : high - low <= 20.0 ? 2 : 1;
+			} else {
+				widget = ::made( row, R"({ "kind": "number", "dock": "fill" })" );
+				auto* number = (uf::gui::Number*) widget;
+				number->integer = integer;
+				number->speed = integer ? 0.25f : std::max( 0.01f, std::fabs( value.as<float>( 0.0f ) ) * 0.01f );
+				if ( least || most || kind == Kind::UINT ) { number->min = low; number->max = high; }
+			}
+		}
+		else if ( kind == Kind::STRING || ( described && value.is<uf::stl::string>() ) ) { widget = ::made( row, R"({ "kind": "entry", "dock": "fill" })" ); event = "submit"; }
+		else if ( numbers && colour ) { widget = ::made( row, R"({ "kind": "colour", "hdr": true, "dock": "fill" })" ); widget->set( "alpha", ::parsed( value.size() == 4 ? "true" : "false" ) ); row.size.y = 0.0f; row.fit = true; } // (as tall as it is)
+		else if ( numbers ) widget = ::made( row, R"({ "kind": "vector", "speed": 0.01, "dock": "fill" })" );
+		else widget = ::made( row, R"({ "kind": "label", "dock": "fill", "clip": true })" ); // (what it is, not to change here)
+		return widget;
+	}
+	// a property's row (uf::property): its name (dim at its default, its description by the mouse, Reset to default in its menu) with a reset beside it when it is
+	// not its default, and what it is set with: a box to check, a number (a slider between two), a choice of its values, a line of text (Enter sets it), numbers side by
+	// side, a colour. A list or an object (but numbers side by side) is a section of its members, as the metadata's are. Each set as the metadata's fields are (rewritten)
+	// (`owner`: whose it is, by its uid, else the selection's; `rows`: where it is kept to be shown as it is, by syncRows)
+	void propertyRow( uf::gui::Panel& into, const uf::property::Table& table, const void* object, const uf::property::Property& property, size_t owner = 0, uf::stl::vector<Bound>* rows = &::bound ) {
+		using Kind = uf::property::Kind;
+		const auto value = ::shownOf( property, uf::property::get( table, object, property.name ) );
+		const auto label = ::labelOf( table, property );
+		const auto tip = FMT_FORMAT( "{}{}{}: {}", property.description, property.description.empty() ? "" : " - ", property.name, property.codec->type );
+		const auto path = property.path;
+		const auto fallback = uf::property::fallback( table, property );
+		const auto reset = [path, fallback, owner]{ if ( auto* e = ::ownerOf( owner ) ) ::rewritten( *e, path, fallback ); };
+		const auto back = "Back to its default: " + uf::editor::dump( fallback );
+		const auto kind = property.codec->kind;
+		const bool described = kind == Kind::LIST || kind == Kind::OTHER; // (what it is set with is what it holds)
+		const bool numbers = ::numbersOf( value );
+		if ( described && !numbers && ( ext::json::isObject( value ) || ext::json::isArray( value ) || ext::json::isNull( value ) ) ) {
+			auto* section = (uf::gui::Section*) ::made( into, R"({ "kind": "section", "padding": [ 12, 3, 0, 3 ], "margin": [ 0, 0, 0, 3 ], "menu": [ "Reset to default" ] })" );
+			section->title = label + ( ext::json::isArray( value ) ? FMT_FORMAT( " [{}]", value.size() ) : uf::stl::string() );
+			section->tooltip = tip;
+			const auto at = ::joined( path );
+			section->open = ::openPaths.count( at ) > 0;
+			section->on( "change", [at]( uf::gui::Panel&, const uf::gui::Event& e ) { if ( e.value.as<bool>( false ) ) ::openPaths.insert( at ); else ::openPaths.erase( at ); } );
+			section->on( "menu", [reset]( uf::gui::Panel&, const uf::gui::Event& ) { reset(); } );
+			auto* line = ::made( *section, R"({ "dock": "top", "fit": true })" ); // (none tall when its reset is hidden)
+			auto* button = ::made( *line, R"({ "kind": "button", "text": "Reset to default", "dock": "left", "margin": [ 0, 0, 0, 3 ] })" );
+			button->name = "reset:" + property.name;
+			button->tooltip = back;
+			button->on( "click", [reset]( uf::gui::Panel&, const uf::gui::Event& ) { reset(); } );
+			auto walk = path;
+			::members( *section, value, walk, NULL, path.size() );
+			section->arrange();
+			rows->push_back( { 0, path, path.size(), section->id, button->id } );
+			return;
+		}
+		auto* row = ::made( into, R"({ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "menu": [ "Reset to default" ] })" );
+		row->tooltip = tip;
+		row->on( "menu", [reset]( uf::gui::Panel&, const uf::gui::Event& ) { reset(); } );
+		auto* column = ::made( *row, R"({ "dock": "left", "width": "38%" })" );
+		auto* button = ::made( *column, R"({ "kind": "button", "text": "x", "dock": "right", "width": 22, "margin": [ 2, 3, 4, 3 ] })" );
+		button->name = "reset:" + property.name;
+		button->tooltip = back;
+		button->on( "click", [reset]( uf::gui::Panel&, const uf::gui::Event& ) { reset(); } );
+		auto* name = (uf::gui::Label*) ::made( *column, R"({ "kind": "label", "dock": "fill", "clip": true })" );
+		name->text = label;
+		const char* event = "change";
+		auto* widget = ::controlOf( *row, property, value, event );
+		widget->name = "property:" + property.name;
+		::display( *widget, value );
+		::tipped( *widget, tip );
+		if ( widget->kind == "dropdown" ) widget->on( "change", [path, owner]( uf::gui::Panel& p, const uf::gui::Event& e ) {
+			auto& items = ( (uf::gui::Dropdown&) p ).items;
+			const int i = e.value.as<int>( -1 );
+			if ( auto* entity = ::ownerOf( owner ); entity && i >= 0 && i < (int) items.size() ) ::rewritten( *entity, path, items[i] );
+		} );
+		else if ( widget->kind != "label" ) widget->on( event, [path, owner]( uf::gui::Panel&, const uf::gui::Event& e ) { if ( auto* entity = ::ownerOf( owner ) ) ::rewritten( *entity, path, e.value ); } );
+		rows->push_back( { widget->id, path, path.size(), name->id, button->id } );
 	}
 	void buildInspector( uf::Object& entity ) {
 		auto* body = ::widget( "chosen" );
@@ -1655,11 +1928,27 @@ namespace {
 			};
 			for ( const char* which : { "position", "rotation", "scale" } ) section->find( FMT_FORMAT( "transform.{}", which ) )->on( "change", [apply, which]( uf::gui::Panel&, const uf::gui::Event& e ) { apply( which, e.value ); } );
 		}
+		// its behaviors' properties (uf::property): a section a table, its own behaviors' first, then the object's (every entity's)
+		auto tables = uf::property::of( entity );
+		std::stable_partition( tables.begin(), tables.end(), []( const uf::property::Bound& b ) { return b.binding->table != &uf::ObjectBehavior::Metadata::properties(); } );
+		uf::stl::unordered_set<uf::stl::string> declared;
+		for ( const auto& b : tables ) {
+			const auto& table = *b.binding->table;
+			auto* section = (uf::gui::Section*) ::made( *body, R"({ "kind": "section", "padding": [ 4, 4, 0, 4 ], "margin": [ 0, 0, 0, 4 ] })" );
+			section->name = "properties:" + table.name;
+			section->title = table.name;
+			section->open = !::closedTables.count( table.name );
+			const auto key = table.name;
+			section->on( "change", [key]( uf::gui::Panel&, const uf::gui::Event& e ) { if ( e.value.as<bool>( true ) ) ::closedTables.erase( key ); else ::closedTables.insert( key ); } );
+			for ( const auto& property : table.properties ) { declared.insert( property.name ); ::propertyRow( *section, table, b.object, property ); }
+			section->arrange();
+		}
+		// what else its metadata says (no table declares it)
 		if ( entity.hasComponent<uf::Serializer>() ) {
 			auto* section = ::made( *body, R"({ "kind": "section", "name": "metadata", "title": "Metadata", "padding": [ 4, 4, 0, 4 ] })" );
 			uf::stl::vector<uf::stl::string> path;
-			::members( *section, (const ext::json::Value&) entity.getComponent<uf::Serializer>(), path );
-			section->arrange();
+			::members( *section, (const ext::json::Value&) entity.getComponent<uf::Serializer>(), path, &declared );
+			if ( section->children.empty() ) body->remove( section ); else section->arrange();
 		}
 	}
 	// a field let go of: what is shown is what it is (a field held or typed into keeps what it has)
@@ -1667,9 +1956,12 @@ namespace {
 		if ( !p ) return false;
 		if ( p->kind == "number" ) return ( (const uf::gui::Number*) p )->held || ( (const uf::gui::Number*) p )->typing();
 		if ( p->kind == "entry" ) return ( (const uf::gui::Entry*) p )->typing();
+		if ( p->kind == "slider" ) return ( (const uf::gui::Slider*) p )->sliding;
+		if ( p->kind == "dropdown" ) return ( (const uf::gui::Dropdown*) p )->popup != NULL;
 		for ( auto* c : p->children ) if ( ::editing( c ) ) return true;
 		return p->kind == "colour" && ( (const uf::gui::Colour*) p )->popup && uf::gui::active();
 	}
+	void syncRows( uf::Object& entity, const uf::stl::vector<Bound>& rows );
 	void syncInspector() {
 		auto* nothing = ::widget( "nothing" );
 		auto* body = ::widget( "chosen" );
@@ -1680,11 +1972,14 @@ namespace {
 		if ( !chosen ) { if ( ::inspected.uid ) { body->clear(); ::bound.clear(); ::inspected.uid = 0; } return; }
 		auto& entity = *chosen;
 		const bool hasTransform = entity.hasComponent<pod::Transform<>>();
-		const size_t shape = entity.hasComponent<uf::Serializer>() ? ::shapeOf( (const ext::json::Value&) entity.getComponent<uf::Serializer>() ) : 0;
+		const size_t shape = ::inspectedShape( entity );
 		if ( ::inspected.uid != entity.getUid() || ::inspected.shape != shape || ::inspected.transform != hasTransform ) {
 			if ( !uf::gui::active() || ::inspected.uid != entity.getUid() ) {
+				const bool again = ::inspected.uid == entity.getUid();
+				const float scrolled = body->scrolled;
 				::inspected = { entity.getUid(), shape, hasTransform };
 				::buildInspector( entity );
+				if ( again ) body->scrolled = scrolled; // (made again for what changed of it: where it was scrolled to kept)
 			}
 		}
 		if ( auto* revert = ::widget( "revert" ) ) revert->enabled = ::edits.count( entity.getUid() ) > 0;
@@ -1698,22 +1993,43 @@ namespace {
 				p->set( "value", vec( ::degrees ) );
 			}
 		}
-		if ( entity.hasComponent<uf::Serializer>() ) {
-			auto& metadata = (ext::json::Value&) entity.getComponent<uf::Serializer>();
-			for ( const auto& b : ::bound ) {
-				auto* p = uf::gui::find( b.id );
-				ext::json::Value held; // (a property's: what its struct holds now)
-				const auto name = ::dotted( b.path );
-				if ( uf::property::find( entity, name ).binding ) held = uf::property::get( entity, name );
-				const auto* at = held.is_null() ? ::memberAt( metadata, b.path ) : &held;
-				if ( !p || !at || ::editing( p ) ) continue;
-				if ( p->kind == "checkbox" ) ( (uf::gui::Checkbox*) p )->checked = at->as<bool>( false );
-				else if ( p->kind == "entry" ) ( (uf::gui::Entry*) p )->text = at->as<uf::stl::string>( "" );
-				else p->set( "value", *at );
-			}
-		}
+		::syncRows( entity, ::bound );
 		// a field let go is the end of what was done
 		if ( ::open && !uf::gui::active() && ::gizmo.active == uf::gizmo::NONE ) ::commit();
+	}
+	// its fields as what holds them has them (a property's, a member of one's) or its metadata says; a property's name dim at its default, its reset shown when it is not
+	void syncRows( uf::Object& entity, const uf::stl::vector<Bound>& rows ) {
+		auto* metadata = entity.hasComponent<uf::Serializer>() ? &(ext::json::Value&) entity.getComponent<uf::Serializer>() : NULL;
+		for ( const auto& b : rows ) {
+			if ( b.label || b.reset ) {
+				const auto found = uf::property::find( entity, ::dotted( b.path ) );
+				const bool fallen = found.binding && uf::property::isDefault( *found.binding->table, found.object, *found.property );
+				if ( auto* p = b.label ? uf::gui::find( b.label ) : NULL ) {
+					if ( p->kind == "section" ) p->color = fallen ? pod::Vector4f{ 0.65f, 0.66f, 0.7f, 1.0f } : pod::Vector4f{ 1, 1, 1, 1 }; // (its title as dim as a name)
+					else ( (uf::gui::Label*) p )->style.color = fallen ? uf::gui::skinOf( *p ).dim : pod::Vector4f{};
+				}
+				if ( auto* p = b.reset ? uf::gui::find( b.reset ) : NULL ) p->visible = !fallen;
+			}
+			auto* p = b.id ? uf::gui::find( b.id ) : NULL;
+			if ( !p || ::editing( p ) ) continue;
+			ext::json::Value value;
+			if ( b.declared ) {
+				const auto name = ::dotted( { b.path.begin(), b.path.begin() + b.declared } );
+				value = uf::property::get( entity, name );
+				if ( ext::json::isNull( value ) ) if ( const auto found = uf::property::find( entity, name ); found.property ) value = ::shownOf( *found.property, value );
+				if ( b.declared < b.path.size() ) {
+					const auto* at = ::memberAt( value, { b.path.begin() + b.declared, b.path.end() } );
+					if ( !at ) continue;
+					const ext::json::Value member = *at;
+					value = member;
+				}
+			} else {
+				const auto* at = metadata ? ::memberAt( *metadata, b.path ) : NULL;
+				if ( !at ) continue;
+				value = *at;
+			}
+			::display( *p, value );
+		}
 	}
 
 	void syncBar() {
@@ -1745,15 +2061,15 @@ namespace {
 
 	// engine.editor.add's names, in a popup under a box: the one picked added at the pivot
 	void addMenu( uf::gui::Panel& owner, const pod::Vector4f& under ) {
-		const auto list = uf::config["engine"]["editor"]["add"];
+		const auto list = ::editorSettings.add;
 		ext::json::Value items;
 		if ( ext::json::isArray( list ) ) ext::json::forEach( list, [&]( const ext::json::Value& item ) { items.emplace_back( item["name"].as<uf::stl::string>( "?" ) ); } );
 		if ( items.empty() ) { ::saveStatus = "nothing to add: engine.editor.add lists none"; return; }
 		uf::gui::popup( owner, items, under, -1, [list]( int i ) { if ( i >= 0 && i < (int) list.size() ) ::saveStatus = ::addTemplate( list[i] ); } );
 	}
 	// the Materials tab: what the selection is drawn with (a model's: all of its; a node's: its mesh's), each to change, as it is drawn now
-	// a model's own material is saved as its graph's tag (`tags.<material>.material`, which its graph puts over it as it is made); one that is an asset
-	// of its own (apart: shared by any model that uses it) is written into its pack by its button, a tag of one model would be all of theirs
+	// a model's own material is saved as its graph's delta of it (`materials.<its index in the graph>`, which its graph puts over it as it is made); one
+	// that is an asset of its own (apart: shared by any model that uses it) is written into its pack by its button, a delta of one model would be all of theirs
 	struct MaterialField { const char* tag; const char* title; int kind; size_t offset; }; // kind: 0 a number, 1 a colour, 2 an emissive colour, 3 the alpha mode
 	const MaterialField MATERIAL_FIELDS[] = {
 		{ "base", "Colour", 1, offsetof( pod::Material, colorBase ) },
@@ -1769,8 +2085,8 @@ namespace {
 	};
 	struct { size_t uid = 0; size_t revision = 0; } materialsShown;
 	uf::stl::unordered_set<uf::stl::string> materialsUnsaved; // apart, changed and not written into their packs
-	// a model's own material as it was before the tab changed it, by its key (and its model's uid): what its tags are put over again as the history
-	// moves (an undo takes a tag back, what it was drawn with is put back with it)
+	// a model's own material as it was before the tab changed it, by its key (and its model's uid): what its delta is put over again as the history
+	// moves (an undo takes a delta back, what it was drawn with is put back with it)
 	uf::stl::unordered_map<uf::stl::string, std::pair<size_t, pod::Material>> materialOriginals;
 	// the entity whose graph it is (itself, or the model it is a node of), and the materials' keys
 	uf::Object* materialsOf( uf::Object& entity, uf::stl::vector<uf::stl::string>& keys ) {
@@ -1797,6 +2113,13 @@ namespace {
 		}
 		return owner;
 	}
+	// where a model's own material's delta is in its entity's metadata (its index in its graph's list), empty when it is not its graph's
+	uf::stl::vector<uf::stl::string> materialPath( uf::Object& owner, const uf::stl::string& key ) {
+		const auto& materials = owner.getComponent<pod::Graph>().materials;
+		const auto found = std::find( materials.begin(), materials.end(), key );
+		if ( found == materials.end() ) return {};
+		return { "metadata", "graph", "materials", FMT_FORMAT( "{}", found - materials.begin() ) };
+	}
 	void materialChanged( size_t ownerUid, const uf::stl::string& key, const MaterialField& field, const ext::json::Value& value ) {
 		auto* owner = ::byUid( ownerUid );
 		if ( !owner || !owner->hasComponent<pod::Graph>() ) return;
@@ -1811,9 +2134,11 @@ namespace {
 		else { auto& colour = *(pod::Vector4f*) bytes; colour = uf::vector::decode( value, colour ); }
 		uf::graph::touch( storage ); // (sent again with the next frame's)
 		if ( key.find( "://" ) != uf::stl::string::npos ) { ::materialsUnsaved.insert( key ); return; }
-		::metadataAt( *owner, { "metadata", "graph", "tags", key, "material" }, true ); // (made where it is not: a key added in the file as it is saved)
+		auto path = ::materialPath( *owner, key );
+		if ( path.empty() ) return; // (drawn with, not its graph's: not saved)
+		::metadataAt( *owner, path, true ); // (made where it is not: a key added in the file as it is saved)
 		// one change for as long as it is being changed (a drag), as the inspector's fields are: made when it is let go (syncInspector)
-		const uf::stl::vector<uf::stl::string> path = { "metadata", "graph", "tags", key, "material", field.tag };
+		path.emplace_back( field.tag );
 		if ( !::open || ::pending.uid != owner->getUid() ) ::begin( *owner, NULL );
 		if ( ::assign( *owner, path, saved ) ) { const uf::stl::vector<uf::stl::string> where( path.begin() + 1, path.end() ); ::touched( false, &where ); }
 	}
@@ -1825,10 +2150,11 @@ namespace {
 			auto it = storage.materials.map.find( key );
 			if ( it == storage.materials.map.end() ) continue;
 			pod::Material material = held.second;
-			const auto* tag = ::metadataAt( *owner, { "metadata", "graph", "tags", key, "material" }, false );
-			if ( tag && ext::json::isObject( *tag ) ) for ( const auto& field : ::MATERIAL_FIELDS ) {
-				if ( !tag->contains( field.tag ) ) continue;
-				const auto& value = (*tag)[field.tag];
+			const auto path = ::materialPath( *owner, key );
+			const auto* delta = path.empty() ? NULL : ::metadataAt( *owner, path, false );
+			if ( delta && ext::json::isObject( *delta ) ) for ( const auto& field : ::MATERIAL_FIELDS ) {
+				if ( !delta->contains( field.tag ) ) continue;
+				const auto& value = (*delta)[field.tag];
 				auto* bytes = (uint8_t*) &material + field.offset;
 				if ( field.kind == 0 ) *(float*) bytes = value.as<float>( *(float*) bytes );
 				else if ( field.kind == 3 ) *(int32_t*) bytes = value.as<int32_t>( *(int32_t*) bytes );
@@ -1911,23 +2237,30 @@ namespace {
 		::materialsShown = { uid, ::edits.size() + ::undos.size() };
 	}
 
-	// the Bake tab: a model's lightmaps baked (the selection's, else the scene's own, else its first) with the scene's settings (its metadata's `bake`,
-	// saved into its file as any change is), as it is drawn now: by a baker of its own (ext::BakingBehavior), its drawing made again to draw into
-	// the bake if it was not; done when its lightmaps are written, then the scene loaded again to use them
-	struct { size_t baker = 0, layers = 0; uf::stl::string dir, result; size_t started = 0; bool reload = false; } baking;
-	ext::json::Value bakeSettings() {
-		ext::json::Value settings = ::parsed( R"({ "resolution": 512, "frames": 16, "lights": 16 })" ); // (a frame of a bake is slow: each texel lit by each light, its shadows traced)
+	// the Bake tab: a model's lightmaps baked (the selection's, else the scene's own, else its first) with the scene's settings (its `bake.*` properties,
+	// rows of its table, saved into its file as any change is), as it is drawn now: by a baker of its own (ext::BakingBehavior), its drawing made again to
+	// draw into the bake if it was not; done when its lightmaps are written, then the scene loaded again to use them
+	struct { size_t baker = 0, layers = 0; uf::stl::string dir, result; size_t started = 0; bool reload = false; size_t owner = 0; bool restore = false, was = false; } baking;
+	// a tab's rows of the scene's table: the properties of one of its tables whose names begin so, made again for another scene
+	struct Rows { size_t uid = 0; uf::stl::vector<Bound> rows; };
+	void tableRows( Rows& rows, const char* container, const uf::stl::string& prefix ) {
+		auto* into = ::widget( container );
+		if ( !into ) return;
 		auto& scene = uf::scene::getCurrentScene();
-		if ( !scene.hasComponent<uf::Serializer>() ) return settings;
-		const ext::json::Value& metadata = scene.getComponent<uf::Serializer>();
-		if ( metadata.contains( "bake" ) && ext::json::isObject( metadata["bake"] ) ) ext::json::forEach( metadata["bake"], [&]( const uf::stl::string& key, const ext::json::Value& value ) { settings[key] = value; } );
-		return settings;
+		if ( rows.uid != scene.getUid() ) {
+			rows.uid = scene.getUid();
+			rows.rows.clear();
+			into->clear();
+			for ( const auto& b : uf::property::of( scene ) ) for ( const auto& property : b.binding->table->properties ) {
+				if ( property.name.compare( 0, prefix.size(), prefix ) != 0 ) continue;
+				::propertyRow( *into, *b.binding->table, b.object, property, scene.getUid(), &rows.rows );
+			}
+			into->arrange();
+		}
+		::syncRows( scene, rows.rows );
+		if ( ::open && !uf::gui::active() && ::gizmo.active == uf::gizmo::NONE ) ::commit(); // (a field let go is the end of what was done)
 	}
-	void setBake( const uf::stl::string& key, const ext::json::Value& value ) {
-		auto settings = ::bakeSettings();
-		settings[key] = value;
-		::set( uf::scene::getCurrentScene(), { "metadata", "bake" }, settings );
-	}
+	Rows bakeRows, exportRows;
 	uf::Object* bakeTarget() {
 		uf::stl::vector<uf::stl::string> keys;
 		if ( auto* chosen = ::selection() ) if ( auto* owner = ::materialsOf( *chosen, keys ) ) return owner;
@@ -1943,23 +2276,25 @@ namespace {
 		if ( !owner ) return "nothing to bake: no model in the scene";
 		auto& graph = owner->getComponent<pod::Graph>();
 		if ( !uf::vfs::isPhysical( graph.name ) ) return FMT_FORMAT( "{}: not baked, nothing can be written beside it (it is in an archive or a pack)", graph.name );
-		const size_t layers = graph.metadata.contains( "baking" ) && graph.metadata["baking"].contains( "layers" ) ? graph.metadata["baking"]["layers"].as<size_t>( 0 ) : 0;
+		const size_t layers = graph.settings.baking.layers;
 		if ( !layers ) return FMT_FORMAT( "{}: not baked, it has no lightmap's UVs (its exporter.unwrap)", graph.name );
-		// (drawn into the bake only if what draws it was made to: a graph whose lightmaps were read was made not to)
-		if ( !graph.metadata["baking"]["enabled"].as<bool>( false ) ) {
-			graph.metadata["baking"]["enabled"] = true;
-			uf::graph::redraw( graph );
-			graph.metadata["baking"]["enabled"] = false;
+		// (drawn into the bake only if what draws it was made to: a graph whose lightmaps were read was made not to; as it said once the bake is done)
+		if ( !graph.settings.baking.active ) {
+			::baking.was = graph.settings.baking.enabled;
+			uf::property::set( *owner, "graph.baking.enabled", ext::json::Value( true ) );
+			::baking.owner = owner->getUid();
+			::baking.restore = true;
 		}
-		const auto settings = ::bakeSettings();
+		auto& scene = uf::scene::getCurrentScene();
 		uf::Serializer definition;
 		definition["name"] = "Baker";
 		definition["type"] = "Object";
 		definition["behaviors"].emplace_back( "BakingBehavior" );
 		auto& b = definition["metadata"]["baking"];
-		b["resolution"] = settings["resolution"];
-		b["frames"] = settings["frames"];
-		b["shadows"] = settings["lights"];
+		b["resolution"] = uf::property::get( scene, "bake.resolution" );
+		b["samples"] = uf::property::get( scene, "bake.samples" );
+		b["bounces"] = uf::property::get( scene, "bake.bounces" );
+		b["shadows"] = uf::property::get( scene, "bake.lights" );
 		b["layers"] = layers;
 		b["root"] = uf::io::directory( graph.name );
 		b["output"] = "./lightmap.%i.png";
@@ -1993,12 +2328,8 @@ namespace {
 	// the grid a model is cut into as it is read (`graph.grid.size`: cells along x, y and z, each a lightmap and a draw of its own; its importer's, glTF and
 	// shapes: Source and Dark maps are cut where the map is), [1, 1, 1] when it says none; it is read again for it to take (Reload Scene)
 	pod::Vector3ui gridOf( uf::Object& owner ) {
-		const ext::json::Value& metadata = owner.getComponent<uf::Serializer>();
-		pod::Vector3ui size = { 1, 1, 1 };
-		if ( !metadata.contains( "graph" ) || !metadata["graph"].contains( "grid" ) || !metadata["graph"]["grid"].contains( "size" ) ) return size;
-		const auto& said = metadata["graph"]["grid"]["size"];
-		if ( said.is<size_t>() ) { const uint32_t d = said.as<uint32_t>( 1 ); return { d, d, d }; }
-		return uf::vector::max( uf::vector::decode( said, size ), pod::Vector3ui{ 1, 1, 1 } );
+		const auto said = owner.hasComponent<pod::Graph>() ? owner.getComponent<pod::Graph>().settings.grid.size : pod::Vector3ui{ 0, 0, 0 };
+		return uf::vector::max( said, pod::Vector3ui{ 1, 1, 1 } );
 	}
 	bool gridChanged = false;
 	void setGrid( size_t axis, uint32_t cells ) {
@@ -2006,16 +2337,11 @@ namespace {
 		if ( !owner ) return;
 		auto size = ::gridOf( *owner );
 		size[axis] = std::max<uint32_t>( 1, cells );
-		ext::json::Value grid;
-		grid["size"] = uf::vector::encode( size );
-		::gridChanged = ::set( *owner, { "metadata", "graph", "grid" }, grid ) || ::gridChanged;
+		::gridChanged = ::set( *owner, { "metadata", "graph", "grid", "size" }, uf::vector::encode( size ) ) || ::gridChanged;
 	}
 	void syncBake() {
-		const auto settings = ::bakeSettings();
+		::tableRows( ::bakeRows, "bake.settings", "bake." );
 		const auto show = []( const char* name, const ext::json::Value& value ) { if ( auto* p = ::widget<uf::gui::Number>( name ) ) if ( !p->held && !p->typing() ) p->set( "value", value ); };
-		show( "bake.resolution", settings["resolution"] );
-		show( "bake.frames", settings["frames"] );
-		show( "bake.lights", settings["lights"] );
 		if ( auto* owner = ::bakeTarget() ) {
 			const auto grid = ::gridOf( *owner );
 			ext::json::Value v;
@@ -2031,6 +2357,8 @@ namespace {
 				::baking.result = written ? FMT_FORMAT( "baked {} lightmaps into {}: load the scene again to use them", ::baking.layers, ::baking.dir ) : uf::stl::string( "the bake was stopped (the scene went)" );
 				::baking.reload = written;
 				::baking.baker = 0;
+				if ( auto* owner = ::baking.restore ? ::byUid( ::baking.owner ) : NULL ) uf::property::set( *owner, "graph.baking.enabled", ext::json::Value( ::baking.was ) );
+				::baking.restore = false;
 			}
 		}
 		const bool busy = ::baking.baker != 0;
@@ -2113,8 +2441,6 @@ namespace {
 	}
 
 	// the Export tab: the scene's exporter settings (its metadata's `exporter`, saved into its file as any change is), every model it loads exported with them
-	const char* EXPORT_MATERIALS[] = { "inside", "apart" };
-	const char* EXPORT_TARGETS[] = { "both", "pc", "dreamcast" };
 
 	// the Stream tab: what of the scene's world is kept (its metadata's `regions`, saved into its file as any change is: ext::WorldRegionBehavior, which every
 	// scene has), and what is kept now
@@ -2161,24 +2487,16 @@ namespace {
 		const size_t sounds = uf::asset::convertAll( "snd://" ), images = uf::asset::convertAll( "tex://" );
 		return FMT_FORMAT( "{} sounds and {} images of data/ as the Dreamcast reads them (in cache://, for the disc)", sounds, images );
 	}
+	// how the scene's models are exported (its `exporter.*` properties: the Export tab's rows), what of them is not as a graph's are made, to put over each one's
 	ext::json::Value exportSettings() {
-		ext::json::Value settings = ::parsed( R"({ "pack": true, "materials": "inside", "materials root": "tex://", "target": "both" })" );
-		auto& scene = uf::scene::getCurrentScene();
-		if ( !scene.hasComponent<uf::Serializer>() ) return settings;
-		const ext::json::Value& metadata = scene.getComponent<uf::Serializer>();
-		if ( metadata.contains( "exporter" ) && ext::json::isObject( metadata["exporter"] ) ) ext::json::forEach( metadata["exporter"], [&]( const uf::stl::string& key, const ext::json::Value& value ) { settings[key] = value; } );
-		return settings;
-	}
-	void setExport( const uf::stl::string& key, const ext::json::Value& value ) {
-		auto settings = ::exportSettings();
-		settings[key] = value;
-		::set( uf::scene::getCurrentScene(), { "metadata", "exporter" }, settings );
+		ext::json::Value said;
+		const auto bound = uf::property::find( uf::scene::getCurrentScene(), "exporter.pack" );
+		if ( bound.binding ) uf::property::save( *bound.binding->table, bound.object, said );
+		return said.contains( "exporter" ) ? said["exporter"] : ext::json::object();
 	}
 	uf::stl::string exportScene() {
 		auto& scene = uf::scene::getCurrentScene();
-		const auto settings = ::exportSettings();
-		ext::json::Value exporter;
-		for ( const char* key : { "pack", "materials", "materials root" } ) exporter[key] = settings[key];
+		const auto exporter = ::exportSettings();
 		const auto file = scene.hasComponent<uf::ObjectBehavior::Metadata>() ? scene.getComponent<uf::ObjectBehavior::Metadata>().system.filename : uf::stl::string( "" );
 		const auto folder = file.empty() ? uf::stl::string( "scene://" ) : uf::io::directory( file );
 		uf::stl::vector<uf::stl::string> written, failed;
@@ -2186,8 +2504,7 @@ namespace {
 		scene.process( [&]( uf::Entity* e ) {
 			auto& entity = e->as<uf::Object>();
 			if ( !entity.hasComponent<pod::Graph>() ) return;
-			const ext::json::Value& metadata = entity.getComponent<uf::Serializer>();
-			const ext::json::Value graph = metadata.contains( "graph" ) ? metadata["graph"] : ext::json::object();
+			const ext::json::Value graph = uf::graph::descriptionOf( entity ); // (what it says, with what was changed of its graph's settings)
 			for ( const auto& source : uf::graph::sourcesOf( entity ) ) {
 				if ( !seen.insert( source ).second ) continue;
 				// (one of a source in an archive beside the file that loads it, where it is looked for: uf::asset::readable)
@@ -2241,11 +2558,8 @@ namespace {
 			if ( ext::json::isObject( item ) && item.contains( "filename" ) ) anywhere( item["filename"] ); else anywhere( item );
 		});
 		// its models, each a file of its own
-		const auto settings = ::exportSettings();
-		ext::json::Value exporter;
-		for ( const char* key : { "pack", "materials", "materials root" } ) exporter[key] = settings[key];
-		const ext::json::Value& metadata = chosen->getComponent<uf::Serializer>();
-		const ext::json::Value graph = metadata.contains( "graph" ) ? metadata["graph"] : ext::json::object();
+		const auto exporter = ::exportSettings();
+		const ext::json::Value graph = uf::graph::descriptionOf( *chosen );
 		uf::stl::vector<uf::stl::string> models;
 		if ( chosen->hasComponent<pod::Graph>() ) for ( const auto& source : uf::graph::sourcesOf( *chosen ) ) {
 			const auto& at = chosen->getComponent<uf::ObjectBehavior::Metadata>().system.root;
@@ -2342,8 +2656,7 @@ namespace {
 		const auto each = [&]( uf::Entity* e ) {
 			auto& entity = e->as<uf::Object>();
 			if ( !entity.hasComponent<pod::Graph>() ) return;
-			const ext::json::Value& metadata = entity.getComponent<uf::Serializer>();
-			const ext::json::Value graph = metadata.contains( "graph" ) ? metadata["graph"] : ext::json::object();
+			const ext::json::Value graph = uf::graph::descriptionOf( entity );
 			const auto& root = entity.getComponent<uf::ObjectBehavior::Metadata>().system.root;
 			for ( const auto& source : uf::graph::sourcesOf( entity ) ) {
 				if ( !seen.insert( source ).second ) continue;
@@ -2403,12 +2716,7 @@ namespace {
 		return out;
 	}
 	void syncExport() {
-		const auto settings = ::exportSettings();
-		if ( auto* p = ::widget<uf::gui::Checkbox>( "export.pack" ) ) p->checked = settings["pack"].as<bool>( true );
-		const auto indexOf = []( const char* const* items, size_t count, const uf::stl::string& value ) { for ( size_t i = 0; i < count; ++i ) if ( value == items[i] ) return (int) i; return 0; };
-		if ( auto* p = ::widget<uf::gui::Dropdown>( "export.materials" ) ) if ( !p->popup ) p->choose( indexOf( ::EXPORT_MATERIALS, 2, settings["materials"].as<uf::stl::string>( "inside" ) ), false );
-		if ( auto* p = ::widget<uf::gui::Dropdown>( "export.target" ) ) if ( !p->popup ) p->choose( indexOf( ::EXPORT_TARGETS, 3, settings["target"].as<uf::stl::string>( "both" ) ), false );
-		if ( auto* p = ::widget<uf::gui::Entry>( "export.root" ) ) if ( !p->typing() ) p->text = settings["materials root"].as<uf::stl::string>( "tex://" );
+		::tableRows( ::exportRows, "export.settings", "exporter." );
 		if ( auto* p = ::widget<uf::gui::Label>( "export.result" ) ) p->text = ::exportResult;
 		if ( auto* p = ::widget( "export.go" ) ) p->enabled = !::exportPending;
 		if ( auto* p = ::widget( "export.whole" ) ) p->enabled = !::exportPending;
@@ -2418,6 +2726,119 @@ namespace {
 		if ( ::exportPending ) {
 			if ( ::exportResult == "exporting..." ) { ::exportResult = ::exportPending == 4 ? ::exportPrefab() : ::exportPending == 3 ? ::convertBase() : ::exportPending == 2 ? ::exportWhole() : ::exportScene(); ::exportPending = 0; }
 			else ::exportResult = "exporting...";
+		}
+	}
+
+	// the Settings tab: the settings' blocks (uf::settings), a section a block and a row a property (as the inspector's), each set as `set` does: kept as the user's
+	// (user.cfg), taken as its apply says (at once, the view or the renderer made again, at the next launch); what was changed is set once it is let go
+	struct SettingRow { uint32_t id = 0, label = 0, reset = 0; uf::stl::string name; bool json = false; };
+	struct { uf::stl::vector<SettingRow> rows; size_t signature = 0; uf::stl::string filter, result; uf::stl::map<uf::stl::string, ext::json::Value> pending; } settingsShown;
+	uf::stl::string takesOf( uf::settings::Apply apply ) {
+		switch ( apply ) {
+			case uf::settings::Apply::VIEW: return "the view is made again";
+			case uf::settings::Apply::RENDERER: return "the renderer is made again";
+			case uf::settings::Apply::LAUNCH: return "it takes at the next launch";
+			default: return "";
+		}
+	}
+	void setSetting( const uf::stl::string& name, const ext::json::Value& value ) {
+		const auto why = uf::settings::set( name, value );
+		const auto* setting = uf::settings::find( name );
+		const auto takes = setting ? ::takesOf( setting->apply ) : uf::stl::string();
+		::settingsShown.result = !why.empty() ? "error: " + why : FMT_FORMAT( "{} = {}{}", name, uf::editor::dump( uf::settings::get( name ) ), takes.empty() ? "" : ": " + takes );
+	}
+	void settingRow( uf::gui::Panel& into, const uf::settings::Block& block, const uf::property::Property& property ) {
+		using Kind = uf::property::Kind;
+		const auto name = block.prefix.empty() ? property.name : block.prefix + "." + property.name;
+		const auto value = uf::settings::get( name );
+		const auto takes = ::takesOf( uf::settings::applyOf( property.changes ) );
+		const auto tip = FMT_FORMAT( "{}{}{}: {}{}", property.description, property.description.empty() ? "" : " - ", name, property.codec->type, takes.empty() ? "" : " (" + takes + ")" );
+		const auto reset = [name]{ uf::settings::reset( name ); ::settingsShown.result = FMT_FORMAT( "{} = {}: what ships", name, uf::editor::dump( uf::settings::get( name ) ) ); };
+		auto* row = ::made( into, R"({ "dock": "top", "height": 30, "margin": [ 0, 0, 0, 3 ], "menu": [ "Reset to default" ] })" );
+		row->tooltip = tip;
+		row->on( "menu", [reset]( uf::gui::Panel&, const uf::gui::Event& ) { reset(); } );
+		auto* column = ::made( *row, R"({ "dock": "left", "width": "45%" })" );
+		auto* button = ::made( *column, R"({ "kind": "button", "text": "x", "dock": "right", "width": 22, "margin": [ 2, 3, 4, 3 ] })" );
+		button->tooltip = "Back to what ships: " + uf::editor::dump( uf::settings::fallback( name ) );
+		button->on( "click", [reset]( uf::gui::Panel&, const uf::gui::Event& ) { reset(); } );
+		auto* label = (uf::gui::Label*) ::made( *column, R"({ "kind": "label", "dock": "fill", "clip": true })" );
+		label->text = property.name;
+		// (a list or an object, but numbers side by side: its JSON, set as Enter is pressed)
+		const auto kind = property.codec->kind;
+		const bool json = ( kind == Kind::LIST || kind == Kind::OTHER ) && !::numbersOf( value ) && ( ext::json::isObject( value ) || ext::json::isArray( value ) || ext::json::isNull( value ) ) && !ext::json::isArray( property.values );
+		const char* event = "submit";
+		auto* widget = json ? ::made( *row, R"({ "kind": "entry", "dock": "fill" })" ) : ::controlOf( *row, property, value, event );
+		widget->name = "setting:" + name;
+		if ( json ) ( (uf::gui::Entry*) widget )->text = ext::json::encode( value ); else ::display( *widget, value );
+		::tipped( *widget, tip );
+		if ( json ) widget->on( "submit", [name]( uf::gui::Panel& p, const uf::gui::Event& ) {
+			ext::json::Value value;
+			const auto text = ( (uf::gui::Entry&) p ).text;
+			if ( !nlohmann::json::accept( text, true ) ) { ::settingsShown.result = "error: " + name + " is JSON"; return; }
+			::setSetting( name, ext::json::decode( value, text ) );
+		} );
+		else if ( widget->kind == "dropdown" ) widget->on( "change", [name]( uf::gui::Panel& p, const uf::gui::Event& e ) {
+			auto& items = ( (uf::gui::Dropdown&) p ).items;
+			const int i = e.value.as<int>( -1 );
+			if ( i >= 0 && i < (int) items.size() ) ::settingsShown.pending[name] = items[i];
+		} );
+		else if ( widget->kind != "label" ) widget->on( event, [name, kind]( uf::gui::Panel&, const uf::gui::Event& e ) {
+			// (a JSON one's text is read as a line of user.cfg's is: JSON, else a word)
+			uf::stl::string key; ext::json::Value value;
+			if ( !( kind == Kind::OTHER && e.value.is<uf::stl::string>() && uf::settings::parse( "_ " + e.value.as<uf::stl::string>(), key, value ) ) ) value = e.value;
+			::settingsShown.pending[name] = value;
+		} );
+		::settingsShown.rows.push_back( { widget->id, label->id, button->id, name, json } );
+	}
+	void syncSettings() {
+		auto* list = ::widget( "settings.list" );
+		auto* page = ::widget( "settingsPage" );
+		auto* filter = ::widget<uf::gui::Entry>( "settings.filter" );
+		if ( !list || !page || !filter || !page->visible ) return;
+		auto& shown = ::settingsShown;
+		// what was changed, once it is let go (a number dragged is set as it is dropped)
+		if ( !::editing( list ) && !shown.pending.empty() ) {
+			const auto pending = std::move( shown.pending );
+			shown.pending.clear();
+			for ( const auto& [ name, value ] : pending ) ::setSetting( name, value );
+		}
+		const auto blocks = uf::settings::blocks();
+		size_t signature = std::hash<uf::stl::string>{}( filter->text );
+		for ( const auto* block : blocks ) { ::mix( signature, (size_t) block->table ); ::mix( signature, (size_t) block->object ); }
+		if ( signature != shown.signature && !::editing( list ) ) {
+			shown.signature = signature;
+			shown.rows.clear();
+			list->clear();
+			// a section a prefix (the blocks under it: a declared one is a block of its own), the menu's first in it
+			uf::stl::map<uf::stl::string, uf::stl::vector<std::pair<const uf::settings::Block*, const uf::property::Property*>>> sections;
+			for ( const auto* block : blocks ) for ( const auto& property : block->table->properties ) {
+				const auto name = block->prefix.empty() ? property.name : block->prefix + "." + property.name;
+				if ( filter->text.empty() || name.find( filter->text ) != uf::stl::string::npos ) sections[block->prefix].emplace_back( block, &property );
+			}
+			for ( auto& [ prefix, properties ] : sections ) {
+				std::stable_partition( properties.begin(), properties.end(), []( const auto& p ) { return ( p.second->changes & uf::settings::MENU ) != 0; } );
+				auto* section = (uf::gui::Section*) ::made( *list, R"({ "kind": "section", "padding": [ 4, 4, 0, 4 ], "margin": [ 0, 0, 0, 4 ] })" );
+				section->title = prefix.empty() ? uf::stl::string( "(settings)" ) : prefix;
+				const auto& backend = properties.front().first->backend;
+				section->tooltip = backend.empty() ? uf::stl::string() : FMT_FORMAT( "{}'s own: a change that makes the renderer again does so only while it draws", backend );
+				const auto at = "settings:" + section->title;
+				section->open = !filter->text.empty() || ::openPaths.count( at ) > 0;
+				section->on( "change", [at]( uf::gui::Panel&, const uf::gui::Event& e ) { if ( e.value.as<bool>( false ) ) ::openPaths.insert( at ); else ::openPaths.erase( at ); } );
+				for ( const auto& [ block, property ] : properties ) ::settingRow( *section, *block, *property );
+				section->arrange();
+			}
+			list->arrange();
+		}
+		if ( auto* p = ::widget<uf::gui::Label>( "settings.result" ) ) p->text = shown.result;
+		for ( const auto& row : shown.rows ) {
+			const auto value = uf::settings::get( row.name );
+			const bool fallen = value == uf::settings::fallback( row.name ) && !uf::settings::changed( row.name );
+			if ( auto* p = uf::gui::find( row.label ) ) ( (uf::gui::Label*) p )->style.color = fallen ? uf::gui::skinOf( *p ).dim : pod::Vector4f{};
+			if ( auto* p = uf::gui::find( row.reset ) ) p->visible = !fallen;
+			auto* p = uf::gui::find( row.id );
+			if ( !p || ::editing( p ) || shown.pending.count( row.name ) ) continue;
+			if ( row.json ) ( (uf::gui::Entry*) p )->text = ext::json::encode( value );
+			else ::display( *p, value );
 		}
 	}
 
@@ -2454,10 +2875,6 @@ namespace {
 			} );
 		}
 		if ( auto* p = ::widget( "found" ) ) p->on( "change", [chooseUid]( uf::gui::Panel& list, const uf::gui::Event& ) { chooseUid( list.get( "value" ).as<size_t>( 0 ) ); } );
-		if ( auto* p = ::widget( "export.pack" ) ) p->on( "change", []( uf::gui::Panel& box, const uf::gui::Event& ) { ext::json::Value v; v = ( (uf::gui::Checkbox&) box ).checked; ::setExport( "pack", v ); } );
-		if ( auto* p = ::widget( "export.materials" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { const int i = e.value.as<int>( 0 ); if ( 0 <= i && i < 2 ) { ext::json::Value v; v = uf::stl::string( ::EXPORT_MATERIALS[i] ); ::setExport( "materials", v ); } } );
-		if ( auto* p = ::widget( "export.target" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { const int i = e.value.as<int>( 0 ); if ( 0 <= i && i < 3 ) { ext::json::Value v; v = uf::stl::string( ::EXPORT_TARGETS[i] ); ::setExport( "target", v ); } } );
-		if ( auto* p = ::widget( "export.root" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { ::setExport( "materials root", e.value ); } );
 		on( "export.go", []{ ::exportPending = 1; } );
 		on( "export.whole", []{ ::exportPending = 2; } );
 		on( "export.base", []{ ::exportPending = 3; } );
@@ -2466,7 +2883,6 @@ namespace {
 		if ( auto* p = ::widget( "stream.policy" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { const int i = e.value.as<int>( 0 ); if ( 0 <= i && i < 5 ) { ext::json::Value v; v = uf::stl::string( ::STREAM_POLICIES[i] ); ::setStream( "policy", v ); } } );
 		if ( auto* p = ::widget( "stream.load" ) ) p->on( "change", []( uf::gui::Panel&, const uf::gui::Event& e ) { ::setStream( "load", e.value ); } );
 		if ( auto* p = ::widget( "stream.despawn" ) ) p->on( "change", []( uf::gui::Panel& box, const uf::gui::Event& ) { ext::json::Value v; v = ( (uf::gui::Checkbox&) box ).checked; ::setStream( "despawn", v ); } );
-		for ( const char* name : { "bake.resolution", "bake.frames", "bake.lights" } ) if ( auto* p = ::widget( name ) ) p->on( "change", [name]( uf::gui::Panel&, const uf::gui::Event& e ) { ::setBake( uf::stl::string( name ).substr( 5 ), e.value ); } );
 		on( "bake.go", []{ ::baking.result = ::bake(); } );
 		for ( size_t axis = 0; axis < 3; ++axis ) if ( auto* p = ::widget( FMT_FORMAT( "bake.grid.{}", "xyz"[axis] ).c_str() ) ) p->on( "change", [axis]( uf::gui::Panel&, const uf::gui::Event& e ) { ::setGrid( axis, e.value.as<uint32_t>( 1 ) ); } );
 		const auto addChosen = []{ if ( auto* list = ::widget( "assets.list" ) ) { const auto uri = list->get( "value" ).as<uf::stl::string>( "" ); if ( !uri.empty() ) ::saveStatus = ::addAsset( uri ); } };
@@ -2491,6 +2907,7 @@ namespace {
 		::syncMaterials();
 		::syncBake();
 		::syncAssets();
+		::syncSettings();
 	}
 
 	uf::stl::string status() {
@@ -2526,10 +2943,9 @@ void uf::editor::open( bool on ) {
 	pod::Transform<> eye = {};
 	if ( player.hasComponent<uf::Camera>() ) eye = uf::transform::flatten( player.getComponent<uf::Camera>().getTransform() );
 	else if ( player.hasComponent<pod::Transform<>>() ) eye = uf::transform::flatten( player.getComponent<pod::Transform<>>() );
-	if ( player.hasComponent<uf::Serializer>() ) {
-		auto settings = player.getComponent<uf::Serializer>()["camera"]["settings"];
-		::lens.fov = settings["fov"].as<float>( ::lens.fov * 180.0f / PI ) * PI / 180.0f;
-		::lens.clip = uf::vector::decode( settings["clip"], ::lens.clip );
+	if ( uf::property::find( player, "camera.settings.fov" ).binding ) {
+		::lens.fov = uf::property::get( player, "camera.settings.fov" ).as<float>( ::lens.fov * 180.0f / PI ) * PI / 180.0f;
+		::lens.clip = uf::vector::decode( uf::property::get( player, "camera.settings.clip" ), ::lens.clip );
 	}
 	const auto forward = uf::transform::axes( eye ).forward;
 	float distance = 5.0f;
@@ -2550,7 +2966,7 @@ void uf::editor::open( bool on ) {
 }
 
 void uf::editor::initialize() {
-	::lookOf( uf::config["engine"]["editor"]["selection"].as<uf::stl::string>( ::nameOf( ::look ) ) );
+	::lookOf( ::editorSettings.selection );
 	// a scene loaded while it is paused would not be: what it loads runs on the clock it pauses (its assets are hooks queued in time)
 	uf::hooks.addHook( "game:Scene.Load", []( ext::json::Value& ){ if ( uf::editor::editing() ) { uf::physics::time::paused = false; uf::physics::time::steps = 0; } } );
 	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | export base (data/'s sounds and images as the Dreamcast reads them, into cache://) | export prefab (the selection, as entities/prefabs/<name>.pack) | bake (the Bake tab's model's lightmaps, and the probes of the light about places from them) | probes (those probes from the lightmaps as they are) | grid <x> <y> <z> (the cells the Bake tab's model is cut into as it is read: each a lightmap) | stream world auto|on|off, policy <name>, load <metres>, despawn on|off (the Stream tab: what of the world is kept) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
@@ -2564,8 +2980,7 @@ void uf::editor::initialize() {
 		else if ( verb == "orbit" && arguments.size() >= 3 ) { ::orbit.yaw += (float) std::atof( arguments[1].c_str() ) * PI / 180.0f; ::orbit.pitch = std::clamp( ::orbit.pitch + (float) std::atof( arguments[2].c_str() ) * PI / 180.0f, -PITCH, PITCH ); }
 		else if ( verb == "zoom" && arguments.size() >= 2 ) ::orbit.distance *= (float) std::atof( arguments[1].c_str() );
 		else if ( verb == "select" && arguments.size() >= 2 ) {
-			auto* entity = uf::scene::getCurrentScene().findByUid( std::atoi( arguments[1].c_str() ) );
-			::choose( entity ? (uf::Object*) entity : NULL );
+			::choose( ::byUid( std::atoi( arguments[1].c_str() ) ) ); // (the scene too: its tables are the Bake and Export tabs')
 		}
 		else if ( verb == "frame" ) ::frame();
 		// where the selection's handles are in the window (to drag them): an arm's point at 0.6 of it and its tip, a ring's points at 45 and 90 degrees
@@ -2623,7 +3038,7 @@ void uf::editor::initialize() {
 		else if ( verb == "export" ) return ( ::exportResult = arguments.size() > 1 && arguments[1] == "scene" ? ::exportWhole() : arguments.size() > 1 && arguments[1] == "base" ? ::convertBase() : arguments.size() > 1 && arguments[1] == "prefab" ? ::exportPrefab() : ::exportScene() );
 		else if ( verb == "add" && arguments.size() >= 2 ) {
 			// one of engine.editor.add's by its name, or a file
-			const auto list = uf::config["engine"]["editor"]["add"];
+			const auto list = ::editorSettings.add;
 			uf::stl::string name;
 			for ( size_t i = 1; i < arguments.size(); ++i ) name += ( name.empty() ? "" : " " ) + arguments[i];
 			ext::json::Value item;

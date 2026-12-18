@@ -363,8 +363,8 @@ bool uf::graph::registerReader( const uf::stl::vector<uf::stl::string>& keys, co
 		uf::graph::load( asset, payload.filename, payload.metadata );
 		uf::graph::process( asset );
 	#if !UF_ENV_DREAMCAST
-		if ( asset.metadata["debug"]["print"]["stats"].as<bool>() ) UF_MSG_INFO("{}", uf::graph::stats( asset ));
-		if ( asset.metadata["debug"]["print"]["tree"].as<bool>() ) UF_MSG_INFO("{}", uf::graph::print( asset ));
+		if ( asset.settings.debug.stats ) UF_MSG_INFO("{}", uf::graph::stats( asset ));
+		if ( asset.settings.debug.tree ) UF_MSG_INFO("{}", uf::graph::print( asset ));
 	#endif
 		return true;
 	} );
@@ -419,7 +419,7 @@ size_t uf::graph::readMeshesAgain( pod::Graph& graph ) {
 	if ( !graph.settings.minified || uf::renderer::caps().minified ) return 0;
 	uf::Serializer serializer;
 	serializer.readFromFile( graph.name );
-	uf::stl::string key = graph.metadata["key"].as<uf::stl::string>( "" );
+	uf::stl::string key = graph.settings.key;
 	if ( key != "" ) key += ":";
 	auto& storage = uf::graph::getStorage( graph );
 	auto& layout = graphdetail::layoutOf( storage );
@@ -503,7 +503,8 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 			over( graph.metadata, made );
 		}
 	}
-	uf::graph::metadataChanged( graph );
+	uf::graph::loadSettings( graph );
+	uf::graph::loadMade( graph ); // (what its importer made: its sky, its regions, its surfaces' sounds...)
 
 #if UF_GRAPH_LOAD_MULTITHREAD
 	auto tasks = uf::thread::schedule(true);
@@ -515,55 +516,29 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 	auto& storage = uf::graph::getStorage( graph ); // will just fetch the above
 
 
-	// failsafes
-	if ( graph.metadata["stream"]["enabled"].is<uf::stl::string>() && graph.metadata["stream"]["enabled"].as<uf::stl::string>() == "auto" ) {
-		graph.metadata["stream"]["enabled"] = uf::renderer::caps().streams;
-	}
-	if ( graph.metadata["stream"]["enabled"].as<bool>() && graph.metadata["stream"]["radius"].as<float>(0) <= 0.0f ) {
-		graph.metadata["stream"]["enabled"] = false;
-	}
-	if ( !graph.metadata["stream"]["enabled"].as<bool>() ) {
-		graph.metadata["stream"]["radius"] = 0.0f;
-	}
-
-	// copy important settings
+	// how it streams, as said: "auto" where the renderer streams, none with no radius
 	{
-		graph.settings.stream.enabled = graph.metadata["stream"]["enabled"].as(graph.settings.stream.enabled);
-		
-		graph.settings.stream.textures = graph.settings.stream.enabled && graph.metadata["stream"]["textures"].as(graph.settings.stream.textures);
-		graph.settings.stream.texturesPerReload = graph.metadata["stream"]["textures per reload"].as(graph.settings.stream.texturesPerReload);
-		graph.settings.stream.detail = graph.settings.stream.textures && graph.metadata["stream"]["detail"].as(graph.settings.stream.detail);
-		graph.settings.stream.detailPerReload = graph.metadata["stream"]["detail per reload"].as(graph.settings.stream.detailPerReload);
-		graph.settings.stream.animations = graph.settings.stream.enabled && graph.metadata["stream"]["animations"].as(graph.settings.stream.animations);
+		auto& stream = graph.settings.stream;
+		const auto& said = stream.said;
+		stream.enabled = said.enabled == uf::property::Toggle::AUTO ? uf::renderer::caps().streams : said.enabled == uf::property::Toggle::ON;
+		if ( stream.enabled && said.radius <= 0.0f ) stream.enabled = false;
 
-		graph.settings.stream.radius = graph.metadata["stream"]["radius"].as(graph.settings.stream.radius);
-		graph.settings.stream.every = graph.metadata["stream"]["every"].as(graph.settings.stream.every);
+		stream.textures = stream.enabled && said.textures;
+		stream.texturesPerReload = said.texturesPerReload;
+		stream.detail = stream.textures && said.detail;
+		stream.detailPerReload = said.detailPerReload;
+		stream.animations = stream.enabled && said.animations;
 
-	//	graph.settings.stream.world = graph.metadata["stream"]["tag"].as(graph.settings.stream.world);
-	//	graph.settings.stream.player = graph.metadata["stream"]["player"].as(graph.settings.stream.player);
-
-		graph.settings.stream.hash = graph.metadata["stream"]["hash"].as(graph.settings.stream.hash);
-		graph.settings.stream.lastUpdate = graph.metadata["stream"]["lastUpdate"].as(graph.settings.stream.lastUpdate);
+		stream.radius = stream.enabled ? said.radius : 0.0f;
+		stream.every = said.every;
 	}
-	// store offsets
-	{
-		size_t instances = 0;
-		for ( auto& key : storage.primitives.keys ) {
-			instances += storage.primitives.map[key].size();
-		}
-
-		graph.metadata["offsets"]["instances"] = instances;
-		graph.metadata["offsets"]["materials"] = storage.materials.keys.size();
-		graph.metadata["offsets"]["joints"] = storage.joints.keys.size();
-	}
-
-	uf::stl::string key = graph.metadata["key"].as<uf::stl::string>("");
+	uf::stl::string key = graph.settings.key;
 	if ( key != "" ) key += ":";
 	
 	uf::stl::vector<uf::stl::string> meshesToMinify;
 	// a renderer that draws strips reads a mesh's strips where it has them (their indices and draw commands, over the vertices of whichever mesh it reads), and
 	// the BVH made of them (its triangles are where the strips have them)
-	const bool preferStrips = uf::renderer::caps().strips && graph.metadata["renderer"]["strips"].as<bool>( true );
+	const bool preferStrips = uf::renderer::caps().strips && graph.settings.renderer.strips;
 	tasks.queue([&]{
 		UF_DEBUG_TIMER_MULTITRACE("Reading material information...");
 		auto& node = serializer["materials"];
@@ -754,7 +729,7 @@ void readCache( pod::Graph& graph, const uf::stl::string& filename, const uf::Se
 		graph.meshes.reserve( serializer["meshes"].size() );
 		storage.meshes.reserve( serializer["meshes"].size() );
 
-		bool preferMinified = uf::renderer::caps().minified && graph.metadata["renderer"]["minified"].as<bool>( true ); // (a graph that wants all of its meshes, normals too: `renderer.minified` false)
+		bool preferMinified = uf::renderer::caps().minified && graph.settings.renderer.minified; // (a graph that wants all of its meshes, normals too: `renderer.minified` false)
 		graph.settings.minified = preferMinified;
 
 		ext::json::forEach( serializer["meshes"], [&]( ext::json::Value& value ){

@@ -179,7 +179,7 @@ static pod::Graph* convertWith( uf::Object& object, bool process, const uf::Seri
 	graph.name = object.getName();
 	graph.metadata = object.getComponent<uf::Serializer>()["graph"];
 	if ( !options.isNull() ) graph.metadata.import( options );
-	uf::graph::metadataChanged( graph );
+	uf::graph::loadSettings( graph );
 	object.wake();
 	graph.root.entity = &object;
 	graph.root.index = 0;
@@ -275,7 +275,13 @@ bool uf::graph::attach( uf::Object& object, const uf::Serializer& options ) {
 void uf::graph::preprocess( pod::Graph& graph, const uf::Serializer& metadata, const uf::stl::string& filename ) {
 	if ( !graph.storage ) graph.storage = new pod::Graph::Storage();
 	if ( !filename.empty() ) graph.name = filename;
-	if ( !metadata.isNull() ) { graph.metadata = metadata; uf::graph::metadataChanged( graph ); }
+	if ( !metadata.isNull() ) graph.metadata = metadata;
+	uf::graph::loadSettings( graph );
+	// how its source is read and how it is written as its import ends: what its description says, read once here (its importer may say otherwise of them)
+	graph.importer = uf::graph::importerOf( graph.metadata );
+	graph.exporter = uf::graph::exporterOf( graph.metadata );
+	if ( graph.metadata.contains( "exporter" ) && ext::json::isObject( graph.metadata["exporter"] ) ) graph.metadata["exporter"].erase( "given" ); // (its exporter's now)
+	uf::graph::loadMade( graph ); // (what is said of what an import makes: what it makes is put over it)
 	graph.root.name = "%ROOT%";
 	graph.root.index = -1;
 }
@@ -283,50 +289,38 @@ void uf::graph::preprocess( pod::Graph& graph, const uf::Serializer& metadata, c
 // to-do: fix gltf importer again
 void uf::graph::postprocess( pod::Graph& graph ) {
 	auto& storage = uf::graph::getStorage( graph );
+	uf::graph::loadSettings( graph ); // (what its importer made of it too: a model's ik, a creature's skins)
 	// post-processing
-	// generate STs (the engine's, or xatlas's where it is built and `baking.unwrapper` says so)
-	if ( graph.metadata["exporter"]["unwrap"].as<bool>(true) || graph.metadata["exporter"]["unwrap"].as<uf::stl::string>() == "tagged" ) {
+	// generate STs (the engine's, or xatlas's where it is built and its importer's `unwrapper` says so): all of its meshes, or those its `meshes` says
+	if ( graph.importer.unwrap != pod::Graph::Importer::NONE ) {
 	#if UF_USE_XATLAS
-		if ( graph.metadata["baking"]["unwrapper"].as<uf::stl::string>("") == "xatlas" ) ext::xatlas::unwrap( graph );
+		if ( graph.importer.unwrapper == "xatlas" ) ext::xatlas::unwrap( graph );
 		else
 	#endif
 		uf::graph::unwrap( graph );
 	}
 #if UF_USE_MESHOPT
 	// cleanup if blender's exporter is poopy
-	if ( graph.metadata["exporter"]["optimize"].as<bool>(false) || graph.metadata["exporter"]["optimize"].as<uf::stl::string>("") == "tagged" || ext::json::isObject( graph.metadata["exporter"]["optimize"] ) ) {
-		//UF_MSG_DEBUG( "Optimizing meshes..." );
-		for ( auto& keyName : graph.meshes ) {
-			size_t level = SIZE_MAX;
-			float simplify = 1.0f;
-			bool print = false;
-			bool indicesOnly = false;
-			bool lods = false;
-
-			if ( graph.metadata["exporter"]["optimize"].as<uf::stl::string>("") == "tagged" ) {
-				bool should = false;
-
-				ext::json::forEach( graph.metadata["tags"], [&]( const uf::stl::string& key, ext::json::Value& value ) {
-					if ( ext::json::isNull( value["optimize mesh"] ) ) return;
-					if ( uf::string::isRegex( key ) ) {
-						if ( !uf::string::matched( keyName, key ) ) return;
-					} else if ( keyName != key ) return;
-					should = true;
-					if ( ext::json::isObject( value["optimize mesh"] ) ) {
-						level = value["optimize mesh"]["level"].as(level);
-						simplify = value["optimize mesh"]["simplify"].as(simplify);
-						print = value["optimize mesh"]["print"].as(print);
-						lods = value["optimize mesh"]["lods"].as(lods);
-					}
-				});
-
-				if ( !should ) continue;
-			} else if ( ext::json::isObject( graph.metadata["exporter"]["optimize"] ) ) {
-				level = graph.metadata["exporter"]["optimize"]["level"].as( level );
-				simplify = graph.metadata["exporter"]["optimize"]["simplify"].as( simplify );
-				print = graph.metadata["exporter"]["optimize"]["print"].as( print );
-				indicesOnly = graph.metadata["exporter"]["optimize"]["indicesOnly"].as( indicesOnly );
-				lods = graph.metadata["exporter"]["optimize"]["lods"].as( lods );
+	// a mesh as its `meshes.<id>.optimize` says (false: not; true, or how), else as its importer's `optimize` says of all of them
+	{
+		const auto& all = graph.importer.optimize;
+		for ( size_t index = 0; index < graph.meshes.size(); ++index ) {
+			const auto& keyName = graph.meshes[index];
+			const auto& delta = uf::graph::deltaOf( graph, "meshes", (int32_t) index );
+			const bool own = ext::json::isObject( delta ) && delta.contains( "optimize" );
+			ext::json::Value how = own ? delta["optimize"] : ext::json::Value(); // (a copy: what it does not say is read as null)
+			if ( own ? !ext::json::isObject( how ) && !( how.is<bool>() && how.as<bool>() ) : !all.enabled ) continue;
+			size_t level = own ? SIZE_MAX : all.level;
+			float simplify = own ? 1.0f : all.simplify;
+			bool print = own ? false : all.print;
+			bool indicesOnly = own ? false : all.indicesOnly;
+			bool lods = own ? false : all.lods;
+			if ( ext::json::isObject( how ) ) {
+				level = how["level"].as( level );
+				simplify = how["simplify"].as( simplify );
+				print = how["print"].as( print );
+				indicesOnly = how["indicesOnly"].as( indicesOnly );
+				lods = how["lods"].as( lods );
 			}
 
 			auto& mesh = storage.meshes[keyName];
@@ -374,18 +368,13 @@ void uf::graph::postprocess( pod::Graph& graph ) {
 
 	uf::graph::readAmbient( graph ); // (its bake's probes: what reading it makes, so an export holds them)
 
-	if ( graph.metadata["exporter"]["enabled"].as<bool>() ) {
+	if ( graph.exporter.enabled ) {
 	#if !UF_ENV_DREAMCAST
-		// beside what it was read from, else at `exporter.path` (a file's path from the working directory, as if it were the source: a game's archives are not written to)
-		graph.name = uf::graph::save( graph, graph.metadata["exporter"]["path"].as<uf::stl::string>( graph.name ) );
+		// beside what it was read from, else at its `path` (a file's path from the working directory, as if it were the source: a game's archives are not written to)
+		graph.name = uf::graph::save( graph, graph.exporter.path.empty() ? graph.name : graph.exporter.path );
 	#endif
-		
-	// 	disable baking, doesn't output right if baking from a gltf imported model
-	//	graph.metadata["baking"]["enabled"] = false;
-
-	//	disable lightmap loading, 99.999% of the time a previously baked lightmap will not work due to changing STs
-		graph.metadata["lights"]["lightmapped"] = false;
 	}
+	graph.exporter.given = ext::json::Value(); // (what its load was given: written by now)
 
 	// disable streaming
 	{

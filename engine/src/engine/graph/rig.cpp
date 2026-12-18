@@ -2,7 +2,7 @@
 #include <uf/utils/math/physics.h>
 #include <uf/utils/math/physics/narrowphase/ray.h>
 
-// the stage after the animation (graph.rig), configured by the importer in the graph's metadata by node name:
+// the stage after the animation (graph.rig), configured by the importer in the graph's settings (its description's ik, springs, ...) by node name:
 namespace {
 	using Vec = pod::Vector3f;
 	using Quat = pod::Quaternion<>;
@@ -40,11 +40,13 @@ namespace {
 		return it == names.end() ? -1 : it->second;
 	}
 
-	// chains and spring bones from the metadata as nodes, existing targets kept
+	// chains and spring bones from the settings as nodes, existing targets kept (made again when they changed: rig.stale)
 	bool resolve( pod::Graph& graph ) {
 		auto& rig = graph.rig;
-		if ( rig.revision == graph.metadataRevision ) return false;
-		rig.revision = graph.metadataRevision;
+		if ( !rig.stale ) return false;
+		rig.stale = false;
+		// (copies: what is read of them that they do not say is made in these, not in the settings)
+		struct { ext::json::Value ik, springs, springChains, colliders, rules, ground; } settings = { graph.settings.ik, graph.settings.springs, graph.settings.springChains, graph.settings.colliders, graph.settings.rules, graph.settings.ground };
 		auto old = std::move( rig.chains );
 		rig.chains.clear();
 		rig.springs.clear();
@@ -59,9 +61,9 @@ namespace {
 		}
 		rig.driven.clear();
 
-		const bool hasChains = graph.metadata.contains( "ik" ) && ext::json::isArray( graph.metadata["ik"] );
-		const bool hasSprings = graph.metadata.contains( "springs" ) && ext::json::isArray( graph.metadata["springs"] );
-		const bool hasGroups = graph.metadata.contains( "springChains" ) && ext::json::isArray( graph.metadata["springChains"] );
+		const bool hasChains = ext::json::isArray( settings.ik );
+		const bool hasSprings = ext::json::isArray( settings.springs );
+		const bool hasGroups = ext::json::isArray( settings.springChains );
 		rig.colliders.clear();
 		rig.groups.clear();
 		rig.rules.clear();
@@ -84,7 +86,7 @@ namespace {
 		};
 
 		// what the spring bones are kept out of, and a list of them by name
-		if ( graph.metadata.contains( "colliders" ) && ext::json::isArray( graph.metadata["colliders"] ) ) ext::json::forEach( graph.metadata["colliders"], [&]( ext::json::Value& entry ) {
+		if ( ext::json::isArray( settings.colliders ) ) ext::json::forEach( settings.colliders, [&]( ext::json::Value& entry ) {
 			pod::Rig::Collider collider;
 			collider.name = entry["name"].as<uf::stl::string>( "" );
 			collider.node = ::nodeRef( graph, entry["node"], nodes );
@@ -105,7 +107,7 @@ namespace {
 			return found;
 		};
 
-		if ( hasChains ) ext::json::forEach( graph.metadata["ik"], [&]( ext::json::Value& entry ) {
+		if ( hasChains ) ext::json::forEach( settings.ik, [&]( ext::json::Value& entry ) {
 			pod::Rig::Chain chain;
 			chain.name = entry["name"].as<uf::stl::string>( "" );
 			bool ok = ext::json::isArray( entry["joints"] ) && entry["joints"].size() >= 2;
@@ -141,7 +143,7 @@ namespace {
 			rig.chains.emplace_back( std::move( chain ) );
 		});
 
-		if ( hasSprings ) ext::json::forEach( graph.metadata["springs"], [&]( ext::json::Value& entry ) {
+		if ( hasSprings ) ext::json::forEach( settings.springs, [&]( ext::json::Value& entry ) {
 			auto it = nodes.find( entry["bone"].as<uf::stl::string>( "" ) );
 			if ( it == nodes.end() ) {
 				UF_MSG_WARNING( "Spring bone '{}' is not a node of the graph: not used", entry["bone"].as<uf::stl::string>( "" ) );
@@ -169,7 +171,7 @@ namespace {
 			rig.springs.emplace_back( std::move( spring ) );
 		});
 
-		if ( hasGroups ) ext::json::forEach( graph.metadata["springChains"], [&]( ext::json::Value& entry ) {
+		if ( hasGroups ) ext::json::forEach( settings.springChains, [&]( ext::json::Value& entry ) {
 			pod::Rig::Group group;
 			group.name = entry["name"].as<uf::stl::string>( "" );
 			group.colliders = collidersOf( entry["colliders"] );
@@ -217,7 +219,7 @@ namespace {
 			if ( !group.bones.empty() ) rig.groups.emplace_back( std::move( group ) );
 		});
 		// where each animation has a chain on the ground
-		if ( graph.metadata.contains( "rig" ) && ext::json::isObject( graph.metadata["rig"]["rules"] ) ) ext::json::forEach( graph.metadata["rig"]["rules"], [&]( const uf::stl::string& animation, ext::json::Value& list ) {
+		if ( ext::json::isObject( settings.rules ) ) ext::json::forEach( settings.rules, [&]( const uf::stl::string& animation, ext::json::Value& list ) {
 			if ( !ext::json::isArray( list ) ) return;
 			ext::json::forEach( list, [&]( ext::json::Value& entry ) {
 				pod::Rig::Rule rule;
@@ -232,8 +234,8 @@ namespace {
 		});
 
 		// feet on the ground
-		if ( graph.metadata.contains( "rig" ) && ext::json::isObject( graph.metadata["rig"]["ground"] ) ) {
-			auto& said = graph.metadata["rig"]["ground"];
+		if ( ext::json::isObject( settings.ground ) ) {
+			auto& said = settings.ground;
 			auto& ground = rig.ground;
 			if ( ext::json::isArray( said["feet"] ) ) ext::json::forEach( said["feet"], [&]( ext::json::Value& name ){
 				for ( size_t i = 0; i < rig.chains.size(); ++i ) if ( rig.chains[i].name == name.as<uf::stl::string>( "" ) ) ground.feet.emplace_back( i );

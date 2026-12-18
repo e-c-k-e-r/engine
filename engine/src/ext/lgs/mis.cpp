@@ -516,8 +516,6 @@ void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, cons
 	impl::processSchema( graph, ctx );
 	impl::processMaterials( graph, ctx );
 
-	graph.metadata["dark"]["_"] = true;
-
 	// kept while a graph of the mission is: the game's archives, and the mission's families (its textures read alone again)
 	{
 		auto mission = std::make_shared<::DarkMission>( ::DarkMission{ game, ctx.families } );
@@ -527,10 +525,10 @@ void ext::lgs::loadMis( pod::Graph& graph, const uf::stl::string& filename, cons
 	}
 
 	// disable postprocessing flags
-	if ( filename.starts_with("game://") && !graph.metadata["exporter"]["path"].is<uf::stl::string>() ) graph.metadata["exporter"]["enabled"] = false; // disable exporting if loaded from a game's archives (unless to an `exporter.path`)
-	graph.metadata["exporter"]["unwrap"] = false; // do not unwrap UVs for baking (we already have those)
+	if ( filename.starts_with("game://") && graph.exporter.path.empty() ) graph.exporter.enabled = false; // disable exporting if loaded from a game's archives (unless to an `exporter.path`)
+	graph.importer.unwrap = pod::Graph::Importer::NONE; // do not unwrap UVs for baking (we already have those)
 	graph.metadata["baking"]["enabled"] = false; // disable lightmap baking (we already have those)
-	graph.metadata["debug"]["parent node transforms"] = false; // disable parenting node transforms
+	graph.importer.parented = false; // disable parenting node transforms
 
 	uf::graph::postprocess(graph);
 }

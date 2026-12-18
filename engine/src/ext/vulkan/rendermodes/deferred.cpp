@@ -1,6 +1,8 @@
 #if UF_USE_VULKAN
 
 #include <uf/engine/property/property.h>
+#include <uf/ext/vulkan/configuration.h>
+#include <uf/engine/scene/settings.h>
 #include <thread>
 #include <uf/ext/vulkan/vulkan.h>
 #include <uf/ext/vulkan/async.h>
@@ -454,10 +456,8 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 
 			auto& shader = blitter.material.getShader("compute", "deferred");
 
-			size_t maxLights = uf::config["engine"]["scenes"]["lights"]["max"].as<size_t>(512);
-			size_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(4096);
-			size_t maxTexturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(256);
-			size_t maxTextures3D = uf::config["engine"]["scenes"]["textures"]["max"]["3D"].as<size_t>(128);
+			const size_t maxTextures2D = uf::scene::settings.max.textures2D;
+			const size_t maxTexturesCube = uf::scene::settings.max.texturesCube;
 
 			shader.setSpecializationConstants({
 				{ "TEXTURES", maxTextures2D },
@@ -478,7 +478,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			::aliasShadingAttachments( shader, *this, msaa );
 
 			// the GI passes are a shader of their own, not the shading shader with a push constant
-			if ( uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) ) {
+			if ( uf::scene::settings.gi.enabled ) {
 			const struct { const char* name; uf::stl::string filename; } giShaders[] = {
 				{ "deferred-gi", shadingFile( true ) },
 				{ "gi", uf::io::root+"/shaders/display/gi/comp.spv" }, // the passes that make the field
@@ -499,12 +499,12 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 		
 		// paths for one pixel in `rt.sparse` by `rt.sparse` (ptPathsPass, display/pt/paths.comp.slang) before the shading, which gathers them
 		// a shader of its own like the GI's passes, same header
-		if ( settings::pipelines::rt && msaa <= 1 && metadata.eyes == 1 && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 && uf::config["engine"]["scenes"]["rt"]["sparse"].as<size_t>( 1 ) > 1 ) {
-			const bool giPaths = uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false );
+		if ( settings::pipelines::rt && msaa <= 1 && metadata.eyes == 1 && uf::scene::settings.rt.temporal > 0 && uf::scene::settings.rt.sparse > 1 ) {
+			const bool giPaths = uf::scene::settings.gi.enabled;
 			blitter.material.attachShader(uf::io::resolveURI(uf::io::root+( giPaths ? "/shaders/display/pt/paths.gi.comp.spv" : "/shaders/display/pt/paths.comp.spv" )), ext::vulkan::enums::Shader::COMPUTE, "pt-paths");
 			auto& shader = blitter.material.getShader("compute", "pt-paths");
-			const size_t maxTextures2D = uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(4096);
-			const size_t maxTexturesCube = uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(256);
+			const size_t maxTextures2D = uf::scene::settings.max.textures2D;
+			const size_t maxTexturesCube = uf::scene::settings.max.texturesCube;
 			shader.setSpecializationConstants({
 				{ "TEXTURES", maxTextures2D },
 				{ "CUBEMAPS", maxTexturesCube },
@@ -512,7 +512,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 			::aliasShadingAttachments( shader, *this, 1 );
 		}
 
-		if ( settings::pipelines::rt && msaa <= 1 && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 && uf::config["engine"]["scenes"]["rt"]["filter"].as<size_t>( 0 ) > 0 ) {
+		if ( settings::pipelines::rt && msaa <= 1 && uf::scene::settings.rt.temporal > 0 && uf::scene::settings.rt.filter > 0 ) {
 			blitter.material.attachShader(uf::io::resolveURI(uf::io::root+"/shaders/display/pt/filter.comp.spv"), ext::vulkan::enums::Shader::COMPUTE, "pt-filter");
 			auto& shader = blitter.material.getShader("compute", "pt-filter");
 			shader.aliasAttachment("color", this, VK_IMAGE_LAYOUT_GENERAL);
@@ -621,7 +621,7 @@ void ext::vulkan::DeferredRenderMode::initialize( Device& device ) {
 
 		// the post passes: the renderer's, then the scene's
 		posts.clear();
-		for ( const ext::json::Value* list : { &uf::config["engine"]["ext"]["vulkan"]["post"], &metadata.json["post"] } ) if ( list->is_array() ) for ( size_t i = 0; i < list->size(); ++i ) {
+		for ( const ext::json::Value* list : { &ext::vulkan::configuration.post, &metadata.json["post"] } ) if ( list->is_array() ) for ( size_t i = 0; i < list->size(); ++i ) {
 			const auto& entry = (*list)[i];
 			if ( !entry.is_object() || !entry.contains( "name" ) ) continue;
 			const auto name = entry["name"].as<uf::stl::string>( "" );
@@ -958,7 +958,7 @@ void ext::vulkan::DeferredRenderMode::giStart( const GraphicDescriptor& shading,
 	giTasks = 2;
 	giStarted = std::chrono::steady_clock::now();
 	// `engine.scenes.gi.debug.compile delay` in ms: a slow compile, to see the frame before the swap
-	const size_t delay = uf::config["engine"]["scenes"]["gi"]["debug"]["compile delay"].as<size_t>( 0 );
+	const size_t delay = uf::scene::settings.gi.debug.compileDelay;
 	for ( const auto& descriptor : { shading, passes } ) {
 		ext::vulkan::async::schedule( this, FMT_FORMAT("pipeline {}", descriptor.pipeline ), [this, descriptor, delay]{
 			if ( delay > 0 ) std::this_thread::sleep_for( std::chrono::milliseconds( delay ) );
@@ -999,17 +999,17 @@ void ext::vulkan::DeferredRenderMode::tick() {
 
 	// path history of a still view (`rt.accumulate`): a float per channel per pixel kept across frames, a buffer not an image since render target images are cleared each frame
 	// a larger frame is a new buffer, shaders are bound again
-	if ( ext::vulkan::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && this->pt.history.buffer && uf::config["engine"]["scenes"]["rt"]["accumulate"].as<bool>( false ) ) {
+	if ( ext::vulkan::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && this->pt.history.buffer && uf::scene::settings.rt.accumulate ) {
 		if ( this->pt.history.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
 	}
 
-	if ( ext::vulkan::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && this->pt.temporal.buffer && uf::config["engine"]["scenes"]["rt"]["temporal"].as<size_t>( 0 ) > 0 ) {
+	if ( ext::vulkan::settings::pipelines::rt && ext::vulkan::settings::msaa <= 1 && this->pt.temporal.buffer && uf::scene::settings.rt.temporal > 0 ) {
 		if ( this->pt.temporal.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 32 ) ) rebuild = true;
 		if ( this->pt.filter.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
 		if ( this->pt.aux.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 4 ) ) rebuild = true;
 		if ( this->pt.specular.update( nullptr, VkDeviceSize( width ) * VkDeviceSize( height ) * VkDeviceSize( metadata.eyes ) * 16 ) ) rebuild = true;
 		// the pass that makes paths for some pixels: 16 bytes for each of the n by n of the frame
-		const size_t screen = std::clamp<size_t>( uf::config["engine"]["scenes"]["rt"]["sparse"].as<size_t>( 1 ), 1, 4 );
+		const size_t screen = std::clamp<size_t>( uf::scene::settings.rt.sparse, 1, 4 );
 		if ( screen > 1 ) {
 			const VkDeviceSize cellsX = ( width + screen - 1 ) / screen, cellsY = ( height + screen - 1 ) / screen;
 			if ( this->pt.sparse.update( nullptr, ( cellsX * cellsY + ( ( cellsX + 15 ) / 16 ) * ( ( cellsY + 15 ) / 16 ) ) * 16 ) ) rebuild = true;
@@ -1039,13 +1039,13 @@ void ext::vulkan::DeferredRenderMode::tick() {
 		const auto baking = ext::vulkan::bakeShading( this->scene );
 		if ( baking.width ) {
 			// (no rays: the static field, when the renderer has it made)
-			const bool field = !baking.traces && giReady && uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false );
+			const bool field = !baking.traces && giReady && uf::scene::settings.gi.enabled;
 			const uf::stl::string filename = uf::io::root + "/shaders/display/deferred/comp/" + ( baking.traces ? "bake.rt.comp.spv" : field ? "bake.gi.comp.spv" : "bake.comp.spv" );
 			blitter.material.attachShader( uf::io::resolveURI( filename ), ext::vulkan::enums::Shader::COMPUTE, "bake" );
 			auto& shader = blitter.material.getShader( "compute", "bake" );
 			shader.setSpecializationConstants({
-				{ "TEXTURES", uf::config["engine"]["scenes"]["textures"]["max"]["2D"].as<size_t>(4096) },
-				{ "CUBEMAPS", uf::config["engine"]["scenes"]["textures"]["max"]["cube"].as<size_t>(256) },
+				{ "TEXTURES", uf::scene::settings.max.textures2D },
+				{ "CUBEMAPS", uf::scene::settings.max.texturesCube },
 			});
 			::aliasShadingAttachments( shader, *this, 1 );
 			UF_MSG_DEBUG_IN(Render, "Using bake shader: {}", filename);
@@ -1210,7 +1210,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 			clearValue.depthStencil = { depthClear, 0 };
 		}
 	}
-	bool shouldRecord = true; // ( settings::pipelines::rt && !uf::config["engine"]["scenes"]["rt"]["full"].as<bool>() ) || !settings::pipelines::rt;
+	bool shouldRecord = true;
 	// the post passes of a stage, in their order
 	const auto recordPosts = [&]( VkCommandBuffer commandBuffer, size_t frame, const uf::stl::string& stage ) {
 		bool any = false;
@@ -1423,7 +1423,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				::transitionAttachmentsTo( this, shader, commandBuffer, frame );
 
 				// radiance of the world's grid for this frame's lights and shadow maps
-				if ( giReady && uf::config["engine"]["scenes"]["gi"]["static"].as<bool>( false ) && storage.giPass.surface > 0 ) {
+				if ( giReady && uf::scene::settings.gi.enabled && storage.giPass.surface > 0 ) {
 					const uint32_t P = uf::gi::GI_CASCADE_PROBES;
 					const bool dynamicNow = uf::gi::dynamicOn() && uf::gi::dynamicActive;
 					// dynamic bricks with any voxels, passes take GI_DYNAMIC_POOL threads and step on
@@ -1442,7 +1442,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 							else if ( pass == uf::gi::GI_LIGHT_PASS || pass == uf::gi::GI_LIGHT_DONE_PASS ) { if ( !uf::gi::lightMasksOn() ) continue; }
 							else if ( last < pass ) continue;
 							if ( !dynamicNow && ( pass <= 3 || pass == 5 || ( 11 <= pass && pass <= 14 ) ) ) continue;
-							if ( pass == 15 && !uf::config["engine"]["scenes"]["gi"]["debug"]["proxies"].as<bool>( false ) ) continue;
+							if ( pass == 15 && !uf::scene::settings.gi.debug.proxies ) continue;
 							recorded[count++] = pass;
 						}
 						if ( count == 0 ) continue;
@@ -1484,7 +1484,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 
 				// paths of one pixel in `rt.sparse` by `rt.sparse`, before the shading
 				if ( blitter.material.hasShader("compute", "pt-paths") ) {
-					const uint32_t screen = std::clamp<uint32_t>( uf::config["engine"]["scenes"]["rt"]["sparse"].as<size_t>( 1 ), 2, 4 );
+					const uint32_t screen = std::clamp<uint32_t>( uf::scene::settings.rt.sparse, 2, 4 );
 					VkMemoryBarrier pathsBarrier = {};
 					pathsBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
 					pathsBarrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
@@ -1547,7 +1547,7 @@ void ext::vulkan::DeferredRenderMode::createCommandBuffers( const uf::stl::vecto
 				::computeBarrier( commandBuffer );
 				device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "setImageLayout" );
 				::transitionAttachmentsTo( this, shader, commandBuffer, frame );
-				const uint32_t passes = std::min<uint32_t>( uf::config["engine"]["scenes"]["rt"]["filter"].as<size_t>( 0 ), 3 );
+				const uint32_t passes = std::min<uint32_t>( uf::scene::settings.rt.filter, 3 );
 				for ( uint32_t pass = 0; pass < passes; ++pass ) {
 					descriptor.constant = pass | ( pass + 1 == passes ? 0x100u : 0u );
 					device->UF_CHECKPOINT_MARK( commandBuffer, pod::Checkpoint::GENERIC, "pt[filter]" );

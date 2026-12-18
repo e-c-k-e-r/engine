@@ -1,4 +1,5 @@
 #include <uf/utils/math/physics/impl.h>
+#include <uf/engine/settings/settings.h>
 
 #include <uf/utils/math/physics/common.h>
 #include <uf/utils/math/physics/narrowphase.h>
@@ -420,7 +421,7 @@ namespace {
 namespace {
 	// first stage of a step where a body is not a number, said with its state
 	bool checkStage( const char* stage, const uf::stl::vector<pod::PhysicsBody*>& bodies ) {
-		static const bool on = uf::config["engine"]["physics"]["watch"].as<bool>( true );
+		static const bool on = uf::settings::get( "engine.physics.watch" ).as<bool>( true ); // (once)
 		if ( !on ) return true;
 		static uf::stl::unordered_set<const pod::PhysicsBody*> said;
 		bool all = true;

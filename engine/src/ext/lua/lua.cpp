@@ -159,6 +159,8 @@ std::optional<sol::table> ext::lua::decode(const ext::json::Value& json) {
 	if ( obj.is<sol::table>() ) return obj.as<sol::table>();
 	return ext::lua::state.create_table();
 }
+sol::object ext::lua::fromJson( const ext::json::Value& json ) { return ::decodeNode( json ); }
+ext::json::Value ext::lua::toJson( const sol::object& object ) { return ::encodeNode( object ); }
 
 uf::stl::vector<std::function<void()>>* ext::lua::onInitializationFunctions = NULL;
 void ext::lua::onInitialization( const std::function<void()>& function ) {

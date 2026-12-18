@@ -11,6 +11,8 @@
 #include <uf/utils/math/physics.h>
 #include <uf/spec/controller/controller.h>
 #include <uf/utils/io/inputs.h>
+#include <uf/utils/singletons/pre_main.h>
+#include <uf/engine/property/entity.h>
 
 UF_BEHAVIOR_REGISTER_CPP(ext::PlayerInteractionBehavior)
 UF_BEHAVIOR_TRAITS_CPP(ext::PlayerInteractionBehavior, ticks = true, renders = false, thread = uf::thread::asyncThreadName)
@@ -60,10 +62,21 @@ void ext::PlayerInteractionBehavior::tick(uf::Object& self) {
 void ext::PlayerInteractionBehavior::render(uf::Object& self) {}
 void ext::PlayerInteractionBehavior::destroy(uf::Object& self) {}
 
+#undef this
+const uf::property::Table& ext::PlayerInteractionBehavior::Metadata::properties() {
+	using Self = ext::PlayerInteractionBehavior::Metadata;
+	static const auto table = uf::property::table<Self>( "use", {
+		UF_PROPERTY( length, "use.length", "how far it reaches to use what is in front of it, metres" ).min( 0 ),
+	} );
+	return table;
+}
+namespace {
+	static uf::StaticInitialization playerInteractionProperties( []{ uf::property::bind<ext::PlayerInteractionBehavior::Metadata>(); } );
+}
+// written out as its table says (all of it), read in from what is said
 void ext::PlayerInteractionBehavior::Metadata::serialize(uf::Object& self, uf::Serializer& serializer) {
-	serializer["use"]["length"] = length;
+	uf::property::save( properties(), this, serializer, true );
 }
 void ext::PlayerInteractionBehavior::Metadata::deserialize(uf::Object& self, uf::Serializer& serializer) {
-	length = serializer["use"]["length"].as(length);
+	uf::property::load( properties(), this, serializer );
 }
-#undef this
