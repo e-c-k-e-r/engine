@@ -549,6 +549,9 @@ namespace uf {
 			int32_t pod::Material::* index = NULL; // the material's field that is this slot's texture
 		};
 		bool UF_API readMaterial( const uf::stl::string& path, pod::Material& material, uf::stl::vector<MaterialSlot>& slots );
+		// one read into a graph: its slots' images and textures the graph's, under `<path>#<slot>` (another graph that uses it has the same keys, so shares
+		// them), its texture indices theirs (their images read through the graph's streams.queue: uf::asset::processIO); false when it cannot be read
+		bool UF_API linkMaterial( pod::Graph& graph, const uf::stl::string& path, pod::Material& material );
 		// written as one (`path` a .pack), its images by slot (albedo, normal, emissive, occlusion, metallicRoughness, transmission)
 		bool UF_API writeMaterial( const uf::stl::string& path, const pod::Material& material, const uf::stl::vector<std::pair<uf::stl::string, const uf::Image*>>& images );
 		// an image as the Dreamcast reads it (64 px ARGB4444; a lightmap's 128 px RGB565, RGBE tone-mapped); false: no converter in this build
@@ -618,6 +621,9 @@ namespace uf {
 		// what reads a kind of graph file, by its name ("graph.json") or its extension ("bsp"): each importer its own, registered at static initialization; also the asset loader of those files (read, then processed)
 		typedef std::function<void( pod::Graph&, const uf::stl::string& filename, const uf::Serializer& metadata )> reader_t;
 		bool UF_API registerReader( const uf::stl::vector<uf::stl::string>& keys, const reader_t& read );
+		// a kind of source that is edited as it is (the mapper's .geom), not only imported: a scene's one file keeps it beside its export, to be edited again
+		void UF_API keepSource( const uf::stl::vector<uf::stl::string>& extensions );
+		bool UF_API keptSource( const uf::stl::string& filename );
 		inline pod::Graph load( const uf::stl::string& filename, const uf::Serializer& metadata = ext::json::null() ) {
 			// do some deprecation warning or something because this actually is bad for doing a copy + dealloc
 			pod::Graph graph;

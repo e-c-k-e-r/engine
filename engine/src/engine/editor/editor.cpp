@@ -2974,7 +2974,7 @@ namespace {
 			return files;
 		};
 
-		// its folder's files: not its models' sources (their exports go in), what is exported of them already, or caches
+		// its folder's files: not its models' sources (their exports go in; one edited as it is, a .geom, as well), what is exported of them already, or caches
 		const auto files = under( folder );
 		uf::stl::vector<uf::stl::string> exported;
 		for ( const auto& f : files ) if ( uf::io::filename( f ).starts_with( "graph." ) && ::directoryOf( f ) != folder ) exported.emplace_back( ::directoryOf( f ) );
@@ -2983,7 +2983,7 @@ namespace {
 			const auto extension = uf::string::lowercase( uf::io::extension( f, -1 ) );
 			if ( extension == "pack" || extension == "lz4" || extension == "gz" || extension == "writing" ) continue;
 			const auto* loader = uf::asset::loaderOf( f );
-			if ( loader && loader->type == uf::asset::Type::GRAPH && !uf::io::filename( f ).starts_with( "graph." ) ) continue;
+			if ( loader && loader->type == uf::asset::Type::GRAPH && !uf::io::filename( f ).starts_with( "graph." ) && !uf::graph::keptSource( f ) ) continue; // (a source edited as it is stays)
 			if ( std::any_of( exported.begin(), exported.end(), [&]( const uf::stl::string& d ) { return f.starts_with( d ); } ) ) continue;
 			if ( copy( f, uf::vfs::layoutOf( f ) ) ) ++count;
 		}
