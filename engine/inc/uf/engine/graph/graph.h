@@ -574,7 +574,7 @@ namespace uf {
 		};
 		// a graph's lightmapped surfaces (each draw's st into its layer, `auxID`), where they are now; how many probes
 		size_t UF_API ambientFromLightmaps( pod::Graph&, const uf::stl::vector<uf::Image>& layers, pod::AmbientProbes&, uint32_t owner = 0 );
-		uf::stl::string UF_API probesOf( const pod::Graph& ); // where its bake left its probes: `<model>.probes` beside it
+		uf::stl::string UF_API probesOf( const pod::Graph& ); // where its bake left its probes: `<model>.probes` beside it (an export's: its source's, beside the export)
 		size_t UF_API bakeAmbient( pod::Graph&, const uf::stl::vector<uf::Image>& layers ); // its probes from its lightmaps (RGBE, as baked), written there and used; how many
 		size_t UF_API bakeAmbient( pod::Graph& ); // (from its lightmaps as they are written beside it)
 		size_t UF_API readAmbient( pod::Graph& ); // those its bake left beside it, when it has none (read with it: an export holds them); how many
