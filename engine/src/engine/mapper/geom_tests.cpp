@@ -25,6 +25,7 @@ namespace {
 		pod::Geom::Object stairs;
 		stairs.transform.position = { 1, 0, -2 };
 		stairs.collision = pod::Geom::HULL;
+		stairs.color = { 1.0f, 0.5f, 0.25f, 1.0f };
 		uf::polymesh::stairs( stairs.mesh, { 0, 0, 0 }, { 1, 1, 2 }, 4 );
 		uf::geom::add( geom, std::move( stairs ) );
 		return geom;
@@ -51,6 +52,8 @@ TEST(Geom_BytesAndJsonSayTheSame, {
 	EXPECT_EQ( back.objects[1].collision, (uint8_t) pod::Geom::HULL );
 	EXPECT_EQ( back.objects[0].region, uf::stl::string( "hall" ) );
 	EXPECT_EQ( back.objects[1].transform.position.z, -2.0f );
+	EXPECT_TRUE( back.objects[1].color == pod::Vector4f( { 1.0f, 0.5f, 0.25f, 1.0f } ) );
+	EXPECT_TRUE( back.objects[0].color == pod::Vector4f( { 1, 1, 1, 1 } ) );
 
 	auto byHand = json;
 	byHand["objects"][1]["id"] = 1;
@@ -94,6 +97,8 @@ TEST(Geom_ReadAsAGraph, {
 		EXPECT_EQ( graph.nodes[0].metadata["physics"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "mesh" ) );
 		EXPECT_EQ( graph.nodes[1].metadata["physics"]["type"].as<uf::stl::string>( "" ), uf::stl::string( "hull" ) );
 		EXPECT_EQ( graph.nodes[1].transform.position.x, 1.0f );
+		EXPECT_EQ( graph.nodes[1].metadata["color"][1].as<float>( 0 ), 0.5f ); // (its object's colour, as its node says it)
+		EXPECT_FALSE( graph.nodes[0].metadata.contains( "color" ) ); // (white: unsaid)
 		EXPECT_EQ( graph.materials.size(), (size_t) 3 ); // (floor, wall, and the stairs' none)
 		const auto floor = uf::io::resolveURI( "./floor.png", uf::io::directory( file ) );
 		EXPECT_TRUE( std::find( graph.materials.begin(), graph.materials.end(), floor ) != graph.materials.end() );

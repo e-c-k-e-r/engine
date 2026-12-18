@@ -151,6 +151,7 @@ namespace {
 		bool unsaved = false;
 		float step = 0.5f; // the grid, metres (a power of two)
 		uf::stl::string material; // what a face is painted with (Shift+click)
+		pod::Vector4f color = { 1, 1, 1, 1 }; // what a block is made in (its object's colour: a dev material's is its own)
 		uint32_t choosing = 0; int32_t waited = 0; // an object to select as it is made again
 		bool moving = false; uf::stl::vector<uint8_t> before; // an object's handles dragged: the map as it was
 		struct { int phase = 0; pod::Vector3f from = {}, to = {}; float height = 2.0f; } block; // (1: ready, 2: its base dragged out, 3: its height)
@@ -1416,6 +1417,7 @@ namespace {
 		const auto said = ::mapEdit( [&]() -> uf::stl::string {
 			if ( !( hi.x > lo.x && hi.y > lo.y && hi.z > lo.z ) ) return "error: a block has a size each way";
 			pod::Geom::Object object;
+			object.color = ::mapper.color;
 			const pod::Vector3f base = { ( lo.x + hi.x ) * 0.5f, lo.y, ( lo.z + hi.z ) * 0.5f };
 			object.transform.position = base;
 			const int32_t material = ::mapper.material.empty() ? -1 : uf::polymesh::material( object.mesh, ::mapper.material );
@@ -1483,7 +1485,8 @@ namespace {
 	}
 	uf::stl::string mapStatus() {
 		const char* tools[] = { "none", "block", "block base", "block height" };
-		return FMT_FORMAT( "mapping={} map={} objects={} unsaved={} step={} material={} tool={}", ::mapper.on, ::mapper.file.empty() ? uf::stl::string( "none" ) : ::mapper.file, ::mapper.geom.objects.size(), ::mapper.unsaved, ::mapper.step, ::mapper.material.empty() ? uf::stl::string( "none" ) : ::mapper.material, tools[std::clamp( ::mapper.block.phase, 0, 3 )] );
+		const auto& c = ::mapper.color;
+		return FMT_FORMAT( "mapping={} map={} objects={} unsaved={} step={} material={} tint={:.3g},{:.3g},{:.3g},{:.3g} tool={}", ::mapper.on, ::mapper.file.empty() ? uf::stl::string( "none" ) : ::mapper.file, ::mapper.geom.objects.size(), ::mapper.unsaved, ::mapper.step, ::mapper.material.empty() ? uf::stl::string( "none" ) : ::mapper.material, c.x, c.y, c.z, c.w, tools[std::clamp( ::mapper.block.phase, 0, 3 )] );
 	}
 	// the mapper's mouse: the Block tool (a press on the grid, or on the top of what is mapped, starts its base, a drag makes it, the mouse up and down its
 	// height, a press maps it), and a Shift+click paints the face under it with the material (with Ctrl too, its object's every face); true: it took it
@@ -1576,6 +1579,26 @@ namespace {
 		if ( sub == "on" || sub == "off" ) { ::mapMode( sub == "on" ); return ::mapStatus(); }
 		if ( sub == "step" ) { if ( a.size() > 2 ) ::mapper.step = std::clamp( number( 2, 0.5f ), 1.0f / 64.0f, 64.0f ); return ::mapStatus(); }
 		if ( sub == "material" ) { ::mapper.material = a.size() > 2 ? a[2] : uf::stl::string( "" ); return ::mapStatus(); }
+		// a colour: r g b [a] from `from` on (0 to 1 each; alpha 1 unsaid)
+		const auto colourAt = [&]( size_t from ) { return pod::Vector4f{ number( from, 1 ), number( from + 1, 1 ), number( from + 2, 1 ), number( from + 3, 1 ) }; };
+		if ( sub == "tint" ) {
+			if ( a.size() < 5 ) return "invalid invocation: editor mesh tint <r> <g> <b> [a]";
+			::mapper.color = colourAt( 2 );
+			return ::mapStatus();
+		}
+		// an object's colour (or every object's), what its draws are multiplied by
+		if ( sub == "color" ) {
+			if ( a.size() < 6 ) return "invalid invocation: editor mesh color <id|all> <r> <g> <b> [a]";
+			const bool all = a[2] == "all";
+			const uint32_t which = all ? 0 : id( 2 );
+			const auto colour = colourAt( 3 );
+			return ( ::saveStatus = ::mapEdit( [&]() -> uf::stl::string {
+				size_t coloured = 0;
+				for ( auto& o : ::mapper.geom.objects ) if ( all || o.id == which ) { o.color = colour; ++coloured; }
+				if ( !coloured ) return FMT_FORMAT( "error: the map has no object {}", a[2] );
+				return FMT_FORMAT( "{} object{} coloured {:.3g},{:.3g},{:.3g},{:.3g}", coloured, coloured == 1 ? "" : "s", colour.x, colour.y, colour.z, colour.w );
+			} ) );
+		}
 		if ( sub == "new" ) { uf::stl::string why; return ::ensureMap( why ) ? ::mapStatus() : "error: " + why; }
 		if ( sub == "block" ) { ::mapMode( true ); ::mapper.block.phase = 1; return ::mapStatus(); }
 		if ( sub == "box" || sub == "room" ) {
@@ -1627,12 +1650,12 @@ namespace {
 			for ( const auto& o : ::mapper.geom.objects ) {
 				int32_t v, e, f;
 				uf::polymesh::count( o.mesh, v, e, f );
-				out += FMT_FORMAT( "\n{} {} at {:.4g},{:.4g},{:.4g}: {} faces, {}", o.id, o.name, o.transform.position.x, o.transform.position.y, o.transform.position.z, f, o.collision == pod::Geom::NONE ? "no body" : o.collision == pod::Geom::HULL ? "a hull" : "still" );
+				out += FMT_FORMAT( "\n{} {} at {:.4g},{:.4g},{:.4g}: {} faces, {}, colour {:.3g},{:.3g},{:.3g},{:.3g}", o.id, o.name, o.transform.position.x, o.transform.position.y, o.transform.position.z, f, o.collision == pod::Geom::NONE ? "no body" : o.collision == pod::Geom::HULL ? "a hull" : "still", o.color.x, o.color.y, o.color.z, o.color.w );
 
 			}
 			return out;
 		}
-		return "invalid invocation: editor mesh [status|on|off|new|step <m>|material <path>|block|box|room <x0> <y0> <z0> <x1> <y1> <z1>|move <id> <x> <y> <z>|paint <id> <face|all> [material]|flip|duplicate|delete <id>|start [x y z]|list]";
+		return "invalid invocation: editor mesh [status|on|off|new|step <m>|material <path>|tint <r> <g> <b> [a]|block|box|room <x0> <y0> <z0> <x1> <y1> <z1>|move <id> <x> <y> <z>|paint <id> <face|all> [material]|color <id|all> <r> <g> <b> [a]|flip|duplicate|delete <id>|start [x y z]|list]";
 	}
 
 	// a value by its path as a file writes it (transform/position, metadata/light/power): what the console's `editor get` and `editor set` take
@@ -3765,7 +3788,7 @@ void uf::editor::initialize() {
 	::lookOf( ::editorSettings.selection );
 	// a scene loaded while it is paused would not be: what it loads runs on the clock it pauses (its assets are hooks queued in time)
 	uf::hooks.addHook( "game:Scene.Load", []( ext::json::Value& ){ if ( uf::editor::editing() ) { uf::physics::time::paused = false; uf::physics::time::steps = 0; } } );
-	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | reset <path> (a property back to what is under it: its key taken out of its file) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | export base (data/'s sounds, images and entity descriptions as the Dreamcast reads them, into cache://) | export prefab [folder] (the selection, as entities/prefabs/<name>.pack, or in a folder) | mesh [status|on|off|new|block|box|room <x0> <y0> <z0> <x1> <y1> <z1>|move <id> <x> <y> <z>|paint <id> <face|all> [material]|flip|duplicate|delete <id>|start [x y z]|list|step <m>|material <path>] (the mapper: the scene's map, a .geom) | bake (the Bake tab's model's lightmaps, and the probes of the light about places from them) | probes (those probes from the lightmaps as they are) | grid <x> <y> <z> (the cells the Bake tab's model is cut into as it is read: each a lightmap) | stream world auto|on|off, policy <name>, load <metres>, despawn on|off (the Stream tab: what of the world is kept) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
+	uf::console::registerCommand( "editor", "The scene editor (F1 when engine.editor.enabled): editor [on|off|toggle] | play | pause | step [n] | view front|back|left|right|top|bottom | orbit <yaw> <pitch> (degrees) | zoom <factor> | select <uid> | pick <x> <y> (window pixels) | project <uid> (where it is in the window) | frame (the selection) | pivot <x> <y> <z> | get <path> | set <path> <json> (the selection's: transform/position, metadata/light/power, ...) | reset <path> (a property back to what is under it: its key taken out of its file) | revert | save (what was changed, into the files) | export (the models the scene loads, as the Export tab says) | export scene (all of it, as one file: scenes/<name>.pack, loaded as the scene <name>.pack) | export base (data/'s sounds, images and entity descriptions as the Dreamcast reads them, into cache://) | export prefab [folder] (the selection, as entities/prefabs/<name>.pack, or in a folder) | mesh [status|on|off|new|block|box|room <x0> <y0> <z0> <x1> <y1> <z1>|move <id> <x> <y> <z>|paint <id> <face|all> [material]|color <id|all> <r> <g> <b> [a]|flip|duplicate|delete <id>|start [x y z]|list|step <m>|material <path>|tint <r> <g> <b> [a]] (the mapper: the scene's map, a .geom) | bake (the Bake tab's model's lightmaps, and the probes of the light about places from them) | probes (those probes from the lightmaps as they are) | grid <x> <y> <z> (the cells the Bake tab's model is cut into as it is read: each a lightmap) | stream world auto|on|off, policy <name>, load <metres>, despawn on|off (the Stream tab: what of the world is kept) | undo | redo (Ctrl+Z, Ctrl+Y) | add <name|file> (engine.editor.add's, at the pivot: Shift+A) | duplicate (Ctrl+D) | delete (the selection: Delete) | gizmo move|rotate|scale|world|local (the handles: W, E, R) | selection shape|outline|both (how what is selected is shown)", []( const uf::stl::vector<uf::stl::string>& arguments ) -> uf::stl::string {
 		const uf::stl::string verb = arguments.empty() ? "" : arguments[0];
 		if ( verb == "on" || verb == "off" || verb == "toggle" ) uf::editor::open( verb == "toggle" ? !uf::editor::editing() : verb == "on" );
 		else if ( !verb.empty() && !uf::editor::editing() ) return "error: not editing (editor on)";

@@ -12,7 +12,7 @@
 
 namespace {
 	constexpr uint32_t MAGIC = 0x45474655; // "UFGE"
-	constexpr uint16_t VERSION = 1;
+	constexpr uint16_t VERSION = 2; // (1: no colour)
 	typedef uf::Meshlet_T<uf::graph::mesh::Skinned, uint32_t> Meshlet;
 
 	const char* collisionName( uint8_t collision ) { return collision == pod::Geom::NONE ? "none" : collision == pod::Geom::HULL ? "hull" : "mesh"; }
@@ -43,13 +43,15 @@ void uf::geom::toStream( const pod::Geom& geom, uf::stl::writer& w ) {
 		for ( const float value : { t.position.x, t.position.y, t.position.z, t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w, t.scale.x, t.scale.y, t.scale.z } ) w.f32( value );
 		w.u8( object.collision );
 		w.string( object.region );
+		for ( int i = 0; i < 4; ++i ) w.f32( object.color[i] );
 		uf::polymesh::toStream( object.mesh, w );
 	}
 }
 bool uf::geom::fromStream( uf::stl::reader& r, pod::Geom& geom ) {
 	geom = {};
 	if ( r.u32() != ::MAGIC || !r.ok() ) return false;
-	if ( r.u16() > ::VERSION ) return false; // (a newer build's)
+	const uint16_t version = r.u16();
+	if ( version > ::VERSION ) return false; // (a newer build's)
 	r.u16();
 	geom.next = (uint32_t) r.varint();
 	const uint64_t count = r.varint();
@@ -65,6 +67,7 @@ bool uf::geom::fromStream( uf::stl::reader& r, pod::Geom& geom ) {
 		object.transform.scale = { t[7], t[8], t[9] };
 		object.collision = r.u8();
 		object.region = r.string();
+		if ( version >= 2 ) for ( int i = 0; i < 4; ++i ) object.color[i] = r.f32();
 		if ( !r.ok() || !uf::polymesh::fromStream( r, object.mesh ) ) return false;
 		geom.next = std::max( geom.next, object.id + 1 );
 	}
@@ -84,6 +87,7 @@ ext::json::Value uf::geom::encode( const pod::Geom& geom ) {
 		said["scale"] = numbers( { t.scale.x, t.scale.y, t.scale.z } );
 		said["collision"] = ::collisionName( object.collision );
 		if ( !object.region.empty() ) said["region"] = object.region;
+		if ( object.color != pod::Vector4f{ 1, 1, 1, 1 } ) said["color"] = numbers( { object.color.x, object.color.y, object.color.z, object.color.w } );
 		said["mesh"] = uf::polymesh::encode( object.mesh );
 		json["objects"].emplace_back( said );
 	}
@@ -107,6 +111,7 @@ bool uf::geom::decode( const ext::json::Value& json, pod::Geom& geom ) {
 		if ( said.contains( "scale" ) ) t.scale = { number( said["scale"], 0, 1 ), number( said["scale"], 1, 1 ), number( said["scale"], 2, 1 ) };
 		if ( said.contains( "collision" ) ) object.collision = ::collisionOf( said["collision"].as<uf::stl::string>( "mesh" ) );
 		if ( said.contains( "region" ) ) object.region = said["region"].as<uf::stl::string>( "" );
+		if ( said.contains( "color" ) ) object.color = uf::vector::decode( said["color"], pod::Vector4f{ 1, 1, 1, 1 } );
 		if ( said.contains( "mesh" ) && !uf::polymesh::decode( said["mesh"], object.mesh ) ) return false;
 	}
 	// (one said by hand with no ID, or one taken: the next free)
@@ -192,6 +197,7 @@ void uf::geom::load( pod::Graph& graph, const uf::stl::string& filename, const u
 		node.transform.orientation = object.transform.orientation;
 		node.transform.scale = object.transform.scale;
 		node.metadata["id"] = object.id;
+		if ( object.color != pod::Vector4f{ 1, 1, 1, 1 } ) for ( int i = 0; i < 4; ++i ) node.metadata["color"][i] = object.color[i]; // (its object's colour: uf::graph::process)
 		if ( object.collision == pod::Geom::MESH ) {
 			node.metadata["physics"]["type"] = "mesh";
 			node.metadata["physics"]["static"] = true;

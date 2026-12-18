@@ -15,6 +15,7 @@ namespace pod {
 			pod::Transform<> transform;
 			uint8_t collision = MESH;
 			uf::stl::string region; // (what streaming and culling are to take it as part of: "" none said)
+			pod::Vector4f color = { 1, 1, 1, 1 }; // (what its draws are multiplied by: its node's `color`, its object's colour; a dev material is monochrome for it)
 			pod::PolyMesh mesh; // its materials' names are material assets' paths (uf::graph::readMaterial), from the file's folder
 		};
 		uf::stl::vector<Object> objects;

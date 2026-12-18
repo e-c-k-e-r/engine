@@ -565,3 +565,36 @@ TEST(Editor_ABlocksTexturesAreTheWorlds, {
 	}
 	uf::scene::getCurrentScene().process( [&]( uf::Entity* e ) { if ( e->getName() == "map" ) e->queueDeletion(); } );
 })
+
+// a block is made in the mapper's tint, an object coloured another, and what draws it is that colour (its node's object's) (`test Editor`)
+TEST(Editor_AMappedObjectIsItsColour, {
+	Bench bench;
+	ownScene( bench, "{\n\t\"name\": \"bench scene\"\n}\n" );
+	bench.run( "mesh material" );
+	bench.run( "mesh tint 0.9 0.45 0.1" );
+	bench.run( "mesh box 0 0 0 1 1 1" );
+	bench.run( "mesh box 2 0 0 3 1 1" );
+	bench.run( "mesh color 2 0.2 0.4 0.8 1" );
+	bench.run( "mesh tint 1 1 1" ); // (white again: another test's blocks are not this one's colour)
+	bench.run( "save" );
+	pod::Geom saved;
+	EXPECT_TRUE( uf::geom::read( bench.folder + "map.geom", saved ) );
+	EXPECT_EQ( saved.objects.size(), (size_t) 2 );
+	if ( saved.objects.size() == 2 ) {
+		EXPECT_NEAR( saved.objects[0].color.y, 0.45f, 1.0e-6f );
+		EXPECT_NEAR( saved.objects[1].color.z, 0.8f, 1.0e-6f );
+	}
+	uf::Object* map = NULL;
+	uf::scene::getCurrentScene().process( [&]( uf::Entity* e ) { if ( !map && e->getName() == "map" ) map = &e->as<uf::Object>(); } );
+	EXPECT_TRUE( map && map->hasComponent<pod::Graph>() );
+	if ( map && map->hasComponent<pod::Graph>() ) {
+		auto& graph = map->getComponent<pod::Graph>();
+		auto& storage = uf::graph::getStorage( graph );
+		const int32_t index = uf::graph::nodeOf( graph, "2" );
+		EXPECT_GE( index, 0 );
+		const int32_t object = index >= 0 ? graph.nodes[index].object : -1;
+		EXPECT_TRUE( object >= 0 && (size_t) object < storage.objects.keys.size() );
+		if ( object >= 0 && (size_t) object < storage.objects.keys.size() ) EXPECT_NEAR( storage.objects.map[storage.objects.keys[object]].color.z, 0.8f, 1.0e-6f );
+	}
+	uf::scene::getCurrentScene().process( [&]( uf::Entity* e ) { if ( e->getName() == "map" ) e->queueDeletion(); } );
+})
